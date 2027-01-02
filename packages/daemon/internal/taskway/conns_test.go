@@ -3,7 +3,6 @@ package taskway
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -126,15 +125,6 @@ func TestTheRegistryKeepsTheNewestRunOfAClaim(t *testing.T) {
 	r.Forget(agentToken)
 	if _, ok := r.AgentRun(agentToken); ok {
 		t.Fatal("a forgotten claim still reads a run")
-	}
-}
-
-func TestTheLayerSendsNoTaskAndCompactsNothing(t *testing.T) {
-	t.Parallel()
-	conns := layer(t, &fakeLauncher{sequence: 9})
-	conn := agentConnOf(t, conns)
-	if err := conn.Compact(context.Background(), "", time.Minute); err == nil {
-		t.Error("the layer took a compaction; want it refused")
 	}
 }
 

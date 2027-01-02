@@ -7,26 +7,24 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T) {
+func TestAControllersCompactionOfAKeyedStepGoesToTheAgentOfThatStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		moves   bool
 		byClaim bool
 	}{
-		{name: "role: the step stays"},
-		{name: "role: the step moves before the compaction's take", moves: true},
-		{name: "claim: the step stays", byClaim: true},
-		{name: "claim: the step moves before the compaction's take", moves: true, byClaim: true},
+		{name: "named by role"},
+		{name: "named by claim", byClaim: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			h := compactHarness(t, nil)
+			h := newHarness(t)
+			orders := &fakeOrders{done: true}
 			keyed := freshSessionToken(t, "LEGION-209", claim.RoleImplementer)
 			keyedTester(t, h, keyed)
 			if _, err := h.store.OpenTreeLifecycle(ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
@@ -40,51 +38,31 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: keyed}); err != nil {
 				t.Fatalf("spawn key a's agent: %v", err)
 			}
-			conn := connected(h, keyed)
+			orders.generation = func() uint64 { return m.Claim().Generation }
+			h.serveWith(Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+				Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(),
+				AgentRun: func(token claim.Token, _ uint64) bool { return token == keyed }, AgentOrders: orders,
+			})
 			h.ready(keyed, "ses_keyed", m.Claim().Generation)
 			if c := m.Claim(); c.State != supervise.StateReady || c.Session != "ses_keyed" {
 				t.Fatalf("key a's claim is %s recording %q, want it ready on its session: the case's premise", c.State, c.Session)
 			}
 			grant := controllerGrant(t, h)
-			var later claim.Token
-			if tc.moves {
-				h.supervisor.beforeMachine = func() { later = movesTheTesterStep(t, h) }
-			}
 
 			request := ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}
 			if tc.byClaim {
 				request = ClaimRequest{GrantID: grant.GrantID, Claim: string(keyed)}
 			}
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact", request, nil)
-			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-			compactions, after, stored := len(conn.Compactions()), m.Claim(), h.stored(keyed)
-			if !tc.moves {
-				if answer := decodeCompaction(t, recorder); !answer.Compacted || compactions != 1 {
-					t.Fatalf("the compaction answered %+v after %d compactions, want the session compacted once", answer, compactions)
-				}
-				if after.State != supervise.StateReady || after.Session != "ses_keyed" {
-					t.Fatalf("key a's claim is %s recording %q, want it ready on ses_keyed again", after.State, after.Session)
-				}
-				return
+			if answer := decodeCompaction(t, recorder); !answer.Compacted {
+				t.Fatalf("the compaction answered %+v, want the session compacted", answer)
 			}
-			if later == "" {
-				t.Fatal("the route never looked its claim up, so the step never moved: the case saw no window")
+			if len(orders.given) != 1 || !strings.HasPrefix(orders.given[0], "compact "+string(keyed)+": ") {
+				t.Fatalf("the launcher got %q, want one compaction of %s", orders.given, keyed)
 			}
-			if recorder.Code != http.StatusConflict {
-				t.Fatalf("the compaction of a step that moved to %s before its take = %d (%s), want 409", later, recorder.Code, recorder.Body)
-			}
-			var failure Failure
-			decodeInto(t, recorder, &failure)
-			if failure.Code != compactionFailed || !strings.Contains(failure.Error, supervise.ErrStepLeft.Error()) {
-				t.Fatalf("the refusal is %+v, want %s saying the step moved (%q)", failure, compactionFailed, supervise.ErrStepLeft)
-			}
-			if compactions != 0 {
-				t.Fatalf("Oh My Pi was asked for %d compactions, want none: the step is %s's", compactions, later)
-			}
-			for _, c := range []supervise.Claim{after, stored} {
-				if c.State != supervise.StateReady || c.Session != "ses_keyed" {
-					t.Fatalf("key a's claim is %s recording %q, want it untouched: ready on ses_keyed", c.State, c.Session)
-				}
+			if after := h.stored(keyed); after.State != supervise.StateReady || after.Session != "ses_keyed" {
+				t.Fatalf("key a's claim is %s recording %q, want it ready on ses_keyed as before", after.State, after.Session)
 			}
 		})
 	}

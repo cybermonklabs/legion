@@ -133,5 +133,4 @@ func TestTheStateServesEachHeldWord(t *testing.T) {
 	if row := at[stoppedInMerge]; row["reason"] != string(record.HeldTaskStopped) {
 		t.Errorf("%s is served as %v, want task_stopped", stoppedInMerge, row)
 	}
-
 }

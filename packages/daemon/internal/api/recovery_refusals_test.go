@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -60,15 +59,7 @@ func parkedRelaunchCauses() []parkedRelaunchCause {
 func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.Observation) claim.Token {
 	t.Helper()
 	park := pacedUntilParked(h)
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
+	token := workingImplementer(t, h)
 
 	park()
 	m, _ := h.supervisor.Machine(token)
@@ -80,27 +71,9 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: observation}); err != nil {
 		t.Fatalf("post %s of %s's process: %v", observation.Kind, token, err)
 	}
-	release()
-
-	recorder := testwait.Receive(t, "the compaction's answer", answered)
-	settled(h, token)
-	requireOneCompaction(t, conn)
-	if observation.Kind == runtime.StaleAddress {
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("the compaction over the process the repoint replaces = %d, want the 200 of a claim given back; body %s",
-				recorder.Code, recorder.Body)
-		}
-		if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-			t.Fatalf("the turn %s's live process takes under the park: %v", token, err)
-		}
-	} else if recorder.Code != http.StatusConflict {
-		t.Fatalf("the compaction whose claim lost its process = %d, want the 409 of a claim not given back; body %s",
-			recorder.Code, recorder.Body)
-	}
 	view := m.View()
-	if view.State != supervise.StateWorking || view.Compacting {
-		t.Fatalf("the claim is %s and reports Compacting %v, want the working claim the park kept over the process it records",
-			view.State, view.Compacting)
+	if view.State != supervise.StateWorking {
+		t.Fatalf("the claim is %s, want the working claim the park kept over the process it records", view.State)
 	}
 	if view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakeLaunch {
 		t.Fatalf("the claim's waiting wake is %+v, want the relaunch the pacing holds", view.WakeWaiting)
@@ -209,15 +182,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 	t.Helper()
 	store := &refusingCheckLaunchStore{Store: h.supervisor.deps.Store}
 	h.supervisor.deps.Store = store
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
+	token := workingImplementer(t, h)
 
 	store.refusing.Store(true)
 	m, _ := h.supervisor.Machine(token)
@@ -231,29 +196,10 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 		t.Fatalf("the %s of %s's process was taken, want the lifecycle recheck's refusal of the relaunch it raised",
 			observation.Kind, token)
 	}
-	release()
-
-	recorder := testwait.Receive(t, "the compaction's answer", answered)
-	settled(h, token)
-	requireOneCompaction(t, conn)
-	if cause.processGone {
-		if recorder.Code != http.StatusConflict {
-			t.Fatalf("the compaction whose claim lost its process = %d, want the 409 of a claim not given back; body %s",
-				recorder.Code, recorder.Body)
-		}
-	} else {
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("the compaction over the process the repoint replaces = %d, want the 200 of a claim given back; body %s",
-				recorder.Code, recorder.Body)
-		}
-		if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-			t.Fatalf("the turn %s's live process takes after the refusal: %v", token, err)
-		}
-	}
 	view := m.View()
-	if view.State != supervise.StateWorking || view.Compacting || view.WakeWaiting != nil {
-		t.Fatalf("the claim is %s reporting Compacting %v and wake %+v; want the working claim the refusal left with nothing waiting over it",
-			view.State, view.Compacting, view.WakeWaiting)
+	if view.State != supervise.StateWorking || view.WakeWaiting != nil {
+		t.Fatalf("the claim is %s with wake %+v; want the working claim the refusal left with nothing waiting over it",
+			view.State, view.WakeWaiting)
 	}
 	if view.ProcessGone != cause.processGone {
 		t.Fatalf("the claim reports ProcessGone %v after %s, want %v", view.ProcessGone, observation.Kind, cause.processGone)
@@ -278,17 +224,16 @@ func restoredWorkingOverADeadProcess(t *testing.T, h *harness) claim.Token {
 	token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 	m := h.supervisor.restart(t, token)
 	view := m.View()
-	if view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.WakeWaiting != nil {
-		t.Fatalf("the restored claim is %s reporting ProcessGone %v, compacting %v and wake %+v; want the working claim the restart rebuilds with no memory of the dead process",
-			view.State, view.ProcessGone, view.Compacting, view.WakeWaiting)
+	if view.State != supervise.StateWorking || view.ProcessGone || view.WakeWaiting != nil {
+		t.Fatalf("the restored claim is %s reporting ProcessGone %v and wake %+v; want the working claim the restart rebuilds with no memory of the dead process",
+			view.State, view.ProcessGone, view.WakeWaiting)
 	}
 	return token
 }
 
 type deadProcessWindow struct {
-	name    string
-	build   func(t *testing.T, h *harness) claim.Token
-	keptEnd bool
+	name  string
+	build func(t *testing.T, h *harness) claim.Token
 }
 
 func deadProcessWindows() []deadProcessWindow {
@@ -296,17 +241,8 @@ func deadProcessWindows() []deadProcessWindow {
 		{"a relaunch the store refused", func(t *testing.T, h *harness) claim.Token {
 			t.Helper()
 			return workingAfterTheRelaunchWasRefused(t, h, aDeath())
-		}, true},
-		{"a daemon restart over that claim", restoredWorkingOverADeadProcess, false},
-	}
-}
-
-func wantGivenBack(t *testing.T, h *harness, token claim.Token) {
-	t.Helper()
-	settled(h, token)
-	if after := h.stored(token); after.State != supervise.StateIdle || after.Session != "ses_implementer" {
-		t.Errorf("the claim the read gave back is %s recording session %q, want it idle, as the compaction found it, on the session it had",
-			after.State, after.Session)
+		}},
+		{"a daemon restart over that claim", restoredWorkingOverADeadProcess},
 	}
 }
 
@@ -408,7 +344,6 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 	})
 	for _, window := range windows {
 		for _, verdict := range processRunningVerdicts() {
-			givenBack := window.keptEnd && verdict.result.Kind == runtime.Alive
 			for _, door := range recoveryDoors() {
 				t.Run(window.name+": "+verdict.name+": "+door.name, func(t *testing.T) {
 					t.Parallel()
@@ -416,24 +351,15 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 					token := window.build(t, h)
 					h.runtime.ScriptProbe(verdict.result)
 					reads := processReads(h)
-					if givenBack {
-					}
 
 					recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
-					if givenBack {
-						refusedSaying(t, recorder, http.StatusConflict, claimInATurn,
-							noLongerWorkingRefusal(token, supervise.StateIdle, door.reaches))
-					} else {
-						refusedSaying(t, recorder, http.StatusConflict, claimInATurn,
-							inATurnRefusal(token, door.cutsTheTurn, door.reaches))
-					}
+					refusedSaying(t, recorder, http.StatusConflict, claimInATurn,
+						inATurnRefusal(token, door.cutsTheTurn, door.reaches))
 					if got := processReads(h) - reads; got != 1 {
 						t.Errorf("the request read the claim's process %d times, want the one read its answer turns on", got)
 					}
-					if givenBack {
-						wantGivenBack(t, h, token)
-					} else if after := h.stored(token); after.State != supervise.StateWorking || after.Session != "ses_implementer" {
+					if after := h.stored(token); after.State != supervise.StateWorking || after.Session != "ses_implementer" {
 						t.Errorf("the refused claim is %s recording session %q, want the working claim the refusal left on the session it had",
 							after.State, after.Session)
 					}
@@ -515,9 +441,9 @@ func workingController(t *testing.T, h *harness) claim.Token {
 			t.Fatalf("%T for %s: %v", ev, token, err)
 		}
 	}
-	if view := m.View(); view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.WakeWaiting != nil {
-		t.Fatalf("the controller is %s reporting ProcessGone %v, compacting %v and wake %+v; want it working in a turn with nothing reported or waiting",
-			view.State, view.ProcessGone, view.Compacting, view.WakeWaiting)
+	if view := m.View(); view.State != supervise.StateWorking || view.ProcessGone || view.WakeWaiting != nil {
+		t.Fatalf("the controller is %s reporting ProcessGone %v and wake %+v; want it working in a turn with nothing reported or waiting",
+			view.State, view.ProcessGone, view.WakeWaiting)
 	}
 	return token
 }
@@ -531,13 +457,13 @@ func deadControllerRefusal(token claim.Token) string {
 func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsStop(t *testing.T) {
 	t.Parallel()
 	windows := []deadProcessWindow{
-		{"a controller in a turn", workingController, false},
+		{"a controller in a turn", workingController},
 		{"a daemon restart over that controller", func(t *testing.T, h *harness) claim.Token {
 			t.Helper()
 			token := workingController(t, h)
 			h.supervisor.restart(t, token)
 			return token
-		}, false},
+		}},
 	}
 	for _, window := range windows {
 		for _, verdict := range processGoneVerdicts() {
@@ -718,11 +644,14 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			refusedSaying(t, recorder, http.StatusConflict, claimInATurn,
-				noLongerWorkingRefusal(token, supervise.StateIdle, wantFreshSessionReaches))
+				inATurnRefusal(token, "a fresh session would cut that turn off", wantFreshSessionReaches))
 			if got := processReads(h) - reads; got != 1 {
 				t.Errorf("the request read the claim's process %d times, want the one read its answer turns on", got)
 			}
-			wantGivenBack(t, h, token)
+			if after := h.stored(token); after.State != supervise.StateWorking || after.Session != "ses_implementer" {
+				t.Errorf("the refused claim is %s recording session %q, want it working on the session it had",
+					after.State, after.Session)
+			}
 		})
 	}
 }
@@ -811,11 +740,8 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 			t.Parallel()
 			h := compactHarness(t, nil)
 			park := pacedUntilParked(h)
-			token := readyImplementer(t, h)
+			token := workingImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
-			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start %s's turn: %v", token, err)
-			}
 			before := m.View()
 			if before.State != supervise.StateWorking || before.WakeWaiting != nil {
 				t.Fatalf("the view is of a claim %s with wake %+v, want one in a turn with nothing parked", before.State, before.WakeWaiting)
@@ -890,14 +816,11 @@ func TestAFreshSessionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := compactHarness(t, nil)
-			token := readyImplementer(t, h)
+			token := workingImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
-			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start %s's turn: %v", token, err)
-			}
-			if view := m.View(); view.State != supervise.StateWorking || view.WakeWaiting != nil || view.Compacting {
-				t.Fatalf("the claim is %s with wake %+v and compacting %v, want it in a turn with nothing parked over it",
-					view.State, view.WakeWaiting, view.Compacting)
+			if view := m.View(); view.State != supervise.StateWorking || view.WakeWaiting != nil {
+				t.Fatalf("the claim is %s with wake %+v, want it in a turn with nothing parked over it",
+					view.State, view.WakeWaiting)
 			}
 			h.runtime.ScriptProbe(row.probe)
 			reads := processReads(h)
@@ -924,43 +847,57 @@ func TestAFreshSessionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
 	}
 }
 
-func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
+func TestARecoveryWhoseReadFindsTheTurnEndedNamesTheStateOfTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {
-		name    string
+		op      agentAction
 		reaches string
-		refuse  func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView)
 	}{
-		{"the fresh session", wantFreshSessionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseFreshSessionRefusedAsWorking(w, r, m, token, view)
-		}},
-		{"the compaction", wantCompactionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseState(w, r, m, token, supervise.StateWorking, view)
-		}},
+		{freshSessionOp, wantFreshSessionReaches},
+		{compactOp, wantCompactionReaches},
 	} {
-		t.Run(door.name, func(t *testing.T) {
+		t.Run(door.op.name, func(t *testing.T) {
 			t.Parallel()
 			h := compactHarness(t, nil)
-			token := readyImplementer(t, h)
+			token := workingImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
 			view := m.View()
-			if view.State == supervise.StateWorking || view.Compacting {
-				t.Fatalf("the claim is %s and compacting %v, want it out of working",
-					view.State, view.Compacting)
+			if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+				t.Fatalf("end %s's turn: %v", token, err)
 			}
-			reads := processReads(h)
-			before := h.stored(token)
+			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
 			recorder := httptest.NewRecorder()
 
-			door.refuse(routeServer(h), recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view)
+			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view, door.op)
 
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, door.reaches))
-			if got := processReads(h) - reads; got != 0 {
-				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that is not working", got)
+			if !answered {
+				t.Fatal("the read answered nothing, want the refusal of a claim whose turn ended after the request's view")
 			}
-			if after := h.stored(token); !reflect.DeepEqual(after, before) {
-				t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)
-			}
+			refusedSaying(t, recorder, http.StatusConflict, claimInATurn, noLongerWorkingRefusal(token, supervise.StateIdle, door.reaches))
 		})
+	}
+}
+
+func TestAFreshSessionRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
+	t.Parallel()
+	h := compactHarness(t, nil)
+	token := readyImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	view := m.View()
+	if view.State == supervise.StateWorking {
+		t.Fatalf("the claim is %s, want it out of working", view.State)
+	}
+	reads := processReads(h)
+	before := h.stored(token)
+	recorder := httptest.NewRecorder()
+
+	routeServer(h).refuseFreshSessionRefusedAsWorking(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view)
+
+	refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, wantFreshSessionReaches))
+	if got := processReads(h) - reads; got != 0 {
+		t.Errorf("the runtime was asked %d times, want nothing asked of a claim that is not working", got)
+	}
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)
 	}
 }

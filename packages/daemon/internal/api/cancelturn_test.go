@@ -81,7 +81,6 @@ func TestACompactionOfAnAgentThatTheLauncherRunsGoesToTheLauncher(t *testing.T) 
 			t.Run(door.name+" "+want.Reason, func(t *testing.T) {
 				orders := &fakeOrders{done: want.Compacted, reason: want.Reason}
 				h, token := orderHarness(t, orders)
-				conn := connected(h, token)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
@@ -90,9 +89,6 @@ func TestACompactionOfAnAgentThatTheLauncherRunsGoesToTheLauncher(t *testing.T) 
 				}
 				if len(orders.given) != 1 || !strings.HasPrefix(orders.given[0], "compact "+string(token)+": Write the summary as text.") {
 					t.Errorf("the launcher got %q, want one compaction of the agent that asks for a text summary", orders.given)
-				}
-				if got := len(conn.Compactions()); got != 0 {
-					t.Errorf("the shim was asked for %d compactions, want none", got)
 				}
 			})
 		}

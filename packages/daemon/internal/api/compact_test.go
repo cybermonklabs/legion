@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -80,9 +78,8 @@ func TestACompactionKeepsTheSession(t *testing.T) {
 	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			h := compactHarness(t, nil)
-			token := idleImplementer(t, h)
-			conn := connected(h, token)
+			orders := &fakeOrders{done: true}
+			h, token := orderHarness(t, orders)
 			before := h.stored(token)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
@@ -96,159 +93,14 @@ func TestACompactionKeepsTheSession(t *testing.T) {
 				t.Errorf("the compaction left session %q (%q), want the session it had, %q (%q)",
 					after.Session, after.SessionFile, before.Session, before.SessionFile)
 			}
-			if after.State != supervise.StateIdle {
-				t.Errorf("the compacted claim is %s, want idle again", after.State)
+			if after.State != before.State {
+				t.Errorf("the compacted claim is %s, want %s as before", after.State, before.State)
 			}
-			if got := len(conn.Compactions()); got != 1 {
-				t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
+			if got := len(orders.given); got != 1 {
+				t.Fatalf("the launcher got %d orders, want one compaction", got)
 			}
 		})
 	}
-}
-
-func TestACompactionAsksOhMyPiForATextSummary(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := readyImplementer(t, h)
-	conn := connected(h, token)
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	if answer := decodeCompaction(t, recorder); !answer.Compacted {
-		t.Fatalf("the compaction answered %+v, want it compacted", answer)
-	}
-	asked := conn.Compactions()
-	if len(asked) != 1 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want one", len(asked))
-	}
-	if !strings.Contains(asked[0].CustomInstructions, "Write the summary as text.") {
-		t.Errorf("the compaction's instructions are %q, want them to ask for a text summary", asked[0].CustomInstructions)
-	}
-	if asked[0].Bound != runtime.CompactTimeout {
-		t.Errorf("the compaction was bounded at %s, want the operation's own %s", asked[0].Bound, runtime.CompactTimeout)
-	}
-}
-
-func TestACompactionSendsNoTaskToAClaimThatOwesNone(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	token := freshSessionToken(t, "LEGION-208", claim.RoleArchitect)
-	conn := connected(h, token)
-	h.ready(token, "ses_architect", 1)
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	if answer := decodeCompaction(t, recorder); !answer.Compacted {
-		t.Fatalf("the compaction answered %+v, want it compacted", answer)
-	}
-	settled(h, token)
-	if got := len(conn.Compactions()); got != 1 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
-	}
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the root architect was sent %#v, want nothing: it owed no task", prompts)
-	}
-}
-
-func TestACompactionThatIsRefusedOrSkippedTellsTheCaller(t *testing.T) {
-	t.Parallel()
-	for _, reason := range []string{"Cannot hand off while a response is in progress", "Nothing to hand off (already compacted)"} {
-		for _, door := range compactDoors() {
-			t.Run(reason+": "+door.name, func(t *testing.T) {
-				h := compactHarness(t, nil)
-				token := idleImplementer(t, h)
-				conn := connected(h, token)
-				conn.RefuseCompact(reason)
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
-
-				answer := decodeCompaction(t, recorder)
-				if answer.Compacted || answer.Reason != reason {
-					t.Fatalf("the compaction answered %+v, want it not compacted because %q", answer, reason)
-				}
-				settled(h, token)
-			})
-		}
-	}
-}
-
-func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := readyImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
-	reads := processReads(h)
-
-	refused := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
-
-	refusedSaying(t, refused, http.StatusConflict, claimInATurn,
-		inATurnRefusal(token, "a fresh session would cut that turn off", wantFreshSessionReaches))
-	if got := processReads(h) - reads; got != 0 {
-		t.Errorf("the request read the claim's process %d times, want none: the compaction in flight owns that process", got)
-	}
-	if after := h.stored(token); after.Session != "ses_implementer" {
-		t.Errorf("the refused claim records session %q, want the session it had", after.Session)
-	}
-	release()
-	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
-		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
-	}
-	requireOneCompaction(t, conn)
-}
-
-func waitForCompacting(t *testing.T, h *harness, token claim.Token) {
-	t.Helper()
-	m, _ := h.supervisor.Machine(token)
-	registered, _ := h.conns.Conn(token)
-	conn, ok := registered.(*fake.Conn)
-	if !ok {
-		t.Fatalf("%s has no fake connection to hold a compaction at", token)
-	}
-	testwait.Receive(t, string(token)+"'s connection to receive the compaction", conn.CompactionAsked())
-	c := m.View().Claim
-	if held := conn.CompactsHeld(); !c.Compacting || c.State != supervise.StateWorking || held != 1 {
-		t.Fatalf("%s is %s (compacting %t) with %d compactions held, want working and exactly one held compaction", token, c.State, c.Compacting, held)
-	}
-	requireOneCompaction(t, conn)
-}
-
-func requireOneCompaction(t *testing.T, conn *fake.Conn) {
-	t.Helper()
-	if got := len(conn.Compactions()); got != 1 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
-	}
-}
-
-func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := readyImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
-
-	second := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	refusedSaying(t, second, http.StatusConflict, claimInATurn,
-		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
-	release()
-	testwait.Receive(t, "the held compaction's answer", answered)
-	requireOneCompaction(t, conn)
 }
 
 func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
@@ -350,16 +202,12 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 			})
 			token := readyImplementer(t, h)
 			seedCompactionBackend(t, h, token, runtime.BackendClaude, h.stored(token).SessionFile)
-			conn := connected(h, token)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
 			refusedSaying(t, recorder, http.StatusConflict, claimNotOnOmp,
 				string(token)+" runs on Claude Code, which has no Oh My Pi session to compact; "+
 					freshSessionName+" is what starts it again")
-			if got := len(conn.Compactions()); got != 0 {
-				t.Fatalf("the refused claim was asked for %d compactions, want none", got)
-			}
 		})
 	}
 }
@@ -379,7 +227,6 @@ func TestACompactionIsRefusedForACodexClaim(t *testing.T) {
 				h := compactHarness(t, func(claim.Role) runtime.Backend { return tc.configured })
 				token := readyImplementer(t, h)
 				seedCompactionBackend(t, h, token, tc.recorded, "")
-				conn := connected(h, token)
 				before := h.stored(token)
 				if before.State != supervise.StateReady || before.Session == "" {
 					t.Fatalf("the Codex claim is %s with session %q, want a ready session", before.State, before.Session)
@@ -387,9 +234,6 @@ func TestACompactionIsRefusedForACodexClaim(t *testing.T) {
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
-				if got := len(conn.Compactions()); got != 0 {
-					t.Errorf("the Codex claim was asked for %d compactions, want none", got)
-				}
 				refusedSaying(t, recorder, http.StatusConflict, "CLAIM_NOT_ON_OMP",
 					string(token)+" runs on Codex, which has no Oh My Pi session to compact; "+
 						freshSessionName+" is what starts it again")
@@ -402,14 +246,13 @@ func TestACompactionIsRefusedForACodexClaim(t *testing.T) {
 	}
 }
 
-func TestACompactionUsesTheRunningOhMyPiBackendAfterAConfigMove(t *testing.T) {
+func TestACompactionRefusalUsesTheRunningOhMyPiBackendAfterAConfigMove(t *testing.T) {
 	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			configured := runtime.BackendOmp
 			h := compactHarness(t, func(claim.Role) runtime.Backend { return configured })
 			token := readyImplementer(t, h)
-			conn := connected(h, token)
 			if before := h.stored(token); before.State != supervise.StateReady || before.SessionRun.Backend != runtime.BackendOmp {
 				t.Fatalf("the claim is %s on %q, want a ready Oh My Pi session", before.State, before.SessionRun.Backend)
 			}
@@ -417,60 +260,39 @@ func TestACompactionUsesTheRunningOhMyPiBackendAfterAConfigMove(t *testing.T) {
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
 
-			if answer := decodeCompaction(t, recorder); !answer.Compacted {
-				t.Fatalf("the compaction answered %+v, want it compacted", answer)
-			}
-			if got := len(conn.Compactions()); got != 1 {
-				t.Fatalf("Oh My Pi was asked for %d compactions, want one", got)
+			if message := refused(t, recorder, http.StatusConflict, claimUnsettled); !strings.Contains(message, "has no open conversation") {
+				t.Fatalf("the refusal says %q, want it to say that the agent has no open conversation", message)
 			}
 		})
 	}
 }
 
-type compactionRelaunchSpecs struct{}
-
-func (compactionRelaunchSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	spec, err := (fixedSpecs{}).SpawnSpec(ctx, c)
-	if c.Generation > 1 {
-		spec.Backend = runtime.BackendCodex
-	}
-	return spec, err
-}
-
-func TestACompactionRefusesCodexThatBecameReadyBeforeTheTake(t *testing.T) {
+func TestACompactionNamesTheGenerationThatWasCheckedWhenTheAgentWasReplacedSince(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.supervisor.deps.Specs = compactionRelaunchSpecs{}
-	token := readyImplementer(t, h)
-	conn := connected(h, token)
-	before := h.stored(token)
-	if before.State != supervise.StateReady || before.SessionRun.Backend != runtime.BackendOmp {
-		t.Fatalf("the first launch is %s on %q, want a ready Oh My Pi session", before.State, before.SessionRun.Backend)
-	}
-	next := before.Generation + 1
+	orders := &fakeOrders{done: true}
+	h, token := orderHarness(t, orders)
+	next := h.stored(token).Generation + 1
 	h.serveWith(Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(),
+		AgentRun: func(claim.Token, uint64) bool { return true }, AgentOrders: orders,
 		ProjectReleaseHolds: func() bool {
-			h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "codex-relaunch", next)})
+			h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "the-next-pod", next)})
 			h.relaunch(token)
-			h.ready(token, "ses_codex", next)
+			h.ready(token, "ses_next", next)
 			return false
 		},
 	})
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 
-	if after := h.stored(token); after.State != supervise.StateReady || after.Generation != next || after.SessionRun.Backend != runtime.BackendCodex {
-		t.Fatalf("the relaunched claim is %s at generation %d on %q, want ready Codex at %d",
-			after.State, after.Generation, after.SessionRun.Backend, next)
+	if after := h.stored(token); after.State != supervise.StateReady || after.Generation != next {
+		t.Fatalf("the relaunched claim is %s at generation %d, want ready at %d", after.State, after.Generation, next)
 	}
-	if got := len(conn.Compactions()); got != 0 {
-		t.Errorf("the relaunched Codex claim was asked for %d compactions, want none", got)
+	refused(t, recorder, http.StatusConflict, orderOutcomeNotKnown)
+	if len(orders.given) != 0 {
+		t.Errorf("the next agent of the claim got %q, want the order to name the agent that was checked", orders.given)
 	}
-	refusedSaying(t, recorder, http.StatusConflict, "CLAIM_NOT_ON_OMP",
-		string(token)+" runs on Codex, which has no Oh My Pi session to compact; "+
-			freshSessionName+" is what starts it again")
 }
 
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
@@ -501,25 +323,6 @@ func TestTheControllersCompactNeedsAControllerGrantAndAClaim(t *testing.T) {
 		http.StatusNotFound, "NO_CLAIM")
 }
 
-func TestACompactionWhoseAnswerNeverCameGivesTheClaimBack(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	conn.FailCompact(errors.New("worker-stream: compact: no answer came"))
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	answer := decodeCompaction(t, recorder)
-	if answer.Compacted || !strings.Contains(answer.Reason, "no answer came") {
-		t.Fatalf("the compaction answered %+v, want it not compacted, naming why", answer)
-	}
-	settled(h, token)
-	if after := h.stored(token); after.State != supervise.StateIdle {
-		t.Errorf("the claim is %s, want idle again", after.State)
-	}
-}
-
 func TestACompactionRefusedForAClaimThatIsNotReadyNamesWhatIsWrong(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
@@ -536,75 +339,23 @@ func TestACompactionRefusedForAClaimThatIsNotReadyNamesWhatIsWrong(t *testing.T)
 		unsettledRefusal(token, supervise.StateRegistered, wantCompactionReaches))
 }
 
-func TestACompactionOfAClaimWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
+func TestACompactionOfAReadyClaimThatNoLauncherRunsSaysItHasNoOpenConversation(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)
 	token := readyImplementer(t, h)
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	if message := refused(t, recorder, http.StatusConflict, compactionFailed); !strings.Contains(message, "shim is not connected") {
-		t.Fatalf("the refusal says %q, want it to name the shim that is not connected", message)
+	if message := refused(t, recorder, http.StatusConflict, claimUnsettled); !strings.Contains(message, "has no open conversation") {
+		t.Fatalf("the refusal says %q, want it to say that the agent has no open conversation", message)
 	}
 	if after := h.stored(token); after.State != supervise.StateReady {
 		t.Errorf("the refused claim is %s, want the ready it was", after.State)
 	}
 }
 
-func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
-
-	h.store.Pool().Close()
-	release()
-
-	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
-	requireOneCompaction(t, conn)
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the connection was sent %#v, want nothing: the claim was never given back", prompts)
-	}
-}
-
-func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	defer release()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
-
-	h.relaunch(token)
-	release()
-
-	refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed,
-		string(token)+" lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. "+wantAskAgainLater)
-	settled(h, token)
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the connection was sent %#v, want nothing: the compaction's end reached a claim its relaunch had moved past", prompts)
-	}
-
-	requireOneCompaction(t, conn)
-}
-
 func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {
 	t.Parallel()
-	h := compactHarness(t, nil)
-	token := idleImplementer(t, h)
-	conn := connected(h, token)
-	conn.RefuseCompact("Nothing to hand off. " + strings.Repeat("and here is why at length. ", 200))
+	h, token := orderHarness(t, &fakeOrders{reason: "Nothing to hand off. " + strings.Repeat("and here is why at length. ", 200)})
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 

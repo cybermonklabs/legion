@@ -22,6 +22,11 @@ import (
 
 func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 	t.Helper()
+	return projectReleaseHarnessWithOrders(t, nil)
+}
+
+func projectReleaseHarnessWithOrders(t *testing.T, orders *fakeOrders) (*harness, *atomic.Bool) {
+	t.Helper()
 	h := newHarness(t)
 	released := &atomic.Bool{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -29,6 +34,8 @@ func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		Handlers:            []intake.Handler{&phaseRestarter{}},
 		ProjectReleaseHolds: released.Load,
+		AgentRun:            func(claim.Token, uint64) bool { return orders != nil },
+		AgentOrders:         orders,
 		Log:                 slog.New(slog.NewTextHandler(h.serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}).Handler
 	return h, released
@@ -232,20 +239,21 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 
 	for _, door := range compactDoors() {
 		refusals["compaction: "+door.name] = func(t *testing.T) {
-			h, released := projectReleaseHarness(t)
-			token := readyImplementer(t, h)
-			conn := connected(h, token)
+			orders := &fakeOrders{done: true}
+			h, released := projectReleaseHarnessWithOrders(t, orders)
+			generation := h.stored(readyImplementer(t, h)).Generation
+			orders.generation = func() uint64 { return generation }
 			released.Store(true)
 			wantReleaseRefusal(t, door.ask(t, h, "LEGION-209", claim.RoleImplementer), "compact")
-			if got := len(conn.Compactions()); got != 0 {
-				t.Fatalf("the refused compaction asked Oh My Pi for %d compactions, want none", got)
+			if got := len(orders.given); got != 0 {
+				t.Fatalf("the refused compaction gave the launcher %d orders, want none", got)
 			}
 			released.Store(false)
 			if answer := decodeCompaction(t, door.ask(t, h, "LEGION-209", claim.RoleImplementer)); !answer.Compacted {
 				t.Fatalf("the compaction with the mark clear answered %+v, want it compacted", answer)
 			}
-			if got := len(conn.Compactions()); got != 1 {
-				t.Fatalf("Oh My Pi was asked for %d compactions with the mark clear, want one", got)
+			if got := len(orders.given); got != 1 {
+				t.Fatalf("the launcher got %d orders with the mark clear, want one compaction", got)
 			}
 		}
 	}

@@ -229,7 +229,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
 		BootTokenHash:  []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
+		ProcessGone:     true, DeathCharged: true, EndKeptTask: true,
 		PodReplacement:        supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		AgentResumeGeneration: 3, SessionAgent: "key:a",
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
