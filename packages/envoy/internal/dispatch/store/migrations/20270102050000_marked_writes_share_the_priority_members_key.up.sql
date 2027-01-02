@@ -112,14 +112,6 @@ begin
   -- A writer of a target's stored fields holds its issues row and waits for no tree. One in flight
   -- would copy its fields onto the rows that this deletes, so a marked write runs again. It does not
   -- wait for the row: that writer can wait for the key, which this transaction holds.
-  if pg_catalog.current_setting('dispatch.dependency_locks', true) in ('tree', 'created') then
-    begin
-      perform from public.issues where key = any(v_targets) order by key for share nowait;
-    exception when lock_not_available then
-      raise exception 'priority_members_recompute: another write holds the row of an issue whose members it computes'
-        using errcode = 'serialization_failure';
-    end;
-  end if;
 
   if p_priority_id is not null then
     delete from public.priority_members
