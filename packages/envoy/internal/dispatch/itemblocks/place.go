@@ -12,20 +12,23 @@ type Span struct{ From, To int }
 
 const placeWork, hashWork = 16 << 20, 512
 
-// Place is where the blocks stand that body was divided into when their hashes were stored, in
-// body order, also where Split divides body otherwise now. It parses no Markdown: a block starts on
-// the first line with words after the block before it, and ends where the hash of its text is its
-// own. So nothing but blank lines stands between two blocks, and the definition of a link that
-// follows a block is in the text of that block. Above the first block two things can stand that are
-// in no block: a byte order mark, and definitions. So each line after one that starts with `[`, up
-// to a blank line, can be the first line too. Those without `]:` and those with it are tried in
-// turn, since the first line that is no definition is most often the first one without. ok is false
-// where the hashes are not those of body's blocks, or finding them takes more work than placeWork:
-// in a text of up to about 170 lines each such line gets its try, and in a longer one not the last
-// ones.
+// Place is where the blocks stand that body was divided into when their hashes were stored, in body
+// order, also where Split divides body otherwise now. It parses no Markdown: a block starts on the
+// first line with words after the block before it, and ends where the hash of its text is its own.
+// The Go parser reads a line of blanks that ends in a lone carriage return as the first line of
+// code, so a block can start there too. Nothing but blank lines stands between two blocks, and the
+// definition of a link that follows a block is in the text of that block. Above the first block two
+// things can stand that are in no block: a byte order mark, and definitions. So each line after one
+// that starts with `[`, up to a blank line, can be the first line too. Those without `]:` and those
+// with it are tried in turn, since the first line that is no definition is most often the first one
+// without. The end of body is tried after them: a body of definitions alone has no block. ok is
+// false where the hashes are not those of body's blocks, or finding them takes more work than
+// placeWork. A try costs the size of body, and hashWork for each of its lines. So each start of a
+// small text gets its try, and of a large one, in bytes or in lines, at least the first of each
+// kind.
 func Place(body string, hashes []string) (spans []Span, ok bool) {
 	lines := strings.Count(body, "\n") + strings.Count(body, "\r") + 1
-	tries := 3 + placeWork/(len(body)+lines*hashWork)
+	tries := 4 + placeWork/(len(body)+lines*hashWork)
 	for try, from := range firstLines(body) {
 		if try == tries {
 			break
@@ -59,7 +62,7 @@ func BlocksAsStored(body string, stored []Stored) (blocks []Block, ok bool) {
 func firstLines(body string) []int {
 	firsts, from := []int{0}, 0
 	if rest, marked := strings.CutPrefix(body, "\ufeff"); marked {
-		from = lineOfWords(body, len(body)-len(rest))
+		from = len(body) - len(rest)
 		firsts = append(firsts, from)
 	}
 	var plain, named []int
@@ -91,8 +94,11 @@ func startsUnderDefinitions(body string, from int) []int {
 		from = lineOfWords(body, from)
 		definition = definition || strings.HasPrefix(strings.TrimLeft(body[from:], " \t"), "[")
 		ending := strings.IndexAny(body[from:], "\r\n")
-		if !definition || ending < 0 {
+		if !definition {
 			return starts
+		}
+		if ending < 0 {
+			return append(starts, len(body))
 		}
 		from += ending
 		next := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(body[from:], "\r"), "\n"), " \t")
@@ -109,12 +115,16 @@ func lineOfWords(body string, from int) int {
 func placeFrom(body string, from int, hashes []string) ([]Span, bool) {
 	spans := make([]Span, 0, len(hashes))
 	for _, hash := range hashes {
-		from = lineOfWords(body, from)
-		to, ok := blockEnd(body, from, hash)
+		start := lineOfWords(body, from)
+		to, ok := blockEnd(body, start, hash)
+		if behindFeed := from + strings.LastIndexByte(body[from:start], '\n') + 1; !ok && behindFeed < start {
+			start = behindFeed
+			to, ok = blockEnd(body, start, hash)
+		}
 		if !ok {
 			return nil, false
 		}
-		spans = append(spans, Span{From: from, To: to})
+		spans = append(spans, Span{From: start, To: to})
 		from = to
 	}
 	return spans, strings.TrimSpace(body[from:]) == ""

@@ -17,6 +17,7 @@ func hashesOf(texts ...string) []string {
 func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 	underParagraph := "Results:\n| a |\n|---|\n| 1 |\n\nDone."
 	long := "| a |\n|---|" + strings.Repeat("\n| 1 |", 200)
+	endless := "| a |\n|---|" + strings.Repeat("\n| 1 |", 2*placeWork/hashWork)
 	for _, test := range []struct {
 		name, body string
 		stored     []string
@@ -35,6 +36,11 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"a mark before a definition", "\ufeff[1]: /u\n\nSee.", []string{"See."}, nil},
 		{"nothing but a mark", "\ufeff\n", nil, nil},
 		{"nothing but a definition", "[1]: /u\n", nil, nil},
+		{"nothing but a definition, on a line without an end", "[1]: /u", nil, nil},
+		{"nothing but definitions under a mark", "\ufeff\n[1]: /u\n[2]:\n/v", nil, nil},
+		{"each kind of start, in a long text", "\ufeff\n[1]: /u\nSee [a][1]:\n" + endless, []string{"See [a][1]:", endless}, nil},
+		{"code behind blanks and a lone carriage return", "a\n\n\t\rx", []string{"a", "\t\rx"}, nil},
+		{"such code under a mark", "\ufeff\n    \rx", []string{"    \rx"}, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
 		{"carriage returns stored before an edit", "- a\n- b\n\nLast.", []string{"- a\r\n- b", "Last."}, []string{"- a\n- b", "Last."}},
@@ -79,7 +85,7 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 
 func FuzzPlaceFindsWhatSplitReadsWithoutALimit(f *testing.F) {
 	for _, body := range []string{
-		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "\ufeff\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
+		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "\ufeff\nx", "\t\rx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
 	} {
 		f.Add(body)
 	}
