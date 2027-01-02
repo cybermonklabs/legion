@@ -1,7 +1,7 @@
-# job.sh <mode: real|bytes|old> ; runs in a build pod whose working directory is a checkout of the head under test
+# job.sh <mode: real|bytes|old> <head> ; runs in a build pod whose working directory is a checkout of the head under test
 set -uo pipefail
 mode=$1
-HEAD=7b9197f781719db06f6e66b681cab0bff1f91c5f
+HEAD=${2:?the head under test}
 MERGED_OLD=8a31f1dd06a55a65e0a86d45041d82358297bd08
 W=$(mktemp -d)/t; O=/work/out; S=$DISPATCH_TEST_DATABASE_URL
 M=packages/envoy/internal/dispatch/store/migrations; B=packages/envoy/internal/dispatch/store/cmd/baseline
