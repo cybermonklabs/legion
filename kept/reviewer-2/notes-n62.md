@@ -55,3 +55,9 @@
 
 - Number 62 in it is `4bf2849d2075803a71592137ec61fe5f9002f56e`, line for line the approved commit.
 - Running since 13:21Z: `./push62.sh 3157e3690e25192a812617e6dc37f13538a61f3f f12`, result in `out-f12.txt`. Tell the architect whether a row differs.
+
+## Results of 2 January, 14:10Z
+
+- Push commit `3157e3690e25192a812617e6dc37f13538a61f3f`: `r-f12a.txt` (Y) and `r-f12b.txt` (W, X, Z), 1,490 rows, none differs. Sent to the architect. The approve holds for `4bf2849d2075803a71592137ec61fe5f9002f56e`.
+- Open retro, read by events (`r-f14.txt`, `r-f14base.txt`): with the repair 28 of 28 resume in the same run; without it 14 of 14 with no parent stay stopped. 5 and 4 rows did not play (the test offered an event while the worker was busy).
+- Next: #17989's next commit (V, P and S).
