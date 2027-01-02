@@ -278,7 +278,11 @@ func (e *Engine) newInstance() (*instance, error) {
 	inst := &instance{iso: iso, ctx: v8.NewContext(iso), heapLimit: iso.GetHeapStatistics().HeapSizeLimit}
 	err := inst.setClock(e.config.Clock)
 	if err == nil {
-		err = inst.load(cache)
+		text := bundle
+		if e.config.Edit != nil {
+			text = e.config.Edit(text)
+		}
+		err = inst.load(text, cache)
 	}
 	if err == nil && schema != nil {
 		err = e.install(inst, schema)
@@ -330,12 +334,12 @@ func (inst *instance) setClock(wanted bool) error {
 	return inst.ctx.Global().Set("engineClock", clock.GetFunction(inst.ctx))
 }
 
-func (inst *instance) load(cache *v8.CompilerCachedData) error {
+func (inst *instance) load(text string, cache *v8.CompilerCachedData) error {
 	options := v8.CompileOptions{}
 	if cache != nil {
 		options.CachedData = &v8.CompilerCachedData{Bytes: cache.Bytes}
 	}
-	script, err := inst.iso.CompileUnboundScript(bundle, "engine.js", options)
+	script, err := inst.iso.CompileUnboundScript(text, "engine.js", options)
 	if err != nil {
 		return fmt.Errorf("mdengine: compiling the bundle: %w", err)
 	}

@@ -21,6 +21,7 @@ export CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostd
   git -C "$here" rev-parse HEAD || true
 } | tee "$OUT/machine.txt"
 cd "$here/../../.."
+[[ -z ${ENGINE_FILE:-} ]] || cp "$here/$ENGINE_FILE" internal/dispatch/mdengine/engine.js
 sha256sum internal/dispatch/mdengine/engine.js | tee -a "$OUT/machine.txt"
 go build -o "$work/enginespeed" ./internal/dispatch/enginespeed
 if [[ ${1:-} == limits ]]; then

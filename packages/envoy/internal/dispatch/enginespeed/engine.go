@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
@@ -69,6 +70,26 @@ func encode(value any) []byte {
 	encoder.SetEscapeHTML(false)
 	check(encoder.Encode(value))
 	return out.Bytes()
+}
+
+// writersSize is the size from which the engine writes a paragraph with every backslash, in its file.
+const writersSize = "=4096,"
+
+// everyEscapeFrom gives the engine another such size, so that small texts are compared as large ones.
+// A file whose writer has one spelling for texts of any size has no such size.
+func everyEscapeFrom(size int) func(string) string {
+	if size == 4096 {
+		return nil
+	}
+	said := sync.Once{}
+	return func(text string) string {
+		found := strings.Count(text, writersSize)
+		said.Do(func() { fmt.Printf("SIZE from=%d places=%d\n", size, found) })
+		if found > 1 {
+			panic("the size of the engine's writer stands in the file several times")
+		}
+		return strings.Replace(text, writersSize, fmt.Sprintf("=%d,", size), 1)
+	}
 }
 
 func newEngine(config mdengine.Config) *mdengine.Engine {

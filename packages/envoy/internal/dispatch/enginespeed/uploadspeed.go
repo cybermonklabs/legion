@@ -221,12 +221,12 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 				}
 			}
 			if difference := sameUpload(results["engine"], results["go 1"]); difference != "" {
-				differ["the engine and the Go copy: "+kind]++
+				differ["the engine and the Go copy: "+difference]++
 			}
 			if compare {
 				for _, arm := range arms[:2] {
 					if difference := sameUpload(s.uploadWhole(arm.r, text, newClock()), results[arm.name]); difference != "" {
-						differ[arm.name+", parts and whole text: "+kind]++
+						differ[arm.name+", parts and whole text: "+difference]++
 					}
 				}
 			}

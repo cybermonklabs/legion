@@ -9,12 +9,23 @@ import (
 
 // shape is how a version changed one typed block or table, in numbers alone: the bytes of the block, of the
 // paragraph in it that changed, from the first changed letter to the last, of the changed places, how
-// many of those there are, by how much the block grew, whether its number of blocks changed, and
-// whether it is a table.
+// many of those there are, by how much the block grew, whether its number of blocks changed, what kind
+// of block it is, and whether the paragraph holds lone signs.
 type shape struct {
 	block, inner, span, changed, places, grown int
-	several, table                             bool
+	several                                    bool
+	kind                                       int
+	signs                                      bool
 }
+
+// The kinds of blocks of a shape.
+const (
+	typedBlock = iota
+	tableBlock
+	listBlock
+	quoteBlock
+	paragraphBlock
+)
 
 func shapesOf(list string) []shape {
 	var out []shape
@@ -25,7 +36,12 @@ func shapesOf(list string) []shape {
 			check(err)
 			numbers = append(numbers, number)
 		}
-		out = append(out, shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, len(numbers) > 7 && numbers[7] == 1})
+		sh := shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, 0, false}
+		if len(numbers) > 7 {
+			sh.kind = numbers[7]
+		}
+		sh.signs = len(numbers) > 8 && numbers[8] == 1
+		out = append(out, sh)
 	}
 	return out
 }
@@ -104,7 +120,7 @@ func (w *writer) tableTwin(sh shape) (old, next string) {
 
 // twin is a typed block before and after a change of the shape.
 func (w *writer) twin(sh shape) (old, next string) {
-	if sh.table {
+	if sh.kind == tableBlock {
 		return w.tableTwin(sh)
 	}
 	oldBytes, nextBytes := sh.changed-max(sh.grown, 0), sh.changed+min(sh.grown, 0)
@@ -112,7 +128,7 @@ func (w *writer) twin(sh shape) (old, next string) {
 	if sh.places > 1 {
 		between = max((sh.span-nextBytes)/(sh.places-1)-2, 6)
 	}
-	lead := w.stretch(max(sh.inner-oldBytes-between*(sh.places-1), 200) / 2)
+	lead := w.stretch(max(sh.inner-oldBytes-between*(sh.places-1), 40) / 2)
 	was, is := []string{lead}, []string{lead}
 	for place := range sh.places {
 		gone := w.stretch(oldBytes / sh.places)
@@ -132,6 +148,13 @@ func (w *writer) twin(sh shape) (old, next string) {
 		}
 		was, is = append(was, gone, kept), append(is, come, kept)
 	}
+	if sh.signs {
+		for at, words := 5, strings.Fields(lead); at < len(words); at += 20 {
+			words[at] = signs[w.random.IntN(len(signs))](w)
+			was[0] = strings.Join(words, " ")
+			is[0] = was[0]
+		}
+	}
 	tail := w.stretch(len(lead)) + "."
 	joinedWords := func(parts []string) string {
 		var out strings.Builder
@@ -143,13 +166,37 @@ func (w *writer) twin(sh shape) (old, next string) {
 		}
 		return out.String()
 	}
+	if sh.kind == paragraphBlock {
+		return joinedWords(was), joinedWords(is)
+	}
 	rest := max(sh.block-sh.inner, 0) / 2
-	before, after := w.paragraphs(rest), w.paragraphs(rest)
+	before, after := w.besideInner(sh, rest), w.besideInner(sh, rest)
 	block := func(inner string) string {
 		all := append(append(append([]string{}, before...), inner), after...)
+		switch sh.kind {
+		case listBlock:
+			return "- " + strings.Join(all, "\n- ")
+		case quoteBlock:
+			return "> " + strings.ReplaceAll(strings.Join(all, "\n\n"), "\n", "\n> ")
+		}
 		return ":::plan_task{#twin}\n" + strings.Join(all, "\n\n") + "\n:::"
 	}
 	return block(joinedWords(was)), block(joinedWords(is))
+}
+
+// besideInner are the paragraphs around the changed one: about as long as it in a list, and of any
+// length in another block.
+func (w *writer) besideInner(sh shape, size int) []string {
+	if sh.kind != listBlock {
+		return w.paragraphs(size)
+	}
+	var out []string
+	for length := 0; length+40 < size; {
+		next := w.paragraph(min(max(sh.inner/2+w.random.IntN(sh.inner+1), 40), size-length))
+		out = append(out, next)
+		length += len(next) + 3
+	}
+	return out
 }
 
 // twinHistory is a generated document of the size whose versions made changes of the shapes.

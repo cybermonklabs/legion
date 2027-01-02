@@ -41,4 +41,6 @@ type Config struct {
 	HeapLimit    uint64
 	RequestLimit int
 	Clock        bool
+	// Edit changes the text of the editor's file before it runs, for a measurement.
+	Edit func(text string) string
 }

@@ -38,6 +38,7 @@ func main() {
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
+	flag.IntVar(&windowsFrom, "from", windowsFrom, "the size in bytes from which the engine writes a paragraph with every backslash, and from which a stretch of it is handed over")
 	only := flag.String("kind", "", "words in the names of the kinds to compare, or all")
 	profile := flag.String("profile", "", "the file for a profile of the processor's time, the warm-up included")
 	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8 with a comma between them, or none")
@@ -74,7 +75,7 @@ func main() {
 		choose(os.Stdin, *every)
 		return
 	}
-	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: *cpu, Clock: true})
+	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: *cpu, Clock: true, Edit: everyEscapeFrom(windowsFrom)})
 	defer engine.Close()
 	switch *mode {
 	case "paragraph":

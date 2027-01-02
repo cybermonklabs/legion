@@ -448,7 +448,7 @@ func (w *writer) mutate(text string) string {
 }
 
 func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64, show int) {
-	holdersFrom, windowsFrom = 1, 1
+	holdersFrom, seatsFrom, seatsShare = 1, 1, 0
 	w := &writer{random: rand.New(rand.NewPCG(seed, 7))}
 	silent := func() *clock { return newClock() }
 	type tally struct{ uploads, parts, whole, grown, differ, cut int }

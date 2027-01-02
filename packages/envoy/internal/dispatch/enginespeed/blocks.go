@@ -371,9 +371,6 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 	return out, failures, nil
 }
 
-// longFrom is the size from which the comparison hands over stretches of a paragraph.
-var longFrom = 1 << 30
-
 // getsShort says whether a paragraph that gave a stretch is not long any more. Then the engine writes it
 // otherwise.
 func getsShort(windows []*window, answered []writtenPart) bool {
@@ -745,7 +742,7 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 // the Go copy's spelling. If moved, the borders of the windows are put where they do not
 // belong. With only a kind of place, it takes that kind's blocks and changes, and prints no sums.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool, only *kind) map[string]int {
-	holdersFrom, windowsFrom, seatsFrom, seatsShare = 1, longFrom, 1, 0
+	holdersFrom, seatsFrom, seatsShare = 1, 1, 0
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
 	moveBorders, moveSeat = nil, nil
 	if moved {
