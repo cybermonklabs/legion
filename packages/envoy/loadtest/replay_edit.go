@@ -319,21 +319,28 @@ type mdDoc struct {
 	masks    map[int][]bool
 }
 
+func frontMatterEnd(text string) int {
+	unmarked, mark := dispatchtext.WithoutLeadingMark(text)
+	past, _ := dispatchtext.FrontMatterEnd(unmarked)
+	if past == 0 {
+		return 0
+	}
+	return mark + past
+}
+
 func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
-	code := dispatchtext.CodeBlockLines(text)
-	inFront := false
+	code, _ := dispatchtext.CodeBlockLines(text)
+	lines := strings.Split(text, "\n")
+	front := frontMatterEnd(text)
 	directive, start := 0, 0
-	for i, line := range strings.Split(text, "\n") {
+	for i, line := range lines {
 		l := mdLine{start: start, text: line}
 		start += len(line) + 1
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case i == 0 && trimmed == "---":
-			inFront = true
-		case inFront:
-			inFront = trimmed != "---"
+		case l.start < front:
 		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):

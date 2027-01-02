@@ -9,12 +9,15 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The route index app.WriteRouteIndex prints is what `envoy-dispatch routes` prints and the docs
@@ -48,6 +51,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				Description string `json:"description"`
 			}
 			var printed struct {
+				Docs   string         `json:"docs"`
 				Routes []printedEntry `json:"routes"`
 				Items  []printedEntry `json:"items"`
 				Total  int            `json:"total"`
@@ -56,6 +60,13 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 			}
 			if err := json.Unmarshal(output.Bytes(), &printed); err != nil {
 				t.Fatalf("decode %q: %v", output.String(), err)
+			}
+			guide := printed.Docs
+			if skill, named := strings.CutPrefix(guide, "skill://"); named {
+				guide = "skills/" + skill + "/SKILL.md"
+			}
+			if _, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), filepath.FromSlash(guide))); err != nil {
+				t.Errorf("GET %s names the guide %q, and the repository holds no such document: %v", prefix, printed.Docs, err)
 			}
 			entries := printed.Routes
 			if version == 2 {
@@ -76,7 +87,13 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("the printed index carries the test hook %s %s", entry.Method, entry.Path)
 				}
 				if route, held := composed[key]; held {
-					if auth, description := CallerAuth(route.Policy().Caller), RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
+					var auths []string
+					for _, answering := range route.Answering() {
+						if auth := CallerAuth(answering.Policy().Caller); !slices.Contains(auths, auth) {
+							auths = append(auths, auth)
+						}
+					}
+					if auth, description := strings.Join(auths, " or "), RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
 						t.Errorf("%s is printed with auth %q and description %q; its composed route states %q and %q", key, entry.Auth, entry.Description, auth, description)
 					}
 				}

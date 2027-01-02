@@ -44,7 +44,7 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
 				t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run the close cuts", through, queued[1].seq)
 			}
-			r.service.hooks.releaseFlushHold(r.artifactID)
+			r.service.hooks.releasePersistenceHold(r.artifactID)
 			testwait.Receive(t, "the close for the room's closed issue to start", r.refusing)
 			if !historyCarries(storedHistory(t, r.service.store, r.artifactID), inTime) {
 				t.Fatal("no stored update carries the keystroke the room took in time")

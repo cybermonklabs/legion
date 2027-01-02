@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
-import { armHeldClick, heldPress } from "./held-press";
+import { armHeldClick, useReadPress } from "./held-press";
 import type { PageWords } from "./tooltips";
 
 interface MoreWords {
@@ -13,27 +13,33 @@ export interface ListMoreValue {
   readonly held: boolean;
   readonly left: number | undefined;
   readonly onMore: () => void;
-  readonly words: MoreWords & Pick<PageWords, "authorText" | "pageChrome">;
+  readonly words: MoreWords & Partial<Pick<PageWords, "authorText" | "pageChrome">>;
 }
 
 export function ListMoreControl({
   className = "",
+  marks,
   more,
+  ref,
 }: {
   className?: string;
+  marks?: Readonly<Record<string, string>>;
   more: ListMoreValue | null;
+  ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   if (more === null) return null;
   return (
     <div className={`w-full ${className}`}>
       <Button
         {...more.words.pageChrome}
+        {...marks}
         onClick={(event) => {
           armHeldClick(event);
           more.onMore();
         }}
         pending={more.held}
         presentation="show-more"
+        ref={ref}
         type="button"
         variant="inline"
       >
@@ -74,14 +80,15 @@ export function ShowMore({
 }: {
   fetching: boolean;
   hasMore: boolean;
-  onFetch: () => void;
+  onFetch: () => Promise<unknown>;
 }): ReactNode {
+  const { onClick } = useReadPress(fetching, onFetch);
   if (!hasMore) {
     return null;
   }
   return (
     <div className="mt-4">
-      <Button onClick={heldPress(fetching, onFetch).onClick} pending={fetching}>
+      <Button onClick={onClick} pending={fetching}>
         {fetching ? "Loading…" : "Show more"}
       </Button>
     </div>

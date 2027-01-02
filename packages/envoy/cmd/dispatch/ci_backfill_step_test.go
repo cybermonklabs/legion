@@ -105,7 +105,7 @@ func TestTheBackfillStep(t *testing.T) {
 	rig.openPR(3, b3)
 	rig.storeRunAt(b3, 301, 31, "build", at(5, 30))
 	rig.storeStatusAt(b3, "ci/b3", "success", 3001, at(5, 40))
-	rig.recordLaneGap()
+	rig.clock.Advance(rig.recordLaneGap(time.Now().UTC()).Sub(rig.clock.Now()))
 	rig.deliverStatus(b6, b6Before, "success", 6002, at(-20, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b8, "ci/b8", "success", 8100, at(-40, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b9, "ci/b9", "success", 9100, at(-40, 0), "legion-bot[bot]", 77)
@@ -227,7 +227,7 @@ func TestTheBackfillStep(t *testing.T) {
 		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
-		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)
+		code, out := rig.run(args...)
 		if code != 0 {
 			t.Fatalf("%s exited %d:\n%s", name, code, out)
 		}
@@ -240,14 +240,12 @@ func TestTheBackfillStep(t *testing.T) {
 				if caller != ciBackfillCaller {
 					t.Errorf("%s: %s counted under %q, want %q", name, request, caller, ciBackfillCaller)
 				}
-				if request != "GET /rate_limit" {
-					counted++
-				}
+				counted++
 			}
 		}
 		recorder.mu.Unlock()
 		if run.line.calls != counted || counted == 0 {
-			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", name, run.line.calls, counted)
+			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw", name, run.line.calls, counted)
 		}
 		own := ":" + strconv.FormatInt(started.UnixNano(), 10)
 		for key, delivery := range rig.deliveries() {
@@ -314,7 +312,7 @@ func TestTheBackfillStep(t *testing.T) {
 		t.Errorf("the --statuses-only run's last line counts %+v, want %+v", got, want)
 	}
 
-	rig.recordLaneGap()
+	rig.recordLaneGap(time.Now().UTC())
 	if gap, ok := rig.touched(b7, "ci/b7"); !ok || gap.Reason != cievents.GapStatusBeforeLaneGap {
 		t.Fatalf("after the second lane gap B7's context reads %+v (touched %t), want %s", gap, ok, cievents.GapStatusBeforeLaneGap)
 	}
@@ -325,12 +323,12 @@ func TestTheBackfillStep(t *testing.T) {
 
 	rig.clock.Advance(time.Hour)
 	full := backfill("the full run")
-	for _, sha := range []string{b1, b2, b3, b7, b8, b9, b10, b11, b12, b13} {
+	for _, sha := range open {
 		if !listsRead(full.requests, sha) {
 			t.Errorf("the full run did not read each list of %s: %v", sha, headRequests(full.requests, sha))
 		}
 	}
-	notRead("the full run", full.requests, b4, b5, b6)
+	notRead("the full run", full.requests, b5, b6)
 	wrote("the full run", full, "check_run:101", "check_suite:11", "workflow_run:901:1", "check_run:202", status(b7, "ci/b7"),
 		status(b8, "ci/b8-page2"), status(b9, "ci/b9-page2"))
 	if got := statusPages(full.requests, b8); fmt.Sprint(got) != "[1 2]" {
@@ -339,7 +337,7 @@ func TestTheBackfillStep(t *testing.T) {
 	if got := statusPages(full.requests, b9); fmt.Sprint(got) != "[1 2 3 4 5 6 7 8 9 10]" {
 		t.Errorf("the full run read pages %v of B9's status list, want 1 to 10 and not the 11th", got)
 	}
-	for _, sha := range []string{b1, b2, b3, b7, b8, b10, b11, b12, b13} {
+	for _, sha := range []string{b1, b2, b3, b4, b7, b8, b10, b11, b12, b13} {
 		if !rig.whole(sha) {
 			t.Errorf("after the full run head %s reads not whole", sha)
 		}
@@ -361,7 +359,7 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)
 		}
 	}
-	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 5, held: 1, published: 30, notWhole: 1, capped: 1}); got != want {
+	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 11, covered: 10, held: 1, published: 37, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the full run's last line counts %+v, want %+v", got, want)
 	}
 	for _, name := range []string{b6Gapped, b6Before} {

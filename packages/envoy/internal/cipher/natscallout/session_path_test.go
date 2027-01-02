@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -26,10 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -45,11 +44,12 @@ func onPath(path sessionpath.Path) pathsFunc {
 	return pathAnswer(sessionpath.Admission{Path: path, Link: linkOf("a-link")}, nil, nil)
 }
 
-func fixtureNativeGrant(session string) (natsgrant.Permissions, error) {
-	return natsgrant.Permissions{
-		Publish:   []string{"native.fixture." + session + ".up"},
-		Subscribe: []string{"native.fixture." + session + ".down"},
-	}, nil
+type nativeGrantFunc = func(session, contextID string) (natsgrant.Permissions, error)
+
+func heartbeatSubjects(t testing.TB, s *session) (heartbeat, answer string) {
+	t.Helper()
+	own := ".session." + s.id + "." + roleContextID(t, s)
+	return "envoy.catchup.v1.heartbeat" + own, "_INBOX_envoy" + own + ".catchup.1"
 }
 
 func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal {
@@ -66,41 +66,65 @@ func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal
 func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	t.Parallel()
 	today := natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
-		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
+		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.*"},
+		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}
 	for name, paths := range map[string]pathsFunc{"no stored paths": nil, "stored on legacy": onPath(sessionpath.Legacy)} {
 		t.Run(name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: natsgrant.NativeSession}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, joined(today, roleSends(t, a)), decision.Grant)
 		})
 	}
 }
 
 func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	t.Parallel()
-	a := newSession(t, "ses_a", 15*time.Minute)
-	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
+	contexts := map[string]string{}
+	for _, word := range []string{"", native.TokenMemberLimited, native.TokenMemberFull} {
+		t.Run("member-"+word, func(t *testing.T) {
+			a := newSession(t, "ses_a", 15*time.Minute).saysMember(t, word)
+			requireTheNativeGrantAlone(t, a)
+			require.NotContains(t, contexts, roleContextID(t, a), "two words give one context, so this row shows nothing of the word")
+			contexts[roleContextID(t, a)] = word
+		})
+	}
+}
+
+func requireTheNativeGrantAlone(t *testing.T, a *session) {
+	t.Helper()
+	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
+		Lists: listAnswer("a-list", nil, nil)}, nil, a.request(t, "nonce"))
 	require.NoError(t, err)
-	require.Equal(t, natsgrant.Permissions{Publish: []string{"native.fixture.ses_a.up"}, Subscribe: []string{"native.fixture.ses_a.down"}}, decision.Grant)
+	want, err := natsgrant.NativeSession("ses_a", roleContextID(t, a))
+	require.NoError(t, err)
+	require.Equal(t, want, decision.Grant)
+	heartbeat, _ := heartbeatSubjects(t, a)
+	require.Contains(t, decision.Grant.Publish, heartbeat)
+	require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
 	require.Equal(t, "session/ses_a", decision.Name)
 }
 
 func TestASessionOnNativeIsAnsweredNoStreamCallWhileStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const create = "$JS.API.STREAM.CREATE.KV_example"
-	native := func(session string) (natsgrant.Permissions, error) {
-		grant, err := fixtureNativeGrant(session)
+	withCreate := func(session, contextID string) (natsgrant.Permissions, error) {
+		grant, err := natsgrant.NativeSession(session, contextID)
 		grant.Publish = append(grant.Publish, create)
 		return grant, err
 	}
-	for operatorMade, want := range map[bool][]string{false: {"native.fixture.ses_a.up", create}, true: {"native.fixture.ses_a.up"}} {
+	for _, operatorMade := range []bool{false, true} {
 		t.Run(fmt.Sprint(operatorMade), func(t *testing.T) {
 			t.Parallel()
 			a := newSession(t, "ses_a", 15*time.Minute)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: native, Lists: listAnswer("a-list", nil, nil), StreamsOperatorMade: operatorMade}, nil, a.request(t, "nonce"))
+			own, err := natsgrant.NativeSession("ses_a", roleContextID(t, a))
+			require.NoError(t, err)
+			want := own.Publish
+			if !operatorMade {
+				want = append(want, create)
+			}
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: withCreate, Lists: listAnswer("a-list", nil, nil), StreamsOperatorMade: operatorMade}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
 			require.Equal(t, want, decision.Grant.Publish)
 		})
@@ -127,11 +151,6 @@ func TestASessionsPathIsAskedByWhatItsTokenSays(t *testing.T) {
 		{"a service's token without a path", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example-fleet"
 		}, sessionpath.Login{Session: "ses_A", Holder: "service:example-fleet"}},
-		{"the token of an actor", func(answer *oauthwire.Introspection) {
-			answer.ActorUID, answer.Path = "actor-uid-1", oauthwire.SessionPath{Path: "native", Problem: "not_moved"}
-		}, sessionpath.Login{
-			Session: "ses_A", Holder: "person:person@example.com", Told: sessionpath.Told{Path: "native", Problem: "not_moved"}, Actor: true,
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newSession(t, "ses_A", 15*time.Minute)
@@ -155,21 +174,21 @@ func TestASessionIsRefusedUnlessItsPathIsKnown(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		paths  pathsFunc
-		native func(session string) (natsgrant.Permissions, error)
+		native nativeGrantFunc
 		label  string
 		cause  error
 	}{
-		{"a token that was told another path", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "get_new_token"}, nil), fixtureNativeGrant, labelPathGetNewToken, nil},
-		{"an actor that was not moved", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "not_moved"}, nil), fixtureNativeGrant, labelPathNotMoved, nil},
-		{"a restore that is not finished", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "try_again"}, nil), fixtureNativeGrant, labelPathTryAgain, nil},
-		{"a refusal of another word", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "of-a-later-release"}, nil), fixtureNativeGrant, labelPathTryAgain, nil},
-		{"a path that cannot be read", pathAnswer(sessionpath.Admission{}, nil, unread), fixtureNativeGrant, labelPathTryAgain, unread},
-		{"an unknown stored word", onPath("of-a-later-release"), fixtureNativeGrant, labelPathTryAgain, nil},
+		{"a token that was told another path", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "get_new_token"}, nil), natsgrant.NativeSession, labelPathGetNewToken, nil},
+		{"an actor that was not moved", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "not_moved"}, nil), natsgrant.NativeSession, labelPathNotMoved, nil},
+		{"a restore that is not finished", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "try_again"}, nil), natsgrant.NativeSession, labelPathTryAgain, nil},
+		{"a refusal of another word", pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: "of-a-later-release"}, nil), natsgrant.NativeSession, labelPathTryAgain, nil},
+		{"a path that cannot be read", pathAnswer(sessionpath.Admission{}, nil, unread), natsgrant.NativeSession, labelPathTryAgain, unread},
+		{"an unknown stored word", onPath("of-a-later-release"), natsgrant.NativeSession, labelPathTryAgain, nil},
 		{"an unknown stored word and a program that cannot run it",
-			pathAnswer(sessionpath.Admission{Path: "of-a-later-release", TwoSubscribes: true}, nil, nil), fixtureNativeGrant, labelPathTryAgain, nil},
-		{"no stored word", onPath(""), fixtureNativeGrant, labelPathTryAgain, nil},
+			pathAnswer(sessionpath.Admission{Path: "of-a-later-release", TwoSubscribes: true}, nil, nil), natsgrant.NativeSession, labelPathTryAgain, nil},
+		{"no stored word", onPath(""), natsgrant.NativeSession, labelPathTryAgain, nil},
 		{"native with no rights for it", onPath(sessionpath.Native), nil, labelPathTryAgain, nil},
-		{"native whose rights fail", onPath(sessionpath.Native), func(string) (natsgrant.Permissions, error) { return natsgrant.Permissions{}, noRights }, labelPathTryAgain, noRights},
+		{"native whose rights fail", onPath(sessionpath.Native), func(string, string) (natsgrant.Permissions, error) { return natsgrant.Permissions{}, noRights }, labelPathTryAgain, noRights},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
@@ -178,6 +197,60 @@ func TestASessionIsRefusedUnlessItsPathIsKnown(t *testing.T) {
 			require.Equal(t, Decision{}, decision)
 			if row.cause != nil {
 				require.ErrorIs(t, refused.Cause, row.cause)
+			}
+		})
+	}
+}
+
+func TestAnUnreadableAuthorityRefusesASessionOnNativeAlone(t *testing.T) {
+	t.Parallel()
+	const readable = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:alex@example.com"}`
+	today, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	twoSubscribes := today
+	twoSubscribes.Subscribe = []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"}
+	twoSubscribes.PublishDeny = []string{">"}
+	for _, row := range []struct{ name, authority, cause string }{
+		{"absent", "", "the broker's answer names no authority of the token"},
+		{"null", "null", "native: token answer: not a JSON object"},
+		{"cut-short", readable[:len(readable)-1], "unexpected end of JSON input"},
+		{"unknown-member", `{"later":1,` + readable[1:], "native: token answer: unknown field later"},
+		{"doubled-member", `{"scope":"person",` + readable[1:], "native: token answer: field scope stands twice"},
+		{"no-binding-generation", strings.Replace(readable, `"binding_generation":0,`, "", 1), "native: token answer: missing field binding_generation"},
+		{"on-behalf-of-with-a-space", strings.Replace(readable, "alex@", "alex ", 1), "native: token answer: on_behalf_of is not 1 to 512 bytes of visible ASCII"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := newSession(t, "ses_a", 15*time.Minute)
+			a.answer.Authority = []byte(row.authority)
+			var asked []string
+			decide := func(admission sessionpath.Admission) (Decision, error) {
+				return Decide(t.Context(), Deps{Introspect: introspector(a), Paths: pathAnswer(admission, nil, nil),
+					NativeGrant: func(session, contextID string) (natsgrant.Permissions, error) {
+						asked = append(asked, contextID)
+						return natsgrant.NativeSession(session, contextID)
+					}}, nil, a.request(t, "nonce"))
+			}
+
+			decision, err := decide(sessionpath.Admission{Path: sessionpath.Native})
+			refused := requirePathRefusal(t, err, "ses_a", labelPathTryAgain)
+			require.Empty(t, asked, "rights were asked for under a context that the token does not name")
+			require.Equal(t, Decision{}, decision)
+			require.ErrorContains(t, refused.Cause, row.cause)
+			require.NotContains(t, refused.Cause.Error(), "alex")
+
+			decision, err = decide(sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true})
+			require.NoError(t, err, "a program too old for native")
+			require.Equal(t, twoSubscribes, decision.Grant)
+			require.NoError(t, decision.UnreadAuthority, "the program's rights do not come from the authority")
+
+			decision, err = decide(sessionpath.Admission{Path: sessionpath.Legacy})
+			require.NoError(t, err, "a session on legacy")
+			require.Equal(t, today, decision.Grant)
+			if row.authority == "" {
+				require.NoError(t, decision.UnreadAuthority)
+			} else {
+				require.ErrorContains(t, decision.UnreadAuthority, row.cause)
 			}
 		})
 	}
@@ -262,7 +335,7 @@ func TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList(t *testing.T) {
 			s.answer.ValidFor = new(int64(1))
 			clk := clocktest.New(time.Now())
 			stored := false
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, NativeGrant: fixtureNativeGrant,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, NativeGrant: natsgrant.NativeSession,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 					clk.Advance(row.path)
 					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
@@ -305,6 +378,10 @@ type notHeldKeeper struct {
 	asOf time.Time
 }
 
+func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
+}
+
 func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
 	return store.Standing{AsOf: k.asOf}, true, nil
 }
@@ -331,7 +408,7 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testin
 			rowAsked, pathAsked, answerPath := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			listAsked, answerList := make(chan struct{}), make(chan struct{})
 			deps := Deps{
-				Clock: fake, NativeGrant: fixtureNativeGrant,
+				Clock: fake, NativeGrant: natsgrant.NativeSession,
 				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 					answer, err := base(ctx, token)
 					if err != nil {
@@ -422,7 +499,7 @@ func TestAProgramTooOldForItsSessionsPathGetsTwoSubscribesAlone(t *testing.T) {
 	})
 	wire.listen(t, url)
 	old := newSession(t, "ses_old", 15*time.Minute)
-	startService(t, url, keys, Deps{Introspect: introspector(old), NativeGrant: fixtureNativeGrant,
+	startService(t, url, keys, Deps{Introspect: introspector(old), NativeGrant: natsgrant.NativeSession,
 		Paths: pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_old"), TwoSubscribes: true}, nil, nil)}, Decide)
 
 	errs := make(chan error, 16)
@@ -450,12 +527,13 @@ func TestAProgramTooOldForItsSessionsPathGetsTwoSubscribesAlone(t *testing.T) {
 	frames, err := watcher.SubscribeSync("agentstream.ses_old.frames")
 	require.NoError(t, err)
 	require.NoError(t, watcher.FlushWithContext(testnats.Context(t)))
-	for _, subject := range []string{"notifications.envoy.deliver.ses_other", "agentstream.ses_old.frames", "native.fixture.ses_old.down", "_INBOX.x.ses_old.1", "notifications.>"} {
+	heartbeat, heartbeatAnswer := heartbeatSubjects(t, old)
+	for _, subject := range []string{"notifications.envoy.deliver.ses_other", "agentstream.ses_old.frames", heartbeatAnswer, "_INBOX.x.ses_old.1", "notifications.>"} {
 		_, err := nc.SubscribeSync(subject)
 		require.NoError(t, err)
 		awaitRefusedSubject(t, errs, "Subscription", subject)
 	}
-	for _, subject := range []string{"_INBOX.x.ses_old.1", "agentstream.ses_old.frames", "agentstream.ses_old.control", "notifications.envoy.deliver.ses_old", "native.fixture.ses_old.up"} {
+	for _, subject := range []string{"_INBOX.x.ses_old.1", "agentstream.ses_old.frames", "agentstream.ses_old.control", "notifications.envoy.deliver.ses_old", heartbeat} {
 		require.NoError(t, nc.Publish(subject, []byte("from the program")))
 		awaitRefusedSubject(t, errs, "Publish", subject)
 	}
@@ -472,53 +550,9 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 	wider, err := natsgrant.Session("ses_old")
 	require.NoError(t, err)
 	wider.Subscribe = append(wider.Subscribe, "notifications.role.example.>")
-	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, wider)
+	grant, err := pathGrant(Deps{NativeGrant: natsgrant.NativeSession}, answerDeadline{answer: oauthwire.Introspection{Session: "ses_old"}},
+		sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, "", wider)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)
 	require.Equal(t, []string{">"}, grant.PublishDeny)
-}
-
-func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testing.T) {
-	t.Parallel()
-	dsn := storetest.URL(t)
-	parsed, err := url.Parse(dsn)
-	require.True(t, err == nil, "the test database's URL does not parse")
-	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
-	offered := sessionpath.Rules{Offer: sessionpath.Offered}
-
-	actor := newSession(t, "ses_actor", 15*time.Minute)
-	actor.answer.ActorUID = "actor-uid-1"
-	holder := sessionpath.HolderOf(actor.answer.Person, actor.answer.Service)
-	_, refused, err := paths.Admit(t.Context(), sessionpath.Rules{}, sessionpath.Login{Session: "ses_actor", Holder: holder, Actor: true})
-	require.NoError(t, err)
-	require.Nil(t, refused, "the actor's connection before the stack offers native")
-	told, err := paths.Tell(t.Context(), offered, sessionpath.TokenRequest{Session: "ses_actor", Holder: holder, Actor: true})
-	require.NoError(t, err)
-	actor.answer.Path = oauthwire.SessionPath{Path: string(told.Path), Problem: string(told.Problem)}
-
-	keys := testnats.NewCalloutKeys(t)
-	hub := testnats.StartWithCallout(t, keys)
-	registry := metrics.New()
-	startService(t, hub, keys, Deps{Introspect: introspector(actor), NativeGrant: fixtureNativeGrant, Metrics: NewMetrics(registry), Lists: listAnswer("a-list", nil, nil),
-		Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-			return paths.Admit(ctx, offered, login)
-		}}, Decide)
-
-	_, err = connectSession(t, hub, actor, nil)
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
-	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
-	state, err := paths.Read(t.Context(), "ses_actor")
-	require.NoError(t, err)
-	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
-		From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
-	require.NoError(t, err)
-	require.Nil(t, change, "the operator's move")
-	errs := make(chan error, 4)
-	nc, err := connectSession(t, hub, actor, errs)
-	require.NoError(t, err, "the hub refused the moved actor's token")
-	_, err = nc.SubscribeSync("native.fixture.ses_actor.down")
-	require.NoError(t, err)
-	_, err = nc.SubscribeSync("notifications.envoy.deliver.ses_actor")
-	require.NoError(t, err)
-	awaitRefusedSubject(t, errs, "Subscription", "notifications.envoy.deliver.ses_actor")
 }

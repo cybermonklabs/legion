@@ -36,6 +36,7 @@ type ReadStage []string
 
 var (
 	SightGateStages = []ReadStage{{"access.VisibleProjectsSQL"}}
+	SeenAgentsStage = ReadStage{"access.RosterSessionsSQL"}
 )
 
 var (
@@ -75,7 +76,27 @@ func (*StatementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	panic("round-trip test: a probed loader sent a batch")
 }
 
-const DocumentStorePool = "dispatch-rooms"
+type PoolUse int
+
+const (
+	UnknownPool PoolUse = iota
+	DocumentPool
+	BackgroundPool
+)
+
+// PoolUseOf says what a server uses the pool for whose connections carry applicationName. A new pool
+// is unknown until this list says whether a read waits for it.
+func PoolUseOf(applicationName string) PoolUse {
+	name := applicationName[strings.LastIndex(applicationName, "/")+1:]
+	switch name {
+	case "dispatch-rooms", "dispatch-document-checks":
+		return DocumentPool
+	case "dispatch-health", "dispatch-registry", "dispatch-horizon", "dispatch-room-appends", "dispatch-compaction", "dispatch-leases",
+		"dispatch-outbox", "dispatch-relay", "dispatch-text-trees", "dispatch-github-graphql-bulk", "dispatch-github-graphql-targeted", "dispatch-hnsw-freeze":
+		return BackgroundPool
+	}
+	return UnknownPool
+}
 
 type PreparedTexts struct {
 	Read         int
@@ -103,9 +124,8 @@ func (p *PreparedTexts) Add(trip storetest.RoundTrip) (unprepared []string) {
 }
 
 type SentRead struct {
-	Trips, Documents     []storetest.RoundTrip
-	Unprepared           []string
-	LargestArgumentBytes int
+	Trips, Documents []storetest.RoundTrip
+	Unprepared       []string
 }
 
 func SameReadStage(got, want ReadStage) bool {

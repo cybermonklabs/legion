@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int64, what string) {
@@ -113,6 +115,7 @@ func fieldsRowConsumer(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	writes := observeTermBucketWrites(t, c.a.harness.client.Conn, c.url)
 	entries := openSessionStore(t, c.url)
+	records := keepPresence(t, c.a.sessionConsumerRig)
 	place := func(pane string) map[string]any {
 		return map[string]any{"socket": "/tmp/tmux-fields/default", "server_pid": "4242", "session_name": "fields", "window_id": "@1", "window_index": 1, "window_name": "fields", "pane_id": pane, "pane_index": 0}
 	}
@@ -122,15 +125,16 @@ func fieldsRowConsumer(t *testing.T) {
 	c.keep(t, s)
 
 	changes := map[string]struct {
-		value  any
-		stored func(session.SessionEntry) bool
+		value   any
+		stored  func(session.SessionEntry) bool
+		present func(native.Presence) bool
 	}{
-		"host":            {"fields-host-2", func(e session.SessionEntry) bool { return e.Host == "fields-host-2" }},
-		"machine_label":   {"fields-machine-2", func(e session.SessionEntry) bool { return e.MachineLabel == "fields-machine-2" }},
-		"tmux_place":      {place("%2"), func(e session.SessionEntry) bool { return e.TmuxPlace != nil && e.TmuxPlace.PaneID == "%2" }},
-		"self_subscribed": {false, func(e session.SessionEntry) bool { return !e.SelfSubscribed }},
-		"plugin":          {"@example/fields-plugin", func(e session.SessionEntry) bool { return e.Plugin == "@example/fields-plugin" }},
-		"plugin_version":  {"99.1.0", func(e session.SessionEntry) bool { return e.PluginVersion == "99.1.0" }},
+		"host":            {"fields-host-2", func(e session.SessionEntry) bool { return e.Host == "fields-host-2" }, func(p native.Presence) bool { return p.Host == "fields-host-2" }},
+		"machine_label":   {"fields-machine-2", func(e session.SessionEntry) bool { return e.MachineLabel == "fields-machine-2" }, func(p native.Presence) bool { return p.MachineLabel == "fields-machine-2" }},
+		"tmux_place":      {place("%2"), func(e session.SessionEntry) bool { return e.TmuxPlace != nil && e.TmuxPlace.PaneID == "%2" }, func(p native.Presence) bool { return p.TmuxPlace != nil && p.TmuxPlace.PaneID == "%2" }},
+		"self_subscribed": {false, func(e session.SessionEntry) bool { return !e.SelfSubscribed }, nil},
+		"plugin":          {"@example/fields-plugin", func(e session.SessionEntry) bool { return e.Plugin == "@example/fields-plugin" }, func(p native.Presence) bool { return p.Plugin == "@example/fields-plugin" }},
+		"plugin_version":  {"99.1.0", func(e session.SessionEntry) bool { return e.PluginVersion == "99.1.0" }, func(p native.Presence) bool { return p.PluginVersion == "99.1.0" }},
 	}
 	var fields []string
 	for field, class := range subscribeFieldClasses {
@@ -159,6 +163,9 @@ func fieldsRowConsumer(t *testing.T) {
 		if !change.stored(entry) {
 			t.Errorf("after %s the entry of %s is %s, want it to hold %s %v", what, s.id, stored.value, field, change.value)
 		}
+		if record, held := records.read(t, s.id, ""); !held || change.present != nil && !change.present(record) {
+			t.Errorf("after %s the presence record of %s is %+v (held %t), want it to hold %s %v", what, s.id, record, held, field, change.value)
+		}
 	}
 }
 
@@ -169,7 +176,7 @@ func fieldsRowNoConsumer(t *testing.T) {
 		with("plugin", consumerPluginPackage).with("plugin_version", consumerPluginMinimumVersion)
 	c.keep(t, s)
 
-	refused := causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)}
+	refused := causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()}
 	for _, change := range []struct {
 		field, value string
 		want         causeWant
@@ -193,12 +200,7 @@ func fieldsRowNoConsumer(t *testing.T) {
 func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	t.Helper()
 	reads := streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}
-	observer := &presenceObserver{
-		relays:  rig.relays,
-		reads:   reads,
-		logger:  logging.NewWithWriter("test", io.Discard),
-		present: map[uint64]struct{}{},
-	}
+	observer := newPresenceObserver(rig.relays, reads, logging.NewWithWriter("test", io.Discard))
 	observer.cycle(testwait.Context(t))
 	held := rig.deps.consumers.heldStream.Load()
 	if held == nil {
@@ -209,14 +211,37 @@ func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 
 func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *testing.T) {
 	t.Parallel()
-	c := newCauseCase(t, causeRigConfig{})
-	met := metrics.New()
-	c.a.deps.consumers.outcomes = newDeliveryOutcomes(met)
+	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
+	c := newHeldPullCase(t, second)
+	c.a.deps.consumers.outcomes = newDeliveryOutcomes(c.a.met)
+	registrations := func() (unchanged, full float64) {
+		t.Helper()
+		text := metricsScrape(t, c.a.met.Handler())
+		unchanged, _ = bodySeriesValue(text, `envoy_listener_registrations_total{path="unchanged"}`)
+		full, _ = bodySeriesValue(text, `envoy_listener_registrations_total{path="full"}`)
+		return unchanged, full
+	}
+	heartbeat := func(s *causeSession, what string) subscribeAnswer {
+		t.Helper()
+		unchangedBefore, fullBefore := registrations()
+		answer := c.register(t, s, what, wantUnchangedPath)
+		if unchanged, full := registrations(); unchanged != unchangedBefore+1 || full != fullBefore {
+			t.Errorf("%s moved the served registrations from %g unchanged and %g full to %g and %g, want one more unchanged", what, unchangedBefore, fullBefore, unchanged, full)
+		}
+		return answer
+	}
 	const other = "notifications.team.held-gap-other"
 	gapOf := func(answer subscribeAnswer) bool {
 		return answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
 	}
-	gaps := func() float64 { return seriesValue(t, met, gapSeries) }
+	gaps := func() float64 {
+		t.Helper()
+		count, exists := bodySeriesValue(metricsScrape(t, c.a.met.Handler()), gapSeries)
+		if !exists {
+			t.Fatalf("GET /metrics serves no %s", gapSeries)
+		}
+		return count
+	}
 	stream := c.a.streamID(t)
 	resume := c.a.store(t, other)
 	s := newCauseSession(t, "held_gap", "notifications.team.held-gap")
@@ -235,8 +260,11 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 		t.Fatalf("purge the stream below %d: %v", kept, err)
 	}
 	before := gaps()
-	if answer := c.register(t, s, "the heartbeat after the purge, before the listener reads the stream again", wantUnchangedPath); gapOf(answer) {
+	if answer := heartbeat(s, "the heartbeat after the purge, before the listener reads the stream again"); gapOf(answer) {
 		t.Errorf("the heartbeat before the listener's next read of the stream was answered %s, want gap false: the listener still holds the first sequence it read before the purge", answer.raw)
+	}
+	if got := gaps() - before; got != 0 {
+		t.Errorf("the heartbeat before the listener's next read of the stream counted %g gap notices, want none", got)
 	}
 	if held := readPresenceOnce(t, c.a); held.streamID != stream || held.firstSeq != kept {
 		t.Fatalf("after the purge a presence cycle left the listener holding %+v, want stream %s at first sequence %d", held, stream, kept)
@@ -248,14 +276,14 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 			t.Errorf("after %s the entry of %s records the told point %+v, want %+v", what, s.id, told, want)
 		}
 	}
-	if answer := c.register(t, s, "the heartbeat after the listener read the purged stream", wantUnchangedPath); !gapOf(answer) {
+	if answer := heartbeat(s, "the heartbeat after the listener read the purged stream"); !gapOf(answer) {
 		t.Errorf("the heartbeat whose resume point %d the held first sequence %d passed was answered %s, want gap true", resume, kept, answer.raw)
 	}
 	if got := gaps() - before; got != 1 {
 		t.Errorf("the heartbeat that told the gap counted %g gap notices, want 1", got)
 	}
 	requireTold("the heartbeat that told the gap")
-	if answer := c.register(t, s, "the heartbeat after it, naming the same resume point", wantUnchangedPath); gapOf(answer) {
+	if answer := heartbeat(s, "the heartbeat after it, naming the same resume point"); gapOf(answer) {
 		t.Errorf("the heartbeat naming the told point again was answered %s, want gap false: a resume point's gap is told once", answer.raw)
 	}
 	if got := gaps() - before; got != 1 {
@@ -263,30 +291,31 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 	}
 	requireTold("the heartbeat naming the told point again")
 
-	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
 	if registered := c.register(t, second, "the first registration of the second session", wantFullPath); registered.Delivery == nil || registered.Delivery.StreamID != stream {
 		t.Fatalf("the first registration of %s answered %s, want stream %s", second.id, registered.raw, stream)
 	}
 	awaitPulled(t, c.a.consumers, []string{second.id})
-	c.register(t, second, "the heartbeat that finds the second session kept", wantUnchangedPath)
-	remadeReads := &fakePresence{state: bus.StreamPresence{StreamID: "a-stream-made-again", FirstSeq: kept + 100}}
-	remade := &presenceObserver{
-		relays:  c.a.relays,
-		reads:   remadeReads,
-		logger:  logging.NewWithWriter("test", io.Discard),
-		present: map[uint64]struct{}{},
+	heartbeat(second, "the heartbeat that finds the second session kept")
+	c.holdBetweenPulls(t, second)
+	recreateStream(t, c.a.harness.client, false)
+	remade := c.a.streamID(t)
+	front := c.a.store(t, other)
+	for front <= kept+1 {
+		front = c.a.store(t, other)
 	}
-	remade.cycle(testwait.Context(t))
-	if held := c.a.deps.consumers.heldStream.Load(); held == nil || held.streamID != "a-stream-made-again" {
-		t.Fatalf("the plant did not take: the presence read of the remade stream left the listener holding %+v", held)
+	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: front}); err != nil {
+		t.Fatalf("purge the remade stream below %d: %v", front, err)
+	}
+	if held := readPresenceOnce(t, c.a); held.streamID == stream || held != (heldStreamFront{streamID: remade, firstSeq: front}) {
+		t.Fatalf("after the stream was made again a presence cycle left the listener holding %+v, want the remade stream %s at first sequence %d, not the older stream %s", held, remade, front, stream)
 	}
 	if told := c.a.entry(t, second.id).ToldResumeGap; told != nil {
-		t.Fatalf("the plant did not take: the entry of %s records the told point %+v before its heartbeat, want none", second.id, told)
+		t.Fatalf("the entry of %s records the told point %+v before its heartbeat, want none", second.id, told)
 	}
 	second.body = second.body.with("delivery", map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"stream_id": stream, "seq": kept}})
 	remadeBefore := gaps()
-	if answer := c.register(t, second, "the heartbeat on the older stream after the listener read a remade one", wantUnchangedPath); gapOf(answer) {
-		t.Errorf("the heartbeat naming %d on the older stream %s, while the listener holds a remade stream's first sequence %d, was answered %s, want gap false: a held first sequence judges only a point of its own stream", kept, stream, kept+100, answer.raw)
+	if answer := heartbeat(second, "the heartbeat on the older stream after the listener read a remade one"); gapOf(answer) {
+		t.Errorf("the heartbeat naming %d on the older stream %s, while the listener holds the remade stream's first sequence %d, was answered %s, want gap false: a held first sequence judges only a point of its own stream", kept, stream, front, answer.raw)
 	}
 	if got := gaps() - remadeBefore; got != 0 {
 		t.Errorf("the heartbeat on the older stream counted %g gap notices, want none", got)
@@ -414,11 +443,8 @@ func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *test
 			return
 		}
 		once.Do(func() {
-			c.a.relays.gaps.mu.Lock()
-			mark := c.a.relays.gaps.marks[s.id].mark
-			c.a.relays.gaps.mu.Unlock()
-			if mark != gapPending {
-				t.Errorf("the heartbeat's unchanged pass sent its write with the gap mark of %s at %d, want pending (%d): the pass did not find the gap", s.id, mark, gapPending)
+			if mark := c.a.relays.gaps.markOf(s.id); mark != gapPending {
+				t.Errorf("the heartbeat's unchanged pass sent its write with the gap mark of %s at %q, want %q", s.id, mark, gapPending)
 			}
 			stored, err := raw.Get(s.id)
 			if err != nil {
@@ -509,9 +535,7 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	unlocked.set(func(sessionID string) {
 		unlocks.Add(1)
 		firstUnlock.Do(func() {
-			c.a.relays.gaps.mu.Lock()
-			pending.Store(c.a.relays.gaps.marks[sessionID].mark == gapPending)
-			c.a.relays.gaps.mu.Unlock()
+			pending.Store(c.a.relays.gaps.markOf(sessionID) == gapPending)
 			if entry, err := c.a.deps.sessions.Get(sessionID); err == nil && entry.ToldResumeGap != nil {
 				recorded.Store(*entry.ToldResumeGap == point)
 			}
@@ -540,11 +564,8 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	if got := gaps() - before; got != 0 {
 		t.Errorf("%s counted %g gap notices, want none: the 200 carried no gap", what, got)
 	}
-	c.a.relays.gaps.mu.Lock()
-	mark := c.a.relays.gaps.marks[s.id].mark
-	c.a.relays.gaps.mu.Unlock()
-	if mark != gapNone {
-		t.Errorf("after %s the gap mark of %s is %d, want none (%d): an answer with no gap leaves no mark", what, s.id, mark, gapNone)
+	if mark := c.a.relays.gaps.markOf(s.id); mark != gapNone {
+		t.Errorf("after %s the gap mark of %s is %q, want %q: an answer with no gap leaves no mark", what, s.id, mark, gapNone)
 	}
 	if told := c.a.entry(t, s.id).ToldResumeGap; told != nil {
 		t.Errorf("after %s the entry of %s records the told point %+v, want none: no answer told the point the unchanged write recorded, so the full path's write sets back the none it replaced", what, s.id, told)

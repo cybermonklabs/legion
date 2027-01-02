@@ -54,6 +54,10 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		{"a merge_queue rule", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeQueue = true })},
 		{"no merge-bot", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, checknames.MergeBotCheck) })},
 		{"merge-bot from another App", cutOverBut(func(r *mergewindow.BranchRules) { r.CheckApps[checknames.MergeBotCheck] = []int64{actionsApp} })},
+		{"merge-bot from both this App and another", cutOverBut(func(r *mergewindow.BranchRules) {
+			r.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp, actionsApp}
+		})},
+		{"merge methods without squash", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeMethods = []string{"merge", "rebase"} })},
 		{"rules not read", mergewindow.BranchRules{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -68,8 +72,8 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			}
 			r.step(t)
 			r.step(t)
-			if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
-				t.Fatalf("before the cutover the bot posted %v and merged %v", posts, merges)
+			if posts, merges := g.posts(), g.merges(); !slices.Equal(posts, []string{"post #3 head-3 failure"}) || len(merges) != 0 {
+				t.Fatalf("before the cutover the bot posted %v and merged %v; want the sweep's failure on head-3 alone and no merge", posts, merges)
 			}
 			if s := r.first(t); s.Verdict != mergebot.StagingPassed || !s.EndedAt.IsZero() || landingFailure(t, r) != "" {
 				t.Fatalf("the passed staging left flight: staging=%+v failure=%q logs=%s", s, landingFailure(t, r), r.logs.String())
@@ -78,7 +82,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("the group says it waits for %q, want %q", waits, mergebot.WaitsRulesetNotCutOver)
 			}
 			r.readiness.Snapshot.Rules = cutOverRules()
-			r.step(t)
+			r.landSteps(t, g, 4)
 			lands(t, r, g)
 		})
 	}
@@ -93,9 +97,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			r := newStagingRig(t)
 			g := wireLandingGitHub(r)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
-			r.g.mu.Lock()
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
-			r.g.mu.Unlock()
+			finish := useBuildTesterForLanding(t, r)
 			g.checks["head-3"] = "success"
 			r.readiness.Snapshot.Rules = cutOverRules()
 			r.step(t)
@@ -104,10 +106,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("setup: the start sweep did not run while the staging's run went on: staging=%+v calls=%v", r.first(t), g.calls)
 			}
 			r.readiness.Snapshot.Rules = row.rules
-			r.g.mu.Lock()
-			delete(r.g.jobs, 100)
-			r.g.mu.Unlock()
-			r.step(t)
+			finish(r.first(t), nil)
 			r.step(t)
 			if posts, merges := g.posts()[swept:], g.merges(); len(posts) != 0 || len(merges) != 0 {
 				t.Fatalf("with the rules back before the cutover the bot posted %v and merged %v", posts, merges)
@@ -116,7 +115,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("the passed staging left flight: staging=%+v failure=%q logs=%s", s, landingFailure(t, r), r.logs.String())
 			}
 			r.readiness.Snapshot.Rules = cutOverRules()
-			r.step(t)
+			r.landSteps(t, g, 4)
 			lands(t, r, g)
 		})
 	}
@@ -124,7 +123,27 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		r, g := newLandingRig(t)
 		g.checks["head-3"] = "success"
 		r.readiness.Snapshot.Rules = cutOverRules()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		lands(t, r, g)
 	})
+}
+
+// The bot starts no group while the window judged without the rules of the default branch. Once
+// the window judges under read rules, the same group starts. Fails where the bot builds a staging
+// on rules it does not know.
+func TestMergeBotStartsNoGroupWithTheRulesUnread(t *testing.T) {
+	r := newStagingRig(t)
+	r.readiness.Snapshot.Rules = mergewindow.BranchRules{}
+	r.step(t)
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("with the rules unread the bot started %d stagings: %+v", len(all), all)
+	}
+	if !strings.Contains(r.logs.String(), "the window judged without the rules of the default branch") {
+		t.Fatalf("the bot did not say why it started no group: %s", r.logs.String())
+	}
+	r.readiness.Snapshot.Rules = cutOverRules()
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("with the rules read the bot started %d stagings, want one: logs=%s", len(all), r.logs.String())
+	}
 }

@@ -1,8 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Ask,
+  Comment,
+  GraphReferences,
+  InboxRow,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -14,14 +21,6 @@ import {
 } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type {
-  Ask,
-  Comment,
-  GraphReferences,
-  InboxRow,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -798,13 +797,14 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
     expect(shortRow(THREAD)).toBe(card);
     expect(box).toHaveFocus();
     expect(box).toHaveValue("Raise it");
-    expect(within(card).getByRole("link", { name: "Open" })).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Mark read" })).toBeNull();
     expect(within(card).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
 
     await user.keyboard(" now");
     expect(box).toHaveValue("Raise it now");
+    await user.click(within(card).getByRole("button", { name: "More" }));
+    expect(within(card).getByRole("menuitem", { name: "Open page" })).toBeTruthy();
   } finally {
     unmount();
     reads.restore();
@@ -1412,7 +1412,7 @@ test.each(["listed", "kept"] as const)(
 function askRefusalKept(pane: HTMLElement): void {
   expect(rowIds()).toEqual([NEXT]);
   expect(screen.getByTestId("inbox-pane")).toBe(pane);
-  expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+  expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this reply.");
   expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
   expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
 }
@@ -1501,7 +1501,7 @@ test("beside the list, an answered question's own row whose Change answer Save D
     expect(screen.getByTestId("inbox-pane")).toBe(pane);
     expect(within(pane).getByLabelText("Your answer")).toBe(box);
     expect(box).toHaveValue("Ship it. Hold the rest.");
-    expect(within(pane).getByRole("alert").textContent).toContain("Could not save your answer.");
+    expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this answer.");
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
   } finally {
     unmount();

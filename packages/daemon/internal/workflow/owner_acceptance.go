@@ -64,6 +64,9 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
 	}
+	if owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key); err != nil || owned {
+		return owedStep{}, false, err
+	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return owedStep{}, false, err
@@ -223,7 +226,7 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
 	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
-		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
+		"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key, start)
 }
 
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
@@ -265,6 +268,10 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
+		owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+		if err != nil {
+			return err
+		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			if err != nil {
 				return err
@@ -279,7 +286,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if latest.Mark == record.RunOpen && latest.Claim != owner {
+		if !owned && latest.Mark == record.RunOpen && latest.Claim != owner {
 			if err := e.restartOwnersRun(ctx, tx, s, step, latest.Claim); err != nil {
 				return err
 			}
@@ -288,7 +295,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
 		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {

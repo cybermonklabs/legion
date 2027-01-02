@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -260,7 +261,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"a notice under the session's agent subject at the sequence of a copy on its agent subject of a project", headerOf(projectSeq), noticeOf(projectSeq, projectData, headerOf(projectSeq)), unread},
 		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameEnds(withheldShownFormSubject)},
 		{"a notice under the session's agent subject at the sequence of a direct get's answer aimed at its notice lane", formHeader(answer.Sequence, lane), noticeOf(answer.Sequence, answer.Data, formHeader(answer.Sequence, lane)),
-			frameVerdict{action: frameEnd, reason: bus.LaneRefusedDirectGet, storedSubject: lane}},
+			frameVerdict{action: frameEnd, reason: copyrules.LaneRefusedDirectGet, storedSubject: lane}},
 		{"a notice under the session's agent subject at the sequence of the listener's notice on its notice lane", formHeader(kept.Sequence, lane), noticeOf(kept.Sequence, keptMsg.Data, formHeader(kept.Sequence, lane)), framePasses()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -396,8 +397,8 @@ func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) 
 				}
 				select {
 				case answer := <-answers:
-					if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswerReason) != bus.LaneRefusedMessageID {
-						t.Fatalf("the socket answered the notice of the message at %d %q with reason %q, want done with %s", ack.Sequence, answer.Data, answer.Header.Get(relayHeaderAnswerReason), bus.LaneRefusedMessageID)
+					if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswerReason) != copyrules.LaneRefusedMessageID {
+						t.Fatalf("the socket answered the notice of the message at %d %q with reason %q, want done with %s", ack.Sequence, answer.Data, answer.Header.Get(relayHeaderAnswerReason), copyrules.LaneRefusedMessageID)
 					}
 				case frame := <-client.frames:
 					t.Fatalf("the socket delivered the notice of a lane message the lanes' rule refuses: %s", frame.raw)

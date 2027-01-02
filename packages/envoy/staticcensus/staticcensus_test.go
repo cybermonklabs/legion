@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
@@ -376,20 +377,42 @@ accounts { CLIENTS { mappings: {}, imports: [
 // The breaks it catches are a ReleasedFamilies without natsgrant's rows or without their writers.
 func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	t.Parallel()
-	const mailbox, notice = "notifications.envoy.mailbox.>", "notifications.envoy.notice.>"
+	const (
+		mailbox = "notifications.envoy.mailbox."
+		notice  = "notifications.envoy.notice.>"
+		barrier = mailbox + "hold.barrier"
+	)
 	undenied := natsgrant.Listener("example-host", natslayout.StoreAccountWords())
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
+	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.*.cutoff.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
+	rows := func(publisher string, captures ...string) []staticcensus.CapturePublishers {
+		var census []staticcensus.CapturePublishers
+		for _, capture := range captures {
+			row := staticcensus.CapturePublishers{Capture: capture}
+			if publisher != "" && capture != barrier {
+				row.Publishers = []string{publisher}
+			}
+			census = append(census, row)
+		}
+		return census
+	}
 	for _, c := range []struct {
 		name, user, captured string
 		grant                natsgrant.Permissions
-		publishers, refused  []string
+		census               []staticcensus.CapturePublishers
+		refused              []string
 	}{
-		{name: "a listener without the families' denies", user: "gke", captured: mailbox, grant: undenied,
-			publishers: []string{"static:gke"}, refused: refusedOf(mailbox, "the static user gke")},
-		{name: "that listener with them", user: "gke", captured: mailbox, grant: denied},
-		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, publishers: []string{"static:gke"}},
+		{name: "a listener without the families' denies, whose own grant refuses the barrier", user: "gke", captured: mailbox + ">", grant: undenied,
+			census: rows("static:gke", mailboxes...),
+			refused: slices.Concat(refusedOf(mailbox+">", "the static user gke"), refusedOf(mailbox+"fence.>", "the static user gke"),
+				refusedOf(mailbox+"session.>", "the static user gke"), refusedOf(mailbox+"role.>", "the static user gke"),
+				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.*.cutoff.>", "the static user gke"),
+				refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
+				refusedOf(mailbox+"role.*.hold.barrier", "the static user gke"))},
+		{name: "that listener with them", user: "gke", captured: mailbox + ">", grant: denied, census: rows("", mailboxes...)},
+		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, census: rows("static:gke", notice)},
 		{name: "that grant under a name the row does not hold", user: "edge-b", captured: notice, grant: denied,
-			publishers: []string{"static:edge-b"}, refused: refusedOf(notice, "the static user edge-b")},
+			census: rows("static:edge-b", notice), refused: refusedOf(notice, "the static user edge-b")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -398,9 +421,33 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 			if err != nil {
 				refused = strings.Split(err.Error(), "\n")
 			}
-			if len(census) != 1 || census[0].Capture != c.captured || !slices.Equal(census[0].Publishers, c.publishers) || !slices.Equal(refused, c.refused) {
-				t.Fatalf("the census is %v, refusing %q; want the row %s alone with the publishers %v, refusing %q", census, refused, c.captured, c.publishers, c.refused)
+			if !slices.EqualFunc(census, c.census, func(a, b staticcensus.CapturePublishers) bool {
+				return a.Capture == b.Capture && slices.Equal(a.Publishers, b.Publishers)
+			}) || !slices.Equal(refused, c.refused) {
+				t.Fatalf("the census is %v, refusing %q; want %v, refusing %q", census, refused, c.census, c.refused)
 			}
 		})
+	}
+}
+
+func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
+	grant, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := func(user string) string {
+		return authConfOf(grantedUser(user, userA, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantEdge)))
+	}
+	captured := append(bus.StreamCapturableSubjects(), "$KV.>")
+	for _, user := range []string{"edge-a", "edge-b"} {
+		if _, err := staticcensus.StaticUserCensus(conf(user), staticcensus.ReleasedFamilies(), captured); err != nil {
+			t.Errorf("the census refuses %s: %v", user, err)
+		}
+	}
+	_, err = staticcensus.StaticUserCensus(conf("edge-c"), staticcensus.ReleasedFamilies(), captured)
+	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"),
+		refusedOf("$KV.envoy_presence.>", "the static user edge-c"), refusedOf("$KV.envoy_presence._listeners", "the static user edge-c"))
+	if err == nil || !slices.Equal(strings.Split(err.Error(), "\n"), want) {
+		t.Errorf("the census of a user that no row names is %v, not %q", err, want)
 	}
 }

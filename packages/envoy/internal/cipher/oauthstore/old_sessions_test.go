@@ -18,24 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const tokenFactsMigration = "../store/migrations/0075_oauth_token_facts.up.sql"
+const (
+	actorBindingsMigration = "../store/migrations/0072_oauth_actor_bindings.up.sql"
+	tokenFactsMigration    = "../store/migrations/0075_oauth_token_facts.up.sql"
+)
 
-func beforeTokenFacts(t testing.TB, pool *pgxpool.Pool) {
+// beforeTokenFacts puts the schema back to its state before 0075: it drops what 0075 made, and
+// makes again the actor bindings' tables, which 0075 reads and 0087 dropped.
+func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `drop function if exists keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) cascade;
-		drop function if exists record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) cascade;
-		drop function if exists append_oauth_use(jsonb,boolean) cascade;
-		drop function if exists oauth_use_issued(bigint);
-		drop function if exists oauth_use_row(jsonb);
-		drop function if exists oauth_use_digest(jsonb);
-		drop function if exists lock_oauth_token_facts();
-		drop function if exists retain_oauth_historical_principals() cascade;
-		drop function if exists refuse_oauth_use_change() cascade;
-		drop function if exists oauth_use_projects(jsonb);
-		drop function if exists oauth_token_requested_at(text);
-		drop table if exists oauth_token_facts_delivery,oauth_dispatch_own_uses,oauth_confirmed_uses,oauth_pending_seals,oauth_restore_closures,oauth_use_costs,oauth_use_restores,oauth_use_restore_steps,oauth_historical_principals`); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := pool.Exec(t.Context(), `drop function keep_oauth_token_facts() cascade;
 		drop table oauth_token_facts;
 		drop table sessions_before_token_facts;
@@ -43,16 +34,22 @@ func beforeTokenFacts(t testing.TB, pool *pgxpool.Pool) {
 		drop index oauth_narrowed_access_tokens_session`); err != nil {
 		t.Fatalf("put the schema back to its state before the migration: %v", err)
 	}
+	applyMigration(t, pool, actorBindingsMigration)
 }
 
-func applyTokenFacts(t testing.TB, pool *pgxpool.Pool) {
+func applyTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	migration, err := os.ReadFile(tokenFactsMigration)
+	applyMigration(t, pool, tokenFactsMigration)
+}
+
+func applyMigration(t *testing.T, pool *pgxpool.Pool, path string) {
+	t.Helper()
+	migration, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatalf("apply 0075: %v", err)
+		t.Fatalf("apply %s: %v", path, err)
 	}
 }
 

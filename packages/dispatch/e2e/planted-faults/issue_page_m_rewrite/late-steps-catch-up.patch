@@ -15,16 +15,16 @@ diff --git a/packages/dispatch/web/src/features/steps/steps-catch-up.ts b/packag
 index 1d7838d016e..df9d01814d7 100644
 --- a/packages/dispatch/web/src/features/steps/steps-catch-up.ts
 +++ b/packages/dispatch/web/src/features/steps/steps-catch-up.ts
-@@ -57,9 +57,12 @@ function joinCatchUp(queryClient: QueryClient, issueKey: string): SharedCatchUp
-     }
+@@ -59,9 +59,12 @@ function joinCatchUp(queryClient: QueryClient, issueKey: string): SharedCatchUp
      timers = [];
    };
+   const readAgain = () => readingAs(backgroundRead(), owner.read);
 +  let started = false;
    const catchUp = () => {
      stop();
      owner.read();
 +    if (started) return;
 +    started = true;
-     timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
+     timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(readAgain, ms));
    };
    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, catchUp);

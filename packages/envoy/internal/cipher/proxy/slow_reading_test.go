@@ -2,7 +2,8 @@
 //
 // What the watch does with the open calls of a grant whose state changes while one of its readings
 // runs (carried.go). A reading reads the grant's connection and then, for a call that carries one,
-// its values, and either can be slow, fail, or pass a grant that has ended since.
+// its values, and either can be slow, fail, or pass a grant that has ended since. Neither holds up
+// the next reading.
 package proxy
 
 import (
@@ -14,14 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowReading is longer than the watch's interval, and shorter than two.
-const slowReading = watchInterval + time.Second
+// slowConnection is how long a slow connection read takes, inside its bound.
+const slowConnection = watchReadBound - time.Second
 
 // lateGrants is watchedGrants with a gate behind a connection read: "answered " and a placeholder
 // holds a read that has its answer, as the broker's questions to Dispatch do after it read the
@@ -63,18 +65,17 @@ func newSlowRig(t *testing.T, read, other string) (*rig, *lateGrants, func(calls
 
 // TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt: a revocation during a reading ends
 // each call that depends on the grant at that reading or at the next one, whatever the reading was
-// slow in or failed with, and whichever way the call depends on it. The next reading follows a slow
-// one at once: the clock stands still for it. A values read that fails with the grant live ends only
-// the calls that carry a value of it, and only where the broker refuses the grant. A grant that
-// expires during a reading ends, at that reading, the calls handled for it that were open before: the
-// reading holds the time it ended at against the expiry. The other calls end at the next reading.
+// slow in or failed with, and whichever way the call depends on it. The next reading comes at its
+// own moment, also while the values read of the one before is still held. A values read that fails
+// with the grant live ends only the calls that carry a value of it, and only where the broker refuses
+// the grant. A grant that expires during a reading ends, at that reading, the calls handled for it
+// that were open before: the reading holds the time it ended at against the expiry. The other calls
+// end at the next reading.
 //
-// The negative controls: arm the watch from a reading's end, and the calls of a slow reading's rows
-// stay open, but for those that the slow reading itself ends: where its values read finds the end,
-// the calls that carry a value and were open before it, and where the grant expired, the calls
-// named above. Let a failed values read end every call that depends on the grant, and the calls
-// that carry no value of it end where the grant is paused or its token refused. Hold the time a
-// reading started at against the expiry, and the calls of an expired grant wait for the next
+// The negative controls: read the values on the watch's own goroutine, and the calls of a slow values
+// read stay open while it is held. Let a failed values read end every call that depends on the grant,
+// and the calls that carry no value of it end where the grant is paused or its token refused. Hold the
+// time a reading started at against the expiry, and the calls of an expired grant wait for the next
 // reading.
 func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T) {
 	const (
@@ -123,8 +124,9 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 
 	for _, reading := range []struct {
 		what string
-		// slow is the read that lasts slowReading, "" for neither, and values what the values read
-		// fails with from this reading on, nil where it answers.
+		// slow is the read that is held: the connection read for slowConnection, the values read past
+		// the next reading, "" for neither. values is what the values read fails with from this
+		// reading on, nil where it answers.
 		slow   string
 		values error
 		// ended is how the grant ends during the reading, "" where it does not.
@@ -150,7 +152,7 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 				r, grants, await := newSlowRig(t, dependency.read, dependency.other)
 				fake := r.fake(t)
 				if reading.ended == expired {
-					connection, expires := testConnection(), fake.Now().Add(2*watchInterval)
+					connection, expires := testConnection(), fake.Now().Add(watchInterval+slowConnection)
 					connection.Expires = &expires
 					grants.setConnection(workerPlaceholder, connection)
 				}
@@ -178,14 +180,14 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 				if reading.ended != "" {
 					grants.endGrant(workerPlaceholder, testGrantID)
 				}
-				if reading.slow != "" {
-					fake.Advance(slowReading)
+				left := watchInterval
+				if reading.slow == "connection" {
+					fake.Advance(slowConnection)
+					left -= slowConnection
 				}
-				var next *readGate
-				if reading.ended == expired {
-					next = grants.shut(t, "answered "+workerPlaceholder)
+				if reading.slow != "values" {
+					slow.open()
 				}
-				slow.open()
 
 				calls := slices.Concat(dependency.open, dependency.joined)
 				got := make([]string, len(calls))
@@ -213,21 +215,31 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 						return got, read && slices.Equal(got, want)
 					})
 				}
-				if next != nil {
-					awaitEnds("at the slow reading, the next one held", func(i int, call openCall) bool {
+				if reading.ended == expired {
+					awaitEnds("at the slow reading", func(i int, call openCall) bool {
 						return i < len(dependency.open) && call.host == dependency.read
 					}, func() bool { return true })
-					next.open()
 				}
 				ends := func(_ int, call openCall) bool { return reading.ended != "" || call.carries }
-				read := func() bool { return watchHasRead(r.proxy, testGrantID, fake.Now()) }
-				if reading.slow != "" {
-					awaitEnds("at the reading that follows the slow one at once", ends, read)
+				if reading.slow == "values" {
+					fake.Advance(left)
+					awaitEnds("at the next reading, the slow one's values still held", ends, func() bool { return true })
 					return
 				}
-				testwait.Until(t, "the fast reading to end", func() (struct{}, bool) { return struct{}{}, read() })
+				read := func() bool { return watchHasRead(r.proxy, testGrantID, fake) }
+				testwait.Until(t, "the reading to end", func() (struct{}, bool) {
+					return struct{}{}, left < watchInterval || read()
+				})
+				if reading.ended == "" && reading.want != "" {
+					// A command that has not read its answer closeBound after the cut loses it with its
+					// connection, so the clock waits for the answers.
+					awaitEnds("at the reading whose values read is refused", func(i int, call openCall) bool {
+						return i < len(dependency.open) && call.carries
+					}, read)
+				}
 				for _, what := range []string{"at the next reading", "one interval after it"} {
-					fake.Advance(watchInterval)
+					fake.Advance(left)
+					left = watchInterval
 					awaitEnds(what, ends, read)
 				}
 			})
@@ -235,13 +247,15 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 	}
 }
 
-// watchHasRead is whether the watch of grantID has made each reading due by now, or is gone with its
-// last call.
-func watchHasRead(s *Server, grantID string, now time.Time) bool {
+// watchHasRead is whether the watch of grantID has made the reading due now, and it has ended, or is
+// gone with its last call.
+func watchHasRead(s *Server, grantID string, fake *clocktest.Fake) bool {
+	now := fake.Now()
 	s.carried.mu.Lock()
-	defer s.carried.mu.Unlock()
 	g := s.carried.watches[grantID]
-	return g == nil || g.due.After(now)
+	read := g == nil || g.due.After(now)
+	s.carried.mu.Unlock()
+	return read && readingsEnded(s, fake, now)
 }
 
 // endOf is the status and the proxy's code of a call that ended, or its error.
@@ -252,11 +266,14 @@ func endOf(ended called) string {
 	return fmt.Sprintf("%d %s", ended.answer.StatusCode, ended.answer.Header.Get(codeHeader))
 }
 
-// TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid: a slow reading is followed at once by the
-// reading of the interval it ended in, and neither moves the grid.
+// TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid: each moment of the grid has one reading,
+// whatever the readings before it are held by, and a reading that starts late does not move the grid.
+// Calls that join with a check from before the last reading bring the next one forward once, to one
+// interval after the oldest of their checks that still stands, and the grid goes on from there.
 //
-// The negative controls: arm the watch from a reading's end, and no reading follows a slow one. Arm it
-// for the last moment that passed, and an interval whose reading started late gets a second one.
+// The negative controls: arm the watch from a reading's end, and no reading follows one that is held.
+// Arm it for the last moment that passed, and an interval whose reading started late gets a second
+// one. With service-end-next-reading-by-the-join, no call brings a reading forward.
 func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 	open := func(t *testing.T) (r *rig, grants *lateGrants, call *heldCall, first time.Time, reads func() []time.Time) {
 		t.Helper()
@@ -276,22 +293,18 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 		endedWith(t, "the call at the grid's next moment", []*heldCall{call}, http.StatusProxyAuthRequired, codeGrantNotLive, "")
 	}
 
-	t.Run("two slow readings in a row, and a revocation right after the reading that follows them", func(t *testing.T) {
+	t.Run("two readings held in a row, and a revocation right after the reading that follows them", func(t *testing.T) {
 		r, grants, call, first, reads := open(t)
-		fake := r.fake(t)
-		reading := grants.shut(t, "answered "+workerPlaceholder)
+		for _, which := range []string{"first", "second"} {
+			held := grants.shut(t, "answered "+workerPlaceholder)
+			r.watchTick(t)
+			testwait.Receive(t, "the "+which+" held reading", held.arrived)
+		}
 		r.watchTick(t)
-		testwait.Receive(t, "the first slow reading", reading.arrived)
-		second := grants.shut(t, "answered "+workerPlaceholder)
-		fake.Advance(slowReading)
-		reading.open()
-		testwait.Receive(t, "the second slow reading, at once after the first", second.arrived)
-		fake.Advance(slowReading)
-		second.open()
 		next := first.Add(3 * watchInterval)
-		fake.AwaitArmedAt(t, "the watch at the grid's next moment after the third reading", next)
-		ends(t, r, call, next.Sub(fake.Now()))
-		want := []time.Time{first, first.Add(slowReading), first.Add(2 * slowReading), next}
+		awaitWatchesArmed(t, r, next)
+		ends(t, r, call, watchInterval)
+		want := []time.Time{first, first.Add(watchInterval), first.Add(2 * watchInterval), next}
 		if got := reads(); !slices.EqualFunc(got, want, time.Time.Equal) {
 			t.Fatalf("the watch read the grant at %v; want %v", got, want)
 		}
@@ -301,15 +314,38 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 		r, _, call, first, reads := open(t)
 		fake := r.fake(t)
 		r.watchTick(t)
-		fake.AwaitArmedAt(t, "the watch at the moment after its first reading", first.Add(watchInterval))
-		fake.StepWall(slowReading)
+		awaitWatchesArmed(t, r, first.Add(watchInterval))
+		const passed = watchInterval + time.Second
+		fake.StepWall(passed)
 		fake.Advance(watchInterval)
-		late, next := first.Add(watchInterval+slowReading), first.Add(3*watchInterval)
+		late, next := first.Add(watchInterval+passed), first.Add(3*watchInterval)
 		testwait.Until(t, "the watch to wait for the grid's next moment after the late reading", func() (struct{}, bool) {
-			return struct{}{}, len(reads()) > 1 && watchHasRead(r.proxy, testGrantID, fake.Now())
+			return struct{}{}, len(reads()) > 1 && watchHasRead(r.proxy, testGrantID, fake)
 		})
 		ends(t, r, call, next.Sub(fake.Now()))
 		want := []time.Time{first, late, next}
+		if got := reads(); !slices.EqualFunc(got, want, time.Time.Equal) {
+			t.Fatalf("the watch read the grant at %v; want %v", got, want)
+		}
+	})
+
+	t.Run("calls join with checks from before the last reading", func(t *testing.T) {
+		r, _, call, first, reads := open(t)
+		fake := r.fake(t)
+		r.watchTick(t)
+		awaitWatchesArmed(t, r, first.Add(watchInterval))
+		fake.Advance(time.Second)
+		for _, age := range []time.Duration{0, 2 * time.Second, 3 * time.Second, time.Second, 2 * time.Second, watchInterval + time.Second} {
+			standingCall(t, r, workerPlaceholder, requests.AirlockConnection{GrantID: testGrantID}, fake.Now().Add(-age), func(*cutCall) {})
+		}
+		forward := first.Add(2 * time.Second)
+		if due := nextReadings(r.proxy)[testGrantID]; !due.Equal(forward) {
+			t.Fatalf("the next reading is due at %v once the calls have joined; want %v", due, forward)
+		}
+		fake.Set(forward)
+		awaitWatchesArmed(t, r, forward.Add(watchInterval))
+		ends(t, r, call, watchInterval)
+		want := []time.Time{first, forward, forward.Add(watchInterval)}
 		if got := reads(); !slices.EqualFunc(got, want, time.Time.Equal) {
 			t.Fatalf("the watch read the grant at %v; want %v", got, want)
 		}

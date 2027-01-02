@@ -14,11 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type countingQueryer struct {
@@ -36,6 +38,10 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 	return c.q.Query(ctx, sql, args...)
 }
 
+func (c *countingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(c)
+}
+
 func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	c.statements += batch.Len()
 	return c.q.SendBatch(ctx, batch)
@@ -43,8 +49,6 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	served := tree.Deps.SpecForm
 	const scale = 4
 	sizes := []int{301, scale * 301}
 	for _, test := range []struct {
@@ -55,6 +59,9 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 		{name: "clean", body: "Dispatch shows the person each question."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree := newRootedFormTree(t)
+			served := tree.Deps.SpecForm
 			issues := map[int]apitest.FormIssue{}
 			for _, count := range sizes {
 				var spec strings.Builder
@@ -69,7 +76,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			judge := func(count int) {
 				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
 				counter := &countingQueryer{q: tree.Database.Pool}
-				result, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, nil, documents, specform.ActRequest)
+				result, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, conversationkit.TermsUnheld(), documents, specform.ActRequest)
 				if err != nil {
 					t.Fatalf("judge %d statements: %v", count, err)
 				}
@@ -126,7 +133,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 			t.Fatalf("under a root of %d approved documents the judgment read the names %q, want %d", count, names, count)
 		}
 		counter := &countingQueryer{q: tree.Database.Pool}
-		if _, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, nil, documents, specform.ActRequest); err != nil {
+		if _, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, conversationkit.TermsUnheld(), documents, specform.ActRequest); err != nil {
 			t.Fatalf("judge under a root of %d approved documents: %v", count, err)
 		}
 		sent[count] = counter.statements

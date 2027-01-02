@@ -1,4 +1,6 @@
 {
+  "branch": "main",
+  "bot_login": "legion-implementer[bot]",
   "repo": "acme/widgets",
   "from": "2026-12-09T05:00:00Z",
   "days": 7,
@@ -36,7 +38,6 @@
     }
   ],
   "merged": [1, 2, 3],
-  "merged_before": [90, 91],
   "main_history": {
     "ref": "origin/main",
     "tip_committed_at": "2026-12-16T06:00:00Z",
@@ -223,6 +224,7 @@
     {
       "id": 201,
       "event": "push",
+      "path": ".github/workflows/ci.yaml",
       "head_sha": "staged-c",
       "conclusion": "success",
       "status": "completed",
@@ -232,6 +234,7 @@
     {
       "id": 202,
       "event": "merge_group",
+      "path": ".github/workflows/ci.yaml",
       "head_sha": "landed-c",
       "conclusion": "success",
       "status": "completed",
@@ -397,6 +400,7 @@
         "run": {
           "id": 201,
           "event": "push",
+          "path": ".github/workflows/ci.yaml",
           "head_sha": "staged-c",
           "conclusion": "success",
           "status": "completed",
@@ -408,7 +412,8 @@
             "name": "test-x86_64 (2)",
             "status": "completed",
             "conclusion": "success"
-          }
+          },
+          {"id": 32, "name": "ci-ok", "status": "completed", "conclusion": "success"}
         ],
         "failed_targets": {}
       },

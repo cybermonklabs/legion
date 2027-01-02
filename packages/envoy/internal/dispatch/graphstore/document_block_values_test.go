@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,7 +56,7 @@ func blockValuesWriters() []blockValuesWriter {
 
 func blockValuesNode(id, project string, parties ...string) Node {
 	return Node{
-		Kind: blockKind, ID: id, Supertag: blockKind, Visibility: VisibilityProject, State: StateLive,
+		Type: TypeBlock, ID: id, Visibility: VisibilityProject, State: StateLive,
 		Project: project, Parties: parties, MadeAt: blockValuesAt, MadeBy: blockValuesWho, SourceEvent: blockValuesCause,
 	}
 }
@@ -151,7 +152,7 @@ func TestAMoveOfABlocksVisibilityIsAlwaysStated(t *testing.T) {
 			if stated := baseValuesStated(t, ctx, database, block.ID); !slices.Equal(stated, want) {
 				t.Errorf("%s states %v once its visibility moved to its document's with its state, want %v", block.ID, stated, want)
 			}
-			if value, held, err := CurrentValue(ctx, database.Pool, blockKind, block.ID, AttributeVisibility); err != nil || !held || value != VisibilityProject {
+			if value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, blockKind, block.ID, AttributeVisibility); err != nil || !held || value != VisibilityProject {
 				t.Errorf("the log's newest visibility of %s is %q (held %t, %v), want %q", block.ID, value, held, err, VisibilityProject)
 			}
 		})
@@ -165,7 +166,7 @@ func TestAProjectABlockTakesLaterIsAlwaysStated(t *testing.T) {
 	fill := blockValuesWriter{"FillScopes", "BVF", func(ctx context.Context, tx pgx.Tx, nodes []Node) error {
 		scopes := make([]Scope, len(nodes))
 		for index, node := range nodes {
-			scopes[index] = Scope{Kind: node.Kind, ID: node.ID, Project: node.Project}
+			scopes[index] = Scope{Kind: node.Type.Kind(), ID: node.ID, Project: node.Project}
 		}
 		_, err := FillScopes(ctx, tx, scopes)
 		return err

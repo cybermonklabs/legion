@@ -8,28 +8,22 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type AcceptedDeliveryForTest = AcceptedDelivery
-
 func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing }
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
-
-type BroadcastRecoveryForTest = BroadcastRecovery
 
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
 
 type CommentListCacheForTest = CommentListCache
 
-var CommentListCacheGetForTest = (*CommentListCache).get
+var CommentListCacheGetForTest = (*CommentListCache).Get
 
 func CommentListCacheHeldForTest(v *CommentListCache) int64 { return v.held }
 
@@ -41,17 +35,15 @@ func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.mu }
 
 func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Order }
 
-var CommentListCachePutForTest = (*CommentListCache).put
-
-var CommentListContinuedByForTest = (*commentList).continuedBy
+var CommentListContinuedByForTest = (*CommentList).ContinuedBy
 
 type CommentListEntryForTest = commentListEntry
 
 func CommentListEntryKeyForTest(v *commentListEntry) *CommentListKey { return &v.key }
 
-type CommentListForTest = commentList
+type CommentListForTest = CommentList
 
-var CommentListGzippedForTest = (*commentList).gzipped
+var CommentListGzippedForTest = (*CommentList).Gzipped
 
 type CommentListKeyFieldsForTest struct {
 	Filter string
@@ -59,9 +51,9 @@ type CommentListKeyFieldsForTest struct {
 	Trees  bool
 }
 
-func CommentListKeyFilterForTest(v *CommentListKey) string { return v.filter }
+func CommentListKeyFilterForTest(v *CommentListKey) string { return v.Filter }
 
-func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.owner }
+func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.Owner }
 
 type CommentListMarkFieldsForTest struct {
 	Comment [16]byte
@@ -69,15 +61,15 @@ type CommentListMarkFieldsForTest struct {
 	Xmin    uint32
 }
 
-type CommentListMarkForTest = commentListMark
+type CommentListMarkForTest = CommentListMark
 
-func CommentListPieceDeflatedForTest(v *commentListPiece) []byte { return v.deflated }
+func CommentListPieceDeflatedForTest(v *CommentListPiece) []byte { return v.Deflated }
 
-func CommentListPiecesForTest(v *commentList) []commentListPiece { return v.pieces }
+func CommentListPiecesForTest(v *CommentList) []CommentListPiece { return v.Pieces }
 
-var CommentListPlainForTest = (*commentList).plain
+var CommentListPlainForTest = (*CommentList).Plain
 
-func CommentListRowEncodedForTest(v *commentListRow) []byte { return v.encoded }
+func CommentListRowEncodedForTest(v *CommentListRow) []byte { return v.Encoded }
 
 type CommentListRowFieldsForTest struct {
 	CreatedAt time.Time
@@ -85,13 +77,13 @@ type CommentListRowFieldsForTest struct {
 	Id        string
 }
 
-type CommentListRowForTest = commentListRow
+type CommentListRowForTest = CommentListRow
 
-func CommentListRowIdForTest(v *commentListRow) string { return v.id }
+func CommentListRowIdForTest(v *CommentListRow) string { return v.Id }
 
-func CommentListRowsForTest(v *commentList) []*commentListRow { return v.rows }
+func CommentListRowsForTest(v *CommentList) []*CommentListRow { return v.Rows }
 
-func CommentListSizeForTest(v *commentList) int { return v.size }
+func CommentListSizeForTest(v *CommentList) int { return v.Size }
 
 type CommentListStampFieldsForTest struct {
 	Epoch     int64
@@ -100,55 +92,9 @@ type CommentListStampFieldsForTest struct {
 	Watermark int64
 }
 
-type CommentListStampForTest = commentListStamp
-
-var CommentPartiesOfForTest = commentPartiesOf
-
-var CommentStoreWriteRowNodeForTest = CommentStoreWrite.RowNode
-
-type CreateMessageInputForTest = CreateMessageInput
+type CommentListStampForTest = CommentListStamp
 
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
-
-var EventGapRereadDueForTest = (*eventGapReread).due
-
-type EventGapRereadForTest = eventGapReread
-
-var EventGapRereadScheduleForTest = (*eventGapReread).schedule
-
-var EventGapRereadStopForTest = (*eventGapReread).stop
-
-func EventGapRereadTimerForTest(v *eventGapReread) clock.Timer { return v.timer }
-
-func EventGapRereadWaitForTest(v *eventGapReread) time.Duration { return v.wait }
-
-const EventRelayGapMinForTest = eventRelayGapMin
-
-const EventRelayRetryForTest = EventRelayRetry
-
-func EventStreamRelayAfterReadForTest(v *EventStreamRelay) *func(safe int64, gap events.Gap) {
-	return &v.afterRead
-}
-
-func EventStreamRelayAroundPageForTest(v *EventStreamRelay) *func() (ended func()) {
-	return &v.aroundPage
-}
-
-func EventStreamRelayClockForTest(v *EventStreamRelay) *clock.Clock { return &v.clock }
-
-func EventStreamRelayGapFallbackForTest(v *EventStreamRelay) *time.Duration { return &v.gapFallback }
-
-func EventStreamRelayLagEveryForTest(v *EventStreamRelay) *time.Duration { return &v.lagEvery }
-
-var EventStreamRelayMeasureLagForTest = (*EventStreamRelay).measureLag
-
-func EventStreamRelayStartingForTest(v *EventStreamRelay) chan struct{} { return v.starting }
-
-func EventStreamRelayStartsReadForTest(v *EventStreamRelay) int { return v.startsRead }
-
-var EventStreamRelayWindowForTest = (*EventStreamRelay).window
-
-var GapRereadNowForTest = gapRereadNow
 
 func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
 	return v.conns
@@ -171,10 +117,6 @@ func LiveSocketOverflowedFuncForTest(v *LiveSocket) func() bool { return v.overf
 
 const LiveSocketQueueForTest2 = LiveSocketQueue
 
-var LiveSocketSetWaitForTest = (*LiveSocketSet).Wait
-
-func LiveSocketSetWaitFuncForTest(v *LiveSocketSet) func() { return v.Wait }
-
 func LiveSocketStopReadDeadlineFuncForTest(v *LiveSocket) func() { return v.StopReadDeadline }
 
 const LiveSocketWriteWaitForTest = liveSocketWriteWait
@@ -183,50 +125,32 @@ type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 
-const MaxDeliveryWindowForTest = maxDeliveryWindow
-
 const MaxEventPageForTest = MaxEventPage
 
-var NewCommentListForTest = newCommentList
-
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
+	return &CommentListKey{Filter: f.Filter, Owner: f.Owner, Trees: f.Trees, Schema: pmdoc.ServedSchema()}
 }
 
-func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *commentListMark {
-	return &commentListMark{comment: f.Comment, seq: f.Seq, xmin: f.Xmin}
+func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *CommentListMark {
+	return &CommentListMark{Comment: f.Comment, Seq: f.Seq, Xmin: f.Xmin}
 }
 
-func NewCommentListRowForTest(f CommentListRowFieldsForTest) *commentListRow {
-	return &commentListRow{createdAt: f.CreatedAt, encoded: f.Encoded, id: f.Id}
+func NewCommentListRowForTest(f CommentListRowFieldsForTest) *CommentListRow {
+	return &CommentListRow{CreatedAt: f.CreatedAt, Encoded: f.Encoded, Id: f.Id}
 }
 
-func NewCommentListStampForTest(f CommentListStampFieldsForTest) *commentListStamp {
-	return &commentListStamp{Epoch: f.Epoch, RaisedBy: f.RaisedBy, Storage: f.Storage, Watermark: f.Watermark}
+func NewCommentListStampForTest(f CommentListStampFieldsForTest) *CommentListStamp {
+	return &CommentListStamp{Epoch: f.Epoch, RaisedBy: f.RaisedBy, Storage: f.Storage, Watermark: f.Watermark}
 }
 
 func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 	return &LiveSocket{Closed: f.Closed, Stream: f.Stream}
 }
 
-const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
-
-var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
-
-type RelayGenerationForTest = relayGeneration
-
-func RelayGenerationWakeForTest(v *relayGeneration) chan struct{} { return v.wake }
-
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
-type ShapedMessageForTest = ShapedMessage
-
-type SubscriberForTest = Subscriber
-
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
 var UnsubscribeRequestsForTest = UnsubscribeRequests
-
-type UserAgentStatesForTest = UserAgentStates

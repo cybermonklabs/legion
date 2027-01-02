@@ -202,6 +202,40 @@ func TestAListingOfWorkflowRunsHoldsEachSuiteItDidNotGiveAsListed(t *testing.T) 
 	}
 }
 
+func TestWorkflowNamesSurviveOmissionAndStateMergeWithoutRearm(t *testing.T) {
+	t.Parallel()
+	r, h := newMissedRig(t), missedHead(99)
+	recordWorkflowDelivery(t, r, h, "501", "experiment-tests", 701, 1)
+	r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"),
+		completedSuite(h, "501", 1, "2026-11-19T15:37:00Z"))
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("initial workflow published %d settlements, want 1", got)
+	}
+	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	withoutName := contracts.SuiteEventObservation{
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "501",
+		Path: ".github/workflows/experiment-tests.yaml", Event: "pull_request", RunID: "701", Attempt: 1,
+	}
+	if _, err := r.store.RecordSuiteEvent(t.Context(), withoutName); err != nil {
+		t.Fatal(err)
+	}
+	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if after.SuiteFacts["501"].Name != "experiment-tests" || after.Hash() != before.Hash() ||
+		after.Generation != before.Generation || after.LastEventAt != before.LastEventAt || !after.SettledEmitted {
+		t.Fatalf("omitting workflow name lost it or rearmed: before %+v after %+v", before, after)
+	}
+	withoutLabel := before
+	withoutLabel.SuiteFacts = map[string]SuiteFacts{"501": {
+		Path: ".github/workflows/experiment-tests.yaml", Event: "pull_request", RunID: "701",
+		Attempts: []Attempt{{Number: 1}},
+	}}
+	for _, states := range [][]State{{before, withoutLabel}, {withoutLabel, before}} {
+		if merged := MergeStates(states...); merged.SuiteFacts["501"].Name != "experiment-tests" {
+			t.Fatalf("state merge dropped supplied name: %+v", merged.SuiteFacts)
+		}
+	}
+}
+
 func TestSuiteEventDecisionsExcludeMarkOnlyAndSkippedFacts(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -258,7 +292,7 @@ func TestSuiteEventDecisionComesFromTheAcceptedRetry(t *testing.T) {
 	h := head{delivery.Owner, delivery.Repo, delivery.Number, delivery.SHA}
 	putRecord(t, s, h, func(st *State) { st.Webhook = true })
 	calls := 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}

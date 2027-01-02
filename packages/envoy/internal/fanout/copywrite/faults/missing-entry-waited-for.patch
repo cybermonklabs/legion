@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -52,7 +52,6 @@
+ )
+ 
+ const (
+-	missingTries = 20
+ 	missingWait  = 100 * time.Millisecond
+ )
+ 
+@@ -787,9 +786,9 @@
+ // readOut reads an entry that the mailboxes' leader lists. It can be one that the leader cannot give out: it counts
+ // as missing once that leader has said so in twenty tries, and the session's copies go on past it.
+ func (w *Writer) readOut(seq uint64) (*nats.RawStreamMsg, error) {
+-	for try := 1; ; try++ {
++	for {
+ 		entry, err := w.mail.At(w.ctx, seq)
+-		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
++		if !errors.Is(err, bus.ErrUnreadableSubject) {
+ 			return entry, err
+ 		}
+ 		select {

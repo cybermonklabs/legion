@@ -4,7 +4,7 @@ set -uo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=bazel/sh/test-lib.sh
 . "$here/../sh/test-lib.sh"
-work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/optional-packages.XXXXXXXX")
+work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/optional-packages.XXXXXXXX") || exit 1
 cd -- "$work" || exit 1
 export HOME="$work"
 

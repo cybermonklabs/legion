@@ -1,9 +1,10 @@
+import { PersonAvatar } from "@legion/design/forms";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
@@ -74,17 +75,13 @@ export function AssigneeControl({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
             >
               {assignee === null ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                  data-initial={assignee.charAt(0).toUpperCase()}
-                />
+                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
               )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>

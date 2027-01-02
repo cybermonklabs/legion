@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A tester's report that waits on checks of a pull request that closes without a merge no longer stays in testing for ever. Dispatch ends the report and tells the issue's architect once. The test does not run again on the same closed work; if the pull request reopens, its checks decide the report.
+time: 2026-12-31T08:03:06Z
+custom:
+  Issue: INFRA-3570

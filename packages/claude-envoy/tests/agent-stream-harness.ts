@@ -148,6 +148,7 @@ export function running(
       | "now"
       | "observe"
       | "paneCards"
+      | "startedAt"
       | "tagFor"
       | "transcript"
       | "transcriptSources"

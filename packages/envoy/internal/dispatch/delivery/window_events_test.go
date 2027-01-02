@@ -22,13 +22,53 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAQueueMoveWhoseTimeCannotBeReadIsJournalledWithItsRecordedTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	logs := captureIntakeLogs(t)
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	})
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	in.windowRepos = []string{deliveryRepo}
+	const row = "acme/widgets #24 added_to_merge_queue head=head-24 github: at=recorded"
+	for i, step := range []struct{ name, delivery, want string }{
+		{"an entry", "entry-1", row},
+		{"the same delivery again", "entry-1", row},
+		{"a later entry at the same head", "entry-2", row + "\n" + row},
+	} {
+		envelope := mergeGroupEnvelope(t, step.delivery, map[string]string{"kind": "pr", "action": "enqueued", "repo": deliveryRepo, "number": "24",
+			"head_sha": "head-24", "head_ref": "feature-24", "base_ref": "main", "state": "open", "draft": "false", "stack_read": "true",
+			"updated_at": "2026-01-01T00:55:00Z"})
+		envelope.Topic = contracts.GithubResourceSubject("acme", "widgets", "pr", "24")
+		if _, failures := in.route(ctx, nil, envelope); failures != nil {
+			t.Fatalf("%s: route returned the failures %v", step.name, failures)
+		}
+		if got := journalRowsSince(t, ctx, pool, 0); got != step.want {
+			t.Errorf("%s: the journal holds\n%s\nwant\n%s", step.name, got, step.want)
+		}
+		if i == 0 {
+			var lines []map[string]any
+			for _, line := range logs() {
+				if line["level"] == "WARN" || line["level"] == "ERROR" {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["number"] != float64(24) || lines[0]["action"] != "enqueued" || lines[0]["error"] == nil {
+				t.Errorf("an entry whose time GitHub does not answer logged %v, want one WARN that names it", lines)
+			}
+		}
+	}
+}
 
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
@@ -123,7 +163,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			want: []string{"acme/widgets #7 added_to_merge_queue head=head-7 github: at=2026-01-01T00:07:30Z"}},
 		{name: "a queue exit", event: pr(8, "dequeued", "head-8", "main", "open", "2026-01-01T00:08:00Z"),
 			want: []string{"acme/widgets #8 removed_from_merge_queue head=head-8 github: at=2026-01-01T00:08:30Z"}},
-		{name: "a queue entry whose timeline GitHub does not answer", event: pr(24, "enqueued", "head-24", "main", "open", "2026-01-01T00:55:00Z")},
 		{name: "a label added", event: pr(9, "labeled", "head-9", "main", "open", "2026-01-01T00:09:00Z"),
 			want: []string{"acme/widgets #9 labeled head=head-9 github: at=2026-01-01T00:09:00Z"}},
 		{name: "a label removed", event: pr(10, "unlabeled", "head-10", "main", "open", "2026-01-01T00:10:00Z"),
@@ -513,7 +552,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 		slog.New(slog.NewTextHandler(&logs, nil)), map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)})
 	if err == nil {
-		err = applyWindowSourceTx(message, pool, runs, mergewindow.ApprovalCheck{}, windowSource{
+		err = applyWindowSourceTx(message, pool, runs, windowSource{
 			repo:   repo,
 			p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 			fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
@@ -533,8 +572,8 @@ func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(err, errWindowMalformed) || handled {
-		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, err)
+	if handled, failures := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(joined(failures), errWindowMalformed) || handled {
+		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, failures)
 	}
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 0 {
 		t.Fatalf("%d gaps recorded before settling the malformed approval, want none", gaps)
@@ -560,7 +599,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cirecordtest.Store,
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := cirecord.OpenReader(conn, js)
+	records, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

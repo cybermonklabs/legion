@@ -1,8 +1,12 @@
 package pmdoc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -77,95 +81,222 @@ func TestASchemasDigestNamesItsContent(t *testing.T) {
 	}
 }
 
-func servedValueWithCalloutKindDefault(t *testing.T, value any) BlockSchema {
-	t.Helper()
-	var schema BlockSchema
-	if err := json.Unmarshal(SchemaJSON(), &schema); err != nil {
-		t.Fatalf("decode the served manifest: %v", err)
-	}
-	changeManifestAttribute(t, &schema, "callout", "kind", func(attr *BlockAttributeSchema) {
-		attr.Default = value
-	})
-	return schema
-}
-
-// A schema's defaults are kept through an install that adds one, and not through one that moves or
-// withdraws one, a default that an install between the two added included.
+// UnderOneSchema runs work again as often as an install lands during it, and answers what the
+// run that no install overtook made, with the schema of that run. Nothing that an overtaken run
+// answers escapes, its error included.
 //
 //nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
-func TestKeptDefaultsSinceFollowsEachInstall(t *testing.T) {
-	if err := installStoreManifest(t, servedValueWithCalloutKindDefault(t, nil)); err != nil {
+func TestUnderOneSchemaRunsWorkUntilNoInstallOvertakesIt(t *testing.T) {
+	spellings := [2]BlockSchema{
+		servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1),
+		servedValueWithCalloutKindCreatableSince(t, 1),
+	}
+	if err := installStoreManifest(t, spellings[0]); err != nil {
 		t.Fatal(err)
 	}
-	served := map[string]Schema{"no default": ServedSchema()}
-	for _, step := range []struct {
-		name  string
-		value func() BlockSchema
-		kept  map[string]bool
-	}{
-		{"note", func() BlockSchema { return servedValueWithCalloutKindDefault(t, "note") },
-			map[string]bool{"no default": true}},
-		{"warning", func() BlockSchema { return servedValueWithCalloutKindDefault(t, "warning") },
-			map[string]bool{"no default": false, "note": false}},
-		{"not creatable", func() BlockSchema { return servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1) },
-			map[string]bool{"note": false, "warning": false}},
-		{"creatable again", func() BlockSchema { return servedValueWithCalloutKindCreatableSince(t, 1) },
-			map[string]bool{"warning": false, "not creatable": true}},
-		{"no default again", func() BlockSchema { return servedValueWithCalloutKindDefault(t, nil) },
-			map[string]bool{"not creatable": false, "creatable again": false}},
-	} {
-		if err := Install(step.value()); err != nil {
-			t.Fatalf("install %q: %v", step.name, err)
-		}
-		served[step.name] = ServedSchema()
-		if !KeptDefaultsSince(ServedSchema()) {
-			t.Errorf("after the install of %q the served schema's own defaults are not kept", step.name)
-		}
-		for earlier, want := range step.kept {
-			if got := KeptDefaultsSince(served[earlier]); got != want {
-				t.Errorf("after the install of %q the defaults since %q are kept: %t, want %t", step.name, earlier, got, want)
+	landed := 0
+	for _, installs := range []int{0, 1, 2, 5} {
+		runs := 0
+		var ran Schema
+		made, schema, err := UnderOneSchema(t.Context(), func(under Schema) (int, error) {
+			runs++
+			ran = under
+			if runs > installs {
+				return runs, nil
 			}
+			landed++
+			if err := Install(spellings[landed%2]); err != nil {
+				t.Fatal(err)
+			}
+			return runs, errors.New("refused under a schema the process no longer serves")
+		})
+		if err != nil || runs != installs+1 || made != runs || schema != ran || schema != ServedSchema() {
+			t.Errorf("work %d installs overtook ran %d times and answered %d (%v), under its last run's schema %t and the served one %t; want %d runs and the last one's answer under both",
+				installs, runs, made, err, schema == ran, schema == ServedSchema(), installs+1)
 		}
 	}
 }
 
-// UnderOneSchema runs work once more where an install landed during it, answers what the second
-// run made with the schema it ran under, and answers ErrSchemaChangedTwice where a second install
-// landed during that run.
+// Once its caller's context has ended, work that an install overtakes answers the context's
+// error and does not run again; work that no install overtakes keeps its own answer.
 //
 //nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
-func TestUnderOneSchemaRunsWorkOnceMoreAfterAnInstall(t *testing.T) {
+func TestUnderOneSchemaEndsAnOvertakenRunWithItsCaller(t *testing.T) {
 	first := servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1)
 	second := servedValueWithCalloutKindCreatableSince(t, 1)
 	if err := installStoreManifest(t, first); err != nil {
 		t.Fatal(err)
 	}
-	runs := 0
-	made, schema, err := UnderOneSchema(func(Schema) (int, error) {
-		runs++
-		if runs == 1 {
-			if err := Install(second); err != nil {
+	for _, overtaken := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		runs := 0
+		made, _, err := UnderOneSchema(ctx, func(Schema) (int, error) {
+			runs++
+			if overtaken && runs == 1 {
+				if err := Install(second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cancel()
+			return runs, nil
+		})
+		cancel()
+		switch {
+		case overtaken && (!errors.Is(err, context.Canceled) || made != 0 || runs != 1):
+			t.Errorf("overtaken work whose caller ended ran %d times and answered %d, %v; want one run and %v", runs, made, err, context.Canceled)
+		case !overtaken && (err != nil || made != 1 || runs != 1):
+			t.Errorf("undisturbed work whose caller ended ran %d times and answered %d, %v; want its one run's answer", runs, made, err)
+		}
+	}
+}
+
+// A document whose callout names no kind declares the version of the kind that the writer writes for
+// it, since its text holds it. A client reads the live document, which holds no kind, without it.
+//
+//nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
+func TestDocumentSinceCountsTheDefaultThatTheWriterWrites(t *testing.T) {
+	version := SchemaVersion()
+	bare := &Node{Type: "doc", Children: []*Node{{Type: "callout", Children: []*Node{{Type: "paragraph"}}}}}
+	for _, test := range []struct {
+		name     string
+		fallback any
+		counts   bool
+	}{
+		{name: "the writer writes a default kind", fallback: "note", counts: true},
+		{name: "the callout has no default kind"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var value BlockSchema
+			if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+				t.Fatalf("decode the served manifest: %v", err)
+			}
+			changeManifestAttribute(t, &value, "callout", "kind", func(attr *BlockAttributeSchema) {
+				attr.Since, attr.CreatableSince, attr.Default = version, version, test.fallback
+			})
+			if err := installStoreManifest(t, value); err != nil {
 				t.Fatal(err)
 			}
-		}
-		return runs, nil
-	})
-	if err != nil || runs != 2 || made != 2 || schema != ServedSchema() {
-		t.Errorf("work an install overtook once ran %d times and answered %d under the served schema %t, %v; want a second run's answer under it", runs, made, schema == ServedSchema(), err)
+			if got := DocumentSince(bare); (got == version) != test.counts {
+				t.Errorf("DocumentSince(a callout without a kind) = %d; the kind is of version %d and counts: %t", got, version, test.counts)
+			}
+			if got := LiveDocumentSince(bare); got == version {
+				t.Errorf("LiveDocumentSince(a callout without a kind) = %d, but the live document holds no kind", got)
+			}
+		})
 	}
-	runs = 0
-	_, _, err = UnderOneSchema(func(Schema) (int, error) {
-		runs++
-		value := first
-		if runs == 2 {
-			value = second
+}
+
+// A build creates an element from the later of two versions: the one that the store gives and the
+// one that this build's manifest gives. A store that gives an earlier one opens no creation, so a
+// migration leaves alone each number that a running build serves, and a store that gives a later
+// one still puts the creation off.
+func TestAnElementIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testing.T) {
+	built := BuiltSchemaVersion()
+	own := func(_, own int) int { return own }
+	later := func(int, int) int { return built + 2 }
+	creating := func(t *testing.T, creatableSince func(since, own int) int) BlockSchema {
+		t.Helper()
+		var value BlockSchema
+		if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+			t.Fatalf("decode the embedded manifest: %v", err)
 		}
-		if err := Install(value); err != nil {
-			t.Fatal(err)
+		normalizeVersions(&value)
+		for index := range value.Types {
+			typ := &value.Types[index]
+			typ.CreatableSince = creatableSince(typ.Since, typ.CreatableSince)
+			for index := range typ.Attributes {
+				attr := &typ.Attributes[index]
+				attr.CreatableSince = creatableSince(attr.Since, attr.CreatableSince)
+				if attr.IssueTreeCreatableSince > 0 {
+					attr.IssueTreeCreatableSince = creatableSince(1, attr.IssueTreeCreatableSince)
+				}
+				for choice, versions := range attr.ChoiceVersions {
+					versions.CreatableSince = creatableSince(versions.Since, versions.CreatableSince)
+					attr.ChoiceVersions[choice] = versions
+				}
+			}
 		}
-		return runs, nil
-	})
-	if !errors.Is(err, ErrSchemaChangedTwice) || runs != 2 {
-		t.Errorf("work two installs overtook ran %d times and answered %v, want two runs and %v", runs, err, ErrSchemaChangedTwice)
+		return value
+	}
+	encoded := func(t *testing.T, value BlockSchema) string {
+		t.Helper()
+		text, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode a block schema: %v", err)
+		}
+		return string(text)
+	}
+	for _, row := range []struct {
+		name         string
+		stored, want func(since, own int) int
+	}{
+		{"the store creates each element as soon as it is read", func(since, _ int) int { return since }, own},
+		{"the store creates each element from this build's version", own, own},
+		{"the store creates each element from a later version", later, later},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored := creating(t, row.stored)
+			before := encoded(t, stored)
+			if err := installStoreManifest(t, stored); err != nil {
+				t.Fatalf("install the store's schema: %v", err)
+			}
+			if after := encoded(t, stored); after != before {
+				t.Errorf("the install changed its caller's value to\n%s\nfrom\n%s", after, before)
+			}
+			want := creating(t, row.want)
+			if served := encoded(t, active.Load().schema); served != encoded(t, want) {
+				t.Errorf("the installed schema is\n%s\nwant\n%s", served, encoded(t, want))
+			}
+			for _, typ := range want.Types {
+				created := typ.CreatableSince <= built
+				if got := creatable(Element{Kind: TypedBlockElement, Name: typ.Name}); got != created {
+					t.Errorf("typed block %s is creatable: %t, want %t", typ.Name, got, created)
+				}
+				if !created && len(typ.Parents) == 0 {
+					if _, err := ParseForWrite(":::"+typ.Name+"{#staged}\nBody.\n:::\n", nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "but cannot write it yet") {
+						t.Errorf("a write that makes the staged typed block %s = %v, want it refused", typ.Name, err)
+					}
+				}
+				for _, attr := range typ.Attributes {
+					element := Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name}
+					if got, want := creatable(element), attr.CreatableSince <= built; got != want {
+						t.Errorf("%s is creatable: %t, want %t", element, got, want)
+					}
+					if attr.IssueTreeCreatableSince > 0 {
+						if got, want := CanIntroduceQualifiedPlanNeed(), attr.IssueTreeCreatableSince <= built; got != want {
+							t.Errorf("a need into another issue can be introduced: %t, want %t", got, want)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAnEnumsChoiceIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testing.T) {
+	t.Parallel()
+	own := BlockAttributeSchema{Choices: []string{"low", "high"}, ChoiceVersions: map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}}
+	for _, row := range []struct {
+		name         string
+		stored, want map[string]BlockElementVersions
+	}{
+		{"the store gives no choice a version", nil, map[string]BlockElementVersions{"high": {CreatableSince: 5}}},
+		{"the store creates the choice as soon as it is read", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 3}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}},
+		{"the store creates the choice from this build's version", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}},
+		{"the store creates the choice from a later version", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 7}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 7}}},
+		{"the store has a choice that this build does not declare", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}, "newest": {Since: 6, CreatableSince: 7}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}, "newest": {Since: 6, CreatableSince: 7}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			choices := append(slices.Clone(own.Choices), slices.Sorted(maps.Keys(row.stored))...)
+			before := maps.Clone(row.stored)
+			served := BlockAttributeSchema{Choices: slices.Compact(slices.Sorted(slices.Values(choices))), ChoiceVersions: row.stored}
+			holdBackAttribute(&served, own)
+			if !maps.Equal(served.ChoiceVersions, row.want) {
+				t.Errorf("the choices are created from %+v, want %+v", served.ChoiceVersions, row.want)
+			}
+			if !maps.Equal(row.stored, before) {
+				t.Errorf("the store's own versions changed to %+v from %+v", row.stored, before)
+			}
+		})
 	}
 }

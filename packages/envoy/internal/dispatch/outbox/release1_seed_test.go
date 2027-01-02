@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -42,10 +41,15 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 	`, post, target, laterDirect)
 	var event int64
 	if err := db.Pool.QueryRow(context.Background(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'comment.created', $1, jsonb_build_object('id', $2::text, 'mentions', jsonb_build_array(
-			jsonb_build_object('target', $3::text, 'delivery', 'steer'))), true, now())
-		returning id
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			values (0, 'comment.created', $1, jsonb_build_object('id', $2::text, 'mentions', jsonb_build_array(
+				jsonb_build_object('target', $3::text, 'delivery', 'steer'))), true)
+			returning id
+		), delivered as (
+			insert into event_delivery_state (id, published_at) select id, now() from written
+		)
+		select id from written
 	`, author, post, target).Scan(&event); err != nil {
 		t.Fatalf("seed the direct post's event: %v", err)
 	}
@@ -71,9 +75,13 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		       ($1, $2, 2, 'steer', $3, 'pending', now(), now() - interval '5 minutes')
 	`, abandoned, target, laterDirect)
 	laterExec(t, db, "the retried direct post's comment.created", `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'comment.created', $1, jsonb_build_object('id', $2::text, 'mentions', jsonb_build_array(
-			jsonb_build_object('target', $3::text, 'delivery', 'steer'))), true, now())
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			values (0, 'comment.created', $1, jsonb_build_object('id', $2::text, 'mentions', jsonb_build_array(
+				jsonb_build_object('target', $3::text, 'delivery', 'steer'))), true)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, author, abandoned, target)
 	laterExec(t, db, "the retried direct post's intent, due", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
@@ -193,7 +201,7 @@ func seedLaterThreadReply(t *testing.T, db *store.Store, rig *relayRig, thread, 
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(session)}},
 		}},
 	})
-	laterExec(t, db, "the reply's comment.created, published", `update events set published_at = now() where id = $1`, created.ID)
+	laterExec(t, db, "the reply's comment.created, published", `update event_delivery_state set published_at = now() where id = $1`, created.ID)
 	laterExec(t, db, "the reply's attempts as messages, a Retry's pending", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by)
 		values ($1, 1, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '30 minutes',
@@ -390,7 +398,7 @@ func seedLaterMirroredPair(t *testing.T, db *store.Store, rig *relayRig, thread,
 		session+", a reply in the carried thread whose mirrored attempt 2 both builds retried.", laterBothDue)
 	event := eventOfPost(t, db, "comment.created", post)
 	laterExec(t, db, "the reply's comment.created, which names no intent, still to be published",
-		`update events set published_at = null where id = $1`, event)
+		`update event_delivery_state set published_at = null where id = $1`, event)
 	return post, event
 }
 
@@ -401,7 +409,7 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 		session+", a reply whose mirrored attempt 2 a comment Retry of an older build took.")
 	event := eventOfPost(t, db, "comment.created", post)
 	laterExec(t, db, "the reply's comment.created, still to be published",
-		`update events set published_at = null where id = $1`, event)
+		`update event_delivery_state set published_at = null where id = $1`, event)
 	laterExec(t, db, "this build's message Retry's intent of attempt 2", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at, created_at)
@@ -666,7 +674,7 @@ func seedLaterCommentRetryOfAMirror(t *testing.T, db *store.Store, rig *relayRig
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterRaced)}},
 		}},
 	})
-	laterExec(t, db, "the mirror's comment.created, published", `update events set published_at = now() where id = $1`, created.ID)
+	laterExec(t, db, "the mirror's comment.created, published", `update event_delivery_state set published_at = now() where id = $1`, created.ID)
 	laterCopyAttempts(t, db, post, target)
 	laterExec(t, db, "the later release's comment Retry in aside: its attempt, its claim lapsed, and its comment intent", `
 		with attempt as (
@@ -697,10 +705,14 @@ func seedLaterRetryMirrors(t *testing.T, db *store.Store, count int) []string {
 		keys[i] = model.MessageIdempotencyKey(post, "steer")
 	}
 	laterExec(t, db, "the mirrored replies' comment.created, published", `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $2, 3000000 + row_number() over (order by p.id), 'comment.created', $3, jsonb_build_object('id', p.id::text),
-		       false, now()
-		from unnest($1::uuid[]) p(id)
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $2, 3000000 + row_number() over (order by p.id), 'comment.created', $3, jsonb_build_object('id', p.id::text),
+			       false
+			from unnest($1::uuid[]) p(id)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, posts, relayIssue, author)
 	laterExec(t, db, "the mirrored replies' message attempts, the Retry's pending", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at,
@@ -777,7 +789,7 @@ type laterRoleExpiries struct {
 	last    uint64
 }
 
-func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) laterRoleExpiries {
+func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *envoybustest.Client) laterRoleExpiries {
 	t.Helper()
 	laterExec(t, db, "issue "+laterOwnedIssue, `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -785,7 +797,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	`, laterOwnedIssue)
 	rig := &roleRig{client: client}
 	expiries := laterRoleExpiries{ends: map[string]keptDeliveryExpiryRow{}}
-	var behindCopies []bus.StoredMessage
+	var behindCopies []envoybustest.StoredMessage
 	for _, carried := range []struct {
 		issue   *string
 		forward bool
@@ -837,15 +849,15 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	for _, behindCopy := range behindCopies {
 		expire(t, client, laterRole, behindCopy)
 	}
-	expiries.last = lastNotice(t, rig, bus.KeptExpiredSubject(laterRole))
+	expiries.last = lastNotice(t, rig, envoybustest.KeptExpiredSubject(laterRole))
 	return expiries
 }
 
-func streamClient(t *testing.T) (string, *bus.Client) {
+func streamClient(t *testing.T) (string, *envoybustest.Client) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -905,7 +917,7 @@ func seedOldBuildMessage(t *testing.T, db *store.Store, rig *relayRig) string {
 			ID: message, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, Target: &target,
 		}},
 	})
-	laterExec(t, db, "the older build's event, published", `update events set published_at = now() where id = $1`, event.ID)
+	laterExec(t, db, "the older build's event, published", `update event_delivery_state set published_at = now() where id = $1`, event.ID)
 	return message
 }
 
@@ -937,13 +949,17 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 				select $1, $2, 'A message the plan is read beside, ' || n
 				from generate_series(1, $3::int - (select count(*) from messages)::int) n`},
 			{"events", `
-				insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-				select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
-				       jsonb_build_object('id', c.id::text), false, now()
-				from comments c
-				where c.body like 'A comment the plan is read beside, %'
-				  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
-				limit greatest($3::int - (select count(*) from events)::int, 0)`},
+				with written as (
+					insert into events (issue_key, seq, type, actor, payload, notify)
+					select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
+					       jsonb_build_object('id', c.id::text), false
+					from comments c
+					where c.body like 'A comment the plan is read beside, %'
+					  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
+					limit greatest($3::int - (select count(*) from events)::int, 0)
+					returning id
+				)
+				insert into event_delivery_state (id, published_at) select id, now() from written`},
 		} {
 			if _, err := tx.Exec(ctx, insert.statement, relayIssue, author, size); err != nil {
 				return fmt.Errorf("%s: %w", insert.rows, err)

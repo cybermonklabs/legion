@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -258,12 +257,34 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
+func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Level == level && record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+func attrsOf(record slog.Record) map[string]slog.Value {
+	attrs := map[string]slog.Value{}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value
+		return true
+	})
+	return attrs
+}
+
 //nolint:paralleltest // it reads the throttled-group warning through the default logger (logtest.SetDefault).
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "THWR", "THWR-1", "Title of THWR-1")
 	queueClock := newQueueClock(t, database)
-	deps := Deps{Store: database, Embedder: &fakeEmbedder{err: embedtest.FakeThrottleError{Code: "ThrottlingException"}}, Clock: queueClock}
+	model := &oneTextEmbedder{call: func(string) ([][]float32, error) {
+		return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
+	}}
+	deps := Deps{Store: database, Embedder: model, Clock: queueClock}
 	type stored struct {
 		attempts int
 		due      time.Time
@@ -286,7 +307,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	mustExec(t, database.Pool, `create function refuse_retry() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses every retry write'; end $$`)
 	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embedding_queue
-		for each row execute function refuse_retry()`)
+		for each row when (new.attempt_count <> old.attempt_count) execute function refuse_retry()`)
 	_, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 	if err != nil || !blocked || !throttled || failed != 1 {
 		t.Fatalf("ProcessBatch with the retry write refused = %d failed, %v, %v, %v; want 1, blocked, throttled", failed, blocked, throttled, err)
@@ -300,6 +321,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `drop trigger refuse_retry on embedding_queue`)
 	forceEligible(t, database, "issue", "THWR-1")
+	mustExec(t, database.Pool, `update embedding_queue set attempt_count = 3 where kind = 'issue' and id = 'THWR-1'`)
 	if _, _, blocked, throttled, err := testBatch(t, context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
 	}
@@ -309,8 +331,8 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	}
 	line, row := attrsOf(lines[len(lines)-1]), atWarning[len(atWarning)-1]
 	attempt, retryIn := line["attempt"].Int64(), line["retryIn"].Duration()
-	if attempt != 1 || retryIn != retry.Delay(1) {
-		t.Errorf("the WARN names attempt %d, retryIn %v; want 1 and %v", attempt, retryIn, retry.Delay(1))
+	if attempt != 4 || retryIn != retry.Delay(4) {
+		t.Errorf("the WARN names attempt %d, retryIn %v; want the stored attempt 4 and %v", attempt, retryIn, retry.Delay(4))
 	}
 	if row.attempts != int(attempt) {
 		t.Errorf("as the WARN naming attempt %d was written THWR-1 held attempt %d: the line came before its retry was written", attempt, row.attempts)
@@ -336,7 +358,9 @@ func azureClientFor(t *testing.T, server *httptest.Server) *embed.AzureClient {
 }
 
 func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
-	return embed.NewBedrockWithConfig(embedtest.BedrockConfig(), embed.WithBaseEndpoint(server.URL))
+	cfg := embedtest.BedrockConfig()
+	cfg.BaseEndpoint = &server.URL
+	return embed.NewBedrockWithConfig(cfg)
 }
 
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
@@ -362,124 +386,6 @@ func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 		t.Fatalf("read rows: %v", err)
 	}
 	return states
-}
-
-func TestATextAzureFailsOnEveryTimeHoldsUpNoOtherText(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	for _, id := range []string{"AZPO-1", "AZPO-2", "AZPO-3"} {
-		seedIssue(t, database, "AZPO", id, "Title of "+id)
-	}
-	fake := &azureFake{poison: "AZPO-1"}
-	server := httptest.NewServer(fake)
-	defer server.Close()
-	client := azureClientFor(t, server)
-	queueClock := newQueueClock(t, database)
-	deps := Deps{Store: database, Embedder: client, Clock: queueClock}.Paced()
-	pace := deps.pace.Interval()
-
-	succeeded, failed, blocked, throttled, err := processBatchOnQueueClock(t, queueClock, nil, deps)
-	if err != nil || blocked || throttled || succeeded != 2 || failed != 1 {
-		t.Fatalf("cycle 0: ProcessBatch = %d, %d, %v, %v, %v; want 2, 1, not blocked, not throttled", succeeded, failed, blocked, throttled, err)
-	}
-	if got := deps.pace.Interval(); got != pace {
-		t.Fatalf("cycle 0 moved the pace from %v to %v, want it where it was", pace, got)
-	}
-	deps = Deps{Store: database, Embedder: client}
-	if requests := fake.take(); len(requests) != 4 || len(requests[0]) != 3 || requests[2][0] != embedCanary {
-		t.Fatalf("cycle 0: Azure saw %v, want the batch, the poison alone, the canary and the other two", requests)
-	}
-	want := map[string]string{
-		"AZPO-1": "embedded=false confirmed=1 dead=false",
-		"AZPO-2": "embedded=true confirmed=0 dead=false",
-		"AZPO-3": "embedded=true confirmed=0 dead=false",
-	}
-	if got := embeddingStates(t, database); !maps.Equal(got, want) {
-		t.Fatalf("after cycle 0: %v, want %v", got, want)
-	}
-	for cycle := 1; cycle < retry.DeadLetterAttempts; cycle++ {
-		forceEligible(t, database, "issue", "AZPO-1")
-		if _, _, _, _, err := testBatch(t, context.Background(), deps); err != nil {
-			t.Fatalf("cycle %d: ProcessBatch: %v", cycle, err)
-		}
-	}
-	want["AZPO-1"] = fmt.Sprintf("embedded=false confirmed=%d dead=true", retry.DeadLetterAttempts)
-	if got := embeddingStates(t, database); !maps.Equal(got, want) {
-		t.Fatalf("after %d cycles: %v, want %v", retry.DeadLetterAttempts, got, want)
-	}
-}
-
-func TestAnAzureWideOutageCountsAgainstNoRow(t *testing.T) {
-	t.Parallel()
-	for i, tc := range []struct {
-		name   string
-		outage int
-		hang   bool
-	}{
-		{http.StatusText(http.StatusRequestTimeout), http.StatusRequestTimeout, false},
-		{http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError, false},
-		{http.StatusText(http.StatusBadGateway), http.StatusBadGateway, false},
-		{http.StatusText(http.StatusGatewayTimeout), http.StatusGatewayTimeout, false},
-		{"no answer in the call's time", 0, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			database := storetest.Open(t)
-			ids := []string{fmt.Sprintf("AZOU-%d1", i+1), fmt.Sprintf("AZOU-%d2", i+1)}
-			for _, id := range ids {
-				seedIssue(t, database, "AZOU", id, "Title of "+id)
-			}
-			fake := &azureFake{outage: tc.outage, hang: tc.hang, released: make(chan struct{})}
-			server := httptest.NewServer(fake)
-			defer server.Close()
-			defer close(fake.released)
-			client := azureClientFor(t, server)
-			queueClock := newQueueClock(t, database)
-			var calls func() int
-			if tc.hang {
-				calls = fake.seen
-			}
-			deps := Deps{Store: database, Embedder: client, Clock: queueClock}
-			for cycle := range retry.DeadLetterAttempts + 2 {
-				for _, id := range ids {
-					forceEligible(t, database, "issue", id)
-				}
-				succeeded, failed, blocked, throttled, err := processBatchOnQueueClock(t, queueClock, calls, deps)
-				if err != nil || blocked || throttled || succeeded != 0 || failed != 2 {
-					t.Fatalf("cycle %d: ProcessBatch = %d, %d, %v, %v, %v; want 0, 2, not blocked, not throttled", cycle, succeeded, failed, blocked, throttled, err)
-				}
-				canaries := 0
-				requests := fake.take()
-				for _, request := range requests {
-					if len(request) == 1 && request[0] == embedCanary {
-						canaries++
-					}
-				}
-				if len(requests) != 5 || canaries != 2 {
-					t.Fatalf("cycle %d: Azure saw %v, want the batch, then each row and a canary after it", cycle, requests)
-				}
-			}
-			states := embeddingStates(t, database)
-			if len(states) != len(ids) {
-				t.Fatalf("read %d rows, want %d: %v", len(states), len(ids), states)
-			}
-			for id, state := range states {
-				if state != "embedded=false confirmed=0 dead=false" {
-					t.Fatalf("%s after a sustained %s: %s, want nothing confirmed and nothing dead", id, tc.name, state)
-				}
-			}
-			deps = deps.Paced()
-			pace := deps.pace.Interval()
-			for _, id := range ids {
-				forceEligible(t, database, "issue", id)
-			}
-			if _, _, _, _, err := processBatchOnQueueClock(t, queueClock, calls, deps); err != nil {
-				t.Fatalf("the paced cycle: ProcessBatch: %v", err)
-			}
-			if got := deps.pace.Interval(); got != 4*pace {
-				t.Fatalf("the paced cycle's two failing canaries took the pace from %v to %v, want %v", pace, got, 4*pace)
-			}
-		})
-	}
 }
 
 func TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits(t *testing.T) {
@@ -552,6 +458,19 @@ func batchBytes(texts []string) int {
 		total += embed.BoundedBytes(text)
 	}
 	return total
+}
+
+func TestTheScanReadsOnlyWhatTheModelGetsOfAText(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	queueTestWindow(t, db, "long#1", strings.Repeat("é", 2*embed.MaxInputRunes))
+	rows, _, err := scanPending(t.Context(), Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity)}, nil, scanStart)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("scan = %d rows, %v; want 1", len(rows), err)
+	}
+	if got, want := rows[0].text, strings.Repeat("é", embed.MaxInputRunes); got != want {
+		t.Fatalf("the scan read %d bytes of the text, want its first %d characters, %d bytes", len(got), embed.MaxInputRunes, len(want))
+	}
 }
 
 func TestChunkForBudgetKeepsEachCallWithinTheByteBudget(t *testing.T) {

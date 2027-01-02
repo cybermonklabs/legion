@@ -5,6 +5,7 @@ import {
   type DispatchToolSpec,
   projectKeyValidation,
   SEARCH_QUERY_HINT,
+  SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
 } from "./shared";
 
@@ -15,18 +16,26 @@ export function dispatch_search() {
     example: { query: "astrolabe" },
     description:
       "Search issues, documents, uploaded text files, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
-      "An issue key alone puts that issue first.\n\n" +
-      "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
+      "An issue key alone puts that issue first. " +
+      "If the server has a reranker, it reorders the top 50 results of a full live search, not keywords_only, that asks for it, and of every such search when the server is set to rerank every search, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read, or that is a bare run ID, one number of 10 or more digits with no kind named, keeps its order. " +
+      "Each page makes its own reranker call, so when one call fails or orders the results otherwise, a result can appear on two pages or on none. " +
+      "If the reranker fails or times out, Dispatch keeps the original order.\n\n" +
+      "A live query of plain words can match any query word, or match by meaning alone. " +
+      `Live keyword search uses at most ${SEARCH_RANKED_WORDS_MAX} different words, and the answer says how many it left out. ` +
+      "A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
       "Open a result to check that it meets the original conditions.\n\n" +
-      "Live comments and documents must match by keyword first. Meaning can change their rank. " +
+      "Live search finds comments and documents by keyword, and their meaning can change their rank. " +
+      "On a server whose meaning vector arms are on, it also finds them by meaning alone. " +
+      "If the meaning index of a large project is not ready there, its comments and documents must match by keyword, and the answer says degraded: meaning_partial. " +
+      "A search at a past time finds comments and documents by keyword only. " +
       "A document result can link to a block. A comment result opens the comment itself. " +
       "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +
       "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
       "If any of the issue's matching documents are on the page, the issue shows the matched passage of the highest-ranked one on that page instead of its title. " +
       "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
-      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a capped count. ` +
+      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a count that stopped there or ran out of time. ` +
       "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +
       "Changes between pages can repeat or skip a match. " +
       "On SEARCH_BUSY or SEARCH_TIMEOUT, continue without a search result. Do not retry or reword that search. " +

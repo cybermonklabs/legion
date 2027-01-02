@@ -61,20 +61,24 @@ func bucketsWithNoRow(native *types.Package, l natslayout.Layout) (read, missing
 	return read, missing
 }
 
-// Every bucket that listenerwire/native names, read from the package's source, is a store of the
-// containment cut's layout, so a held move leaves none of them behind.
 func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	t.Parallel()
 	l, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
 	require.NoError(t, err)
 	t.Run("head", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, ""), l)
-		require.Contains(t, read, "KV_envoy_session_marks")
+		require.Contains(t, read, "KV_envoy_transfers")
+		require.NotContains(t, read, "KV_bucket_lost")
 		require.Empty(t, missing)
 	})
 	t.Run("a-new-bucket", func(t *testing.T) {
 		_, missing := bucketsWithNoRow(nativePackage(t, `const NewBucket = "envoy_new"`), l)
 		require.Equal(t, []string{"KV_envoy_new"}, missing)
+	})
+	t.Run("a-bucket-loss-reason", func(t *testing.T) {
+		read, missing := bucketsWithNoRow(nativePackage(t, `const AnotherBucketLost = "another_bucket_lost"`), l)
+		require.NotContains(t, read, "KV_another_bucket_lost")
+		require.Empty(t, missing)
 	})
 	t.Run("a-word-that-names-a-bucket", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, `const GapBucketGone = "bucket_gone"`), l)

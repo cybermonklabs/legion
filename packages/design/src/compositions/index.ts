@@ -1,20 +1,23 @@
 export {
   CARD_HEADER_PLACES,
   CardHeader,
-  type CardHeaderAction,
+  type CardHeaderActions,
   type CardHeaderIssue,
   CardHeaderIssueName,
-  type CardHeaderKind,
+  CardHeaderIssueTitle,
+  type CardHeaderMark,
   type CardHeaderPlace,
   type CardHeaderPriorityWrite,
   type CardHeaderProps,
   type CardHeaderSnooze,
   type CardHeaderStatus,
+  type CardHeaderSteps,
   type CardHeaderUrgency,
   type CardHeaderWho,
   type CardHeaderWording,
   type CardHeaderWriteFailure,
 } from "./CardHeader";
+export { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
 export type {
   ActionValue,
@@ -32,7 +35,6 @@ export {
   type RowApproval,
   type RowContextLine,
   type RowFold,
-  type RowKind,
   type RowMark,
   type RowProps,
   type RowReference,

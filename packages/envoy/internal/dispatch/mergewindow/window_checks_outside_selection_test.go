@@ -10,12 +10,11 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-var legionVerification = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
+const verificationApp = 5341240
 
 const harnessWindowApp = 1
 
@@ -28,23 +27,25 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 		passed, failed []string
 		readiness      string
 	}{
-		{"a failing run of the window's own check", cievidence.ConclusionSuccess, []string{legionVerification.Name, "test"}, nil,
-			"approval check Legion verification passed at %s"},
-		{"a failing test", cievidence.ConclusionFailure, []string{legionVerification.Name}, []string{"test"},
-			"not ready: the required check test failed at %s"},
+		{"a failing run of the window's own check", cievidence.ConclusionSuccess, []string{checknames.LegionVerificationCheck, "test"}, nil,
+			"GitHub approved"},
+		{"a failing test", cievidence.ConclusionFailure, []string{checknames.LegionVerificationCheck}, []string{"test"},
+			"not ready: the required check test has no passing run"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := mergewindowtest.NewHarness(t, storetest.Open(t), mergewindowtest.WithApprovalCheck(legionVerification))
-			h.RequireChecks("test", checknames.MergeWindowCheck, legionVerification.Name)
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.GitHub.PinCheck(checknames.LegionVerificationCheck, verificationApp)
+			h.RequireChecks("test", checknames.MergeWindowCheck, checknames.LegionVerificationCheck)
 			h.Issue("ACME-1", "ACME", 2, "A")
 			head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"outside.txt": "outside the selection\n"})
 			short := head[:7]
 			h.Open(1, "ACME-1", head, "b1", "main")
+			h.Approve(1, head)
 			h.CI.Add(head,
 				cievidence.CheckRun{ID: 101, Name: "test", AppID: 15368, AppSlug: "github-actions", CheckSuiteID: 1,
 					Status: cievidence.RunCompleted, Conclusion: row.test},
-				cievidence.CheckRun{ID: 9001, Name: legionVerification.Name, AppID: legionVerification.AppID, CheckSuiteID: 2,
+				cievidence.CheckRun{ID: 9001, Name: checknames.LegionVerificationCheck, AppID: verificationApp, CheckSuiteID: 2,
 					Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
 				cievidence.CheckRun{ID: 102, Name: checknames.MergeWindowCheck, AppID: harnessWindowApp, CheckSuiteID: 3,
 					Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure})
@@ -63,13 +64,13 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 					t.Errorf("the window's view of %s holds its own check %s (%q), want it in no set", short, checknames.MergeWindowCheck, detail)
 				}
 			}
-			if !slices.Contains(view.Runs, cievents.RunRef{ID: 9001, Name: legionVerification.Name, Status: "completed", Conclusion: "success"}) {
+			if !slices.Contains(view.Runs, cievents.RunRef{ID: 9001, Name: checknames.LegionVerificationCheck, Status: "completed", Conclusion: "success"}) {
 				t.Errorf("the window's view of %s keeps the runs %+v, want the approval check's run 9001 among them", short, view.Runs)
 			}
 
 			h.Pass()
 			run, posted := h.GitHub.LatestCheckRun(head)
-			readiness := strings.ReplaceAll(row.readiness, "%s", short)
+			readiness := row.readiness
 			switch {
 			case !posted:
 				t.Fatalf("the window posted no check run at %s, want #1 %q", short, readiness)

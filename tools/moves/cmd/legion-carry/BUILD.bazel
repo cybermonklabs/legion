@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load(":native_clock.bzl", "native_clock_carried")
 load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
@@ -93,6 +94,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
@@ -249,6 +251,19 @@ build_test(
     timeout = "short",
     tags = ["deadline:60"],
     targets = _NATIVE_CLOCK_BUILDS,
+)
+
+sh_test(
+    name = "native_clock_absent_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["native_clock_absent.test.sh"],
+    data = [
+        "//:go_work",
+        "@native_clock_carried//.native-clock-pin:absent.txt",
+    ],
+    env = {"NATIVE_CLOCK_ABSENT": "$(rlocationpath @native_clock_carried//.native-clock-pin:absent.txt)"},
+    tags = ["deadline:60"],
 )
 
 go_module_repos_test(

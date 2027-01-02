@@ -46,7 +46,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
 	locked := make(chan time.Time, 1)
@@ -119,7 +119,7 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 		if err := js.DeleteConsumer(bus.Stream, name); err != nil {
 			t.Errorf("delete the session's consumer under the confirm: %v", err)
 		}
-		held.Store(hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + "."))
+		held.Store(hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.SessionBucket))
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

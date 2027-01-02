@@ -1,0 +1,370 @@
+import {
+  type Fragment,
+  type Node as ProseMirrorNode,
+  type ResolvedPos,
+  Slice,
+} from "@milkdown/kit/prose/model";
+import type { Transaction } from "@milkdown/kit/prose/state";
+import { ReplaceAroundStep, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { withKeptIds } from "./editor/schema/kept-block-ids";
+import { type Arrival, arrivingIn, cuttingIn, type OwnCut, transferOf } from "./transfers";
+import { undrawnBlockIds } from "./undrawn-blocks";
+
+export type ChangedNodes = (f: (node: ProseMirrorNode, pos: number) => void) => void;
+
+function holdersIn(
+  nodes: ChangedNodes,
+  wanted: Pick<ReadonlySet<string>, "has">
+): Map<string, number> {
+  const held = new Map<string, number>();
+  nodes((node) => {
+    const id = blockIdOf(node);
+    if (id !== null && wanted.has(id)) held.set(id, (held.get(id) ?? 0) + 1);
+  });
+  return held;
+}
+
+function idsNoBlockHolds(copy: Fragment, doc: ProseMirrorNode): Set<string> {
+  const ids = new Set<string>();
+  copy.descendants((node) => {
+    const id = blockIdOf(node);
+    if (id !== null) ids.add(id);
+  });
+  if (ids.size === 0) return ids;
+  doc.descendants((node) => {
+    const id = blockIdOf(node);
+    if (id !== null) ids.delete(id);
+  });
+  return ids;
+}
+
+interface RecordedCut {
+  readonly moved: ReadonlySet<string>;
+  readonly emptied: ReadonlySet<string>;
+}
+
+const recordedCuts = new WeakMap<OwnCut, RecordedCut>();
+
+export function recordCut(
+  tr: Transaction,
+  cut: OwnCut,
+  before: ChangedNodes,
+  undrawn: ReadonlySet<string>
+): void {
+  const free = idsNoBlockHolds(cut.copy, tr.doc);
+  const moved = new Set<string>();
+  const emptied = new Set<string>();
+  before((node, pos) => {
+    const id = blockIdOf(node);
+    if (id === null) return;
+    if (free.has(id) && !undrawn.has(id)) moved.add(id);
+    if (!node.isTextblock) return;
+    const { pos: at, deleted: gone } = tr.mapping.mapResult(pos, 1);
+    if (!gone && tr.doc.nodeAt(at)?.content.size === 0) emptied.add(id);
+  });
+  recordedCuts.set(cut, { moved, emptied });
+}
+
+export function heldBeforeArrival(
+  arrival: Arrival | undefined,
+  written: ReadonlyMap<string, number>,
+  counts: ReadonlyMap<string, number>,
+  before: ChangedNodes
+): (id: string, here: number) => boolean {
+  const plainText = arrival?.kind === "paste" && arrival.plain;
+  const localDrop = arrival?.kind === "drop" && arrival.local && !arrival.handle;
+  if (!plainText && !localDrop) return () => false;
+  let held: Map<string, number> | undefined;
+  return (id, here) => {
+    const wrote = written.get(id) ?? 0;
+    if (wrote === 0 || (counts.get(id) ?? 0) !== here) return false;
+    held ??= holdersIn(before, written);
+    if (!plainText) return !held.has(id);
+    return (held.get(id) ?? 0) > here - wrote;
+  };
+}
+
+export function pastedIdKeeps(
+  view: EditorView,
+  counts: () => ReadonlyMap<string, number>
+): (id: string) => boolean {
+  const arrival = arrivingIn(view);
+  const moved = arrival?.cut ? recordedCuts.get(arrival.cut)?.moved : undefined;
+  if (moved === undefined) return () => false;
+  let held: ReadonlyMap<string, number> | undefined;
+  let undrawn: ReadonlySet<string> | undefined;
+  return (id) => {
+    if (!moved.has(id)) return false;
+    held ??= counts();
+    undrawn ??= undrawnBlockIds(view);
+    return (held.get(id) ?? 0) === 0 && !undrawn.has(id);
+  };
+}
+
+function textblockFrom(doc: ProseMirrorNode, pos: number): number | null {
+  const $pos = doc.resolve(pos);
+  if ($pos.parent.isTextblock) return $pos.before();
+  let found: number | null = null;
+  doc.nodesBetween(pos, doc.content.size, (node, at) => {
+    if (found !== null) return false;
+    if (!node.isTextblock) return true;
+    if (at >= pos) found = at;
+    return false;
+  });
+  return found;
+}
+
+interface PasteStep {
+  readonly step: ReplaceStep | ReplaceAroundStep;
+  readonly end: number;
+  readonly before: ProseMirrorNode;
+  readonly after: ProseMirrorNode;
+  readonly later: readonly { readonly step: Step; readonly doc: ProseMirrorNode }[];
+}
+
+function pasteStep(transactions: readonly Transaction[], index: number): PasteStep | null {
+  const pasted = transactions[index];
+  const at = pasted.steps.findIndex(
+    (step) => step instanceof ReplaceStep || step instanceof ReplaceAroundStep
+  );
+  if (at < 0) return null;
+  const step = pasted.steps[at] as ReplaceStep | ReplaceAroundStep;
+  const later: { step: Step; doc: ProseMirrorNode }[] = [];
+  for (const tr of transactions.slice(index)) {
+    tr.steps.forEach((next, i) => {
+      if (tr !== pasted || i > at) later.push({ step: next, doc: tr.docs[i] });
+    });
+  }
+  return {
+    step,
+    end: step instanceof ReplaceAroundStep ? step.gapFrom : step.to,
+    before: pasted.docs[at],
+    after: at + 1 < pasted.docs.length ? pasted.docs[at + 1] : pasted.doc,
+    later,
+  };
+}
+
+function rewritesMarkupAt(step: Step, doc: ProseMirrorNode, pos: number): boolean {
+  if (!(step instanceof ReplaceAroundStep) || step.from !== pos || step.insert !== 1) return false;
+  const { content, openStart, openEnd } = step.slice;
+  return (
+    doc.nodeAt(pos)?.nodeSize === step.to - pos &&
+    step.gapFrom === pos + 1 &&
+    step.gapTo === step.to - 1 &&
+    openStart === 0 &&
+    openEnd === 0 &&
+    content.childCount === 1 &&
+    content.child(0).content.size === 0
+  );
+}
+
+function followed(paste: PasteStep, pos: number): number | null {
+  let at = pos;
+  for (const { step, doc } of paste.later) {
+    if (rewritesMarkupAt(step, doc, at)) continue;
+    const mapped = step.getMap().mapResult(at, 1);
+    if (mapped.deleted) return null;
+    at = mapped.pos;
+  }
+  return at;
+}
+
+function joinedPieces(
+  paste: PasteStep,
+  opened: readonly ProseMirrorNode[],
+  moving: boolean
+): Map<number, string | null> {
+  const decided = new Map<number, string | null>();
+  const { step, end, before, after } = paste;
+  const decide = (pos: number, id: string | null): void => {
+    const at = followed(paste, pos);
+    if (at !== null) decided.set(at, id);
+  };
+  const ownAt = (up: number, around: ProseMirrorNode): string | null => {
+    const slice = opened[up];
+    return moving && slice !== undefined && (up === 0 || slice.type === around.type)
+      ? blockIdOf(slice)
+      : null;
+  };
+  const $from = before.resolve(step.from);
+  const $to = before.resolve(end);
+  const $left = after.resolve(step.from);
+  const $right = after.resolve(step.getMap().map(end, 1));
+  if (!$to.parent.isTextblock || !$right.parent.isTextblock) return decided;
+  const joinedLeft = $from.parent.isTextblock && $left.parent.isTextblock;
+  if (joinedLeft && $left.before() === $right.before()) return decided;
+  const $end = before.resolve(step.to);
+  const $joined = after.resolve(step.getMap().map(step.to, 1));
+  const restOf = (up: number): { at: number; depth: number; node: ProseMirrorNode } | null => {
+    const depth = $to.depth - up;
+    if (up > 0 && depth <= $end.depth) {
+      return { at: $joined.before(depth), depth, node: $joined.node(depth) };
+    }
+    const at = $right.depth - up;
+    return at > 0 ? { at: $right.before(at), depth: at, node: $right.node(at) } : null;
+  };
+  const pastedAtStart = (up: number): string | null => {
+    const depth = $from.depth - up;
+    const id = blockIdOf($from.node(depth));
+    return id !== null &&
+      blockIdOf($left.node($left.depth - up)) === id &&
+      $from.start(depth) === $from.pos - up
+      ? id
+      : null;
+  };
+  if (!joinedLeft || $from.before() !== $to.before()) {
+    const shared = $from.sharedDepth(end);
+    for (let up = 0; $to.depth - up > shared; up += 1) {
+      const depth = $to.depth - up;
+      const rest = restOf(up);
+      if (rest === null) continue;
+      if (rest.depth <= $left.depth && $left.before(rest.depth) === rest.at) break;
+      if (up > 0 && rest.node.type !== $to.node(depth).type) continue;
+      const id = blockIdOf($to.node(depth));
+      if (id !== null && $to.end(depth) > $to.pos + up) decide(rest.at, id);
+    }
+    if (!joinedLeft) return decided;
+    for (let up = 0; $from.depth - up > shared && up < $left.depth; up += 1) {
+      const own = ownAt(up, $from.node($from.depth - up));
+      if (pastedAtStart(up) === null || own === null) break;
+      decide($left.before($left.depth - up), own);
+    }
+    return decided;
+  }
+  for (let up = 0; up < Math.min($from.depth, $left.depth); up += 1) {
+    const depth = $from.depth - up;
+    const around = $from.node(depth);
+    const id = pastedAtStart(up);
+    const at = $left.depth - up;
+    const split = $left.before(at);
+    const rest = restOf(up);
+    if (
+      id === null ||
+      rest === null ||
+      split === rest.at ||
+      (at <= $right.depth && $right.before(at) === split) ||
+      (up > 0 && rest.node.type !== around.type)
+    ) {
+      break;
+    }
+    const own = ownAt(up, around);
+    if ($to.end(depth) === $to.pos + up && own === null) break;
+    decide(rest.at, id);
+    decide(split, own);
+  }
+  return decided;
+}
+
+function emptyTextblockReplaced(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+): ResolvedPos | null {
+  const $from = doc.resolve(from);
+  if ($from.parent.isTextblock) {
+    return from === to && $from.parent.content.size === 0 ? $from : null;
+  }
+  let node = $from.nodeAfter;
+  if (node === null || from + node.nodeSize > to) return null;
+  let pos = from;
+  while (!node.isTextblock) {
+    if (node.childCount !== 1) return null;
+    node = node.child(0);
+    pos += 1;
+  }
+  return node.content.size === 0 ? doc.resolve(pos + 1) : null;
+}
+
+function emptiedIds(
+  doc: ProseMirrorNode,
+  paste: PasteStep,
+  counts: ReadonlyMap<string, number>,
+  cut: RecordedCut | null
+): Map<number, string | null> {
+  const restamp = new Map<number, string | null>();
+  if (cut === null) return restamp;
+  const $from = emptyTextblockReplaced(paste.before, paste.step.from, paste.end);
+  const own = $from === null ? null : blockIdOf($from.parent);
+  if ($from === null || own === null || !cut.emptied.has(own) || counts.has(own)) return restamp;
+  const refilled = textblockFrom(paste.after, paste.step.from);
+  const at = refilled === null ? null : followed(paste, refilled);
+  if (at === null) return restamp;
+  const $before = doc.resolve(at + 1);
+  if ($before.depth !== $from.depth) return restamp;
+  restamp.set(at, own);
+  for (let up = 1; up < $from.depth; up += 1) {
+    const around = $from.node($from.depth - up);
+    const id = blockIdOf(around);
+    if (id === null || counts.has(id) || $before.node($before.depth - up).type !== around.type)
+      break;
+    restamp.set($before.before($before.depth - up), id);
+  }
+  return restamp;
+}
+
+function openedNodes(content: Fragment, openStart: number): ProseMirrorNode[] {
+  const nodes: ProseMirrorNode[] = [];
+  let node = content.firstChild;
+  for (let depth = 1; depth <= openStart && node !== null; depth += 1) {
+    nodes.unshift(node);
+    node = node.firstChild;
+  }
+  return nodes;
+}
+
+export interface BlockIdTransfers {
+  transformCopied(slice: Slice, view: EditorView): Slice;
+  transformPasted(
+    slice: Slice,
+    view: EditorView,
+    plain: boolean,
+    keeps: (id: string) => boolean
+  ): Slice;
+  joinedIds(
+    doc: ProseMirrorNode,
+    transactions: readonly Transaction[],
+    counts: ReadonlyMap<string, number>,
+    arrival: Arrival
+  ): ReadonlyMap<number, string | null>;
+}
+
+export function createBlockIdTransfers(): BlockIdTransfers {
+  let opened: { arrival: Arrival; nodes: readonly ProseMirrorNode[] } | null = null;
+  return {
+    transformCopied(slice, view) {
+      if (!cuttingIn(view)) return slice;
+      const cut = view.state.tr.deleteSelection();
+      const moved = idsNoBlockHolds(slice.content, cut.doc);
+      const undrawn = undrawnBlockIds(view);
+      const content = withKeptIds(slice.content, (id) => moved.has(id) && !undrawn.has(id));
+      return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+    },
+    transformPasted(slice, view, plain, keeps) {
+      const arrival = arrivingIn(view);
+      let content = slice.content;
+      if (arrival?.kind === "drop" && arrival.local) content = withKeptIds(content, () => true);
+      else if (!plain) content = withKeptIds(content, keeps);
+      const decided =
+        content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+      if (arrival?.kind === "paste") {
+        opened = { arrival, nodes: openedNodes(decided.content, decided.openStart) };
+      }
+      return decided;
+    },
+    joinedIds(doc, transactions, counts, arrival) {
+      const index = transactions.findIndex((tr) => transferOf(tr) === arrival);
+      const paste = index < 0 ? null : pasteStep(transactions, index);
+      if (paste === null) return new Map();
+      const joined = joinedPieces(
+        paste,
+        opened?.arrival === arrival ? opened.nodes : [],
+        arrival.cut !== null
+      );
+      if (joined.size > 0) return joined;
+      const cut = arrival.cut === null ? null : (recordedCuts.get(arrival.cut) ?? null);
+      return emptiedIds(doc, paste, counts, cut);
+    },
+  };
+}

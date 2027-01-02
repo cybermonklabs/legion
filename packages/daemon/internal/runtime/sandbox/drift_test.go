@@ -606,7 +606,7 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			drifted := strings.Join(driftOf(t, g, r2, loc), "; ")
@@ -768,6 +768,24 @@ func TestIssuePodIsThePodTheIssuesSandboxHoldsNow(t *testing.T) {
 	}
 }
 
+func TestIssuePodProcessIsUnreadWhileItsStoresMayBeStale(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withBreakableFeeds())
+	loc := g.spawn(workerSpec(t))
+	if state := g.r.IssuePodProcess(testTree, loc.Sandbox.PodUID); state != runtime.IssuePodProcessAvailable {
+		t.Fatalf("IssuePodProcess of the running pod = %d, want available (%d)", state, runtime.IssuePodProcessAvailable)
+	}
+	g.refuseFeeds(errors.New("the api server refuses the watch"))
+	testwait.Eventually(t, "the stores' feeds to fail", func() bool { return g.r.sandboxFeed.check() != nil && g.r.podFeed.check() != nil })
+	g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+	if stored := g.r.storedPod(loc.Sandbox.Name); stored == nil || stored.Status.Phase == corev1.PodFailed {
+		t.Fatalf("the pod store holds %+v, want the copy it heard before the feeds failed, or this case proves nothing", stored)
+	}
+	if state := g.r.IssuePodProcess(testTree, loc.Sandbox.PodUID); state != runtime.IssuePodProcessUnread {
+		t.Errorf("IssuePodProcess of a pod that failed while the stores' feeds fail = %d, want unread (%d), not the store's running copy", state, runtime.IssuePodProcessUnread)
+	}
+}
+
 func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -866,7 +884,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			})()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {

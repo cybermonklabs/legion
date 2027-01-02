@@ -143,7 +143,7 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH and CLOUDSDK_CORE_ACCOUNT); it signals the test process or changes its signal handling (main.runSecretIn, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (onChildStep).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER is unset: the parent sets it when it starts this child")
 	}
 	testBinary, err := strconv.Atoi(os.Getenv(gcloudTestBinaryPid))
 	if err != nil || testBinary <= 0 {
@@ -328,7 +328,7 @@ func TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled(t *testing.T) 
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatalf("the test runs as uid %d, not as root of its user namespace, so it cannot give a launcher a file capability: its Bazel target needs the requires-fakeroot tag, which only linux-sandbox honours", os.Geteuid())
 		}
-		t.Skip("give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
+		t.Skip("the machine lacks root of a user namespace: give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
 	}
 	self, err := os.ReadFile(os.Args[0])
 	if err != nil {

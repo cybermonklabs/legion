@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -68,16 +69,16 @@ func leaseListedTree(t *testing.T) testserver.SpecFormTree {
 
 func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testing.T) {
 	t.Parallel()
+	tree := leaseListedTree(t)
+	where := "spec.md version 1 of " + leaseListedKey
 	second := "- " + apitest.TermLine("lease", apitest.OtherLease)
+	termsVersion := 0
 	for _, container := range termContainers {
 		for _, part := range []struct {
 			name       string
 			underTerms bool
 		}{{"under Terms", true}, {"under another heading", false}} {
 			t.Run(container.name+", "+part.name, func(t *testing.T) {
-				t.Parallel()
-				tree := leaseListedTree(t)
-				where := "spec.md version 1 of " + leaseListedKey
 				placed := container.place(second) + "\n"
 				for _, document := range []string{"spec.md", "verification.md", "terms.md"} {
 					spec := "# Spec\n\n:::requirement{#keep}\nDispatch keeps each comment.\n:::\n"
@@ -101,9 +102,12 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 					}
 					var response *httptest.ResponseRecorder
 					var artifactID string
+					version := 1
 					if document == "terms.md" {
 						artifact := testserver.UploadFormDocument(t, tree.Handler, tree.Root, "terms.md", terms)
-						artifactID = artifact.ID
+						testserver.AwaitSettled(t, tree.Database, artifact.ID)
+						termsVersion++
+						artifactID, version = artifact.ID, termsVersion
 						response = apitest.RequestFormApproval(t, tree.Handler, artifact.ID, nil)
 					} else {
 						issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Names lease in "+document, spec)
@@ -120,15 +124,17 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 						}
 					}
 					if !container.node {
-						if len(leases) != 0 {
-							t.Errorf("%s: the line in %s is no block, but the refusal names lease: %#v", document, container.name, leases)
+						judged := response.Code == http.StatusCreated || response.Code == http.StatusOK ||
+							part.underTerms && response.Code == http.StatusConflict
+						if !judged || len(leases) != 0 {
+							t.Errorf("%s: the line in %s is no block, and the request answered %d %s, want no finding of lease", document, container.name, response.Code, response.Body.String())
 						}
 						continue
 					}
 					closed := strings.HasPrefix(placed, "## ") && document != "terms.md"
-					want := termLineFinding(document, artifactID, 1, "lease", apitest.OtherLease, where)
+					want := termLineFinding(document, artifactID, version, "lease", apitest.OtherLease, where)
 					if part.underTerms && !closed {
-						want = definitionFinding(document, artifactID, 1, "lease", apitest.OtherLease, "term-second-definition", alreadyDefines(where))
+						want = definitionFinding(document, artifactID, version, "lease", apitest.OtherLease, "term-second-definition", alreadyDefines(where))
 					}
 					if response.Code != http.StatusConflict || len(leases) != 1 || leases[0] != want {
 						t.Errorf("%s: status=%d, findings of lease %#v; want 409 and only %#v: %s", document, response.Code, leases, want, response.Body.String())
@@ -382,7 +388,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		})
 		t.Run("the read at the unreadable version", func(t *testing.T) {
 			response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+d.PrimaryArtifactID+"/spec-form?version=1", nil, "alice")
-			if read := apitest.DecodeBody[api.SpecFormReadForTest](t, response); response.Code != http.StatusOK || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
+			if read := apitest.DecodeBody[documents.SpecFormReadForTest](t, response); response.Code != http.StatusOK || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
 				t.Errorf("the read of D at version 1: status=%d body=%s; want unread to name %q", response.Code, response.Body.String(), line)
 			}
 		})

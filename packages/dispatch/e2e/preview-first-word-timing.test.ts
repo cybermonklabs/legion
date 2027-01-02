@@ -14,12 +14,8 @@ const issue = "PREVIEW-32";
 const login = "preview-reader";
 const cookie = `${sessionCookieName}=test-session`;
 const timingScript = join(import.meta.dir, "preview-first-word-timing.ts");
-const operations = {
-  "/api/v1/definitions": "define",
-  rewrites: "rewrite",
-  "instructed-rewrites": "instructed-rewrite",
-} as const;
-type Operation = (typeof operations)[keyof typeof operations];
+const operations = ["define", "rewrite", "instructed-rewrite"] as const;
+type Operation = (typeof operations)[number];
 type Fault = "closed" | "blank" | "refused" | "unfinished";
 type Press = { kind: Operation; id: string; definition?: string; fault?: Fault };
 const definitionFaults: readonly Fault[] = ["closed", "blank", "unfinished"];
@@ -116,7 +112,7 @@ function timingServer({
           expect(body.project).toBe(project);
           return Response.json({ key: issue }, { status: 201 });
         }
-        if (path === "/api/v1/definitions" && request.method === "POST") {
+        if (path === "/api/v2/definitions" && request.method === "POST") {
           const body = await request.json();
           expect(body.words.length).toBeGreaterThan(0);
           expect(body.words.every((word: string) => word.trim() !== "")).toBe(true);
@@ -125,25 +121,21 @@ function timingServer({
           expect(presses.has(id)).toBe(false);
           const definition = crypto.randomUUID();
           const fault = injectFaults ? definitionFaults[definitions.size] : undefined;
-          const press: Press = { kind: operations[path], id, definition, fault };
+          const press: Press = { kind: "define", id, definition, fault };
           presses.set(id, press);
           definitions.set(definition, press);
           return Response.json({ id: definition, ask_id: id, state: "defining" }, { status: 201 });
         }
-        const [, , , resource, id = "", action, tail] = path.split("/");
-        if (
-          request.method === "POST" &&
-          resource === "asks" &&
-          (action === "rewrites" || action === "instructed-rewrites")
-        ) {
+        const [, , , resource, id = "", action] = path.split("/");
+        if (request.method === "PUT" && resource === "asks" && action === "rewrite") {
           expect(asks).toContain(id);
           expect(presses.has(id)).toBe(false);
-          if (action === "rewrites") expect(await request.text()).toBe("");
-          else expect((await request.json()).instructions.trim()).not.toBe("");
-          const kind = operations[action];
+          const body = await request.text();
+          const kind = body === "" ? "rewrite" : "instructed-rewrite";
+          if (body !== "") expect(JSON.parse(body).instructions.trim()).not.toBe("");
           const fault =
             injectFaults && ![...presses.values()].some((press) => press.kind === kind)
-              ? action === "rewrites"
+              ? kind === "rewrite"
                 ? "blank"
                 : "refused"
               : undefined;
@@ -158,17 +150,12 @@ function timingServer({
         if (!press) throw new Error(`No matching press for ${path}`);
         expect(press.fault).not.toBe("refused");
         expect(resource).toBe(press.definition ? "definitions" : "asks");
-        if (action) {
-          if (press.definition) {
-            expect(action).toBe("stream");
-            expect(tail).toBeUndefined();
-          } else {
-            expect(action).toBe("rewrites");
-            expect(tail).toBe("stream");
-          }
-          expect(request.headers.get("accept")).toBe("text/event-stream");
+        if (request.headers.get("accept") === "text/event-stream") {
+          if (press.definition) expect(action).toBeUndefined();
+          else expect(action).toBe("rewrite");
           return stream(press, ended, endOnly);
         }
+        expect(action).toBeUndefined();
         expect(
           press.fault === undefined || press.fault === "unfinished" || press.fault === "blank"
         ).toBe(true);
@@ -215,7 +202,7 @@ for (const injectFaults of [false, true]) {
       expect(status).toBe(injectFaults ? 1 : 0);
       expect(asks).toHaveLength(30);
       expect(new Set([...presses.values()].map((press) => press.kind))).toEqual(
-        new Set(Object.values(operations))
+        new Set(operations)
       );
       expect([...presses.keys()]).toEqual(asks);
       expect(pacedAfter).toEqual(asks.slice(1).map((_, index) => index + 1));
@@ -422,7 +409,7 @@ test("interruption keeps the Define batch that already finished", async () => {
 
 test.each([
   ["during development sign-in", "/auth/_dev/signin"],
-  ["during the first Define request", "/api/v1/definitions"],
+  ["during the first Define request", "/api/v2/definitions"],
 ] as const)("the command reports SIGTERM %s", async (_stage, path) => {
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

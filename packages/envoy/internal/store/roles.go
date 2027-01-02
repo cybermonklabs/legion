@@ -99,7 +99,7 @@ type scannedRoleClaim struct {
 	Err   error
 }
 
-func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
+func (r *Registry) roleClaimsUntil(ctx context.Context, opts ...kvwatch.ScanOption) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
 	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
@@ -112,7 +112,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision, claim.Created = entry.Revision, entry.Created
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -317,14 +317,20 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 // (Registry.RenewRoleClaims), has weighed the epochs s states. Each role renewal refused is refused
 // again with the epoch renewal answered for it, and its claim is neither read nor written. Every
 // other role s names is weighed against the stated epoch, as under s, except that the claim
-// renewal's own write of the role stored is not refused: an adoption raises the claim's epoch past
-// the one stated, so the request's own write refuses nothing it stated. That holds whether the
-// write was answered or its answer was lost, which leaves unknown whether it landed. The claim is
-// the request's own where it carries the session, the process, the grant and the epoch the write
-// sent, so a claim granted after that write, to the same process too, and one that another process of
-// the session adopted are refused as superseded.
+// renewal's own write of the role stored, or for a role renewal wrote none of, the write of an
+// earlier renewal s was judged by, is not refused: an adoption raises the claim's epoch past the one
+// stated, so the request's own write refuses nothing it stated. That holds whether the write was
+// answered or its answer was lost, which leaves unknown whether it landed. The claim is the
+// request's own where it carries the session, the process, the grant and the epoch the write sent,
+// so a claim granted after that write, to the same process too, and one that another process of the
+// session adopted are refused as superseded. The roles s keeps on record (OnRecord) stay on record.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, adoptsNone: s.adoptsNone}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: s.own, adoptsNone: s.adoptsNone, onRecord: s.onRecord}
+	if len(renewal.sent) > 0 {
+		judged.own = make(map[string]RoleClaim, len(s.own)+len(renewal.sent))
+		maps.Copy(judged.own, s.own)
+		maps.Copy(judged.own, renewal.sent)
+	}
 	if len(renewal.Superseded) > 0 {
 		judged.refused = make(map[string]uint64, len(renewal.Superseded))
 		for _, superseded := range renewal.Superseded {
