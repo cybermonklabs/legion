@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -30,7 +34,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
@@ -136,15 +139,23 @@ func e2eRandom(t *testing.T) string {
 
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
-	authority, err := ciphertest.NewProxyAuthority("served-addresses e2e CA")
+	authority, authorityKey := newTestAuthority(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, _, err := authority.Leaf(e2eHosts)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: e2eHosts[0]}, DNSNames: e2eHosts,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leaf, err := x509.CreateCertificate(rand.Reader, template, authority, &key.PublicKey, authorityKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return authority.Pool(), authority.CertificatePEM(), *leaf
+	pool := x509.NewCertPool()
+	pool.AddCert(authority)
+	return pool, certificatePEM(authority), tls.Certificate{Certificate: [][]byte{leaf, authority.Raw}, PrivateKey: key}
 }
 
 var e2eIssuerListening = regexp.MustCompile(`issuer listening url=(\S+)`)

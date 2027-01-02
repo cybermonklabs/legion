@@ -14,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -34,11 +34,7 @@ import (
 
 const (
 	judgeFixtureService     = "dispatch-judge"
-	judgeFixtureAccount     = apitest.ServiceTokenSubject
 	publisherFixtureService = "legion-full-suite-publisher"
-	publisherFixtureAccount = "system:serviceaccount:example:publisher"
-	readerFixtureAccount    = "system:serviceaccount:example:reader"
-	judgeExchangeAudience   = "example-broker-exchange"
 )
 
 type judgeDispatchFixture struct {
@@ -52,14 +48,9 @@ type judgeDispatchFixture struct {
 func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	t.Helper()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	broker := ciphertest.NewExchangeBroker(t, ciphertest.ExchangeConfig{
-		IssuerURL: issuer.URL(), Audience: judgeExchangeAudience, IntrospectAs: apitest.ServiceTokenSubject,
-		Reads: []ciphertest.ExchangeRead{
-			{Account: judgeFixtureAccount, Service: judgeFixtureService, Session: judgeFixtureService},
-			{Account: publisherFixtureAccount, Service: publisherFixtureService, Session: publisherFixtureService},
-			{Account: readerFixtureAccount, Service: "example-reader", Session: "example-reader"},
-		},
-	})
+	broker := cipherfake.New()
+	brokerServer := httptest.NewServer(broker)
+	testcleanup.Add(t, brokerServer.Close)
 
 	dispatchServer := httptest.NewUnstartedServer(nil)
 	testcleanup.Add(t, dispatchServer.Close)
@@ -68,7 +59,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		Register: apptest.RegisterModules, Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
-				BrokerURL: broker, Origins: []string{origin},
+				BrokerURL: brokerServer.URL, Origins: []string{origin},
 				Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, "fixture-introspection-caller")),
 				Replay:  dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)), ServesReadOnly: true,
 				Address: auth.ForwardedAddress,
@@ -85,16 +76,14 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		apitest.RequireTaken(t, "create project "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}), http.StatusCreated)
 	}
-	exchange := func(account string) *cipherclient.Client {
-		claims := issuer.Claims(account, judgeExchangeAudience)
-		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "judge-fixture-pod"}}
-		projected := apitest.AccountTokenFile(t, issuer.Mint(t, issuer.Signing, claims))
-		key, err := ciphertest.NewKey()
-		if err != nil {
-			t.Fatal(err)
-		}
+	exchange := func(service string) *cipherclient.Client {
+		projected := "projected-token-of-" + service
+		broker.PutSubject(cipheroauth.SubjectTokenTypeKubernetes, projected, cipherfake.Token{
+			Service: service, Session: service, ProjectScope: cipheroauth.ProjectScopeNone, Scope: cipheroauth.ScopeRead,
+		})
 		trade, err := cipherclient.New(cipherclient.Config{
-			BrokerURL: cipheraddr.New(broker), Key: key, Subject: cipherclient.NewProjectedToken(projected), NoLauncherCredential: true,
+			BrokerURL: cipheraddr.New(brokerServer.URL), Key: apitest.ContractSigningKey(t),
+			Subject: cipherclient.NewProjectedToken(apitest.AccountTokenFile(t, projected)), NoLauncherCredential: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -104,9 +93,9 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	client := func(trade *cipherclient.Client) *http.Client {
 		return &http.Client{Transport: cipherclient.NewTokenTransport(trade, nil), Timeout: 10 * time.Second}
 	}
-	judgeTrade := exchange(judgeFixtureAccount)
-	return judgeDispatchFixture{rig: rig, url: dispatchServer.URL, judge: client(judgeTrade), other: client(exchange(readerFixtureAccount)), issuer: issuer,
-		services: map[string]*cipherclient.Client{judgeFixtureService: judgeTrade, publisherFixtureService: exchange(publisherFixtureAccount)},
+	judgeTrade := exchange(judgeFixtureService)
+	return judgeDispatchFixture{rig: rig, url: dispatchServer.URL, judge: client(judgeTrade), other: client(exchange("example-reader")), issuer: issuer,
+		services: map[string]*cipherclient.Client{judgeFixtureService: judgeTrade, publisherFixtureService: exchange(publisherFixtureService)},
 	}
 }
 
@@ -314,7 +303,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 			actor, _, err := api.ServerBrokerTokenActorForTest(f.rig.Served, f.Class(row.service).Request(t, http.MethodGet, "/api/v2/me", nil))
 			if err != nil || actor.Service == nil || *actor.Service != row.service || actor.Credential == nil ||
 				!actor.Credential.ReadOnly || actor.Credential.ProjectScope != cipheroauth.ProjectScopeNone || len(actor.Credential.Projects) != 0 {
-				t.Fatalf("the real broker's %s token resolved to %+v (%v), want its valid read-only shape", row.service, actor, err)
+				t.Fatalf("the broker's %s token resolved to %+v (%v), want its valid read-only shape", row.service, actor, err)
 			}
 			credential := *actor.Credential
 			row.change(&credential)

@@ -24,8 +24,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -204,37 +202,22 @@ type revokeRow struct {
 	hold    time.Duration
 }
 
-func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
+func revokeAtTheBroker(t *testing.T, rig *brokerRig, token string) time.Time {
 	t.Helper()
-	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {cipheroauth.ExchangeClientID}}
-	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Authorization", "Bearer "+rig.UIToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("revoke the token at the broker: %v", err)
-	}
-	answered := time.Now()
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("revoke the token at the broker: %d %s, want 200", response.StatusCode, body)
-	}
-	if read := rig.Introspect(t, token); read.Active {
+	rig.RevokeToken(token)
+	revoked := time.Now()
+	if read := rig.introspect(t, token); read.Active {
 		t.Fatalf("the broker still reads the revoked token as live: %+v", read)
 	}
-	return answered
+	return revoked
 }
 
 func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	rig := ciphertest.NewRig(t)
+	rig := newBrokerRig(t)
 	pair := newPair(t)
-	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
+	accountToken := writeFile(t, "dispatch-account-token", brokerAccountToken)
 	env := map[string]string{
 		"DISPATCH_ADMINS":                           revokeAdmin,
 		"DISPATCH_DEV_SIGNIN":                       "1",
@@ -511,7 +494,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
 
-		hold, err := ciphertoken.ValidFor(rig.Introspect(t, token))
+		hold, err := ciphertoken.ValidFor(rig.introspect(t, token))
 		if err != nil {
 			t.Fatalf("the broker's introspection of the token states no validity: %v", err)
 		}
