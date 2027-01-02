@@ -198,6 +198,7 @@ import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -3653,8 +3654,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expectOpeningLanded(page);
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
+    await pressChord(page, "t", "v");
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
@@ -3706,8 +3706,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(marginShell(page)).toBeHidden();
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("o");
+    await pressChord(page, "t", "o");
     await expect(page, "t o did not open the collaborators").toHaveURL(
       new RegExp(`/issues/${seeded.key}/collaborators$`)
     );
@@ -3983,8 +3982,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     await closeDetails(page);
     await expect(marginShell(page)).toBeHidden();
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("o");
+    await pressChord(page, "t", "o");
     await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
     await focusedPlace("t o");
 
@@ -4060,8 +4058,7 @@ async function afterTo(
   await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("o");
+  await pressChord(page, "t", "o");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
   await expect(
     collaboratorsControl(page),
@@ -4461,8 +4458,7 @@ async function keyAfterReadingDown(
 
   await readyForPageKey(page, size);
 
-  await page.keyboard.press("t");
-  await page.keyboard.press(opener === "t o" ? "o" : "v");
+  await pressChord(page, "t", opener === "t o" ? "o" : "v");
   const [focused, focusedWhat] =
     opener === "t o"
       ? [collaboratorsControl(page), "the Collaborators control"]
@@ -4609,8 +4605,7 @@ test("t v from a load with Details shut opens Details with the history's heading
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(marginShell(page)).toBeHidden();
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("v");
+      await pressChord(page, "t", "v");
       await expect(page, "t v did not open the history").toHaveURL(
         new RegExp(`/issues/${seeded.key}/activity$`)
       );
@@ -4715,8 +4710,7 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       );
     });
 
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
+    await pressChord(page, "t", "v");
     await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
     await expect(
       page.locator("html"),
@@ -6141,8 +6135,7 @@ async function afterOpener(
   await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("v");
+  await pressChord(page, "t", "v");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
   await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
   return { context, page };

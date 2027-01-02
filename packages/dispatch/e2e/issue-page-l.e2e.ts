@@ -51,6 +51,7 @@ import {
   sendFromComposer,
 } from "./issue-page-l";
 import { historyItem, historyPanel } from "./issue-page-m";
+import { pressChord } from "./keyboard";
 import { watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { spendPageClock } from "./round-trips";

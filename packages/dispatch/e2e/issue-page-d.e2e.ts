@@ -35,6 +35,7 @@ import { expectOpeningLanded, focusThePage, tree } from "./issue-page-g";
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -780,8 +781,7 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
         await opener.focus();
         await expect(opener).toBeFocused();
         await expect(opener).toHaveAttribute("aria-expanded", "false");
-        await page.keyboard.press("g");
-        await page.keyboard.press("i");
+        await pressChord(page, "g", "i");
         await expect(page).toHaveURL((url) => url.pathname === "/");
         await inbox.expectFallback();
         await page.goBack();

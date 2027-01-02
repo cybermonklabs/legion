@@ -32,9 +32,12 @@ import {
   selectTextIn,
 } from "./editor";
 import { versionPath } from "./file-kinds";
-import { watchWritesUnder } from "./keyed-writes";
+import { tabWalk } from "./focus";
+import { issuePage } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
-import { answeredPost, holdPosts } from "./sends";
+import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
 
@@ -495,6 +498,148 @@ for (const removal of ["peer deletion", "Undo"] as const) {
     });
   });
 }
+
+async function openOnNewIssuePage(page: Page, text: string) {
+  await withIssuePage(page.context(), "alice");
+  const document = await spec.seed(text);
+  await openSpec(page, document.owner.issue, "catXhat");
+  await expect(issuePage(page)).toBeVisible();
+  return document;
+}
+
+const toTheInbox = (page: Page) => page.getByRole("link", { name: /^Inbox/ }).click();
+
+const waysOut = [
+  {
+    name: "the Spec view for the Inbox",
+    open: async (page: Page, text: string) => {
+      const document = await spec.seed(text);
+      await openSpec(page, document.owner.issue, "catXhat");
+      return document;
+    },
+  },
+  {
+    name: "the new issue page's Spec view for the Inbox",
+    open: openOnNewIssuePage,
+  },
+];
+
+for (const { name, open } of waysOut) {
+  // SLOW(>=2s): hold two uploads, leave the document, then read the saved text after both answers.
+  test(`pending picture: after the reader left ${name}, a stored upload lands and a refused one takes its words back @webkit`, async ({
+    page,
+  }) => {
+    const document = await open(page, original);
+    const uploads = await holdUploads(page, uploadPath(document));
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await pasteFiles(documentEditor(page), [photo]);
+    await expect.poll(uploads.posts).toBe(2);
+    await expectSaved(
+      page,
+      document,
+      /shot\.png\]\(pending-upload:.*photo\.jpg\]\(pending-upload:/u
+    );
+    await toTheInbox(page);
+    await expect(documentEditor(page)).toHaveCount(0);
+
+    const reason = "The picture exceeds the allowed file size.";
+    uploads.release(2, { status: 413, code: "CAP_EXCEEDED", error: reason });
+    await expect(pendingWrites(page)).toContainText(`Not saved: Upload of photo.jpg — ${reason}`);
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    await expectSaved(
+      page,
+      document,
+      original.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+    );
+  });
+}
+
+// SLOW(>=2s): refuse the upload, reach its Retry by keyboard, then land the second try.
+test("pending picture: the keyboard reaches Retry on the new issue page's Spec, and the focus goes back to the text @webkit", async ({
+  page,
+}) => {
+  const document = await openOnNewIssuePage(page, original);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  uploads.release(1, { status: 413, code: "CAP_EXCEEDED", error: "The file is too large." });
+  const retry = issuePage(page).getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  await page.keyboard.press("Control+m");
+  await tabWalk(page, 20, "Shift+Tab")(retry, "Shift+Tab from the text reaches Retry");
+  await page.keyboard.press("Enter");
+  await expect.poll(uploads.posts).toBe(2);
+  await expect(documentEditor(page)).toBeFocused();
+  uploads.release(2);
+  const pic = await uploaded(page, document, shot);
+  const line = syntax(shot, address(document, pic.slug, 1));
+  await expectSaved(page, document, original.replace("catXha", `catXha${line}`));
+});
+
+// SLOW(>=2s): a second reader copies the pending picture out of the text the first one has open.
+test("pending picture: on the new issue page's Spec the upload lands in its place and in another reader's copy @webkit", async ({
+  page,
+  browser,
+}) => {
+  const document = await openOnNewIssuePage(page, `${original}\nCopy here.\n`);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await withPeer(browser, async (peer) => {
+    await openSpec(peer, document.owner.issue, "catXhat");
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await expect(pendingPicture(peer)).toBeVisible(withinFive);
+    await pendingPicture(peer).click();
+    const clipboard = await copy(peer);
+    await placeCaret(peer, "after", "Copy");
+    await paste(peer, clipboard);
+    await expect(documentEditor(page).locator("[data-dispatch-pending-picture]")).toHaveCount(
+      2,
+      withinFive
+    );
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    const line = syntax(shot, address(document, pic.slug, 1));
+    await expectSaved(
+      page,
+      document,
+      `${original.replace("catXha", `catXha${line}`)}\nCopy${line} here.\n`
+    );
+    await expect(documentEditor(page)).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): open the Spec view from the Inbox, go Back with an upload and the Link box open, then land it.
+test("pending picture: the Link address box goes with the Spec view while the upload is out @webkit", async ({
+  page,
+}) => {
+  const text = `${original}\nLink here.\n`;
+  const document = await spec.seed(text);
+  await page.goto("/inbox");
+  await navigateInApp(page, document.path);
+  await expect(documentEditor(page)).toContainText("catXhat");
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  await expectSaved(page, document, pendingSource);
+  await selectTextIn(page, paragraph(page, "Link here."), "Link");
+  const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
+  await page.keyboard.press(mac ? "Meta+k" : "Control+k");
+  const linkBox = page.getByRole("dialog", { exact: true, name: "Link address" });
+  await expect(linkBox).toBeVisible();
+  await page.goBack();
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expect(linkBox).toHaveCount(0);
+  uploads.release(1);
+  const pic = await uploaded(page, document, shot);
+  await expectSaved(
+    page,
+    document,
+    text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+  );
+});
 
 // SLOW(>=2s): reload with a request held, wait for the same key to be sent again, then save a peer's deletion.
 test("pending picture: survives a reload for the other reader to delete", async ({
