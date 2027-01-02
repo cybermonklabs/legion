@@ -1,0 +1,21 @@
+{
+  "name": "bad-input-not-json",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "note": "spec 6.5 row 20: stdin '{' is a JSON parse error (stop-open-asks-hook.test.ts:398)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — JSON Parse error: Expected '}'\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

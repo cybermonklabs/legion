@@ -1,0 +1,511 @@
+{
+  "name": "overflow-others",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 23,
+        "waiting_on_human": 23,
+        "waiting_on_agent": 0,
+        "asks": [
+          {
+            "id": "ask-d1",
+            "ref": "/issues/LEGION-9#ask-d1",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90001,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-d2",
+            "ref": "/issues/LEGION-9#ask-d2",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90002,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-d3",
+            "ref": "/issues/LEGION-9#ask-d3",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90003,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y01",
+            "ref": "/issues/LEGION-9#ask-y01",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 101,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y02",
+            "ref": "/issues/LEGION-9#ask-y02",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 102,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y03",
+            "ref": "/issues/LEGION-9#ask-y03",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 103,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y04",
+            "ref": "/issues/LEGION-9#ask-y04",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 104,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y05",
+            "ref": "/issues/LEGION-9#ask-y05",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 105,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y06",
+            "ref": "/issues/LEGION-9#ask-y06",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 106,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y07",
+            "ref": "/issues/LEGION-9#ask-y07",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 107,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y08",
+            "ref": "/issues/LEGION-9#ask-y08",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 108,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y09",
+            "ref": "/issues/LEGION-9#ask-y09",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 109,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y10",
+            "ref": "/issues/LEGION-9#ask-y10",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 110,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y11",
+            "ref": "/issues/LEGION-9#ask-y11",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 111,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y12",
+            "ref": "/issues/LEGION-9#ask-y12",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 112,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y13",
+            "ref": "/issues/LEGION-9#ask-y13",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 113,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y14",
+            "ref": "/issues/LEGION-9#ask-y14",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 114,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y15",
+            "ref": "/issues/LEGION-9#ask-y15",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 115,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y16",
+            "ref": "/issues/LEGION-9#ask-y16",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 116,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y17",
+            "ref": "/issues/LEGION-9#ask-y17",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 117,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y18",
+            "ref": "/issues/LEGION-9#ask-y18",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 118,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y19",
+            "ref": "/issues/LEGION-9#ask-y19",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 119,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-y20",
+            "ref": "/issues/LEGION-9#ask-y20",
+            "question": "Ship the bundle?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 120,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 2.9: 3 due and 20 young asks list 20; the overflow line names no due ask (envoy-client stale-asks.test.ts:337)",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 23 open asks this session authored, 3 are at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-d3 · ${DISPATCH_URL}/issues/LEGION-9#ask-d3\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-d2 · ${DISPATCH_URL}/issues/LEGION-9#ask-d2\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-d1 · ${DISPATCH_URL}/issues/LEGION-9#ask-d1\\nYour other open asks, not due now:\\n- 2m · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y20 · ${DISPATCH_URL}/issues/LEGION-9#ask-y20\\n- 1m 59s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y19 · ${DISPATCH_URL}/issues/LEGION-9#ask-y19\\n- 1m 58s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y18 · ${DISPATCH_URL}/issues/LEGION-9#ask-y18\\n- 1m 57s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y17 · ${DISPATCH_URL}/issues/LEGION-9#ask-y17\\n- 1m 56s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y16 · ${DISPATCH_URL}/issues/LEGION-9#ask-y16\\n- 1m 55s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y15 · ${DISPATCH_URL}/issues/LEGION-9#ask-y15\\n- 1m 54s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y14 · ${DISPATCH_URL}/issues/LEGION-9#ask-y14\\n- 1m 53s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y13 · ${DISPATCH_URL}/issues/LEGION-9#ask-y13\\n- 1m 52s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y12 · ${DISPATCH_URL}/issues/LEGION-9#ask-y12\\n- 1m 51s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y11 · ${DISPATCH_URL}/issues/LEGION-9#ask-y11\\n- 1m 50s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y10 · ${DISPATCH_URL}/issues/LEGION-9#ask-y10\\n- 1m 49s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y09 · ${DISPATCH_URL}/issues/LEGION-9#ask-y09\\n- 1m 48s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y08 · ${DISPATCH_URL}/issues/LEGION-9#ask-y08\\n- 1m 47s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y07 · ${DISPATCH_URL}/issues/LEGION-9#ask-y07\\n- 1m 46s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y06 · ${DISPATCH_URL}/issues/LEGION-9#ask-y06\\n- 1m 45s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y05 · ${DISPATCH_URL}/issues/LEGION-9#ask-y05\\n- 1m 44s · question · waiting on human · LEGION-9: Bundle · \\\"Ship the bundle?\\\" · ask ask-y04 · ${DISPATCH_URL}/issues/LEGION-9#ask-y04\\n+3 more open asks not listed here: run `dispatch open-asks` to list every one.\\n\\n[QUESTION] A question: check whether the facts it rests on still hold. If they changed, rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: `--question '<text>'`, `--option '<label>: <description>'` (once per option) or `--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: resolved where you found the answer, retracted where it is moot. If its facts still hold, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-d3\":\"2026-09-14T00:00:00.000Z\",\"ask-d2\":\"2026-09-14T00:00:00.000Z\",\"ask-d1\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

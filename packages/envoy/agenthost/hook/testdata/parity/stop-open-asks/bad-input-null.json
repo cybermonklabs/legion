@@ -1,0 +1,21 @@
+{
+  "name": "bad-input-null",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "null",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "note": "spec 6.5 row 20: stdin null fails the schema; the ZodError is the reason (stop-open-asks-hook.test.ts:398)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — [\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected object, received null\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
