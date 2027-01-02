@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
@@ -402,7 +402,12 @@ describe("one owner of a session's transport", () => {
     const desk = new Desk(world);
     const opening = Promise.withResolvers<void>();
     const setup = desk.process.setup.bind(desk.process);
+    let isNoted = false;
     desk.process.setup = () => {
+      if (!isNoted) {
+        isNoted = true;
+        return setup();
+      }
       world.store.setOutage("read");
       opening.resolve();
       return setup();
@@ -578,9 +583,10 @@ describe("a session that another one replaces", () => {
     old: Desk,
     {
       save,
+      servers,
       view,
       ...replaces
-    }: Partial<Replacement & Pick<SessionTransportSetup, "save" | "view">> = {},
+    }: Partial<Replacement & Pick<SessionTransportSetup, "save" | "servers" | "view">> = {},
     path = "native",
     world: World = new NextWorld()
   ): Promise<Desk> => {
@@ -589,6 +595,7 @@ describe("a session that another one replaces", () => {
     const setup = {
       replaces: { session: old.transport, roles: [], ...replaces },
       ...(save === undefined ? {} : { save }),
+      ...(servers === undefined ? {} : { servers }),
       ...(view === undefined ? {} : { view }),
     };
     const next = new Desk(world, setup, old.steps);
@@ -866,6 +873,93 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
     await killed.transport.close();
   });
+
+  test.each([
+    { what: "has not run again", hasReturned: false, replaces: ["between-a", SESSION] },
+    { what: "has run again", hasReturned: true, replaces: undefined },
+  ])(
+    "a session that Envoy first hears of at a later start names the ones before it only where the last of them has not run again: it $what",
+    async ({ hasReturned, replaces }) => {
+      const first = await open();
+      const left = await replace(first, {}, "no path", worldOf("between-a"));
+      const killed = await replace(left, {}, "no path", worldOf("last"));
+      await killed.transport.close();
+      await left.transport.close();
+      if (hasReturned) {
+        const back = new Desk(left.world);
+        await back.start();
+        expect(back.requests.at(-1)?.replaces).toEqual([SESSION]);
+        await back.transport.close();
+      }
+
+      const next = new Desk(killed.world);
+      await next.start();
+      expect(next.requests.map((request) => request.replaces)).toEqual([replaces]);
+      expect(next.library.options.start.replaced?.map(({ session }) => session)).toEqual([
+        ...(replaces ?? []),
+      ]);
+      const later = await replace(next, {}, "native", worldOf("later"));
+      expect(later.requests.at(-1)?.replaces).toEqual(["last", ...(replaces ?? [])]);
+      await later.transport.close();
+    }
+  );
+
+  test.each([
+    { opened: "before the switch and closed again", word: "named" },
+    { opened: "after the switch", word: "left out" },
+  ])(
+    "a session that a second program opened $opened is $word at a later start of the next one",
+    async ({ word }) => {
+      const isBefore = word === "named";
+      const first = await open();
+      const look = async (): Promise<void> => {
+        const second = new Desk(first.world);
+        await second.start();
+        await second.transport.close();
+        await first.world.settle();
+      };
+      if (isBefore) await look();
+      const next = await replace(first, {}, "no path", worldOf("next"));
+      expect(next.requests.at(-1)?.replaces).toEqual([SESSION]);
+      await next.transport.close();
+      if (!isBefore) await look();
+
+      const later = new Desk(next.world);
+      await later.start();
+      expect(later.requests.at(-1)?.replaces).toEqual(isBefore ? [SESSION] : undefined);
+      await later.transport.close();
+    }
+  );
+
+  test.each([
+    { where: "this release wrote", reads: [SESSION] },
+    { where: "an older release wrote", reads: [] },
+    { where: "a host without a native server wrote", reads: [] },
+  ])(
+    "a switch reads no record of the session that it leaves, and a later start reads $reads from a record that $where",
+    async ({ where, reads }) => {
+      const isOnRelay = where.startsWith("a host");
+      const servers = isOnRelay ? { relay: PATH_SERVERS.relay, native: undefined } : PATH_SERVERS;
+      const first = new Desk(new World(), { servers });
+      await first.start();
+      const world = worldOf("next");
+      const read = spyOn(world.earlier, "get");
+      const asked = (): string[] => read.mock.calls.map(([session]) => session);
+      const save: SessionTransportSetup["save"] = async ({ replaces, ...payload }) => {
+        const older = replaces?.map(({ leftId: _, ...entry }) => entry);
+        const kept = where.startsWith("an older") ? older : replaces;
+        world.seed(named({ ...payload, ...(kept === undefined ? {} : { replaces: kept }) }));
+      };
+      const next = await replace(first, { save, servers }, "no path", world);
+      expect(asked()).toEqual([]);
+      await next.transport.close();
+
+      const later = new Desk(world, { servers });
+      await later.start();
+      expect(asked()).toEqual(reads);
+      await later.transport.close();
+    }
+  );
 
   test("a claim that Envoy does not answer keeps it open for five seconds", async () => {
     const desk = await open();

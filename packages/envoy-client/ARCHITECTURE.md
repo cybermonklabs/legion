@@ -600,6 +600,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where that read only waits for a store, as in Claude Code and Codex, the new session waits with it.
   Where the replaced session's process has ended and its record does not answer, the new session names that session alone, and its next start reads the record again (`nameReplacedBefore`).
 
+- A person can go back to a session that another one has replaced, so the new one names it only while it has not run again.
+  On a host that can go native, a session's own record says when it starts (`starts`) and when another session takes its place (`leftId`, new each time), and the new session's entry for it holds that `leftId`.
+  A later start of the new session reads the record of each replaced session that Envoy has not answered for, one after the other and only as many as the sign-in names.
+  Where that record has a start after that `leftId`, the new session marks that session and the ones that it had itself replaced as `returned`, and names none of them to Envoy.
+  Its records are still read for a message that Envoy gives again, since it can have handled that one before.
+  The order of the rows decides, and not their times or the program that wrote them: a second program on the older session can have started before the switch, and a session that ends writes to its record after the new one has named it.
+  The switch itself reads no record of the session that it leaves, since in Oh My Pi's database that record is the whole conversation.
+
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
   Only a `save` with `listWasAsked` sets it, and `wholeList` saves the topics as changes alone.
@@ -1928,6 +1936,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 
 - `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
+  The record keeps that as `firstStart`, so a start that ended before Envoy had stored a list counts as none, also where the person has written since.
+  A session that has been on the relay is no such session (`over`), since mail can wait for it there.
 
 - `earlierHere` names only the sessions that this process had before this one: a process that is gone may have shown mail of any other.
 
