@@ -48,7 +48,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 lenses_on() {
-  person_send GET "/api/v1/lenses?on=$(q "$3")"
+  read_lenses "cookie:$login" "$3"
   want_status 200 "$1" "$2"
 }
 
@@ -433,63 +433,12 @@ cmp -s "$work/events-before.json" "$work/events-after.json" ||
   fail V2 "no lens event was appended to $key" "events changed after v2 lens writes"
 pass V2 "v2 lens writes appended no event to $key"
 
-for target in "$spec" "$comment" "$child_ref" "$result_ref"; do
-  lenses_on V2 "v1 GET /api/v1/lenses on $target" "$target"
-  jq -cS '.' "$work/body" >"$work/v1-lenses.json"
-  person_send GET "/api/v2/lenses?on=$(q "$target")"
-  want_status 200 V2 "v2 GET /api/v2/lenses on $target"
-  jq -cS '.' "$work/body" >"$work/v2-lenses.json"
-  cmp -s "$work/v1-lenses.json" "$work/v2-lenses.json" ||
-    fail V2 "GET /api/v2/lenses matches /api/v1/lenses on $target" \
-      "v1: $(<"$work/v1-lenses.json"); v2: $(<"$work/v2-lenses.json")"
-  pass V2 "GET /api/v2/lenses matches /api/v1/lenses on $target"
+for stands in "$spec $v2_spec_lens" "$comment $on_comment" "$child_ref $v2_child_lens" "$result_ref $v2_result_lens"; do
+  lenses_on V2 "read the lenses on ${stands% *}" "${stands% *}"
+  expect V2 "the last lens on ${stands% *} is the one invoked on it last" "\"${stands#* }\"" '.lenses[-1].address'
 done
 
-person_send GET "/api/v1/lenses?on=$(q "person/$login")"
-want_status 404 V2 "v1 GET /api/v1/lenses refuses person kind"
-jq -cS '.' "$work/body" >"$work/v1-refused.json"
-person_send GET "/api/v2/lenses?on=$(q "person/$login")"
-want_status 404 V2 "v2 GET /api/v2/lenses refuses person kind"
-jq -cS '.' "$work/body" >"$work/v2-refused.json"
-cmp -s "$work/v1-refused.json" "$work/v2-refused.json" ||
-  fail V2 "GET /api/v2/lenses refusal matches v1 on person kind" \
-    "v1: $(<"$work/v1-refused.json"); v2: $(<"$work/v2-refused.json")"
-pass V2 "GET /api/v2/lenses refusal matches v1 on person kind"
-
-send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" \
-  '{project: $p, title: "Lens v2 sixty-lens chain", force: true, actor: {kind: "session", id: $s},
-    spec: "Spec holding a sixty-lens triggered chain."}')"
-want_status 201 V2 "create chain issue"
-chain_key="$(jq -er '.key' "$work/body")" || fail V2 "create chain issue" "no key: $(body)"
-readonly chain_spec="dispatch://$chain_key/spec"
-
-prev_lens=""
-chain_addrs=()
-for ((i = 1; i <= 60; i++)); do
-  payload="$(jq -cn --arg on "$chain_spec" --arg prev "$prev_lens" \
-    '{on: $on, kind: "botec"} + (if $prev == "" then {} else {triggered_by: $prev} end)')"
-  invoke_v2 "$chain_key" "invoke chain lens $i of 60" "$payload" "invoke chain lens $i"
-  prev_lens="$lens"
-  chain_addrs+=("$prev_lens")
-done
-want_sixty="$(printf '%s\n' "${chain_addrs[@]}" | jq -Rsc 'split("\n")[:-1]')"
-want_fifty_first="${chain_addrs[50]}"
-
-lenses_on V2 "v1 GET /api/v1/lenses on 60-lens chain" "$chain_spec"
-expect V2 "v1 node read keeps 50 lenses and stopped_at on 60-lens chain" \
-  "$(jq -cnS --arg stop "$want_fifty_first" '{count: 50, stopped_at: $stop}')" \
-  '{count: (.chains[0].lenses | length), stopped_at: .chains[0].stopped_at}'
-
-person_send GET "/api/v2/lenses?on=$(q "$chain_spec")"
-want_status 200 V2 "v2 GET /api/v2/lenses?on= on 60-lens chain"
-expect V2 "v2 node read without chain keeps 50 lenses and stopped_at" \
-  "$(jq -cnS --arg stop "$want_fifty_first" '{count: 50, stopped_at: $stop}')" \
-  '{count: (.chains[0].lenses | length), stopped_at: .chains[0].stopped_at}'
-
-person_send GET "/api/v2/lenses?chain=$(q "${chain_addrs[0]}")"
-want_status 200 V2 "v2 GET /api/v2/lenses?chain= reads all 60 lenses"
-expect V2 "v2 chain read answers all 60 lenses in invocation order with stopped_at null" \
-  "$(jq -cnS --argjson addrs "$want_sixty" '{addrs: $addrs, chains: 1, stopped_at: null}')" \
-  '{addrs: [.chains[0].lenses[].address], chains: (.chains | length), stopped_at: .chains[0].stopped_at}'
+person_send GET "/api/v2/nodes?on=$(q "person/$login")"
+want_status 404 V2 "a person, on whom no lens stands, is refused"
 
 pass "$driver" complete

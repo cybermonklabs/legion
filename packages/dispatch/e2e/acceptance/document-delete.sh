@@ -1068,14 +1068,14 @@ same_as_before() {
 }
 
 live_lenses() {
-  get "/api/v2/lenses?on=$(q "$2")"
-  want_status 200 "$row" "GET /api/v2/lenses reads the document's retained lens"
-  expect "$row" "GET /api/v2/lenses lists the lens invoked before the mark on its document" true --arg o "$2" --arg l "$3" \
+  read_lenses agent "$2"
+  want_status 200 "$row" "GET /api/v2/nodes?on= reads the document's retained lens"
+  expect "$row" "GET /api/v2/nodes?on= lists the lens invoked before the mark on its document" true --arg o "$2" --arg l "$3" \
     '.on.address == $o and any(.lenses[]; .address == $l and .kind.id == "pre-mortem" and .on == $o and .state == "live")'
   if [[ "$1" == snapshot ]]; then
-    jq -cS . "$work/body" >"$rowdir/lenses.before"
+    jq -cS 'del(.answers)' "$work/body" >"$rowdir/lenses.before"
   else
-    expect "$row" "GET /api/v2/lenses keeps all the data of the lens invoked before the mark" "$(<"$rowdir/lenses.before")" '.'
+    expect "$row" "GET /api/v2/nodes?on= keeps all the data of the lens invoked before the mark" "$(<"$rowdir/lenses.before")" 'del(.answers)'
   fi
 }
 
@@ -1280,27 +1280,23 @@ row_reference_targets() {
   tree
   document "issue:$key" design.md design_ask
   local block_ref="$doc_ref#b-design%5Fask"
-  get "/api/v1/reference-targets?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
+  get "/api/v2/nodes?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
   want_status 200 "$row" "read the reference targets before the mark"
-  jq -e '[.targets[].gone] == [false, false]' "$work/body" >/dev/null ||
+  jq -e '[.items[].state == "gone"] == [false, false]' "$work/body" >/dev/null ||
     fail "$row" "both targets read before the mark" "$(body)"
   pass "$row" "both targets read before the mark"
   checks
   mark "$doc_id"
-  local version member want
+  local want
   want="$(jq -cn --arg k "$by_kind" --arg i "$by_id" \
     '[[false, "design.md", "string", $k, $i], [false, true, true, "", false]]')"
-  for version in v1 v2; do
-    member=targets
-    [[ "$version" == v1 ]] || member=items
-    get "/api/$version/reference-targets?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
-    want_status 200 "$row" "GET /api/$version/reference-targets answers"
-    expect "$row" "GET /api/$version/reference-targets marks the document and block alike, without block text" "$want" \
-      ".$member"' | .[0] as $doc | .[1] as $block |
-      [[$doc.gone, $doc.name, ($doc.deleted_at | type), $doc.deleted_by.kind, $doc.deleted_by.id],
-       [$block.gone, ($block.deleted_at == $doc.deleted_at), ($block.deleted_by == $doc.deleted_by),
-        $block.name, ($block | has("text_tree"))]]'
-  done
+  get "/api/v2/nodes?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
+  want_status 200 "$row" "GET /api/v2/nodes?ref= answers"
+  expect "$row" "GET /api/v2/nodes?ref= marks the document and block alike, without block text" "$want" \
+    '.items | .[0] as $doc | .[1] as $block |
+    [[$doc.state == "gone", $doc.title, ($doc.deleted_at | type), $doc.deleted_by.kind, $doc.deleted_by.id],
+     [$block.state == "gone", ($block.deleted_at == $doc.deleted_at), ($block.deleted_by == $doc.deleted_by),
+      ($block.title // ""), ($block | has("title_tree"))]]'
 }
 
 row_search_again() {

@@ -115,10 +115,10 @@ answers() {
   person_send GET "/api/v1/references?to=$(q "$2")"
   want_status 200 "$1" "read $2 by its own address"
   expect "$1" "$2 reads live by its own address" '"live"' '.node.state'
-  person_send GET "/api/v1/reference-targets?ref=$(q "$2")"
+  person_send GET "/api/v2/nodes?ref=$(q "$2")"
   want_status 200 "$1" "read $2 as a reference target"
   expect "$1" "$2 is a reference target that is not gone, named by its words" true \
-    --arg w "$3" '.targets | length == 1 and (.[0].gone | not) and (.[0].name | contains($w))'
+    --arg w "$3" '.items | length == 1 and .[0].state != "gone" and (.[0].title | contains($w))'
 }
 
 gone_by_address() {
@@ -135,12 +135,12 @@ gone_by_address() {
   ! grep -qF "$words" "$work/body" ||
     fail "$section" "GET /api/v1/references?to=$address answers none of its words" "it answers: $(body)"
   pass "$section" "$address reads gone by its own address: GET /api/v1/references?to= answers $read, none of its words"
-  person_send GET "/api/v1/reference-targets?ref=$(q "$address")"
+  person_send GET "/api/v2/nodes?ref=$(q "$address")"
   want_status 200 "$section" "read $address as a reference target"
   ! grep -qF "$words" "$work/body" ||
-    fail "$section" "GET /api/v1/reference-targets answers none of the words of $address" "it answers: $(body)"
-  expect "$section" "$address is a reference target that is gone and names nothing" '{"gone":true,"name":""}' \
-    '.targets[0] | {gone, name: (.name // "")}'
+    fail "$section" "GET /api/v2/nodes answers none of the words of $address" "it answers: $(body)"
+  expect "$section" "$address is a reference target that is gone and names nothing" '{"state":"gone","title":""}' \
+    '.items[0] | {state, title: (.title // "")}'
   reads "$section" "$address" "$kind" "$id" gone
 }
 

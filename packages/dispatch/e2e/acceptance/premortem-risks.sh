@@ -51,7 +51,7 @@ references() {
 }
 
 lenses_on() {
-  send GET "/api/v1/lenses?on=$(q "$3")"
+  read_lenses agent "$3"
   want_status 200 "$1" "$2"
 }
 
@@ -243,14 +243,14 @@ measured_constraint="$(jq -er '.address' "$work/body")" || fail P1 "write the se
 readonly measured_constraint
 pass P1 "wrote the constraint $measured_constraint"
 
-send GET "/api/v1/issues/$key/constraints"
+send GET "/api/v2/nodes?issue=$key&kind=constraint"
 want_status 200 P1 "read the issue's constraints"
 expect P1 "the issue answers both constraints, each with the fields of its shape" \
   "$(jq -cnS --arg a "$standard_constraint" --arg b "$measured_constraint" --arg s "$standard" --arg r "$reference" \
     '[{address: $a, standard: $s, reference: $r, measurement: null, value: null, taken_where: null},
       {address: $b, standard: null, reference: null, measurement: "p99 latency of one graph write", value: "41 ms",
        taken_where: "the staging cluster, 2026-11-12, 10 000 writes"}]')" \
-  '[.constraints[] | {address, standard, reference, measurement, value, taken_where}]'
+  '[.items[] | {address} + (.constraint | {standard, reference, measurement, value, taken_where})] | reverse'
 
 pointer "$key/spec#r1" "$(jq -cn --arg t "$standard_constraint" '{kind: "constrained_by", action: "append", to: $t}')"
 want_status 200 P1 "point the requirement at the first constraint"
@@ -296,9 +296,9 @@ references P3 "read the requirement's constrained_by tuples" from "$requirement"
 expect P3 "the requirement holds one constrained_by tuple, to the first constraint" "[\"$standard_constraint\"]" \
   '[.edges[] | .node.ref]'
 far="$(jq -r '.edges[0].node.ref' "$work/body")"
-send GET "/api/v1/issues/$key/constraints"
+send GET "/api/v2/nodes?issue=$key&kind=constraint"
 want_status 200 P3 "read the issue's constraints, the far end of the requirement's constrained_by tuple among them"
-got="$(jq -r --arg a "$far" '.constraints[] | select(.address == $a) | .reference' "$work/body")"
+got="$(jq -r --arg a "$far" '.items[] | select(.address == $a) | .constraint.reference' "$work/body")"
 [[ "$got" == "$reference" ]] ||
   fail P3 "the requirement reads the standard's reference back through its constrained_by tuple" \
     "the tuple's far end $far holds the reference '$got', want '$reference'"
