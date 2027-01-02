@@ -465,11 +465,6 @@ test("the issue page follows a change of its project's gate", async ({ browser }
   }
 });
 
-function detailsHeights(width: number, requests: number): number[] {
-  const reviews = Array.from({ length: 2 * requests }, () => (width < 1280 ? 44 : 20));
-  return [...(width < 1280 ? [44, 44] : [28, 28]), ...reviews];
-}
-
 for (const { beside, header, inDetails, key, properties, query, requests, widths } of [
   {
     beside: " and takes none from the status, the priority or the assignee",
@@ -587,8 +582,9 @@ for (const { beside, header, inDetails, key, properties, query, requests, widths
           if (held !== "") {
             expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
           }
+          const face = inDetails && width < 1280 ? 44 : 28;
           expect(drawn.heights, where).toEqual(
-            inDetails ? detailsHeights(width, requests) : Array.from({ length: 4 }, () => 28)
+            Array.from({ length: 2 + 2 * requests }, () => face)
           );
           expect(drawn.cut, `the words of a control are cut ${where}`).toEqual([]);
           expect.soft(drawn.wrong, where).toEqual([]);

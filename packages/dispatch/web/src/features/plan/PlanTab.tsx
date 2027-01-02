@@ -274,8 +274,9 @@ function Tasks({
   addressed,
   addressPosition,
   artifact,
-  issueKey,
   documentPending = false,
+  documentSettled,
+  issueKey,
   legacy,
   markEmpty,
   steps,
@@ -284,8 +285,9 @@ function Tasks({
   addressed: string | undefined;
   addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
-  issueKey: string;
   documentPending?: boolean;
+  documentSettled: boolean;
+  issueKey: string;
   legacy: boolean;
   markEmpty: boolean;
   steps: PlanSteps;
@@ -432,6 +434,7 @@ function Tasks({
     );
   }
 
+  if (!documentSettled) return null;
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
@@ -448,6 +451,7 @@ export function PlanTab({
   artifact,
   children,
   documentHasWords,
+  documentSettled,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
   const { key, pathname, search } = useLocation();
@@ -481,6 +485,7 @@ export function PlanTab({
           addressed={addressed}
           addressPosition={addressPosition}
           artifact={artifact}
+          documentSettled
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
@@ -502,6 +507,7 @@ export function PlanTab({
         addressPosition={addressPosition}
         artifact={artifact}
         documentPending={documentHasWords === undefined}
+        documentSettled={documentSettled}
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}

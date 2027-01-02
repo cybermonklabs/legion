@@ -1,116 +1,47 @@
-import type { AskUrgency } from "@legion/contracts";
-import {
-  type DispatchWriting,
-  type DispatchWritingBox,
-  dispatchWritingBox,
-} from "@legion/contracts/dispatch-writing-boxes";
-import { Button, PaletteScope } from "@legion/design/ui";
+import type { DispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
-  type ComponentProps,
-  type KeyboardEvent,
-  type ReactElement,
   type ReactNode,
   type Ref,
-  type RefObject,
   type SubmitEvent,
-  useCallback,
   useEffect,
-  useEffectEvent,
   useId,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
-import { useSettled } from "../../hooks/useSettled";
-import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-} from "../../theme/shell-classes";
 import { useReplySent } from "../ask-body/held-foot";
-import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
+import { useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
-import { useCachedAgentText } from "../refs/AgentName";
-import {
-  type AgentRow,
-  addressNames,
-  readAgentStates,
-  useAgentRows,
-  useAgentStates,
-} from "../refs/agent-registry";
-import type { DraftParties } from "../refs/draft-party-markdown";
-import {
-  type DraftPartyReader,
-  loadDraftParties,
-  loadedDraftPartyReader,
-  NO_DRAFT_PARTIES,
-  readDraftParties,
-  useDraftPartyReader,
-} from "../refs/draft-party-reader";
-import { mentionOptions } from "../refs/party-options";
-import { partyReferenceCandidates } from "../refs/party-references";
-import { postDeletion } from "../refs/post-marks";
-import { textSourceOf } from "../refs/text-references";
-import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
+import type { AgentRow } from "../refs/agent-registry";
 import { useInHeldFoot } from "../threads/held-foot-context";
-import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import { type FollowedBlocks, followEdit } from "./block-spans";
+import { useQuoteIntake } from "../threads/quote-reply";
 import type { AgentNames } from "./CachedAuthor";
-import { ComposerAskSettings } from "./ComposerAskSettings";
+import {
+  ComposerAskFields,
+  ComposerFields,
+  ComposerFootRow,
+  ComposerHead,
+} from "./ComposerControls";
 import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
-import { ComposerFoot } from "./ComposerFoot";
 import { ComposerForm } from "./ComposerForm";
-import { ComposerHeader } from "./ComposerHeader";
 import { ComposerKindSwitch, type KindRefusal } from "./ComposerKindSwitch";
-import { ComposerReplyRow } from "./ComposerReplyRow";
-import { ComposerSendStateSection } from "./ComposerSendState";
-import {
-  effectiveTargetsOf,
-  modeTargetsOf,
-  replyInMode,
-  resolveOutbound,
-  resolveOutboundDelivery,
-  resolvePlainDelivery,
-} from "./composer-delivery";
-import {
-  type AskOptionDraft,
-  type Draft,
-  openingSeeds,
-  prefillMentions,
-  replyPrefill,
-  type SeededMention,
-  seededDraft,
-  seedHostedDraft,
-  withoutOpeningSeeds,
-} from "./composer-draft";
-import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
+import { ComposerSendStateSection, InboxReadBack } from "./ComposerSendState";
+import { type PlainModes, replyInMode } from "./composer-delivery";
+import { createHeldSend, useComposerHold } from "./composer-held-send";
 import {
   composerFieldsetClass,
   composerFootInsetActive,
   composerFormPresentation,
   composerNamesOf,
   composerOwnLabel,
-  composerPickerScope,
-  composerReadsAgents,
   composerSendBusy,
   composerTitle,
   composerWrites,
@@ -123,7 +54,6 @@ import {
   type ComposerAnchor,
   type ComposerKind,
   type ComposerOwner,
-  commentListKey,
   type DraftIntake,
   isIssueDocumentCommentKey,
   type ListedReplies,
@@ -131,133 +61,36 @@ import {
   type ReplyParent,
   type ReplyTarget,
 } from "./composer-model";
-import { composeRequest, sentRequestOf } from "./composer-request";
-import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
-import { CONFLICT_READ_FAILED, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { createSend, issueCommentAction } from "./composer-plan-send";
+import { composeRequest } from "./composer-request";
+import {
+  canSubmitComposer,
+  resolveDeletedReply,
+  resolveSubmitReason,
+} from "./composer-send-reason";
+import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
-import { type HeldSend, heldText } from "./held-sends";
+import { heldText } from "./held-sends";
+import type { HostDraft } from "./hosted-draft";
 import { KeptDraftOffers } from "./KeptDraftOffers";
-import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
-import { ReplyQuote } from "./ReplyQuote";
 import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
-  heldSeeds,
-  KeptEditNotHeldError,
   offeredBesideComment,
   type SaveCommentEdit,
   type SentDraft,
-  type SentRequest,
-  unedited,
-  waitsBesideComment,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
+import { useComposerDraft } from "./useComposerDraft";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
-import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
-import { type PreparedSend, useComposerSend } from "./useComposerSend";
-import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
-import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
-import { useEditBlocks } from "./useEditBlocks";
-import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
+import { createDiscard, useComposerMoves } from "./useComposerMoves";
+import { useComposerSend } from "./useComposerSend";
+import { useDraftDelivery } from "./useDraftDelivery";
+import { useDraftHomes } from "./useDraftHomes";
+import { useEditedComment, useOpenedEdit } from "./useEditedComment";
+import { type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { useReplyPrefill } from "./useReplyPrefill";
-
-export function canSubmitComposer(
-  refusal: string | undefined,
-  isSaving: boolean,
-  pendingUploads: number
-): boolean {
-  return refusal === undefined && !isSaving && pendingUploads === 0;
-}
-
-export function DiscardDraftPrompt({
-  onDiscard,
-  onKeep,
-}: {
-  onDiscard: () => void;
-  onKeep: () => void;
-}): ReactNode {
-  return (
-    <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-      role="alert"
-    >
-      <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
-        Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
-        Keep
-      </button>
-    </div>
-  );
-}
-
-function ComposerDiscardQuestion({
-  confirming,
-  onDiscard,
-  onKeep,
-}: {
-  readonly confirming: boolean;
-  readonly onDiscard: () => void;
-  readonly onKeep: () => void;
-}): ReactNode {
-  return confirming ? <DiscardDraftPrompt onDiscard={onDiscard} onKeep={onKeep} /> : null;
-}
-
-function ComposerSendHint({
-  footId,
-  footTone,
-  submitReason,
-}: {
-  readonly footId: string;
-  readonly footTone: string;
-  readonly submitReason: string | undefined;
-}): ReactNode {
-  return (
-    <p className={`min-h-[1lh] text-xs ${footTone}`} id={footId}>
-      {submitReason}
-    </p>
-  );
-}
-
-function isIssueComment(
-  owner: ComposerOwner,
-  kind: ComposerKind,
-  edit: unknown,
-  replyTo: SentRequest["replyTo"]
-): owner is Extract<ComposerOwner, { kind: "issue" }> {
-  return (
-    owner.kind === "issue" &&
-    kind === "comment" &&
-    edit === undefined &&
-    replyTo?.parentKind !== "message"
-  );
-}
-
-const ISSUE_COMMENT_ACTION = {
-  "data-dd-action-name": TIMING_ACTION.issueComment,
-  "data-timing-submit": "",
-};
-
-interface PreparedComment {
-  readonly body: string;
-  readonly parties: DraftParties;
-  readonly refusal: string | null;
-}
-
-interface AddressedSend {
-  readonly addressed: DraftParties;
-  readonly prepared: PreparedComment | undefined;
-  readonly visibleBody: string;
-  readonly sentBody: string;
-}
-
-export interface HostDraft extends DraftHost {
-  readonly starting: string;
-  readonly onChange: (body: string) => void;
-  readonly prepareComment?: (body: string, reader: DraftPartyReader) => PreparedComment;
-}
 
 interface MentionComposerProps {
   readonly agents?: readonly AgentRow[];
@@ -341,22 +174,8 @@ export function MentionComposer({
   takeAutoFocus,
 }: MentionComposerProps): ReactNode {
   const queryClient = useQueryClient();
-  const seedKey = [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n");
   const hosted = hostDraft !== undefined;
-  const [readComment, setReadComment] = useState<{
-    readonly against: string;
-    readonly body: string;
-    readonly id: string;
-  }>();
-  const edit = useMemo(
-    () =>
-      hostEdit === undefined ||
-      readComment?.id !== hostEdit.id ||
-      readComment.against !== hostEdit.body
-        ? hostEdit
-        : { ...hostEdit, body: readComment.body },
-    [hostEdit, readComment]
-  );
+  const { edit, takeRead } = useOpenedEdit(hostEdit);
   const composeAddress = useMemo<Address | undefined>(
     () => (hosted ? { anchor, edit, kind, owner, replyTo } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo]
@@ -382,208 +201,91 @@ export function MentionComposer({
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
-  const [initial] = useState(
-    (): MountDraft & {
-      readonly seeds: readonly SeededMention[];
-      readonly seedPending?: true;
-    } => {
-      const mounted = mountDraft({
-        anchor,
-        composerName: keptName,
-        edit,
-        held: outgoing.held,
-        inline,
-        kind,
-        owner,
-        replyTo,
-        seedMentions,
-        standing,
-        unsent,
-      });
-      if (hostDraft === undefined) return { ...mounted, seeds: [] };
-      const seeded = seedHostedDraft(hostDraft.starting, seedMentions[0], loadedDraftPartyReader());
-      return {
-        ...mounted,
-        ...(seeded ?? { body: hostDraft.starting, seedPending: true, seeds: [] }),
-        ask: undefined,
-        replacement: "",
-        taken: false,
-      };
-    }
-  );
-  const field = useRef<MentionFieldHandle | null>(null);
-  const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
+  const composerDraft = useComposerDraft({
+    anchor,
+    edit,
+    held: outgoing.held,
+    hostDraft,
+    inline,
+    keptName,
+    kind,
+    owner,
+    replyTo,
+    seedMentions,
+    standing,
+    unsent,
+  });
+  const {
+    addAskOption,
+    appendToField,
+    askOptions,
+    body,
+    candidates,
+    clearDraft,
+    confirmingDiscard,
+    dismissDiscardPrompt,
+    field,
+    focusAddedOption,
+    followedBlocks,
+    hostSeeds,
+    initial,
+    insertQuote,
+    multiple,
+    onBodyChange,
+    optionLabelFields,
+    pickerOpen,
+    prefillReply,
+    previousBody,
+    reader,
+    replaceAsk,
+    replaceDraft,
+    replacement,
+    replacementField,
+    replySeeds,
+    seedPending,
+    setAskOptions,
+    setConfirmingDiscard,
+    setMultiple,
+    setPickerOpen,
+    setReplacement,
+    setUrgency,
+    takeSeededDraft,
+    updateAskOption,
+    urgency,
+  } = composerDraft;
   const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
-  const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
-  const focusAddedOption = useRef(false);
-  const previousBody = useRef(initial.body);
   const previousReply = useRef<string | undefined>(undefined);
   const prefilled = useRef<string | undefined>(undefined);
   const mountedHeld = useRef(initial.taken);
-  const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
-  const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
-  const seededFor = useRef(initial.seedPending ? undefined : seedKey);
-  const [body, setBody] = useState(initial.body);
-  const candidates = useMemo(() => partyReferenceCandidates(body), [body]);
-  const reader = useDraftPartyReader(
-    candidates.length > 0 || hostDraft?.prepareComment !== undefined
-  );
   const inHeldFoot = useInHeldFoot();
   const frame = inHeldFoot ? undefined : callerFrame;
   const replySent = useReplySent(body, reply.at, inHeldFoot);
   const unsentReply = useUnsentReply(reply.answer);
-  const reportBody = useRef(hostDraft?.onChange);
-  reportBody.current = hostDraft?.onChange;
-  useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
-  const [replacement, setReplacement] = useState(initial.replacement);
-  const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
-  const writeDraft = useCallback((draft: Draft) => {
-    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
-    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
-    setBody(draft.body);
-    previousBody.current = draft.body;
-    followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
-    setReplacement(draft.replacement ?? "");
-  }, []);
-  const replaceDraft = useCallback(
-    (draft: Draft) => {
-      seededFor.current = seedKey;
-      writeDraft(draft);
-    },
-    [seedKey, writeDraft]
-  );
-  const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
-  const insertQuote = useCallback(
-    (blocks: readonly string[]) =>
-      placeQuote(blocks, (quoted) => {
-        previousBody.current = quoted;
-        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
-        setBody(quoted);
-      }),
-    [placeQuote]
-  );
-  const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
-  const [multiple, setMultiple] = useState(initial.ask?.multiple === true);
-  const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
-  const replaceAsk = useCallback((ask: SentRequest["ask"]) => {
-    setAskOptions(askOptionRows(ask));
-    setMultiple(ask.multiple);
-    setUrgency(ask.urgency);
-  }, []);
-  const {
-    addAskOption,
-    clearDraft,
-    closePicker,
-    confirmingDiscard,
-    dismissDiscardPrompt,
-    onBodyChange,
-    pickerOpen,
-    readBody,
-    readReplacement,
-    setConfirmingDiscard,
-    setPickerOpen,
-    updateAskOption,
-  } = useDraftFields({
-    body,
-    field,
-    focusAddedOptionRef: focusAddedOption,
-    followedBlocksRef: followedBlocks,
-    host: hostDraft,
-    hostSeedsRef: hostSeeds,
-    previousBodyRef: previousBody,
-    replaceDraft,
-    replacement,
-    replacementField,
-    replySeedsRef: replySeeds,
-    seedMentions,
-    setAskOptions,
-    setBody,
-  });
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   const pills = useDraftPills(compact ? "" : body, draftSource(owner, replyTo, anchor));
   const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
-  const reseed = (
-    draft: string,
-    withReader: DraftPartyReader | undefined,
-    seeds: readonly SeededMention[]
-  ) => {
-    if (hosted) {
-      return seedHostedDraft(withoutOpeningSeeds(draft, seeds), seedMentions[0], withReader);
-    }
-    const seeded = seededDraft(seedMentions, draft, owner, withReader);
-    return seeded === undefined ? undefined : { body: seeded, seeds };
-  };
-  const takeSeededDraft = (draft: SentDraft) => {
-    const seeded = reseed(draft.body, reader, hostSeeds.current);
-    seededFor.current = seeded === undefined ? undefined : seedKey;
-    writeDraft({ ...draft, body: seeded?.body ?? draft.body });
-  };
-  const takeSeed = useEffectEvent(() => {
-    if (seededFor.current === seedKey) return;
-    const written = previousBody.current;
-    const seeded = reseed(written, reader, hostSeeds.current);
-    if (seeded === undefined) return;
-    seededFor.current = seedKey;
-    hostSeeds.current = seeded.seeds;
-    if (seeded.body !== written) writeDraft({ body: seeded.body, replacement });
-  });
-  useLayoutEffect(() => {
-    takeSeed();
-  });
-  const changedSave =
-    edit !== undefined &&
-    outgoing.held?.status === "refused" &&
-    waitsBesideComment(outgoing.held.refusal)
-      ? outgoing.held.id
-      : undefined;
-  const rereadCommentList = useEffectEvent(() => {
-    if (owner.kind === "session") return;
-    void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
-  });
-  useEffect(() => {
-    if (changedSave !== undefined) rereadCommentList();
-  }, [changedSave]);
-  const editRead = useEditBlocks({
+  const {
     changedSave,
-    editBody: edit?.body,
-    editId: edit?.id,
+    keptEdit,
+    newerRead,
+    readFailure,
+    reading,
+    retry: rereadComment,
+    saveSnapshot,
+    unread,
+  } = useEditedComment({
+    edit,
     followedBlocks,
-    newer: (id, body) => {
-      if (hostEdit?.id === id) setReadComment({ against: hostEdit.body, body, id });
-    },
+    held: outgoing.held,
+    owner,
     previousBody,
+    takeRead,
   });
-  const newerRead = editRead.newerRead;
-  const heldEdit = outgoing.held?.request.edit;
-  const saveSnapshot =
-    editRead.snapshot ??
-    (edit === undefined || heldEdit?.ifMatch === undefined || heldEdit.id !== edit.id
-      ? undefined
-      : { body: heldEdit.base ?? edit.body, etag: heldEdit.ifMatch, id: heldEdit.id });
-  const unread = edit !== undefined && saveSnapshot === undefined;
-  const legacyEdit =
-    edit !== undefined && outgoing.held?.request.edit?.olderBuild === true
-      ? outgoing.held
-      : undefined;
-  const keptEdit =
-    legacyEdit === undefined
-      ? undefined
-      : legacyEdit.status === "refused" && legacyEdit.refusal instanceof KeptEditNotHeldError
-        ? "notHeld"
-        : "unchecked";
-  const readFailure =
-    editRead.failed === undefined
-      ? undefined
-      : {
-          error: editRead.failed.error,
-          words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
-        };
   useComposerFocus(
     autoFocus,
     takeAutoFocus,
@@ -602,11 +304,10 @@ export function MentionComposer({
     mountedHeldRef: mountedHeld,
     keepsReplySeeds,
     prefilledRef: prefilled,
+    prefillReply,
     previousBody,
     previousReplyRef: previousReply,
-    replaceDraft,
     replyKept,
-    replySeedsRef: replySeeds,
     replyTo,
     standing,
   });
@@ -617,18 +318,7 @@ export function MentionComposer({
   );
 
   const { refusal } = outgoing;
-  const inboxReadHeld = inInbox && outgoing.readHeld;
-  const sending = outgoing.sending || inboxReadHeld;
-  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
-  useHeldThroughAnswer(
-    (inInbox && (sending || inboxListHold !== undefined)) ||
-      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
-    inInbox
-      ? (outgoing.preparingFocus ??
-          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
-          null)
-      : undefined
-  );
+  const sending = useComposerHold(outgoing, heldSend);
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -653,7 +343,6 @@ export function MentionComposer({
   const closeOrAskByPress = useRef(() => closeOrAsk());
   closeOrAskByPress.current = () => closeOrAsk();
   useImperativeHandle(closeAsk, () => () => closeOrAskByPress.current(), []);
-  const appendToField = useAppendToField(field, setBody, previousBody);
   const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -723,41 +412,9 @@ export function MentionComposer({
     return registerComposer({ keepDraft, mutationKey });
   }, [composerName, registerComposer]);
 
-  const prepareComment = (
-    draft: string,
-    withReader: DraftPartyReader | undefined,
-    seeds: readonly SeededMention[]
-  ) => {
-    if (hostDraft?.prepareComment === undefined || withReader === undefined) return undefined;
-    const [seed] = openingSeeds(draft, seeds);
-    if (seed !== undefined) {
-      const prose = withoutOpeningSeeds(draft, seeds);
-      draft = prose === "" ? seed.text : `${seed.text}\n\n${prose}`;
-    }
-    return hostDraft.prepareComment(draft, withReader);
-  };
-  const preparedComment = prepareComment(body, reader, hostSeeds.current);
-  const sendParties = useMemo(
-    () =>
-      preparedComment?.parties ?? readDraftParties(body, reader, candidates) ?? NO_DRAFT_PARTIES,
-    [body, reader, candidates, preparedComment?.parties]
-  );
-  const preparedBody = preparedComment?.body ?? body;
-  const readsAgents = composerReadsAgents(suppliedAgents, owner);
-  useAgentRows(readsAgents && pickerOpen);
-  const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
-  const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
-  const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
-    keep: false,
-  });
-  const agents = suppliedAgents ?? parties.agents;
-  const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
-  const modes = resolvePlainDelivery(owner, replyTo, sendParties, options);
-  const { targetOptions, plainMode, threadMode } = modes;
-  const composedRequest = (
-    sentBody = body,
-    sentReplacement = replacement,
-    sentModes = modes,
+  const compose = (
+    draft: SentDraft,
+    modes: PlainModes,
     blocks = followedBlocks.current,
     seeds = replySeeds.current
   ) =>
@@ -769,57 +426,54 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: sentModes.plainMode,
-        replyTo: replyInMode(replyTo, sentModes.threadMode),
+        plainDelivery: modes.plainMode,
+        replyTo: replyInMode(replyTo, modes.threadMode),
         saveEdit,
         urgency,
       },
-      { body: sentBody, replacement: sentReplacement },
+      draft,
       blocks,
       seeds,
       saveSnapshot
     );
   const held = outgoing.held?.request;
-  const heldPicked =
-    held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
-      ? held.pickedDelivery
-      : undefined;
-  const delivery = { heldPicked, owner, parties: sendParties, plainMode, threadMode };
-  const outbound = resolveOutbound(preparedBody, delivery);
-  const { outboundMode, unsupportedOptions, unsupported, deaf, plainNotice, alternatives } =
-    resolveOutboundDelivery(outbound, { ...delivery, body, replyTo, targetOptions });
+  const { notices, outbound, parties, prepared, reach } = useDraftDelivery({
+    body,
+    candidates,
+    compose: (sentBody, modes) => compose({ body: sentBody, replacement }, modes),
+    held,
+    hostDraft,
+    hostSeeds,
+    owner,
+    pickerOpen,
+    reader,
+    replyTo,
+    suppliedAgents,
+  });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, standing);
   const submitInput = {
-    refusedKind,
+    changed,
     deletedReply,
     elsewhere,
-    changed,
-    offered,
     kind,
-    body,
-    replacement,
-    preparedRefusal: preparedComment?.refusal,
+    offered,
     readPending,
+    refusedKind,
   };
   const submitReason = resolveSubmitReason(outbound, {
     ...submitInput,
-    awaitingSeed: reader === undefined && seededFor.current !== seedKey,
+    awaitingSeed: reader === undefined && seedPending(),
+    body,
+    preparedRefusal: prepared?.refusal,
+    replacement,
   });
   const footId = useId();
-  const canSubmit = canSubmitComposer(
-    submitReason,
-    sending || (unread && editRead.reading),
-    upload.pending
-  );
+  const canSubmit = canSubmitComposer(submitReason, sending || reading, upload.pending);
   const { heldFieldset, landed } = createHeldSend({
     client: queryClient,
     clearDraft: () => {
       clearDraft();
-      if (box !== "margin-thread-reply" || replyTo?.mentions === undefined) return;
-      const prefill = replyPrefill(replyTo);
-      replySeeds.current = prefillMentions(replyTo);
-      prefilled.current = prefill.body;
-      replaceDraft(prefill);
+      if (keepsReplySeeds && replyTo !== null) prefilled.current = prefillReply(replyTo, true);
     },
     finishingRetry,
     formRef,
@@ -830,128 +484,24 @@ export function MentionComposer({
     outgoing,
     sending,
   });
-  const commentAction = isIssueComment(owner, kind, edit, replyTo)
-    ? ISSUE_COMMENT_ACTION
-    : undefined;
+  const commentAction = issueCommentAction(owner, kind, edit, replyTo);
   const submitPress = usePressCapture(commentAction !== undefined);
-  const send = (press: Event | undefined) => {
-    if (unread) {
-      editRead.retry();
-      return;
-    }
-    const visible = { body: readBody(), replacement: readReplacement() };
-    const seedPending = seededFor.current !== seedKey;
-    const timingPress =
-      owner.kind === "issue" && commentAction !== undefined
-        ? beginNamedPress(TIMING_MARK.issueComment, press, owner.issueKey)
-        : undefined;
-    const opening = hostSeeds.current;
-    const seeds = replySeeds.current;
-    const blocks = followedBlocks.current;
-
-    const readSend = (withReader: DraftPartyReader | undefined): AddressedSend | undefined => {
-      const seeded = seedPending
-        ? reseed(visible.body, withReader, opening)
-        : { body: visible.body, seeds: opening };
-      if (
-        seeded === undefined ||
-        (hostDraft?.prepareComment !== undefined && withReader === undefined)
-      ) {
-        return undefined;
-      }
-      const prepared = prepareComment(seeded.body, withReader, seeded.seeds);
-      const sentBody = prepared?.body ?? seeded.body;
-      const addressed = prepared?.parties ?? readDraftParties(sentBody, withReader);
-      return addressed === undefined
-        ? undefined
-        : { addressed, prepared, sentBody, visibleBody: seeded.body };
-    };
-    const planSend = (
-      { addressed, prepared, sentBody, visibleBody }: AddressedSend,
-      refused: HeldSend | undefined
-    ): PreparedSend | (() => Promise<PreparedSend>) | undefined => {
-      const sentModes = resolvePlainDelivery(owner, replyTo, addressed, options);
-      const composed = composedRequest(sentBody, visible.replacement, sentModes, blocks, seeds);
-      const prior = refused?.request;
-      const picked =
-        prior?.pickedDelivery !== undefined && unedited(prior, composed)
-          ? prior.pickedDelivery
-          : undefined;
-      const plan = resolveOutbound(sentBody, {
-        ...delivery,
-        heldPicked: picked,
-        parties: addressed,
-        plainMode: sentModes.plainMode,
-        threadMode: sentModes.threadMode,
-      });
-      const reason = resolveSubmitReason(plan, {
-        ...submitInput,
-        body: visibleBody,
-        preparedRefusal: prepared?.refusal,
-        replacement: visible.replacement,
-      });
-      if (reason !== undefined) return undefined;
-      dismissDiscardPrompt();
-      closePicker();
-      const request = sentRequestOf(hosted, refused, composed);
-      if (
-        isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
-        request.sendKey !== prior?.sendKey
-      ) {
-        registerNamedWrite(request.sendKey, timingPress);
-      }
-      const next = {
-        request,
-        visibleDraft: prepared === undefined ? undefined : { ...visible, body: visibleBody },
-      };
-      const sentTargets = effectiveTargetsOf(owner, replyTo, addressed);
-      const waitsForStates =
-        request !== prior &&
-        readsAgents &&
-        edit === undefined &&
-        kind !== "ask" &&
-        (replyTo?.thread === undefined || replyTo.thread.delivery === "steer") &&
-        picked === undefined &&
-        sentTargets.length > 0 &&
-        plan.body === sentBody &&
-        (sentTargets.join("\n") !== namedTargets || !parties.current);
-      if (waitsForStates) {
-        return async () => {
-          const rows = await readAgentStates(
-            queryClient,
-            addressNames(modeTargetsOf(owner, replyTo, addressed))
-          );
-          const { plainMode, threadMode } = resolvePlainDelivery(
-            owner,
-            replyTo,
-            addressed,
-            mentionOptions(rows, labels)
-          );
-          forgetUnsent();
-          return {
-            ...next,
-            request: {
-              ...request,
-              plainDelivery: plainMode,
-              replyTo: replyInMode(replyTo, threadMode),
-            },
-          };
-        };
-      }
-      forgetUnsent();
-      return next;
-    };
-    outgoing.send((refused) => {
-      const ready = readSend(loadedDraftPartyReader());
-      if (ready !== undefined) return planSend(ready, refused);
-      return async () => {
-        const resolved = readSend(await loadDraftParties());
-        if (resolved === undefined) return undefined;
-        const planned = planSend(resolved, refused);
-        return typeof planned === "function" ? planned() : planned;
-      };
-    });
-  };
+  const send = createSend({
+    client: queryClient,
+    compose,
+    draft: composerDraft,
+    edit,
+    forgetUnsent,
+    hostDraft,
+    kind,
+    outgoing,
+    owner,
+    reach,
+    replyTo,
+    rereadComment,
+    submitInput,
+    unread,
+  });
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     const press = submitPress.take(event);
     event.preventDefault();
@@ -973,9 +523,7 @@ export function MentionComposer({
   const bodyLabel = composerOwnLabel(editing, inline, kind);
   const title = composerTitle(editing, kind);
   const writes = composerWrites(editing, kind, owner);
-  const { pickerIssue, pickerProject } = composerPickerScope(owner);
-  const tones = TONES[palette];
-  const quietTone = tones.foot;
+  const quietTone = TONES[palette].foot;
   const discardPrompt = (
     <ComposerDiscardQuestion
       confirming={confirmingDiscard}
@@ -984,56 +532,36 @@ export function MentionComposer({
         setConfirmingDiscard(false);
         lastFocusedField.current?.focus();
       }}
+      palette={palette}
     />
   );
   const keptOffers = (
-    <PaletteScope name={palette === "page" ? "page" : null}>
-      <KeptDraftOffers
-        changed={changed}
-        gone={goneAway}
-        goneTakes={awayTakes}
-        keptEdit={keptEdit}
-        kind={kind}
-        left={offerLeft}
-        offered={offered}
-        onDiscardChanged={discard}
-        onDropGone={dropAway}
-        onDropOffered={() => {
-          if (box === "margin-composer") {
-            setConfirmingDiscard(false);
-            field.current?.textarea()?.focus({ preventScroll: true });
-          }
-          dropOffered();
-        }}
-        onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
-        onTakeGone={takeAway}
-        onTakeOffered={refusedKind ? undefined : takeOffered}
-      />
-    </PaletteScope>
-  );
-  const deliveryNotices = (
-    <ComposerDeliveryNotices
-      alternatives={alternatives}
-      deaf={deaf}
-      outboundMode={outboundMode}
-      plainMode={threadMode ?? plainMode}
-      plainNotice={plainNotice}
-      unsupported={unsupported}
-      unsupportedOptions={unsupportedOptions}
+    <KeptDraftOffers
+      changed={changed}
+      gone={goneAway}
+      goneTakes={awayTakes}
+      keptEdit={keptEdit}
+      kind={kind}
+      left={offerLeft}
+      newerRead={newerRead}
+      offered={offered}
+      onDiscardChanged={discard}
+      onDropGone={dropAway}
+      onDropOffered={() => {
+        if (box === "margin-composer") {
+          setConfirmingDiscard(false);
+          field.current?.textarea()?.focus({ preventScroll: true });
+        }
+        dropOffered();
+      }}
+      onTakeChanged={takeChanged}
+      onTakeGone={takeAway}
+      onTakeOffered={takeOffered}
+      palette={palette}
+      refusedKind={refusedKind}
     />
   );
-  const inboxReadBack = inInbox ? (
-    <>
-      {inboxReadHeld && !outgoing.sending && !inHeldFoot ? (
-        <p className={`text-sm ${quietTone}`} role="status">
-          Your message is sent.
-        </p>
-      ) : null}
-      {outgoing.unsettled === undefined ? null : (
-        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
-      )}
-    </>
-  ) : null;
+  const deliveryNotices = <ComposerDeliveryNotices {...notices} />;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
@@ -1057,7 +585,7 @@ export function MentionComposer({
       quietTone={quietTone}
       refusal={refusal}
       refusedKind={refusedKind}
-      rereadComment={editRead.retry}
+      rereadComment={rereadComment}
       send={() => {
         finishingRetry.current = finishing ? pressOfWrite() : null;
         send(undefined);
@@ -1065,7 +593,7 @@ export function MentionComposer({
       sending={sending}
     >
       {notice}
-      {inboxReadBack}
+      <InboxReadBack outgoing={outgoing} quietTone={quietTone} />
     </ComposerSendStateSection>
   );
   const kindSwitch = (
@@ -1080,55 +608,8 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, unread && editRead.reading);
-  const controls: SharedControls = {
-    body,
-    bodyLabel,
-    box,
-    changed,
-    deliveryNotices,
-    discardPrompt,
-    draftTargets: sendParties.targets,
-    field,
-    footId,
-    heldFieldset,
-    homes,
-    keptOffers,
-    kind,
-    offered,
-    onBodyChange,
-    pickerIssue,
-    pickerProject,
-    replySent,
-    sendBusy,
-    sendMark: commentAction,
-    sending,
-    sendState,
-    setPickerOpen,
-    unsentReply,
-    writes,
-  };
+  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, reading);
   if (dormant) return null;
-  const replyQuote = replyTo !== null && (
-    <ReplyQuote
-      agentNames={agentNames}
-      author={replyTo.actor}
-      className="min-w-0 flex-1"
-      deleted={postDeletion(replyParent)}
-      edited={replyParent?.edited_at}
-      excerpt={replyParent === undefined ? "" : replyTo.excerpt}
-      excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
-      palette={palette}
-      source={textSourceOf(
-        replyTo.parentKind,
-        replyTo.id,
-        owner.kind === "issue" ? owner.issueKey : undefined,
-        replyTo.questionDocument,
-        replyTo.actor?.kind
-      )}
-      to={replyTo.to}
-    />
-  );
   const formPresentation = composerFormPresentation(
     compact,
     docked,
@@ -1148,336 +629,84 @@ export function MentionComposer({
       pressCapture={submitPress}
       submit={submit}
     >
-      <ComposerControls
-        anchor={anchor}
-        askFields={{
-          addAskOption,
-          askOptions,
-          multiple,
-          setAskOptions,
-          setMultiple,
-          setUrgency,
-          updateAskOption,
-          urgency,
-        }}
-        cancelReply={cancelReply}
-        closeOrAsk={() => closeOrAsk()}
-        compact={compact}
-        controls={controls}
-        docked={docked}
-        inline={inline}
-        kindSwitch={kindSwitch}
-        optionLabelFields={optionLabelFields}
-        palette={palette}
-        pills={pills}
-        pillsHold={pillsHold}
-        replacement={replacement}
-        replacementField={replacementField}
-        replyQuote={replyQuote}
-        setConfirmingDiscard={setConfirmingDiscard}
-        setReplacement={setReplacement}
-        standing={standing}
-        submitReason={submitReason}
-        title={title}
-        tones={tones}
-      />
-    </ComposerForm>
-  );
-}
-
-interface SharedControls {
-  readonly body: string;
-  readonly bodyLabel: string;
-  readonly box: DispatchWritingBox;
-  readonly changed: SentDraft | undefined;
-  readonly deliveryNotices: ReactNode;
-  readonly discardPrompt: ReactNode;
-  readonly draftTargets: readonly string[];
-  readonly field: RefObject<MentionFieldHandle | null>;
-  readonly footId: string;
-  readonly heldFieldset: ComponentProps<"fieldset">;
-  readonly homes: DraftHomes;
-  readonly keptOffers: ReactNode;
-  readonly kind: ComposerKind;
-  readonly offered: OfferedDraft | undefined;
-  readonly onBodyChange: (change: MentionFieldChange) => void;
-  readonly pickerIssue: string | undefined;
-  readonly pickerProject: string | undefined;
-  readonly sendBusy: string | undefined;
-  readonly replySent: boolean;
-  readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
-  readonly sending: boolean;
-  readonly sendState: ReactNode;
-  readonly setPickerOpen: (open: boolean) => void;
-  readonly unsentReply: ReturnType<typeof useUnsentReply>;
-  readonly writes: DispatchWriting;
-}
-
-interface AskFields {
-  readonly addAskOption: () => void;
-  readonly askOptions: readonly AskOptionDraft[];
-  readonly multiple: boolean;
-  readonly setAskOptions: (options: (current: AskOptionDraft[]) => AskOptionDraft[]) => void;
-  readonly setMultiple: (multiple: boolean) => void;
-  readonly setUrgency: (urgency: AskUrgency) => void;
-  readonly updateAskOption: (index: number, field: "description" | "label", value: string) => void;
-  readonly urgency: AskUrgency;
-}
-
-function renderComposerAskOptionRow(
-  option: AskOptionDraft,
-  index: number,
-  optionLabelFields: RefObject<Array<MentionFieldHandle | null>>,
-  controls: SharedControls,
-  askFields: AskFields,
-  refusal: string | undefined
-): ReactNode {
-  const { pickerIssue, pickerProject, sending } = controls;
-  const { addAskOption, updateAskOption } = askFields;
-  return (
-    <div className="flex flex-wrap items-start gap-2" key={option.id}>
-      <fieldset
-        className="min-w-0 grow basis-16 space-y-2 border-0 p-0"
-        disabled={refusal !== undefined}
-      >
-        <MentionField
-          body={option.label}
-          fieldRef={(handle) => {
-            optionLabelFields.current[index] = handle;
-          }}
-          held={sending}
-          issueKey={pickerIssue}
-          label={`Option ${index + 1} label`}
-          labelHidden
-          onChange={(change) => updateAskOption(index, "label", change.body)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !inputMethodKey(event)) {
-              event.preventDefault();
-              addAskOption();
-            }
-          }}
-          placeholder="Label"
-          project={pickerProject}
-          start="line"
-          writing={dispatchWritingBox("ask-option-label", "ask")}
+      <fieldset className={composerFieldsetClass(compact, docked)} {...heldFieldset}>
+        <ComposerHead
+          agentNames={agentNames}
+          anchor={anchor}
+          cancelReply={cancelReply}
+          closeOrAsk={() => closeOrAsk()}
+          compact={compact}
+          field={field}
+          owner={owner}
+          palette={palette}
+          replyParent={replyParent}
+          replyTo={replyTo}
+          sending={sending}
+          standing={standing}
+          title={title}
         />
-        <MentionField
-          body={option.description}
-          held={sending}
-          issueKey={pickerIssue}
-          label={`Option ${index + 1} description`}
-          labelHidden
-          onChange={(change) => updateAskOption(index, "description", change.body)}
-          placeholder="Description (optional)"
-          project={pickerProject}
-          start="line"
-          writing={dispatchWritingBox("ask-option-description", "ask")}
+        {kindSwitch}
+        {discardPrompt}
+        <ComposerFields
+          body={body}
+          bodyLabel={bodyLabel}
+          box={box}
+          changed={changed}
+          compact={compact}
+          docked={docked}
+          draftTargets={parties.targets}
+          field={field}
+          homes={homes}
+          inline={inline}
+          kind={kind}
+          offered={offered}
+          onBodyChange={onBodyChange}
+          owner={owner}
+          palette={palette}
+          replacement={replacement}
+          replacementField={replacementField}
+          sending={sending}
+          setConfirmingDiscard={setConfirmingDiscard}
+          setPickerOpen={setPickerOpen}
+          setReplacement={setReplacement}
+          standing={standing}
+          writes={writes}
         />
-      </fieldset>
-      <Button
-        aria-label={`Remove option ${index + 1}`}
-        onClick={() =>
-          askFields.setAskOptions((current) =>
-            current.filter((_option, currentIndex) => currentIndex !== index)
-          )
-        }
-        {...refusedFor(refusal)}
-      >
-        Remove
-      </Button>
-    </div>
-  );
-}
-
-const HELD_FOOT_SEND = `${dsControlBox} py-0! font-semibold`;
-const HELD_FOOT_ROW =
-  "flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>[role=status]]:order-first [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0";
-
-function ComposerControls({
-  anchor,
-  askFields,
-  cancelReply,
-  closeOrAsk,
-  compact,
-  controls,
-  docked,
-  inline,
-  kindSwitch,
-  optionLabelFields,
-  palette,
-  pills,
-  pillsHold,
-  replacement,
-  replacementField,
-  replyQuote,
-  setConfirmingDiscard,
-  setReplacement,
-  standing,
-  submitReason,
-  title,
-  tones,
-}: {
-  readonly anchor: ComposerAnchor | undefined;
-  readonly askFields: AskFields;
-  readonly cancelReply: () => void;
-  readonly closeOrAsk: () => void;
-  readonly compact: boolean;
-  readonly controls: SharedControls;
-  readonly docked: boolean;
-  readonly inline: boolean;
-  readonly kindSwitch: ReactNode;
-  readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
-  readonly palette: keyof typeof TONES;
-  readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
-  readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
-  readonly replacement: string;
-  readonly replacementField: RefObject<MentionFieldHandle | null>;
-  readonly replyQuote: ReactElement | false;
-  readonly setConfirmingDiscard: (value: boolean) => void;
-  readonly setReplacement: (value: string) => void;
-  readonly standing: boolean;
-  readonly submitReason: string | undefined;
-  readonly title: string;
-  readonly tones: (typeof TONES)[keyof typeof TONES];
-}): ReactNode {
-  const {
-    body,
-    bodyLabel,
-    box,
-    changed,
-    field,
-    homes,
-    offered,
-    onBodyChange,
-    pickerIssue,
-    pickerProject,
-    sending,
-    setPickerOpen,
-    writes,
-  } = controls;
-  const { upload } = homes;
-  const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
-  const inHeldFoot = useInHeldFoot();
-  const foot = (
-    <ComposerFoot
-      compact={compact}
-      docked={docked}
-      footId={controls.footId}
-      held={controls.sending}
-      hint={
-        <ComposerSendHint
-          footId={controls.footId}
-          footTone={tones.foot}
+        {keptOffers}
+        {deliveryNotices}
+        <ComposerAskFields
+          addAskOption={addAskOption}
+          askOptions={askOptions}
+          kind={kind}
+          multiple={multiple}
+          offered={offered}
+          optionLabelFields={optionLabelFields}
+          owner={owner}
+          sending={sending}
+          setAskOptions={setAskOptions}
+          setMultiple={setMultiple}
+          setUrgency={setUrgency}
+          updateAskOption={updateAskOption}
+          urgency={urgency}
+        />
+        <ComposerFootRow
+          compact={compact}
+          docked={docked}
+          footId={footId}
+          held={sending}
+          palette={palette}
+          pills={pills}
+          pillsHold={pillsHold}
+          replySent={replySent}
+          sendBusy={sendBusy}
+          sendMark={commentAction}
           submitReason={submitReason}
-        />
-      }
-      palette={palette}
-      pills={pills}
-      pillsHold={pillsHold}
-      sendBusy={controls.sendBusy}
-      sendClass={inHeldFoot ? HELD_FOOT_SEND : undefined}
-      sendMark={controls.sendMark}
-      sentTone={controls.replySent ? tones.foot : undefined}
-      submitReason={submitReason}
-      title={title}
-      unsent={controls.unsentReply}
-    >
-      {controls.sendState}
-    </ComposerFoot>
-  );
-  return (
-    <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
-      {compact || anchor === undefined ? null : (
-        <ComposerHeader onClose={closeOrAsk} title={title} />
-      )}
-      <ComposerReplyRow
-        cancelReply={cancelReply}
-        field={controls.field}
-        palette={palette}
-        sending={controls.sending}
-        standing={standing}
-      >
-        {inHeldFoot && standing ? false : replyQuote}
-      </ComposerReplyRow>
-      {compact || anchor === undefined ? null : (
-        <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
-          {}
-          {anchor.quote}
-        </blockquote>
-      )}
-      {kindSwitch}
-      {controls.discardPrompt}
-      {controls.kind === "suggestion" ? (
-        <MentionField
-          body={replacement}
-          fieldRef={replacementField}
-          held={sending}
-          issueKey={pickerIssue}
-          label="Replacement"
-          onChange={(change) => {
-            setReplacement(change.body);
-            setConfirmingDiscard(false);
-          }}
-          onKeyDown={submitOnModifiedEnter}
-          project={pickerProject}
-          readOnly={offered !== undefined}
-          writing={dispatchWritingBox("suggestion-replacement", "suggestion")}
-        />
-      ) : null}
-      <MentionField
-        body={body}
-        className={docked && !compact ? "mb-2" : undefined}
-        draftTargets={controls.draftTargets}
-        fieldRef={field}
-        held={sending}
-        issueKey={pickerIssue}
-        label={bodyLabel}
-        labelClassName={tones.label}
-        labelHidden={compact}
-        onChange={onBodyChange}
-        onDrop={homes.drop}
-        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
-          submitOnModifiedEnter(event, { disabled: upload.pending > 0 })
-        }
-        onPaste={homes.paste}
-        onPickerOpenChange={setPickerOpen}
-        placeholder={inHeldFoot && standing ? "Reply" : undefined}
-        project={pickerProject}
-        readOnly={changed !== undefined || offered !== undefined}
-        start={inline ? "line" : "note"}
-        writing={dispatchWritingBox(box, writes)}
-      />
-      {controls.keptOffers}
-      {controls.deliveryNotices}
-      {controls.kind === "ask" ? (
-        <ComposerAskSettings
-          multiple={askFields.multiple}
-          onAddOption={askFields.addAskOption}
-          onMultipleChange={askFields.setMultiple}
-          onUrgencyChange={askFields.setUrgency}
-          refusal={refusal}
-          sending={controls.sending}
-          urgency={askFields.urgency}
+          title={title}
+          unsent={unsentReply}
         >
-          {askFields.askOptions.map((option, index) =>
-            renderComposerAskOptionRow(
-              option,
-              index,
-              optionLabelFields,
-              controls,
-              askFields,
-              refusal
-            )
-          )}
-        </ComposerAskSettings>
-      ) : null}
-      {inHeldFoot ? (
-        <div className={HELD_FOOT_ROW} data-held-foot-send-row="">
-          {foot}
-        </div>
-      ) : (
-        foot
-      )}
-    </fieldset>
+          {sendState}
+        </ComposerFootRow>
+      </fieldset>
+    </ComposerForm>
   );
 }

@@ -2,6 +2,7 @@ import type { Artifact, DecisionEntry, IssueDetails, UserIssueState } from "@leg
 import type { ComponentType, ReactNode } from "react";
 import type { ListMoreValue } from "../../components/ShowMore";
 import type { DashboardPage } from "../dashboard/WaitingList";
+import type { IssueLoadingProps } from "../issue-page/frame-places";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { VerificationTab } from "../verification/VerificationTab";
 import type { DecisionPartRules } from "./decision-parts";
@@ -56,11 +57,6 @@ export interface IssueFrameProps {
 export interface VerificationTreeProps {
   readonly active: boolean;
   readonly children: ReactNode;
-}
-
-export interface IssueLoadingProps {
-  readonly contents: boolean;
-  readonly part?: "body" | "head";
 }
 
 export interface PageFrame {

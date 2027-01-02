@@ -1,9 +1,11 @@
 import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { type ReactNode, type RefObject, useRef } from "react";
+import { Description, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useId, useRef } from "react";
+
 import { apiErrorMessage, isAgentListRefilling } from "../../../api/client";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
-import { pressClearance } from "../../../theme/shell-classes";
+import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
 import { doubtedNote } from "../../writes/keyed-write";
 import { DetailsErrorLine, useSaidFailure } from "../details-error";
@@ -11,13 +13,14 @@ import { detailsEditor } from "../details-rows";
 import { IssueClaimControl } from "../IssueClaimControl";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { IssueRouteControl } from "../IssueRouteControl";
-import { ANSWER_LINES } from "../page-words";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES, STATE_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { PeopleLists } from "./people-lists";
-import { OpensDetailsAt } from "./refusal-opens";
+import { OpensDetailsAt, useAssigneeRefusal } from "./refusal-opens";
 
 export function PeopleGroup({
   editingRoute,
@@ -39,6 +42,7 @@ export function PeopleGroup({
   writes: IssueHeaderWrites;
 }): ReactNode {
   const routeValue = useRef<HTMLDivElement>(null);
+  const routeHelp = useId();
   const fieldFailure = useSaidFailure(writes.fieldWrites.route);
   const routeFailureShown =
     fieldFailure !== null &&
@@ -53,6 +57,7 @@ export function PeopleGroup({
           groupHeading("people")
         )
   );
+  const sayAssigneeFailure = useAssigneeRefusal(issue.key, isClosed);
   return (
     <PropertyGroup fold={fold} id={groupId("people")} title={GROUP_TITLES.people}>
       <Property
@@ -64,15 +69,22 @@ export function PeopleGroup({
           disabled={isClosed}
           issueKey={issue.key}
           variant="header"
-        />
+        >
+          {sayAssigneeFailure}
+        </AssigneeControl>
       </Property>
       <Property label={PROPERTY_LABELS.claim} marks={rowMarks(PROPERTY_LABELS.claim, "claim")}>
-        <div className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}>
+        <div
+          className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance} ${pressClearanceAround}`}
+        >
           <IssueClaimControl issue={issue} writes={writes} />
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.route} marks={rowMarks(PROPERTY_LABELS.route, "route")}>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={routeValue}>
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance} ${pressClearanceAround}`}
+          ref={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingRoute}
@@ -81,6 +93,21 @@ export function PeopleGroup({
             onEdit={onEditRoute}
             writes={writes}
           />
+          {issue.claim === null ? (
+            (issue.route ?? "") === "" ? (
+              <PaletteScope name="page">
+                <p className="w-full" data-route-goes="none" {...pageChrome}>
+                  <Description id={routeHelp}>{STATE_LINES.route_goes_to_spec}</Description>
+                </p>
+              </PaletteScope>
+            ) : null
+          ) : (
+            <PaletteScope name="page">
+              <p className="w-full" data-route-goes="claim" {...pageChrome}>
+                <Description id={routeHelp}>{STATE_LINES.route_claim_copy}</Description>
+              </p>
+            </PaletteScope>
+          )}
           {editingRoute ? (
             <div className="contents" {...detailsEditor}>
               <IssueFieldForms

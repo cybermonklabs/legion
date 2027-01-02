@@ -7,7 +7,12 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import { deliveryAddressOf } from "./party-mention";
-import { linkAround, type PartyReference, partyReferenceCandidates } from "./party-references";
+import {
+  type DraftParties,
+  linkAround,
+  type PartyReference,
+  partyReferenceCandidates,
+} from "./party-references";
 
 boundBlockNesting();
 
@@ -17,11 +22,6 @@ const bodyMarkdown = {
 };
 
 const COMMANDS = Object.values(DELIVERY_COMMANDS).map((command) => `${command} `);
-
-export interface DraftParties {
-  readonly targets: readonly string[];
-  readonly named: boolean;
-}
 
 interface MarkdownNode {
   readonly type: string;

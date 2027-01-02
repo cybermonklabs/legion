@@ -105,11 +105,20 @@ import {
   openDetails,
   phase,
 } from "./issue-page";
-import { blockNode, DESKTOP, focusThePage, PHONE } from "./issue-page-g";
 import {
+  blockNode,
+  DESKTOP,
+  expectIssuePageDrawn,
+  expectOpeningLanded,
+  focusThePage,
+  PHONE,
+} from "./issue-page-g";
+import {
+  countControl,
   detailsRow,
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
+  openWholeList,
   pinsList,
 } from "./issue-page-h";
 import { focusInside } from "./issue-page-i";
@@ -117,6 +126,8 @@ import { planBody } from "./issue-page-k";
 import {
   bandPlaces,
   daemonOf,
+  detailsScrollTop,
+  detailsViewport,
   drawnInstant,
   expectDashboardDrawn,
   expectHandoffLanded,
@@ -148,13 +159,14 @@ import {
   rowFacts,
   runValuesUnread,
   seededHistoryEntry,
+  showWholeHistory,
   stepRun,
   stepTask,
   taskRuns,
   treeRow,
   watchStepsReads,
 } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
+import { withDetailsShut, withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
 import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
@@ -181,7 +193,7 @@ import { ask as placedAsk } from "./tree-arrivals";
 import { focusedTreeRow, focusTreeRow } from "./tree-row-focus";
 import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
-import { asUser, signIn } from "./users";
+import { asUser } from "./users";
 
 test.use({ conversation: "rule" });
 
@@ -889,7 +901,7 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     await expect(deliveries).toHaveCount(1);
     await expect(deliveries).toContainText(DELIVERY_STATE_WORDS.failed);
     await expect(deliveries).not.toContainText(DELIVERY_STATE_WORDS.sent);
-    await expect(historyPanel(page)).toBeVisible();
+    await showWholeHistory(page);
     await seededHistoryEntry(
       page,
       historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
@@ -2879,7 +2891,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(countControl(page, "collaborators")).toHaveAttribute("aria-expanded", "true");
 
     const people = collaborators.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
@@ -2922,8 +2934,11 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     }
 
     await assertPageFits(page);
+    const agents = await legion.getByRole("listitem").count();
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 1440 px");
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
     await openDetails(page);
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 390 px");
     await expect(agentRowName(oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
@@ -2934,6 +2949,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     ).toBeVisible();
     await page.goBack();
     await page.mouse.move(0, 0);
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents after Back");
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -3185,8 +3201,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expect(
         marginShell(page).getByRole("heading", { exact: true, name: PROPERTY_LABELS.focused_node })
       ).toHaveCount(1);
-      await expect(historyPanel(page)).toHaveCount(1);
-      await expect(marginShell(page).getByTestId("issue-history")).toHaveCount(1);
+      await expect(page.getByTestId("issue-history-newest")).toHaveCount(1);
+      await expect(marginShell(page).getByTestId("issue-history-newest")).toHaveCount(1);
       await expect(
         marginShell(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history })
       ).toHaveCount(1);
@@ -3203,9 +3219,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         "The first row's words."
       );
       const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
-      await expect(
-        marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
-      ).toHaveAttribute("aria-expanded", "false");
+      await expect(countControl(page, "collaborators")).toHaveAttribute("aria-expanded", "false");
       await expect
         .poll(
           () => read.includes(`/api/v1/issues/${seeded.key}/events`),
@@ -3236,7 +3250,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       expect(read, "Details read the collaborators with their list shut").not.toContain(
         collaboratorsRead
       );
-    }
+    },
+    { details: "shut" }
   );
 });
 
@@ -3250,13 +3265,11 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    const collaborators = collaboratorsControl(page);
+    const collaborators = countControl(page, "collaborators");
+    const route = detailsRow(page, PROPERTY_LABELS.route);
     const focusedPlace = async (how: string) => {
       await expect(collaborators, `${how} did not focus the Collaborators control`).toBeFocused();
-      await detailsStandStill(page, how);
-      const view = await historyViewport(page);
-      const landed = await boxOf(collaborators, "the Collaborators control");
-      const grew = await growRowAbove(page, Math.ceil(view.bottom - landed.y) + 40);
+      await padGrows(page, route, PROPERTY_LABELS.route, 900);
       const place = await collaborators.evaluate((control) => {
         let box = control.parentElement;
         while (
@@ -3281,7 +3294,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       expect(place.focused, `${how}: the focus left the Collaborators control`).toBe(true);
       expect(
         place.top >= place.viewTop - 1 && place.bottom <= place.viewBottom + 1,
-        `${how}: once the row above grew ${Math.round(grew)} px, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
+        `${how}: once ${PROPERTY_LABELS.route} grew, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
       ).toBe(true);
     };
 
@@ -3337,9 +3350,11 @@ async function afterTo(
   browser: Browser,
   key: string,
   size: { readonly height: number; readonly width: number },
-  held: HeldReads
+  held: HeldReads,
+  history: "newest" | "whole" = "newest"
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await reader(browser, "alice");
+  if (history === "newest") await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
   await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
@@ -3361,9 +3376,13 @@ async function afterTo(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  await openWholeHistory(page);
-  await closeDetails(page);
-  await expect(marginShell(page)).toBeHidden();
+  await expectIssuePageDrawn(page);
+  if (history === "whole") {
+    await openDetails(page);
+    await showWholeHistory(page);
+  } else {
+    await expect(marginShell(page)).toBeHidden();
+  }
   await focusThePage(page);
   await pressChord(page, "t", "o");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
@@ -3379,7 +3398,7 @@ function collaboratorsRow(page: Page): Locator {
 }
 
 function collaboratorsControl(page: Page): Locator {
-  return collaboratorsRow(page).locator("button").first();
+  return countControl(page, "collaborators");
 }
 
 async function boxOf(locator: Locator, what: string) {
@@ -3396,13 +3415,13 @@ function wholly(
 }
 
 async function wheelOverDetails(page: Page, by: number): Promise<void> {
-  const view = await historyViewport(page);
+  const view = await detailsViewport(page);
   const shell = await boxOf(marginShell(page), "Details");
-  const from = await historyScrollTop(page);
+  const from = await detailsScrollTop(page);
   await page.mouse.move(shell.x + shell.width / 2, (view.top + view.bottom) / 2);
   await page.mouse.wheel(0, by);
   await expect
-    .poll(() => historyScrollTop(page), { message: "the wheel did not scroll Details" })
+    .poll(() => detailsScrollTop(page), { message: "the wheel did not scroll Details" })
     .not.toBe(from);
   await detailsStandStill(page, "the wheel");
 }
@@ -3426,28 +3445,23 @@ async function grows(
   return grew;
 }
 
-function rowAbove(page: Page): Locator {
-  return marginShell(page).locator('[data-details-row="route"]');
-}
-
-async function growRowAbove(page: Page, by: number): Promise<number> {
-  const row = rowAbove(page);
-  const before = (await boxOf(row, "the row above")).height;
+async function padGrows(page: Page, row: Locator, what: string, by: number): Promise<number> {
+  const before = (await boxOf(row, what)).height;
   await row.evaluate((element, more) => {
     const box = element as HTMLElement;
-    box.style.paddingBottom = `${(Number.parseFloat(box.style.paddingBottom) || 0) + more}px`;
+    box.style.paddingTop = `${Number.parseFloat(getComputedStyle(box).paddingTop) + more}px`;
   }, by);
-  await detailsStandStill(page, "the row above growing");
-  const grew = (await boxOf(row, "the row above")).height - before;
+  await detailsStandStill(page, `${what} growing`);
+  const grew = (await boxOf(row, what)).height - before;
   expect(
     grew > 100,
-    `the row above the Collaborators control grew ${Math.round(grew)} px, so the row proves nothing`
+    `${what} grew ${Math.round(grew)} px once the row padded it, so the row proves nothing`
   ).toBe(true);
   return grew;
 }
 
 // SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
-test("t o, then a wheel that leaves the row above the focused control partly in view: the control stays where the wheel left it as that row grows", async ({
+test("t o, then a wheel that leaves Messages go to partly in view above the focused control: the control stays where the wheel left it as Messages go to grows", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -3457,14 +3471,14 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
     const titles = Promise.withResolvers<void>();
     const { context, page } = await afterTo(browser, key, size, { titles: titles.promise });
     try {
-      const view = await historyViewport(page);
-      await growRowAbove(page, 240);
-      const above = await boxOf(rowAbove(page), "the row above");
-      await wheelOverDetails(page, Math.round(above.y + above.height - 80 - view.top));
-      const left = await boxOf(rowAbove(page), "the row above");
+      const route = detailsRow(page, PROPERTY_LABELS.route);
+      const view = await detailsViewport(page);
+      const routeAt = await boxOf(route, PROPERTY_LABELS.route);
+      await wheelOverDetails(page, Math.round(routeAt.y + routeAt.height / 2 - view.top));
+      const left = await boxOf(route, PROPERTY_LABELS.route);
       expect(
         left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left the row above at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        `at ${size.width} px the wheel left ${PROPERTY_LABELS.route} at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
       ).toBe(true);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       expect(
@@ -3472,12 +3486,12 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
         `at ${size.width} px the wheel took the Collaborators control out of Details' view`
       ).toBe(true);
 
-      const grew = await growRowAbove(page, 300);
+      const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after the wheel, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after the wheel, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -3489,7 +3503,7 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
 });
 
 // SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
-test("t o, then Shift: the focused Collaborators control stays where it landed as the row above it grows", async ({
+test("t o, then Shift: the focused Collaborators control stays where it landed as Messages go to grows above it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -3502,12 +3516,13 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       await page.keyboard.press("Shift");
       await nextFrames(page);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
-      const grew = await growRowAbove(page, 300);
+      const route = detailsRow(page, PROPERTY_LABELS.route);
+      const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after Shift, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after Shift, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -3518,7 +3533,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
   expect(moved, moved.join("; ")).toEqual([]);
 });
 
-test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
+test("t o, then a wheel at 390 px that takes Messages go to wholly above Details' view: no row in view moves as Messages go to grows", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3526,14 +3541,14 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterTo(browser, key, PHONE, { titles: titles.promise });
   try {
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const view = await historyViewport(page);
-    const blocked = await boxOf(blockedBy, "Blocked by");
-    await wheelOverDetails(page, Math.ceil(blocked.y + blocked.height - view.top) + 8);
-    const left = await boxOf(blockedBy, "Blocked by");
+    const route = detailsRow(page, PROPERTY_LABELS.route);
+    const view = await detailsViewport(page);
+    const routeAt = await boxOf(route, PROPERTY_LABELS.route);
+    await wheelOverDetails(page, Math.ceil(routeAt.y + routeAt.height - view.top) + 8);
+    const left = await boxOf(route, PROPERTY_LABELS.route);
     expect(
       left.y + left.height <= view.top,
-      `the wheel left Blocked by's foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
+      `the wheel left ${PROPERTY_LABELS.route}'s foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
     const shell = await boxOf(marginShell(page), "Details");
     const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
@@ -3544,11 +3559,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     const before = await middleTop();
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
     const after = await middleTop();
     expect(
       Math.abs((after ?? Number.POSITIVE_INFINITY) - (before ?? 0)) <= 1,
-      `Blocked by grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
+      `${PROPERTY_LABELS.route} grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -3557,7 +3572,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 });
 
 // SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
-test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as the row above it grows, and keeps the control again once a wheel brings it back", async ({
+test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Messages go to grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3570,27 +3585,36 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
     { titles: titles.promise }
   );
   try {
-    const view = await historyViewport(page);
-    await growRowAbove(page, Math.ceil(view.bottom - view.top) + 200);
+    const route = detailsRow(page, PROPERTY_LABELS.route);
+    const view = await detailsViewport(page);
+    await padGrows(
+      page,
+      detailsRow(page, PROPERTY_LABELS.assignee),
+      PROPERTY_LABELS.assignee,
+      Math.ceil(view.bottom - view.top)
+    );
     const landed = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
+    expect(
+      wholly(landed, view),
+      `${PROPERTY_LABELS.assignee} grew above the focused Collaborators control and left it at ${Math.round(landed.y)} px, out of Details' view, so the row proves nothing`
+    ).toBe(true);
+    await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 16));
     const below = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       below.y >= view.bottom,
       `the wheel left the Collaborators control at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
     ).toBe(true);
-    const above = await boxOf(rowAbove(page), "the row above");
+    const routeTop = (await boxOf(route, PROPERTY_LABELS.route)).y;
     expect(
-      above.y < view.bottom && above.y + above.height > view.top,
-      `the row above stood at ${Math.round(above.y)} to ${Math.round(above.y + above.height)} px, out of Details' view`
+      routeTop >= view.top && routeTop < view.bottom,
+      `${PROPERTY_LABELS.route}'s top stood at ${Math.round(routeTop)} px, out of Details' view`
     ).toBe(true);
 
-    const scrolled = await historyScrollTop(page);
-    const grew = await growRowAbove(page, 300);
-    const scrolledAfter = await historyScrollTop(page);
+    const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
+    const routeAfter = (await boxOf(route, PROPERTY_LABELS.route)).y;
     expect(
-      Math.abs(scrolledAfter - scrolled) <= 1,
-      `with the focused control out of view, the row above grew ${Math.round(grew)} px and Details scrolled from ${Math.round(scrolled)} px to ${Math.round(scrolledAfter)} px`
+      Math.abs(routeAfter - routeTop) <= 1,
+      `with the focused control out of view, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and its top went from ${Math.round(routeTop)} px to ${Math.round(routeAfter)} px`
     ).toBe(true);
 
     const away = await boxOf(collaboratorsControl(page), "the Collaborators control");
@@ -3600,17 +3624,17 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       wholly(before, view),
       `the wheel back left the Collaborators control at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
-    const aboveNow = await boxOf(rowAbove(page), "the row above");
+    const routeAt = await boxOf(route, PROPERTY_LABELS.route);
     expect(
-      aboveNow.y + aboveNow.height > view.top,
-      `the row above stood wholly above Details' view (its foot at ${Math.round(aboveNow.y + aboveNow.height)} px), where the browser's own anchoring keeps the control`
+      routeAt.y >= view.top,
+      `${PROPERTY_LABELS.route} stood at ${Math.round(routeAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
     ).toBe(true);
-    const aboveGrew = await growRowAbove(page, 300);
+    const routeGrew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `back in view, the row above grew ${Math.round(aboveGrew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `back in view, ${PROPERTY_LABELS.route} grew ${Math.round(routeGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -3618,21 +3642,25 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
   }
 });
 
-// SLOW(>=2s): it seeds six issues and thirty notes, signs in with the new page on, loads the issue and presses t o.
+// SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldHistory();
+  const key = await seedHeldRows({ waiting: false });
   const log = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterTo(
     browser,
     key,
-    { height: 1600, width: 1440 },
-    { log: log.promise, titles: titles.promise }
+    { height: 1800, width: 1440 },
+    { log: log.promise, titles: titles.promise },
+    "whole"
   );
   try {
+    await historyPanel(page).evaluate((history, room) => {
+      (history as HTMLElement).style.marginBottom = `${room}px`;
+    }, 1600);
     await nextFrames(page);
     await nextFrames(page);
     log.resolve();
@@ -3640,10 +3668,8 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
-    const shown = await historyViewport(page);
-    const above = await boxOf(rowAbove(page), "the row above");
-    await wheelOverDetails(page, Math.ceil(above.y + above.height - shown.top));
     const entryAt = await boxOf(entry, "the history's first entry");
+    const shown = await detailsViewport(page);
     expect(
       wholly(entryAt, shown),
       `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px)`
@@ -3652,16 +3678,17 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await page.mouse.move(pointer.x, pointer.y);
     await nextFrames(page);
 
-    await growRowAbove(page, 300);
+    await padGrows(page, detailsRow(page, PROPERTY_LABELS.route), PROPERTY_LABELS.route, 300);
 
-    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(collaboratorsControl(page)).not.toBeFocused();
     await nextFrames(page);
-    const view = await historyViewport(page);
-    const aboveAt = await boxOf(rowAbove(page), "the row above");
+    const view = await detailsViewport(page);
+    const assignee = detailsRow(page, PROPERTY_LABELS.assignee);
+    const assigneeAt = await boxOf(assignee, PROPERTY_LABELS.assignee);
     expect(
-      aboveAt.y + aboveAt.height <= view.top + 1,
-      `the row above still reached into Details' view (its foot at ${Math.round(aboveAt.y + aboveAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
+      assigneeAt.y + assigneeAt.height <= view.top,
+      `${PROPERTY_LABELS.assignee} still reached into Details' view (its foot at ${Math.round(assigneeAt.y + assigneeAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
@@ -3674,11 +3701,11 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
 
-    const grew = await growRowAbove(page, 300);
+    const grew = await padGrows(page, assignee, PROPERTY_LABELS.assignee, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, the row above grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, ${PROPERTY_LABELS.assignee} grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
@@ -3691,9 +3718,9 @@ async function detailsStandStill(page: Page, after: string): Promise<void> {
   await expect
     .poll(
       async () => {
-        const at = await historyScrollTop(page);
+        const at = await detailsScrollTop(page);
         await nextFrames(page);
-        return (await historyScrollTop(page)) - at;
+        return (await detailsScrollTop(page)) - at;
       },
       { message: `Details' box kept scrolling after ${after}` }
     )
@@ -3772,7 +3799,7 @@ async function keyAfterReadingDown(
       : [historyPanel(page), "the history"];
   await expect(focused, `at ${size.width} px ${opener} did not focus ${focusedWhat}`).toBeFocused();
   await detailsStandStill(page, opener);
-  const shown = await historyViewport(page);
+  const shown = await detailsViewport(page);
   const landed = await boxOf(landing, what);
   return { landed, scrolled, shown };
 }
@@ -3794,13 +3821,20 @@ test("t o after the history is read down by Show more leaves the focused Collabo
         "a load of /collaborators did not focus the Collaborators control"
       ).toBeFocused();
       const row = collaboratorsRow(page);
+      const agentsList = row.getByRole("region", { name: CONTROL_LABELS.collaborators_legion });
+      await openWholeList(
+        agentsList,
+        agentsList.getByRole("listitem"),
+        MANY_AGENTS,
+        `the Legion agents at ${size.width} px`
+      );
       await expect
         .poll(() => row.locator("[data-collaborator] [data-agent-name]").count(), {
           message: "the collaborators' list never drew the issue's Legion agents",
         })
         .toBeGreaterThanOrEqual(MANY_AGENTS);
       await nextFrames(page);
-      const view = await historyViewport(page);
+      const view = await detailsViewport(page);
       const rowAt = await boxOf(row, "the collaborators' row");
       expect(
         rowAt.height > view.bottom - view.top,
@@ -4006,9 +4040,9 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       document.addEventListener(
         "history-heading-landed",
         () => {
-          const row = document
-            .querySelector('[data-testid="issue-history"]')
-            ?.closest('[data-testid="issue-property-groups"] > div')?.previousElementSibling;
+          let at = document.querySelector('[data-testid="issue-history"]');
+          while (at !== null && at.previousElementSibling === null) at = at.parentElement;
+          const row = at?.previousElementSibling;
           if (!(row instanceof HTMLElement)) return;
           row.style.marginBottom = "-18px";
           document.documentElement.dataset.rowAboveShrank = "";
@@ -4555,7 +4589,8 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         askReads.length,
         `Details read the question ${askReads.length} times, where ${threadsBeforeOpen} reads of the questions' threads before it opened ${threadHeld ? "held" : "did not hold"} its thread`
       ).toBeLessThanOrEqual(most);
-    }
+    },
+    { details: "shut" }
   );
 });
 
@@ -4706,8 +4741,10 @@ function rowsInDetailsView(page: Page): Promise<Record<string, number>> {
     for (const entry of document.querySelectorAll("[data-history-entry]")) {
       named.push([`entry ${entry.getAttribute("data-history-entry")}`, entry]);
     }
-    for (const row of document.querySelectorAll("[data-details-property]")) {
-      named.push([`the row "${row.getAttribute("data-details-property")}"`, row]);
+    for (const row of document.querySelectorAll(
+      '[data-testid="issue-property-groups"] section > dl > div'
+    )) {
+      named.push([`the row "${row.textContent?.trim().slice(0, 24)}"`, row]);
     }
     const seen: Record<string, number> = {};
     for (const [name, element] of named) {
@@ -4754,8 +4791,9 @@ async function afterOpener(
   opener: "t o" | "t v",
   titles: Promise<void>
 ): Promise<{ context: BrowserContext; page: Page }> {
-  if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles });
+  if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles }, "whole");
   const context = await reader(browser, "alice");
+  await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(DESKTOP);
   await page.route("**/api/v1/reference-targets?**", async (route) => {
@@ -4763,6 +4801,7 @@ async function afterOpener(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
+  await expectOpeningLanded(page);
   await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
@@ -4778,7 +4817,13 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
   test.setTimeout(120_000);
   const key = await seedHeldHistory();
   const titles = Promise.withResolvers<void>();
-  const { context, page } = await afterTo(browser, key, DESKTOP, { titles: titles.promise });
+  const { context, page } = await afterTo(
+    browser,
+    key,
+    DESKTOP,
+    { titles: titles.promise },
+    "whole"
+  );
   try {
     const entry = await newestHistoryEntry(page);
     await expect(entry, "the history drew no entry").toBeAttached();

@@ -10,7 +10,7 @@ import {
 } from "./api";
 import { untilRoutesSeeRequests } from "./held-press";
 import { marginShell } from "./issue-page";
-import { focusRow, recorderActor, rowAct } from "./issue-page-g";
+import { focusRow, recorderActor } from "./issue-page-g";
 import { focusedNodeId, onScreen } from "./issue-page-i";
 
 export function composer(page: Page): Locator {
@@ -25,19 +25,8 @@ export function composerField(page: Page): Locator {
   return composer(page).locator("textarea:visible");
 }
 
-export function composerTarget(page: Page): Locator {
-  return composer(page).locator("[data-composer-target]:visible");
-}
-
 export function composerKind(page: Page, kind: "ask" | "comment"): Locator {
   return composer(page).locator(`[data-composer-kind="${kind}"]`);
-}
-
-export async function sendFromComposer(page: Page, text: string): Promise<void> {
-  const field = composerField(page).first();
-  await field.fill(text);
-  await field.press("Enter");
-  await expect(field).toHaveValue("");
 }
 
 export async function expectSentLanded(page: Page, id: string): Promise<void> {
@@ -46,13 +35,6 @@ export async function expectSentLanded(page: Page, id: string): Promise<void> {
       message: `the page put no focus on ${id}, the row the reader just sent`,
     })
     .toBe(id);
-}
-
-export async function replyFromRow(page: Page, id: string, text: string): Promise<void> {
-  const row = await focusRow(page, id);
-  await rowAct(row, "reply").click();
-  await expect(composerTarget(page), `Reply on ${id} draws no target line`).toBeVisible();
-  await sendFromComposer(page, text);
 }
 
 export async function sendWithKeys(page: Page, id: string, words: string): Promise<void> {

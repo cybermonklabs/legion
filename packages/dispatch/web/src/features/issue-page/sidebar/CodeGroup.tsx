@@ -1,40 +1,65 @@
 import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { Sign } from "@legion/design/forms";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CappedGroup } from "../../../components/CappedGroup";
+import { issueQuery } from "../../../api/queries";
+import { EVENT_FRESH } from "../../../api/query-client";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { artifactSign } from "../../artifacts/artifact-signs";
-import { GitHubLink } from "../../issue/GitHubLink";
+import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
+import { RowFailureReport } from "../../issue/HeaderDetails";
 import {
+  ADD_SOURCE_PATH,
   COMPONENT_CHIP,
+  type ComponentSources,
   componentChipIds,
   IssueComponentsLine,
 } from "../../issue/IssueComponentsLine";
-import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
+import { RepoControl, type RepoControlFailure, type RepoSource } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-queries";
 import { DetailsErrorLine } from "../details-error";
-import { useListPages } from "../details-leaves";
+import { NoValue, useGroupListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
-import { FILE_WORDS } from "../page-words";
+import { CONTROL_LABELS, FILE_WORDS, STATE_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
-import {
-  closedStoppedNote,
-  GROUP_TITLES,
-  groupHeading,
-  groupId,
-  NoneValue,
-  rowMarks,
-  useGroupMax,
-} from "./group-parts";
+import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
+
+function useRepoSource(issue: IssueDetails, reading: boolean): RepoSource | undefined {
+  const client = useQueryClient();
+  const inherited = issue.repo === null && issue.resolved_repo !== null;
+  const walk = useQuery({
+    enabled: reading && inherited && issue.parent !== null,
+    queryFn: async (): Promise<RepoSource> => {
+      const seen = new Set<string>([issue.key]);
+      let next = issue.parent;
+      while (next !== null && !seen.has(next)) {
+        seen.add(next);
+        const above = await client.fetchQuery({
+          ...issueQuery(next),
+          staleTime: Number.POSITIVE_INFINITY,
+        });
+        if (above.project === issue.project && above.repo !== null) {
+          if (above.repo !== issue.resolved_repo) throw new Error("the issues above are stale");
+          return { key: next, kind: "issue" };
+        }
+        next = above.parent;
+      }
+      return { kind: "project" };
+    },
+    queryKey: ["issue-repo-source", issue.key, issue.parent, issue.resolved_repo],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  if (!inherited) return undefined;
+  return issue.parent === null ? { kind: "project" } : walk.data;
+}
 
 export function CodeGroup({
   fold,
@@ -47,13 +72,18 @@ export function CodeGroup({
   issue: IssueDetails;
   reading: boolean;
 }): ReactNode {
-  const max = useGroupMax();
+  const pullRequestPages = useGroupListPages<HTMLDivElement>();
+  const linkPages = useGroupListPages<HTMLDivElement>();
   const links = issue.external_links ?? [];
-  const pullRequests = links.filter((link) => link.kind === "github_pr");
-  const otherLinks = links.filter((link) => link.kind !== "github_pr");
-  const componentPages = useListPages<HTMLDivElement>();
+  const isPullRequest = (link: (typeof links)[number]) =>
+    link.kind === "github_pr" || isPullRequestLink(link);
+  const pullRequests = links.filter(isPullRequest);
+  const otherLinks = links.filter((link) => !isPullRequest(link));
+  const componentPages = useGroupListPages<HTMLDivElement>();
   const componentChips = componentChipIds(issue.components).length;
   const repoValue = useRef<HTMLDivElement>(null);
+  const repoSource = useRepoSource(issue, reading);
+  const [componentsFailure, setComponentsFailure] = useState<string | null>(null);
   const repoRetry = useRetryHandOff(() =>
     firstUsable(
       repoValue.current?.querySelector<HTMLElement>("input"),
@@ -77,50 +107,75 @@ export function CodeGroup({
       />
     </>
   );
+  const sourcesRetry = useRetryHandOff(() =>
+    firstUsable(
+      ...(componentPages.list.current?.querySelectorAll<HTMLElement>(
+        `a[href="${ADD_SOURCE_PATH}"], button`
+      ) ?? []),
+      groupHeading("code")
+    )
+  );
+  const saySources = (sources: ComponentSources): ReactNode =>
+    sources.state === "none" ? (
+      <span className={`w-full text-xs ${pageQuietText}`} {...pageChrome}>
+        {STATE_LINES.components_no_source}{" "}
+        <Link className={`dispatch-inline-link underline ${pageInkText}`} to={ADD_SOURCE_PATH}>
+          {CONTROL_LABELS.components_add_source}
+        </Link>
+      </span>
+    ) : (
+      <DetailsErrorLine
+        error={sources.error}
+        failure={sources.failure}
+        message={STATE_LINES.architecture_sources_unreadable}
+        onRetry={sources.retry}
+        retrying={sources.retrying}
+        {...sourcesRetry}
+      />
+    );
   return (
     <PropertyGroup fold={fold} id={groupId("code")} title={GROUP_TITLES.code}>
       <Property label={PROPERTY_LABELS.pull_request} marks={rowMarks(PROPERTY_LABELS.pull_request)}>
         {pullRequests.length === 0 ? (
-          <NoneValue />
+          <NoValue />
         ) : reading ? (
-          <CappedGroup
+          <div
             className="flex w-full min-w-0 flex-col items-start gap-1"
-            label={PROPERTY_LABELS.pull_request.toLowerCase()}
-            max={max}
-            name="pull-requests"
+            ref={pullRequestPages.list}
           >
-            {pullRequests.map((link) => (
+            {pullRequests.slice(0, pullRequestPages.drawn).map((link) => (
               <GitHubLink key={link.url} link={link} />
             ))}
-          </CappedGroup>
+            <ListMoreControl more={pullRequestPages.more(pullRequests.length)} />
+          </div>
         ) : null}
       </Property>
-      {otherLinks.length === 0 ? null : (
-        <Property
-          label={PROPERTY_LABELS.external_links}
-          marks={rowMarks(PROPERTY_LABELS.external_links)}
-        >
-          {reading ? (
-            <CappedGroup
-              className="flex w-full min-w-0 flex-col items-start gap-1"
-              label={PROPERTY_LABELS.external_links.toLowerCase()}
-              max={max}
-              name="links"
-            >
-              {otherLinks.map((link) => (
-                <GitHubLink key={link.url} link={link} />
-              ))}
-            </CappedGroup>
-          ) : null}
-        </Property>
-      )}
+      <Property
+        label={PROPERTY_LABELS.external_links}
+        marks={rowMarks(PROPERTY_LABELS.external_links)}
+      >
+        {otherLinks.length === 0 ? (
+          <NoValue />
+        ) : reading ? (
+          <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={linkPages.list}>
+            {otherLinks.slice(0, linkPages.drawn).map((link) => (
+              <GitHubLink key={link.url} link={link} />
+            ))}
+            <ListMoreControl more={linkPages.more(otherLinks.length)} />
+          </div>
+        ) : null}
+      </Property>
       <Property
         label={PROPERTY_LABELS.repository}
         marks={rowMarks(PROPERTY_LABELS.repository, "repository")}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={repoValue}>
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:py-1"
+          ref={repoValue}
+        >
           <RepoControl
             disabled={isClosed}
+            inheritedFrom={repoSource}
             inRow
             issueKey={issue.key}
             project={issue.project}
@@ -132,13 +187,26 @@ export function CodeGroup({
           </RepoControl>
         </div>
       </Property>
-      <Property label={PROPERTY_LABELS.components} marks={rowMarks(PROPERTY_LABELS.components)}>
+      <Property
+        label={PROPERTY_LABELS.components}
+        marks={rowMarks(PROPERTY_LABELS.components, "components")}
+      >
         <div
           className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
+            <RowFailureReport onFailure={setComponentsFailure}>
+              <IssueComponentsLine
+                inRow
+                issue={issue}
+                limit={componentPages.drawn}
+                onAdd={componentPages.whole}
+              >
+                {saySources}
+              </IssueComponentsLine>
+            </RowFailureReport>
+            {componentsFailure === null ? null : <OpensDetailsAt row="components" />}
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {
@@ -148,42 +216,38 @@ export function CodeGroup({
           />
         </div>
       </Property>
-      <FilesRow issue={issue} max={max} />
+      <FilesRow issue={issue} />
     </PropertyGroup>
   );
 }
 
-function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNode {
+function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
+  const filePages = useGroupListPages<HTMLDivElement>();
   const list = useId();
   const artifacts = issue.artifacts ?? [];
   return (
     <Property label={PROPERTY_LABELS.files} marks={rowMarks(PROPERTY_LABELS.files)}>
       {artifacts.length === 0 ? (
-        <NoneValue />
+        <NoValue />
       ) : (
         <div className="flex min-w-0 flex-col items-start gap-1">
           <PaletteScope name="page">
-            <TextButton
+            <DisclosureButton
               aria-controls={open ? list : undefined}
-              aria-expanded={open}
               aria-label={`${PROPERTY_LABELS.files} ${artifacts.length}`}
               onClick={() => setOpen((shown) => !shown)}
-              wrap
+              open={open}
+              size="page"
               {...pageChrome}
             >
               <span {...authorText}>{artifacts.length}</span>
-            </TextButton>
+            </DisclosureButton>
           </PaletteScope>
           {open ? (
             <div className="w-full" data-testid="issue-files" id={list}>
-              <CappedGroup
-                className="flex w-full min-w-0 flex-col"
-                label={PROPERTY_LABELS.files.toLowerCase()}
-                max={max}
-                name="files"
-              >
-                {artifacts.map((artifact) => (
+              <div className="flex w-full min-w-0 flex-col" ref={filePages.list}>
+                {artifacts.slice(0, filePages.drawn).map((artifact) => (
                   <Link
                     className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
                     key={artifact.id}
@@ -198,7 +262,7 @@ function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNo
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
-                    <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
+                    <span className={`whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
                       {FILE_WORDS[artifactSign(artifact.kind)]}
                       {artifact.versions === null || artifact.versions.length === 0 ? null : (
                         <span {...authorText}> v{artifact.versions.length}</span>
@@ -206,7 +270,8 @@ function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNo
                     </span>
                   </Link>
                 ))}
-              </CappedGroup>
+              </div>
+              <ListMoreControl more={filePages.more(artifacts.length)} />
             </div>
           ) : null}
         </div>

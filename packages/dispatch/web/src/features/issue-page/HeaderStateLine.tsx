@@ -7,10 +7,12 @@ import { dsOrangeText, pageWaitingBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useWaitingItems } from "../dashboard/useWaitingItems";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
 import { PROPERTY_LABELS } from "./property-labels";
+import { useIssueWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress, WaitingPressHold } from "./waiting";
 
 export type HeaderStatePart = "all" | "pull" | "state";
@@ -30,6 +32,7 @@ export function HeaderStateLine({
   readonly priorityWrite: IssuePriorityWrite;
   readonly status: string;
 }): ReactNode {
+  const { drafts } = useIssueWrites();
   const drawsState = part !== "pull";
   const drawsPull = part !== "state";
   return (
@@ -55,6 +58,9 @@ export function HeaderStateLine({
       ) : null}
       {drawsPull ? <PullRequestLink pullRequest={issue.pull_request} /> : null}
       {drawsState ? <WhoseTurn issue={issue} /> : null}
+      {drawsState && drafts.route === (issue.route ?? "") ? (
+        <UnreachableRouteMarker issue={issue} showRoute />
+      ) : null}
     </>
   );
 }

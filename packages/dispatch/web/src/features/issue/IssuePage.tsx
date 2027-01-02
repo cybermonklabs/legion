@@ -45,6 +45,7 @@ import {
   useTreeReplacesList,
 } from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
+import { TreeWaits } from "../conversation-tree/tree-waits";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
@@ -269,6 +270,7 @@ function RoleDocumentPanel({
   waits?: boolean;
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  const [settledOn, setSettledOn] = useState<string>();
   return (
     <KeptPanel
       aria-labelledby={`issue-${tab}-tab`}
@@ -282,6 +284,7 @@ function RoleDocumentPanel({
           active={active}
           artifact={artifact}
           documentHasWords={waits ? undefined : documentHasWords}
+          documentSettled={artifact === undefined || settledOn === artifact.id}
           issueKey={issueKey}
         >
           {artifact === undefined ? null : (
@@ -294,6 +297,7 @@ function RoleDocumentPanel({
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
+              onSettled={() => setSettledOn(artifact.id)}
               onVersionChange={(version) => onVersionChange(artifact, version)}
               showDiff={false}
               version={undefined}
@@ -322,17 +326,19 @@ function SpecDocument({
   const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
     failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
-  const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
+  const [settledOn, setSettledOn] = useState<string>();
+  const notesBelow = documentProps.version === undefined && settledOn === documentProps.artifact.id;
   return (
     <div className="space-y-4">
       <ArtifactDocument
         {...documentProps}
         firstTextTiming={PANEL_CONTENT}
         onFirstText={setDocumentHasWords}
+        onSettled={() => setSettledOn(documentProps.artifact.id)}
         requirementCoverage={{ requirements }}
       />
-      {live && failed ? (
+      {notesBelow && failed ? (
         <QueryError
           error={coverage.error}
           message="Could not load the requirement coverage."
@@ -340,7 +346,7 @@ function SpecDocument({
           retrying={coverage.isFetching}
         />
       ) : null}
-      {live && !besideTree && requirements?.length === 0 ? (
+      {notesBelow && !besideTree && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -824,9 +830,10 @@ function IssueDetail({
             conversationTree === undefined ? (
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
-              <React.Suspense fallback={null}>
+              <React.Suspense fallback={<TreeWaits Loading={Loading} />}>
                 <TreeReplacesListContext.Provider value={treeReplacesList}>
                   <ConversationTreeTab
+                    Loading={Loading}
                     contentsInSheet={contentsInSheet}
                     isClosed={isClosed}
                     issueKey={issueKey}
