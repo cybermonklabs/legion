@@ -70,6 +70,7 @@ go_library(
 go_test(
     name = "hook_test",
     srcs = [
+        "answers_item_test.go",
         "answers_test.go",
         "claudesession_test.go",
         "codexinbox_test.go",

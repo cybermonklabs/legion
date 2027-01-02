@@ -212,7 +212,7 @@ func TestTurnFileThatCannotBeReadIsAFailure(t *testing.T) {
 	takesTestFailure(t, err, under+" cannot be read: ENOTDIR: not a directory, open '"+under+"'")
 }
 
-func TestTakeMarkersUsePrivateFilesAndEncodeBothIdsWithoutPathTraversal(t *testing.T) {
+func TestTakeMarkersReadEncodedIdsWithoutPathTraversal(t *testing.T) {
 	run, stderr := takesTestRun(t, Claude, nil)
 	directory := t.TempDir()
 	taken, err := takesTestMarked(run, directory, "missing", []string{"absent"})
