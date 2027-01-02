@@ -66,7 +66,7 @@ It stops there and logs `dispatch: block text compaction failed` with the server
 Short passes still run where the pass over the whole table stopped, but where a short pass stopped, neither kind goes on.
 Recover the row from a backup.
 
-A read refuses a past text whose version is missing or changed.
+A read refuses a past text whose version is missing, or whose own bytes there have changed.
 In the row of `document_block_texts`, `shortened_offset` and `shortened_length` select the bytes of `artifact_version_text(artifact_id, shortened_version)`, starting at byte one, and `shortened_sha256` identifies the text to recover from a backup.
 
 ### Go back to an earlier release

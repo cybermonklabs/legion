@@ -85,9 +85,6 @@ func TestShortenedBlockHistoryChecksVersionBytes(t *testing.T) {
 			if err := s.Pool.QueryRow(ctx, `select text_sha256, opening from document_block_history where artifact_id = $1 and block_id = 'long'`, artifact).Scan(&hash, &opening); err != nil {
 				t.Errorf("metadata rebuilt the damaged version: %v", err)
 			}
-			if err := s.Pool.QueryRow(ctx, `select document_block_history_text($1, 999, 1, 1, 'wrong')`, artifact).Scan(&got); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
-				t.Errorf("read a missing version: %v, want data_corrupted", err)
-			}
 		})
 	}
 }
@@ -107,6 +104,144 @@ func storeFirstVersionAsChanges(t *testing.T, s *Store, artifact, prefix, value 
 		update artifact_versions v set markdown = null from form f where v.id = f.version_id`, artifact, prefix, len(next))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("store version 1 as changes: %d rows, %v", tag.RowsAffected(), err)
+	}
+}
+
+func TestAShortenedTextIsCutFromItsStoredChanges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	seedVersionCountIssue(t, ctx, s, "RANGE", "RANGE-1", 1)
+	same := func(text string, steps int) (versions, changes []string) {
+		for range steps {
+			versions = append(versions, text)
+			changes = append(changes, fmt.Sprintf("[[0,%d]]", len(text)))
+		}
+		return append(versions, text), changes
+	}
+	fifteen, fifteenChanges := same("held", 15)
+	sixteen, sixteenChanges := same("held", 16)
+	for i, c := range []struct {
+		name              string
+		versions, changes []string
+		text              string
+		loss              string
+		built             bool
+		refused           string
+	}{
+		{name: "written in the version", versions: []string{"a kept b", "c"}, changes: []string{`["a kept b"]`}, text: "kept"},
+		{name: "cut from several changes", versions: []string{"é日本🦊zz", "日本🦊zz!"}, changes: []string{`["é",[0,12]]`}, text: "é日本🦊z"},
+		{name: "from edge to edge of a change", versions: []string{"a日本b", "日本"}, changes: []string{`["a",[0,6],"b"]`}, text: "日本"},
+		{name: "written in two versions", versions: []string{"aLITb", "LIT b", "q b"}, changes: []string{`["a",[0,3],[4,1]]`, `["LIT",[1,2]]`}, text: "aLITb"},
+		{name: "after a change of nothing", versions: []string{"held", "held"}, changes: []string{`[[0,0],"",[0,4]]`}, text: "held"},
+		{name: "written before an empty version", versions: []string{"held", "", "x"}, changes: []string{`["held"]`, `[]`}, text: "held"},
+		{name: "before more than the version holds", versions: []string{"held", "held"}, changes: []string{`[[0,4],"more"]`}, text: "held"},
+		{name: "taken from a later version in another order", versions: []string{"BBAA", "AABB", "BB"}, changes: []string{`[[2,2],[0,2]]`, `["AA",[0,2]]`}, text: "BBAA", built: true},
+		{name: "taken two times from a later version", versions: []string{"AAAA", "AA", "AA"}, changes: []string{`[[0,2],[0,2]]`, `[[0,2]]`}, text: "AAAA"},
+		{name: "empty", versions: []string{"held", "held"}, changes: []string{`[[0,4]]`}, text: "", built: true},
+		{name: "fifteen versions before the whole one", versions: fifteen, changes: fifteenChanges, text: "held"},
+		{name: "sixteen versions before the whole one", versions: sixteen, changes: sixteenChanges, text: "held", refused: "delta chain exceeds 15 steps"},
+		{name: "changes that are no list", versions: []string{"held", "held"}, changes: []string{`{"held":4}`}, text: "held", refused: "delta is not a JSON array"},
+		{name: "changes that are a text", versions: []string{"held", "held"}, changes: []string{`"held"`}, text: "held", refused: "delta is not a JSON array"},
+		{name: "a change of another kind", versions: []string{"held", "held"}, changes: []string{`[4]`}, text: "held", refused: "unsupported operation type number"},
+		{name: "a change of no kind", versions: []string{"held", "held"}, changes: []string{`[null]`}, text: "held", refused: "unsupported operation type null"},
+		{name: "a range of words", versions: []string{"held", "held"}, changes: []string{`[["0","4"]]`}, text: "held", refused: "invalid copy operation"},
+		{name: "a range of three numbers", versions: []string{"held", "held"}, changes: []string{`[[0,4,4]]`}, text: "held", refused: "invalid copy operation"},
+		{name: "a range between two bytes", versions: []string{"held", "held"}, changes: []string{`[[0.5,4]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range before the first byte", versions: []string{"held", "held"}, changes: []string{`[[-1,4]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range past the whole version", versions: []string{"held", "held"}, changes: []string{`[[1,4]]`}, text: "held", refused: "out of bounds"},
+		{name: "ranges that add up past every text", versions: []string{"held", "held"}, changes: []string{`[[1073741823,1073741823],[1073741823,1073741823],[1073741823,1073741823]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range past every text", versions: []string{"held", "held"}, changes: []string{`[[0,99999999999]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range that is too short", versions: []string{"held", "held"}, changes: []string{`[[0,3]]`}, text: "held", refused: "length mismatch"},
+		{name: "a lost version", versions: []string{"held", "held", "held"}, changes: []string{`[[0,4]]`, `[[0,4]]`}, text: "held",
+			loss: "delete from artifact_versions where artifact_id = $1 and number = 3", refused: "missing base version 3"},
+		{name: "a file in place of the whole version", versions: []string{"held", "held"}, changes: []string{`[[0,4]]`}, text: "held",
+			loss: "update artifact_versions set markdown = null where artifact_id = $1 and number = 2", refused: "base version 2 is a file row"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			artifact := seedVersionCountArtifact(t, ctx, s, "RANGE", "RANGE-1", fmt.Sprintf("notes-%d", i), "doc", false)
+			for n, text := range c.versions {
+				whole := &text
+				if n < len(c.changes) {
+					whole = nil
+				}
+				if _, err := s.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, $2, $3, '[]')`, artifact, n+1, whole); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := func(damage string) {
+				t.Helper()
+				for n, change := range c.changes {
+					if _, err := s.Pool.Exec(ctx, `insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
+						select id, 2, $2::int + 1, $3::jsonb, sha256(convert_to($4::text, 'UTF8')), octet_length($5::text)
+						from artifact_versions where artifact_id = $1 and number = $2
+						on conflict (version_id) do update set text_sha256 = excluded.text_sha256`,
+						artifact, n+1, change, c.versions[n]+damage, c.versions[n]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			read := func() (string, error) {
+				var got string
+				err := s.Pool.QueryRow(ctx, `select document_block_history_text($1, 1, $2, $3, $4)`, artifact,
+					strings.Index(c.versions[0], c.text)+1, len(c.text), fmt.Sprintf("%x", sha256.Sum256([]byte(c.text)))).Scan(&got)
+				return got, err
+			}
+			store("")
+			if c.loss != "" {
+				if tag, err := s.Pool.Exec(ctx, c.loss, artifact); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("lose a version: %v, %v", tag, err)
+				}
+			}
+			got, err := read()
+			if c.refused != "" {
+				if !ReadSQLState(err).Is(pgerrcode.DataCorrupted) || !strings.Contains(err.Error(), c.refused) {
+					t.Errorf("read %q, %v; want data_corrupted with %q", got, err, c.refused)
+				}
+				return
+			}
+			if err != nil || got != c.text {
+				t.Errorf("read %q, %v; want %q", got, err, c.text)
+			}
+			if c.built {
+				return
+			}
+			store("damaged")
+			if _, err := s.Pool.Exec(ctx, `select artifact_version_text($1, 1)`, artifact); !ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
+				t.Fatalf("build the damaged version: %v, want data_corrupted", err)
+			}
+			if got, err := read(); err != nil || got != c.text {
+				t.Errorf("read the text, which is not damaged, from a damaged version: %q, %v; want %q", got, err, c.text)
+			}
+		})
+	}
+}
+
+func TestAWrongRangeOfAShortenedTextIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	artifact := blockRangeDocument(t, s, "a kept é")
+	kept := fmt.Sprintf("'%x'", sha256.Sum256([]byte("kept")))
+	for _, c := range []struct {
+		name, place, digest, code, refused string
+	}{
+		{"no such version", "9, 3, 4", kept, pgerrcode.DataCorrupted, "missing version"},
+		{"another digest", "1, 3, 4", "'wrong'", pgerrcode.DataCorrupted, "SHA-256 mismatch"},
+		{"past the end", "1, 53, 4", kept, pgerrcode.DataCorrupted, "SHA-256 mismatch"},
+		{"longer than the version", "1, 3, 54", kept, pgerrcode.DataCorrupted, "SHA-256 mismatch"},
+		{"past every text", "1, 2147483647, 2147483647", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
+		{"no place", "1, null, 4", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
+		{"no length", "1, 3, null", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
+		{"no digest", "1, 3, 4", "null", pgerrcode.DataCorrupted, "invalid shortened block text range"},
+		{"half a character", "1, 9, 1", fmt.Sprintf("'%x'", sha256.Sum256([]byte("\xa9"))), pgerrcode.CharacterNotInRepertoire, "invalid byte sequence"},
+	} {
+		var got *string
+		err := s.Pool.QueryRow(ctx, fmt.Sprintf(`select document_block_history_text($1, %s, %s)`, c.place, c.digest), artifact).Scan(&got)
+		if !ReadSQLState(err).Is(c.code) || !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%s: %v, want %s with %q", c.name, err, c.code, c.refused)
+		}
 	}
 }
 
