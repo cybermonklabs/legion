@@ -60,9 +60,7 @@ func readActors(cfg config.Config) (actorReads, error) {
 		return actorReads{}, err
 	}
 	start := actorStartInput(cfg, block)
-	if start.OMPModels, err = readActorModelRoutes(block); err != nil {
-		return actorReads{}, err
-	}
+	_ = readActorModelRoutes
 	return actorReads{block: block, verifier: verifier, start: start, operators: operators}, nil
 }
 
