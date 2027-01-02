@@ -199,6 +199,7 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 		{"a row without a rule", http.MethodPost, "/artifacts/{id}/restores", byID,
 			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: anID}, ""},
 		{"a row with a KeptAnswer that the operation states", http.MethodPost, "/issues/{key}/results", byKey, stating(ofIssue, routing.KeptCheck), ""},
+		{"a row with a KeptAnswer that names a thing, and a KeyedFor of the operation's own", http.MethodPost, "/issues/{key}/results", selecting[keyInPath], stating(ofIssue, routing.KeptCheck), ""},
 		{"a row with a KeptAnswer, at the sight of its path", http.MethodPost, "/issues/{key}/results", byKey, ofIssue, leavesOut + "POST /api/v2/issues/{key}/results"},
 		{"a row with a KeptAnswer, at its caller's own sight", http.MethodPost, "/going-runs", byNothing,
 			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment}, leavesOut + "POST /api/v2/going-runs"},
