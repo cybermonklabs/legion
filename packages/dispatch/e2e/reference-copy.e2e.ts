@@ -314,6 +314,17 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   );
 });
 
+async function expectOwnPresses(page: Page, where: string): Promise<void> {
+  const copies = await page.locator(COPY_REF_SELECTOR).filter({ visible: true }).all();
+  expect(copies.length, `a copy of a reference stands on ${where}`).toBeGreaterThan(0);
+  for (const copy of copies) {
+    const name = await copy.getAttribute("aria-label");
+    expect
+      .soft(await pressFaults(copy, "a, button, input, textarea, summary"), `${name}, ${where}`)
+      .toEqual([]);
+  }
+}
+
 // SLOW(>=2s): an issue with a message, a comment thread, a handoff and a file, a document with a
 // comment, and seven pages loaded at three widths
 test("by touch every copy of a reference takes a 44 px press of its own beside the controls round it", async ({
@@ -380,24 +391,19 @@ test("by touch every copy of a reference takes a 44 px press of its own beside t
           });
           await expect.soft(own.first(), `${reference}, ${path} at ${width} px`).toBeVisible();
         }
-        if (path.endsWith("?threads=1") && width >= 1280) {
-          await page
-            .getByRole("group", { name: "Threads section" })
-            .getByRole("button", { exact: true, name: "Agents" })
-            .click();
-          await page.getByRole("link", { name: /^implement handoff/i }).click();
-          await expect(page.locator("[data-issue-threads-handoff] [data-copy-ref]")).toBeVisible();
-        }
-        const copies = page.locator(COPY_REF_SELECTOR).filter({ visible: true });
-        for (const copy of await copies.all()) {
-          const name = await copy.getAttribute("aria-label");
-          expect
-            .soft(
-              await pressFaults(copy, "a, button, input, textarea, summary"),
-              `${name}, ${path} at ${width} px`
-            )
-            .toEqual([]);
-        }
+        await expectOwnPresses(page, `${path} at ${width} px`);
+        if (!path.endsWith("?threads=1")) continue;
+        await page
+          .getByRole("group", { name: "Threads section" })
+          .getByRole("button", { exact: true, name: "Agents" })
+          .click();
+        const handoff = page.getByRole("link", { name: /^implement handoff/i });
+        await expect(handoff).toBeVisible();
+        await expectOwnPresses(page, `the handoff's row at ${width} px`);
+        if (width < 1280) continue;
+        await handoff.click();
+        await expect(page.locator("[data-issue-threads-handoff] [data-copy-ref]")).toBeVisible();
+        await expectOwnPresses(page, `the open handoff at ${width} px`);
       }
     }
   } finally {
