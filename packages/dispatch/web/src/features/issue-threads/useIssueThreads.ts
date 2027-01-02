@@ -20,7 +20,13 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, isMissingOrForbidden } from "../../api/client";
-import { readFailed, usePageReads, useReadState, useRowAnswers } from "../../api/page-error";
+import {
+  readFailed,
+  usePageReads,
+  useReadState,
+  useReadStates,
+  useRowAnswers,
+} from "../../api/page-error";
 import {
   handoffQuery,
   handoffsQuery,
@@ -192,7 +198,7 @@ export interface IssueThreadList {
   readonly left: number | undefined;
   readonly listed: ReadonlyMap<string, AskRead>;
   readonly loadingMore: boolean;
-  readonly lostKinds: string;
+  readonly refusedKinds: string;
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
   readonly moreReads: readonly ButtonRead[];
@@ -566,15 +572,19 @@ export function useIssueThreads(
     section === "waiting" &&
     replies.data !== undefined &&
     (replies.data.rows?.length ?? 0) >= replies.data.total;
-  const lostKinds = refusedKinds(
+  const [ask, comment, message, handoff, unread, blocked] = useReadStates([
+    askRead.queryKey,
+    commentRead.queryKey,
+    messageRead.queryKey,
+    handoffsQuery(key).queryKey,
+    repliesRead.queryKey,
+    inboxQuery().queryKey,
+  ]).map(({ kind }) => kind === "refused");
+  const waitingRefused = unread || blocked;
+  const refusedKinds = kindsOf(
     section === "waiting"
-      ? { ask: waitingLost, comment: waitingLost, message: waitingLost }
-      : {
-          ask: lostRead(asks),
-          comment: lostRead(comments),
-          handoff: handoffsLost,
-          message: lostRead(messages),
-        }
+      ? { ask: waitingRefused, comment: waitingRefused, message: waitingRefused }
+      : { ask, comment, handoff, message }
   );
   const steady = useSteadyEntries(
     merged?.rows,
@@ -583,7 +593,7 @@ export function useIssueThreads(
     open,
     handoffsWaiting || handoffsLost ? undefined : handoffRows,
     listsEveryUnread,
-    lostKinds
+    refusedKinds
   );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
@@ -601,7 +611,7 @@ export function useIssueThreads(
     left: olderUnread ? undefined : drawnLeft,
     listed,
     loadingMore,
-    lostKinds,
+    refusedKinds,
     moreFailed,
     more: olderUnread || drawnLeft > 0 ? paged.showMore : undefined,
     moreReads: [...pageReads, ownRead(loadingMore)],
@@ -690,14 +700,14 @@ function lostRead(read: { readonly data: unknown; readonly errorUpdateCount: num
   return read.data === undefined && read.errorUpdateCount > 0;
 }
 
-function refusedKinds(lost: Readonly<Record<string, boolean>>): string {
-  return Object.keys(lost)
-    .filter((kind) => lost[kind])
+function kindsOf(refused: Readonly<Record<string, boolean | undefined>>): string {
+  return Object.keys(refused)
+    .filter((kind) => refused[kind])
     .join();
 }
 
-export function rowOfLostList(row: ThreadsRow, lostKinds: string): boolean {
-  return lostKinds.split(",").includes(row.kind === "thread" ? row.thread.kind : row.kind);
+export function rowOfRefusedList(row: ThreadsRow, refusedKinds: string): boolean {
+  return refusedKinds.split(",").includes(row.kind === "thread" ? row.thread.kind : row.kind);
 }
 
 interface Cut {
@@ -796,7 +806,7 @@ function useSteadyEntries(
   open: string | undefined,
   handoffs: readonly HandoffSummary[] | undefined,
   listsEveryUnread: boolean,
-  lostKinds: string
+  refusedKinds: string
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -822,7 +832,7 @@ function useSteadyEntries(
       if (isHandoffEntry(entry)) {
         const { id: handoff } = entry.row.handoff;
         if (handoffs?.some((read) => read.id === handoff) !== true) continue;
-      } else if (rowOfLostList(entry.row, lostKinds)) continue;
+      } else if (rowOfRefusedList(entry.row, refusedKinds)) continue;
       const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
       kept.set(id, shown);
       const ids = steady.map(steadyId);
@@ -836,7 +846,7 @@ function useSteadyEntries(
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [handoffs, holding, listsEveryUnread, lostKinds, open, rows, view]);
+  }, [handoffs, holding, listsEveryUnread, refusedKinds, open, rows, view]);
 }
 
 function useSteadyClosed(

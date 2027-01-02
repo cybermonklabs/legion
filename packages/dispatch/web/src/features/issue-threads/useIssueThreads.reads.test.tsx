@@ -4629,6 +4629,48 @@ function decisionAsk(id: string, minute: number, artifact: string) {
   };
 }
 
+for (const section of ["Mine", "Agents"]) {
+  test(`beside the list, an open thread whose own read got no answer stays when the reader goes to ${section} and the first read of its comments gets none either`, async () => {
+    const own = spyOn(api, "getComment").mockRejectedValue(unavailable());
+    restores.push(own);
+    const page = await drawKeyedThreads(1_440, { record: "c-4", unread: ["c-4"] });
+    page.client.removeQueries({
+      queryKey: issueCommentThreadsQuery(ISSUE.key, undefined, "none").queryKey,
+    });
+    const reads = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
+    restores.push(
+      reads,
+      spyOn(api, "getAsk").mockRejectedValue(absent()),
+      spyOn(api, "getHandoff").mockRejectedValue(absent()),
+      spyOn(api, "getMessage").mockRejectedValue(absent()),
+      spyOn(api, "listAskThreads").mockResolvedValue(NO_THREADS),
+      spyOn(api, "listHandoffs").mockResolvedValue([]),
+      spyOn(api, "listMessageThreads").mockResolvedValue(NO_THREADS)
+    );
+    const says = () => screen.queryByTestId("inbox-pane-scroller")?.textContent ?? "no pane";
+    const words = "Only the fourth says cabbage";
+    const gone: string[] = [];
+    const watch = new MutationObserver(() => {
+      if (!says().includes(words)) gone.push(says());
+    });
+    try {
+      await waitFor(() => expect(says()).toContain(words));
+      await waitFor(() => expect(own).toHaveBeenCalled());
+      await act(afterFrameAndTasks);
+      watch.observe(document.body, { childList: true, subtree: true });
+      await page.user.click(screen.getByRole("button", { name: section }));
+      await waitFor(() => expect(reads).toHaveBeenCalled());
+      expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeVisible();
+      await afterFrameAndTasks();
+      expect(page.opened()).toEqual(openThread("c-4"));
+      expect(gone).toEqual([]);
+    } finally {
+      watch.disconnect();
+      page.restore();
+    }
+  });
+}
+
 // SLOW(>=2s): it opens three threads beside the list with the keys.
 test("beside the list, the Inbox's keys walk the threads, enter the open one and its reply box, and come back to its row", async () => {
   const page = await drawKeyedThreads(1_440);

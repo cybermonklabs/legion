@@ -1,4 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { CommentRead } from "@legion/contracts";
 import { hashKey, type Query } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 
@@ -10,6 +11,7 @@ import { api } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { trackQueryFetches } from "../../api/query-refresh";
 import { SPEC_DOCUMENT } from "../issue-page/decisions-filter/decisions-fixtures";
+import { TWO_THREADS } from "../issue-page/outline-fixtures";
 import {
   ASKS_APPROVAL,
   PINNED,
@@ -19,6 +21,7 @@ import {
 } from "../issue-page/whole-issue-fixture";
 import { issueCommentThreadsQuery } from "../issue-threads/useIssueThreads";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery } from "../refs/reference-target";
 import { openWholePage } from "./whole-page-fixture";
 
 beforeAll(async () => {
@@ -43,7 +46,7 @@ const ROWS_OF_TAB = {
   decisions: [["decisions", "CORE-1"]],
   plan: [["artifact", PLAN.id, "blocks"]],
   spec: [],
-  threads: [issueCommentThreadsQuery("CORE-1").queryKey],
+  threads: [issueCommentThreadsQuery("CORE-1").queryKey, commentQuery("head-a").queryKey],
   verification: [[...ISSUE, "results", "standing", true]],
 } satisfies Record<string, readonly (readonly unknown[])[]>;
 
@@ -65,8 +68,19 @@ function openTab(tab: string) {
     answers: () => [
       ...(Object.keys(ROW_ANSWERS) as (keyof typeof ROW_ANSWERS)[]).map((method) => {
         const read = spyOn(api, method) as unknown as Mock<(id: string) => Promise<unknown>>;
-        return read.mockImplementation(async (id) => ROW_ANSWERS[method]?.(id));
+        return read.mockImplementation(async (id) => {
+          const answer = ROW_ANSWERS[method]?.(id);
+          if (answer === undefined) throw refusal();
+          return answer;
+        });
       }),
+      spyOn(api, "getComment").mockImplementation(async (id) => {
+        const comment = TWO_THREADS.find((each) => each.id === id);
+        if (comment === undefined) throw refusal();
+        return { comment, replies: [] } as unknown as CommentRead;
+      }),
+      spyOn(api, "getHandoff").mockRejectedValue(refusal()),
+      spyOn(api, "getMessage").mockRejectedValue(refusal()),
       spyOn(api, "listCommentThreads").mockImplementation(async (_key, asked) =>
         asked?.artifact === undefined
           ? (ROW_ANSWERS.listCommentThreads?.("") as ReturnType<typeof commentThreadPage>)

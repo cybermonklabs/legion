@@ -784,7 +784,7 @@ test("a server that keeps listing a comment whose read it refuses gets one more 
 });
 
 function repliedTo(id: string, reply: string): CommentRead["comment"] {
-  return { ...commentRead("c-5").comment, body: "Thanks.", id: reply, parent_id: id };
+  return { ...commentRead("c-5").comment, body: "Thanks.", id: reply, reply_to: id };
 }
 
 async function openedAlone(tab: ReturnType<typeof drawThreadsTab>, width: number, id: string) {
