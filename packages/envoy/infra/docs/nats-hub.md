@@ -1183,6 +1183,9 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE`,
 | `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
 
+These requests have a limit of their own for each address and each copy of the broker: 1,000 at once and
+500 a second. One over it gets a 429 with the code `RATE_LIMITED`. Send it again later.
+
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
 `from_path_ended` is `true`. Where [the cut](#the-cut-of-a-connection) is on, that comes as soon as each
@@ -1248,10 +1251,10 @@ and for secrets.
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. The address of the login's own database is set, where the stack has one, and then every session
-   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
-   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
-   wait for this. The offer to every session does.
+3. The address of the login's own database is set, where the stack has one. An offer that names a session
+   comes only once that session's path is stored. An offer to every session and credentials of actors stand
+   together only after the 72 hours of point 7, whichever of the two comes first. Together they give
+   `native` to each actor without a path, away from the mail on its old one, and nothing lists those actors.
 4. The release on every auth pod has the rights for `native`, and today's servers have no layout step that
    places sessions in `CLIENTS`. On the new servers, whose step is `native`, sessions on `native` have a
    place of their own.
@@ -1264,10 +1267,18 @@ and for secrets.
    older client ends its own running connection when its token names `another_list`.
 7. Before the first agent that is not a test session, and before new sessions get `native`, the release
    that takes a listener's word runs on every auth pod and every copy that gives out tokens, and every
-   replica of each listener says which session it serves. Then point 3's request has been sent once more for each session without a path.
-   From then on the broker is never rolled back below that release, and no listener below the one that
-   says it. Else a session that only a listener serves has no path, and an update of its program takes
-   it to `native` without a move, away from its unread mail.
+   replica of each listener says which session it serves. `BROKER_NATS_NEW_SESSION_PATH=native` comes at the
+   earliest 72 hours after the last auth pod and the last listener have ended that stored no path, or
+   stored it in another database than the one in use now. So setting or changing
+   `BROKER_NATS_LOGIN_DATABASE_URL` starts the 72 hours anew. After a loss of that database, they count
+   from step 5 below. Until then a session without a path can have unread mail on its old path, and it
+   would leave that behind.
+   Before `BROKER_NATS_NEW_SESSION_PATH=native`, the hub also lets in no machine without a login of its
+   own, and the listener can serve a session that began on `native` and whose machine connects without a
+   token.
+   From the first agent on that is not a test session, the broker is never rolled back below that release,
+   and no listener below the one that says it. Else a session that only a listener serves has no path, and
+   an update of its program takes it to `native` without a move, away from its unread mail.
 8. The role service and the read service are built from a release that reads the word `member` in a
    session's rights, and every auth pod runs a release that gives it. A program that names its mail
    paths asks for the word. An older service refuses such rights. An older auth pod leaves the word out
@@ -1305,46 +1316,89 @@ itself, also not once the service is forward again: each session has to follow t
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
-**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
-paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+**These steps are for the loss of the database that holds the paths, and for a change of its address once
+the login has rows to keep.** That database is the login's own, or the broker's where the login has none of
+its own. If only the broker's database came back and the login has one of its own, the login keeps it,
+since it is alive, and nothing here applies. Follow "After a restore of the broker's database" in
+`docs/site/src/content/docs/broker/operate.md` alone.
+
+**After a restore of the database that holds the paths**, the stored paths would be those of the backup. A
+session that was moved since would read as `legacy`, and nothing would refuse it, so its unread mail would
+stay behind. So the login gets a new, empty database, and the paths of the sessions that were moved are set
+again:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
    auth pod before you restore the database, also while the old database still serves.
    Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
-   in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
+   in at the hub from then on. The operator and the services are, until step 2 takes the hub's addresses
+   away. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. If it is the broker's own, end each right that the backup brought back before any
-   broker or auth process starts on it: "After a restore of the broker's database" in
-   `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs only that each end
-   of a pod or an account since the backup is sent again.
-   Wait until 12 minutes after the last auth pod without that value has ended.
-   The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
-   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
-   `row_exists`, and that row stands. A stop that was held when the backup was taken is
-   `held` again under its own hold id, and ends in the ordinary way
-   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
-   names an address at which nothing listens takes these requests also while no pod reaches the hub.
-3. Set the path of each session that the listener knows, that has a record at the move tool or that
-   has a list in the log. Take the first line that fits:
+2. If the broker's own database was lost too, restore that one alone. The login gets a new, empty one, and
+   nobody loads a backup into it. Before any broker or auth process starts on a restored database of the
+   broker, end each right that the backup brought back: "After a restore of the broker's database" in
+   `docs/site/src/content/docs/broker/operate.md`.
+   Close the login's old database first. Each pod that gives out tokens gets the new address together with
+   `restore`, never before it. Each pod that reaches the hub gets three things together: the new address,
+   `restore`, and an address at which nothing listens in `BROKER_NATS_URLS` and, where it is set, in
+   `BROKER_NATIVE_NATS_URLS`. Use a different one in each, since the broker refuses an address that both
+   name. The pod takes the operator's requests all the same, and lets nobody in at the hub.
+
+   **Once no pod with the old address runs, send the ends of pods and accounts again** with
+   `POST /v1/nats/ends`, until each one has its 200. The empty database knows none of them, so an ended pod
+   that still runs would be let in again. Send the end of each pod that is ended and not yet deleted, also
+   one from before the backup. Send the end of an account only where it is at most two hours old: an older
+   one would end the sessions that its machines have enrolled since. The broker's own table `service_ends`
+   has them. Where that database came back too, only the log has those since its backup:
+   `login: an operator's act was stored`, with `pod_ended` or `account_ended` as its `act`.
+
+   Wait until 12 minutes after the last auth pod without `restore` has ended. Then set the row of
+   the writer hold by its own log, before any path
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). An empty database takes `released`
+   alone as its first row. Where a stop stood when the last older pod ended, set no row: without one, a hub
+   with `BROKER_NATS_HOLD_READ=true` lets in no program, as during the stop.
+
+   **Give the pods the hub's addresses back** once three things are true:
+   - Each end has its 200. Before that, a pod that has ended would be let in again.
+   - The hold row is set, or left out because a stop stood.
+   - 15 minutes have passed since the last pod with the old address ended. The cut does not recognise a
+     connection from before the loss.
+3. Set the path of each session that has a change in the move tool's record or a list in the log. Read
+   every record and every list before the first request, and go on only when each could be read: a wrong
+   path can lose mail. Every other session gets no request. Take the first line that fits:
 
    | The session | Send |
    | --- | --- |
-   | Its newest stored change has a `place` as high as the tool's record and the log, or higher, and `GET` names its path | nothing |
-   | The same, but `GET` answers `unknown` for the path and not for that change's `to` | that change's own `to`, `transfer` and `place` |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher | nothing |
    | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
    | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
-   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
 4. While each run of the tool is still ended, write the `link` that `GET` now answers for a session into
    the tool's open record of it: as the record's `path_link` and, where a request is open, as that
    request's `after`, in one write. A record that holds two different links there does not decode. A
    path that was set again has another `link` than before the restore, and a request that names the old
-   one is refused with `other_path` for good.
-5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
-   30 seconds in that time and come back by themselves.
+   one is refused with `other_path` for good. Give up each move that was opened and has made no change: its
+   session may have no path now, and then `GET` names no `link`.
+5. If Dispatch's database came back older too, keep `restore` until you have followed "After a restore of
+   Dispatch's database" in `docs/site/src/content/docs/broker/operate.md`, and Dispatch has given out its
+   list after its own comparison. Until then it gives a session the projects of its backup.
+   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
+   copies, and take out `BROKER_NATS_NATIVE_SESSIONS` and `BROKER_NATS_NEW_SESSION_PATH`, since neither
+   goes without the offer. A session that is on `native` stays there. The programs ask every 30 seconds in
+   that time and come back by themselves. Each session without a path gets `legacy` when it signs in, or
+   when a listener says that it serves it. Only one that replaces a session on `native` gets `native`.
+6. An offer that names a session may come as soon as that session's path is stored. An offer to every session
+   together with credentials of actors comes at the earliest 72 hours after step 5, and so does
+   `BROKER_NATS_NEW_SESSION_PATH=native`: until then a session without a path, an actor too, can have unread
+   mail on its old one, and nothing lists those. Right after the offer to every session, move each actor that
+   is on `legacy`, since the hub refuses it from then on.
+
+One loss stays, and nothing reports it: a session that began on `native` without a move has no record. If it
+was away for more than 72 hours when the log was read for step 3, and comes back while new sessions begin on
+`legacy`, it gets `legacy` too. Its topics count only from its return there, and it does not get what was
+sent to it on `native` meanwhile. After more than 30 days nothing knows a session any more, and it gets the
+path of a new one.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
 clock is compared. A request whose `place` is not above the stored one changes nothing and answers
@@ -3582,6 +3636,7 @@ A first raise is one from a file without a level.
 This way is open once the raise's deploy has ended, and only while at least one server still reports no level.
 By then, no check that asks for the level can have passed.
 It needs the operator's word, and it is open on a hub that has ENVOY_NOTIFICATIONS too.
+If the raise also turned `loginJudge` on, take both out: a server that has neither refuses a file with one of them until it restarts.
 
 Until no server reports the level, move no auth service to a release that does not offer it.
 
@@ -3669,6 +3724,7 @@ It is off by default.
 
 The second program, the judge, signs in with the login user's key and listens on `$SYS.REQ.USER.AUTH` in the queue `envoy-auth-judge`.
 For each new connection, the servers ask one member of the auth service's queue and one of the judge's.
+They ask neither about a client whose key stands in `auth_users`.
 **The hub does not keep the judge from answering.**
 It has every right of the login user, so its own program must never answer.
 
@@ -3695,9 +3751,16 @@ With `loginJudge`, the hub's file says two more things:
 **To turn it on or off,** set `loginJudge` and apply.
 The servers restart one after another, as they do for a level.
 A server that has not restarted refuses the new file with `config reload not supported for AuthCallout` and keeps the old one.
-A judge can listen only at a server that has restarted with the queue, and there it also hears of the clients of the others.
+A judge at a server with the queue also hears of the clients of the other servers.
+On a hub with a level, a judge can listen only at a server that has restarted with the queue.
+On a hub without one, it may also be able to listen while `loginJudge` is off, so stop the judge itself to be rid of it.
 
-**To see it on a running server,** look for `Authorization callout user "envoy-login-judge" not valid` in its log since its last start.
+**To see it on a running server,** find out which file the server runs:
+
+- On a hub with a level or an account layout, `metadata."envoy-file"` at `/varz` names the ConfigMap and the hash of that file.
+- On any other hub, each pod whose annotation `envoy-infra.sjawhar.dev/auth-callout` has the new value runs the new file.
+
+The log does not show it after a start: nats-server writes `Authorization callout user "envoy-login-judge" not valid` only when it accepts a reload.
 `/connz?auth=1&subs=detail` shows each judge that is connected, by the login user's public key and the queue.
 
 Before you go back to a release of `envoy-infra` without `loginJudge`, turn it off and let the servers restart.
