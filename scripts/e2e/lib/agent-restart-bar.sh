@@ -1,11 +1,4 @@
 # shellcheck shell=bash
-# The runs of `agent-restart.sh --case frozen-pod` in which the program of one agent ends at each start, while the
-# launcher of its pod answers.
-
-# BARS: whose program ends, and who must be told.
-#   worker-fails           the implementer: the architect of its issue, once
-#   architect-fails        the architect of a top issue: the controller, once
-#   child-architect-fails  the architect of a child issue: the architect of the parent, once for each limit of starts
 bars='worker-fails architect-fails child-architect-fails'
 
 # shellcheck disable=SC2016
@@ -17,7 +10,7 @@ bar_reading() {
       elif $parent != "" and ($to | endswith("-\($parent | ascii_downcase)-architect")) then "parent" else .to end;
     def starts($until): [$barred[0][] | select(.at <= $until) | .start] | unique | length;
     {issue: $issue, messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3),
-      starts: starts(infinite), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
+      starts: starts(infinite), quiet: (([$looks[].at] | max // 0) - ([$barred[0][].at] | max // 0) >= 120), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
       told: [[$published[0][] | select(.at >= $from and .status != null and .status >= 200 and .status < 300) | . + {who: who, kind: (.payload.kind? // null)} |
           select(.kind == "worker-died" or (.who == "controller" and .kind != "architect-escalation"))] |
         group_by([.to, (.key // "" | select(. != "")) // .at])[] | first |
@@ -44,7 +37,7 @@ bar_judge='
     elif $right[0].role != $role then "the notice is about the \($right[0].role), not the \($role)"
     elif $right[0].text | contains($r.issue) | not then "the notice does not name \($r.issue)"
     elif $owner == "controller" and ($right[0].text | test("The last error: (?!none)\\S") | not) then "the notice has no last error"
-    elif $role == "architect" and $r.starts < 2 * $r.limit then "UNKNOWN only \($r.starts) starts were ended, want \(2 * $r.limit)" else empty end;'
+    elif $r.starts < 2 * $r.limit and ($r.quiet | not) then "UNKNOWN the daemon still started it after \($r.starts) starts" else empty end;'
 
 judge_bar() { jq -r --arg run "$1" "$bar_judge"' wrong($run)' "$2"; }
 
@@ -54,7 +47,7 @@ self_test_bar() {
   jq -rn --arg runs "$bars" "$bar_judge"'
     def good($run): {"worker-fails": ["implementer", "architect"], "architect-fails": ["architect", "controller"],
         "child-architect-fails": ["architect", "parent"]}[$run] as [$role, $owner] |
-      {issue: "X-2", messages: 4, limit: 3, starts: (if $role == "architect" then 7 else 3 end), pods: 1, told: [{at: 200, starts: 3, who: $owner, role: $role, text: "The architect of X-2 cannot start. The last error: it ended"}]};
+      {issue: "X-2", messages: 4, limit: 3, starts: 3, quiet: true, pods: 1, told: [{at: 200, starts: 3, who: $owner, role: $role, text: "The architect of X-2 cannot start. The last error: it ended"}]};
     def says($want; $run; change): [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
     ($runs / " " | .[] |
@@ -63,10 +56,10 @@ self_test_bar() {
       says("was not told after"; .; .told = []), says("was told 2 times"; .; .told += .told),
       says("was told after 1 starts, want 3"; .; .told[0].starts = 1),
       says("does not name X-2"; .; .told[0].text |= sub("X-2"; "X-1")), says("the notice is about the tester"; .; .told[0].role = "tester")),
-    (("architect-fails", "child-architect-fails") | says("UNKNOWN only 5 starts were ended, want 6"; .; .starts = 5)),
-    says("was told 2 times"; "architect-fails"; .told += [.told[0] | .starts = 6]),
-    says(""; "child-architect-fails"; .told += [.told[0] | .starts = 6]),
-    says("was told 2 times after 5 starts, want once for each 3"; "child-architect-fails"; .told += [.told[0] | .starts = 5]),
+    (("architect-fails", "child-architect-fails") | says("UNKNOWN the daemon still started it after 5 starts"; .; .starts = 5 | .quiet = false), says(""; .; .starts = 7 | .quiet = false)),
+    says("was told 2 times"; "architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
+    says(""; "child-architect-fails"; .starts = 6 | .told += [.told[0] | .starts = 6]),
+    says("was told 2 times after 5 starts, want once for each 3"; "child-architect-fails"; .starts = 5 | .told += [.told[0] | .starts = 5]),
     says("controller was told"; "worker-fails"; .told += [{who: "controller", text: "no"}]),
     says("controller was told"; "child-architect-fails"; .told[0].who = "controller"),
     says("parent was told"; "architect-fails"; .told += [{who: "parent", text: "no"}]),
@@ -80,20 +73,20 @@ self_test_bar() {
     [., .at = 150, (.key = "l" | .status = 503), (.key = "" | .at = 151, .at = 152),
       ({at: 153, to: "notifications.role.legion-x-controller", status: 200, text: "no", payload: "no"} | ., .payload = {kind: "architect-escalation"}), {at: 90, to: "notifications.role.legion-x-x-2-architect", status: 200, text: "a task", payload: "a task"}]' >"$work/published.json"
   bar_reading "$work" >"$work/run.json"
-  jq -e '"worker-died on X-2: The architect of X-2 cannot start" as $died | .starts == 4 and .messages == 8 and
+  jq -e '"worker-died on X-2: The architect of X-2 cannot start" as $died | .starts == 4 and (.quiet | not) and .messages == 8 and
     [.told[] | [.who, .starts, .text]] == [["parent", 3, $died], ["parent", 4, $died], ["parent", 4, $died], ["controller", 4, "no: "]]' \
     "$work/run.json" >/dev/null || cat "$work/run.json"
   parent=''
   bar_reading "$work" >"$work/run.json"
+  echo '{"at":295,"pods":[{"uid":"P","restarts":0}]}' >>"$work/looks.jsonl"
+  bar_reading "$work" | jq -e '.quiet' >/dev/null || echo "150 seconds without a start are no end of the starts"
   [[ $(judge_bar worker-fails "$work/run.json") == *"x-1-architect was told"* ]] || echo "another architect is taken for the one of the issue"
   rm -r "$work"
 }
 
-# bars_agent does the run of $what. The issue of a child is made when the architect of its parent runs. The daemon starts
-# an architect again and again, so the run of one goes on to the second limit: there a second notice would come.
 # shellcheck disable=SC2016
 bars_agent() {
-  local end watched='' enough='any(.[]; .at >= $from and (.payload.kind? // null) == "worker-died" and .status != null and .status >= 200 and .status < 300)'
+  local end further=''
   if [ "$what" = child-architect-fails ]; then
     parent=$issue place=$dir/child
     runner create --case "agent-restart-$program-$what" --spec-file "$spec" --parent "$parent" "${planned[@]}" || unknown "the child was not made"
@@ -111,11 +104,12 @@ bars_agent() {
   end=$((SECONDS + 1500))
   until [ "$SECONDS" -ge "$end" ]; do
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$(date +%s)" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
-    if [ -z "$watched" ] && staging read published >"$dir/published.json" && jq -e --argjson from "$down_at" "$enough" "$dir/published.json" >/dev/null &&
-      { [ "$role" != architect ] || { staging read barred "$role" >"$dir/barred.json" &&
-        jq -e --slurpfile setting "$dir/setting.json" '(map(.start) | unique | length) >= 2 * ($setting[0].launch_failure_limit // 3)' "$dir/barred.json" >/dev/null; }; }; then
-      watched=yes
-      end=$((SECONDS + 150))
+    if staging read barred "$role" >"$dir/barred.json" && staging read published >"$dir/published.json" && bar_reading "$dir" >"$dir/run.json"; then
+      ! jq -e --argjson now "$(date +%s)" '.told != [] and .quiet and $now - .told[0].at >= 150' "$dir/run.json" >/dev/null || break
+      if [ -z "$further" ] && jq -e '.told != [] and .starts >= 2 * .limit' "$dir/run.json" >/dev/null; then
+        further=yes
+        end=$((SECONDS + 150))
+      fi
     fi
     sleep 5
   done
