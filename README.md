@@ -65,6 +65,8 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `labels-of.mjs` | the labels of the issue `KEY` in Done, before and after the press on "+n" |
 | `joined.mjs`, then `joined-diff.py <before> <after>` | 20 acts in Done (pages, search, order, 100 a page) on two builds with the same stored answers, and what differs; run each width apart |
 | `joined-done.sh <dist>`, `joined-facts.sh` | c-done, and c-facts with its control, at the head that is checked out |
+| `plan.mjs` | plan and rating in Done: where the button lies in its cell, who answers a press at each height of the row, whether presses at its top, middle and bottom open the list, and its focus ring |
+| `group4.sh <label> <dist> <plan\|rows>` | `plan.mjs` at three widths, or `join.sh` with the taps at the parent's key and the comparison; waits for the build |
 | `foot.mjs` | whether only the list scrolls, in Done and Open |
 | `asks.mjs` | every read the page makes when Done is ordered by Title |
 | `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |
