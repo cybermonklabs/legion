@@ -374,7 +374,7 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 	}
 	defer endReplies(sub)
 	subject := consumerAPI(op, p.name)
-	return refusedByContext(client, requestCtx, conn, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
+	reply, err := refusedByContext(client, requestCtx, conn, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
 		if !sending.CompareAndSwap(pullSendOpen, pullSendStarted) {
 			return nil, unsentBy(context.Cause(bounded))
 		}
@@ -389,6 +389,7 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 		beforeNotificationReplyReadForTest(p.name, inbox, replies)
 		return nextNotificationReply(sendCtx, replies, heartbeat)
 	})
+	return requestedDefinitely(bounded, client, &nats.Msg{Subject: subject, Data: data}, reply, err)
 }
 
 type notificationReplies struct {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -604,6 +605,31 @@ func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testin
 	}
 	if took >= expires/2 {
 		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s, want its refusal well before the pull's %s expiry", took, expires)
+	}
+}
+
+func TestANotificationPullCreateTheGrantRefusesIsDenied(t *testing.T) {
+	t.Parallel()
+	const name = "ci-pull-refused-create"
+	subject := consumerAPI("CREATE", name)
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{subject}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}
+	client, err := ConnectOwningStream([]string{testnats.StartGrantedAnonymously(t, grant).URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	_, err = client.CreateNotificationPull(testwait.Context(t), jetstream.ConsumerConfig{
+		Name: name, FilterSubject: "notifications.github.octo-org.octo-repo.pr.42.checks",
+		DeliverPolicy: jetstream.DeliverAllPolicy, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("the create of a notification consumer the grant refuses = %v, want ErrPublishDenied from its repeat on a connection of its own, and not ErrPublishUncertain", err)
+	}
+	if want := `Permissions Violation for Publish to "` + subject + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refused create = %v, want it to name %q", err, want)
 	}
 }
 
