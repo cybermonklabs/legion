@@ -1,0 +1,149 @@
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+
+HEAD = '45cbd4b227c48ddb02a3835e29e1ebeee2a32545'
+BASE = 'f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016'
+REALHUB = '//packages/envoy/internal/topology/realhub:realhub_test'
+LABELS = (REALHUB,)
+RESULTS = Path('/work/tmp/art/realhub-1481-standalone/standalone')
+DRIVER_PINS = {
+    'packed-reader.py': '29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+}
+
+
+def verify_checkout():
+    checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=25).strip()
+    raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'], text=True, timeout=25)
+    parents = [line[7:] for line in raw.split('\n\n', 1)[0].splitlines() if line.startswith('parent ')]
+    if checkout != HEAD or parents != [BASE] or Path('.bazelversion').read_text().strip() != '8.9.0':
+        raise ValueError('wrong row 1481 trace checkout, sole parent or Bazel pin')
+
+
+def stage_base(snapshots):
+    available = subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+    if available.returncode:
+        subprocess.run(['git', 'fetch', '--no-tags', '--no-write-fetch-head', '--filter=blob:none', 'origin', BASE],
+                       check=True, timeout=180)
+    subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', BASE, str(snapshots)],
+                   check=True, timeout=900)
+
+
+def validated_placements(attempts):
+    if len(attempts) != 1 or attempts[0]['label'] != REALHUB:
+        raise ValueError('expected exactly one standalone realhub action')
+    [target] = attempts
+    if (target['run'] != 1 or target['shard'] != 1 or target['attempt'] != 1
+            or target['strategy'] != 'remote' or target['status'] != 'PASSED'
+            or target['cached_locally'] or target['cached_remotely']
+            or target['start_ms'] <= 0 or target['duration_ms'] <= 0):
+        raise ValueError('expected a passing first uncached remote attempt')
+    return {}
+
+
+def compact_bep(source, destination):
+    keep = {'started', 'buildMetadata', 'targetConfigured', 'testResult', 'testSummary', 'buildFinished', 'buildMetrics'}
+    with source.open() as entries, destination.open('w') as out:
+        for line in entries:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # The retained receipt records malformed lines as problems.
+            identity = event.get('id', {})
+            if 'targetConfigured' in identity and identity['targetConfigured']['label'] != REALHUB:
+                continue
+            if not keep.intersection(identity):
+                if event.get('lastMessage') is not True:
+                    continue
+                event = {'id': identity, 'lastMessage': True}
+            if 'testResult' in event:
+                event['testResult'].get('executionInfo', {}).pop('hostname', None)
+            out.write(json.dumps(event, separators=(',', ':')) + '\n')
+
+
+def capture_test(output, dest, problems):
+    relative = REALHUB.removeprefix('//').replace(':', '/')
+    logs = list((output / 'execroot/_main/bazel-out').glob(f'*/testlogs/{relative}/test.log'))
+    if len(logs) != 1:
+        problems.append(f'expected one native realhub log, saw {len(logs)}')
+        return
+    [log] = logs
+    for name in ('test.log', 'test.xml', 'test.outputs/casecap/go-cases.jsonl'):
+        source = log.parent / name
+        if not source.is_file():
+            problems.append(f'native report is missing {name}')
+            continue
+        file = dest / relative / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, file)
+
+
+def collect(root, output, bep, compact, reader, status):
+    result = reader(bep, HEAD, LABELS, False)
+    attempts, problems = result['tests'], result['problems']
+    for action in attempts:
+        action['worker_identity_reported'] = bool(action.pop('hostname'))
+    receipt = {'base': BASE, 'revision': HEAD, 'commits_recorded': result['commit_sha'], 'labels': LABELS,
+               'attempts': attempts, 'route': 'Buildbarn rocq/legion-ci', 'bazel_exit': status,
+               'elapsed_ms': result['elapsed'], 'problems': problems}
+    try:
+        receipt['overlap_ms'] = validated_placements(attempts)
+    except ValueError as error:
+        problems.append(str(error))
+    if bep.is_file():
+        compact_bep(bep, root / 'bep.json')
+    if compact.is_file() and compact.stat().st_size > 0:
+        shutil.copy2(compact, root / compact.name)
+    else:
+        problems.append('missing compact TestRunner execution log')
+    capture_test(output, root, problems)
+    (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    return status or int(bool(problems))
+
+
+def test_command(helper, bazel, output, bep, snapshots, compact, flags):
+    argv = helper['startup_args'](bazel, output) + helper['test_args'](
+        sha=HEAD, base=BASE, snapshots=snapshots, repo_cache=output.parent / 'repo-cache',
+        invocation=str(uuid4()), bep=bep, exec_log=compact, remote=flags, names=LABELS, dry_run=False)
+    argv.insert(argv.index('--'), r'--remote_download_regex=.*testlogs/.*/realhub_test/(test[.]log|test[.]xml|test[.]outputs/casecap/go-cases[.]jsonl)$')
+    return argv
+
+
+def run():
+    verify_checkout()
+    inputs = Path(__file__).resolve().parent
+    authorization = runpy.run_path(str(inputs / 'packed-reader.py'))
+    helper = runpy.run_path(str(inputs / 'packed-helpers.py'))
+    flags = authorization['remote_config'](Path(os.environ['LEGION_CI_REMOTE_FLAGS_FILE']))
+    bazel = shutil.which('bazel')
+    if not bazel:
+        raise ValueError('pinned Bazel is unavailable')
+    RESULTS.mkdir(parents=True)
+    with TemporaryDirectory(prefix='realhub-1481-private-', dir='/work/tmp') as directory:
+        private = Path(directory)
+        output, bep = private / 'output', private / 'test.bep.json'
+        snapshots, compact = private / 'snapshots', private / 'test-exec.binpb.zst'
+        stage_base(snapshots)
+        argv = test_command(helper, bazel, output, bep, snapshots, compact, flags)
+        with (private / 'bazel.log').open('wb') as log:
+            try:
+                status = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, timeout=5400).returncode
+            except subprocess.TimeoutExpired:
+                status = 124
+        verdict = collect(RESULTS, output, bep, compact, helper['read_bep'], status)
+        print(f'Bazel exit {status}. Standalone trace receipt exit {verdict}.', flush=True)
+        return verdict if verdict >= 0 else 128 - verdict
+
+
+if __name__ == 'preflight':
+    (Path(os.environ['RUNNER_TEMP']) / 'fml' / 'refresh.log').symlink_to('/dev/null')
+elif __name__ == '__main__':
+    raise SystemExit(run())

@@ -1,39 +1,26 @@
 {
-  "label": "twobuild-13618-relay-arm-2",
+  "label": "twobuild-realhub-1481-standalone",
   "brief": {
-    "artifact": "TwobuildTakeover-13618-relay-trace-pack.txt",
-    "sha256": "7931901aa028197bc1a914b00d4f583ddbef200d6ba0604ac80822e283961db5"
+    "artifact": "create-timing-observers.json",
+    "sha256": "de0dad0543c393de0a9338501015501fc8035f3464b3979365b3d34c91647c01"
   },
   "record": [
-    "Run sample 2 of the existing 53-label relay tracer in a fresh Bazel invocation and output base after sample 1 ends.",
-    "The staged adapter preserves each arm's native evidence and exit status. It leaves the tracer and its test command unchanged."
+    "Run the exact row 1481 request and election trace as a single first-uncached Buildbarn action.",
+    "Retain the complete realhub logs and worker timing."
   ],
-  "head": "71206e0268048f68acb57f25a4c26ec9c48d1a93",
-  "second_ref": "f097c4d540acb8c3d3ba5d89cd5031a364edf1e8",
+  "head": "45cbd4b227c48ddb02a3835e29e1ebeee2a32545",
+  "second_ref": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
   "client": {
     "cpus": 4,
     "memory_gib": 16,
-    "shm": "1G",
-    "note": "The existing ubuntu-24.04 runner provides the client. Record free disk under /work/tmp per arm. Original controller work disk was 96 GiB."
+    "shm": "1G"
   },
   "inputs": [
     {
-      "artifact": "TwobuildTakeover-13618-relay-fml.py",
-      "file": "twobuild-13618-relay-fml-py",
+      "artifact": "twobuild-realhub-1481-standalone-py",
+      "file": "twobuild-realhub-1481-standalone-py",
       "as": "measure.py",
-      "sha256": "91d5a0734553e5fd65bd31def705eeb75f7b08f14203772eb75f3cd5bcaa6698"
-    },
-    {
-      "artifact": "twobuild-13618-relay-trace-pack-py@1",
-      "file": "twobuild-13618-relay-trace-pack-py",
-      "as": "relay-trace.py",
-      "sha256": "d60ee3474725623ee90f1f3c265ff4f8bc686969c8a93f4f9ba2119aa586f576"
-    },
-    {
-      "artifact": "twobuild-13618-overlap-labels-txt@1",
-      "file": "twobuild-13618-overlap-labels-txt",
-      "as": "labels.txt",
-      "sha256": "e4903515f1803886efd09121db3352f38b963778fb3805c1ed31167b00c32348"
+      "sha256": "e188b916fb53bcdc3ca30bded4240333cf2c7de5a7b8bcf0c2b86dd6c8ec07ac"
     },
     {
       "artifact": "full-margin-15272-packed-driver@2",
@@ -48,8 +35,12 @@
       "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"
     }
   ],
-  "argv": ["/work/in/measure.py", "2"],
-  "out": "/work/tmp/art/login-relay-fml",
-  "arms": ["sample-2"],
+  "argv": [
+    "/work/in/measure.py"
+  ],
+  "out": "/work/tmp/art/realhub-1481-standalone",
+  "arms": [
+    "standalone"
+  ],
   "deadline_seconds": 7200
 }
