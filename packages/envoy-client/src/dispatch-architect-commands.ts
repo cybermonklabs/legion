@@ -10,14 +10,19 @@ import {
 import { z } from "zod";
 import {
   ARCHITECT_COMMANDS,
+  GOAL_COMMAND,
   ISSUE_CLOSE_COMMAND,
   PLAN_REGISTER_COMMAND,
   TASK_TAKE_COMMAND,
 } from "./dispatch-architect-command-list";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { GOAL_PATH, GOAL_QUERY, goalText } from "./dispatch-goal-command";
+import type { RouteAnswer } from "./dispatch-http";
 import { messageFor } from "./errors";
+import { OMITTED_PARTS } from "./goal-context";
 
 const DAEMON_URL = "LEGION_DAEMON_URL";
+const ISSUE = "LEGION_ISSUE";
 const ANSWER_MS = 45_000;
 const RESTART_MS = 50_000;
 const RETRY_MS = 2_000;
@@ -30,6 +35,7 @@ export interface ArchitectCommandIo {
   stdout(text: string): void;
   stderr(text: string): void;
   documentId(issue: string, reference: string): Promise<string>;
+  dispatch(): Promise<{ readRoute(path: string): Promise<RouteAnswer> }>;
   readonly fetchImpl?:
     | ((...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>)
     | undefined;
@@ -38,9 +44,9 @@ export interface ArchitectCommandIo {
 }
 
 interface DaemonRequest {
-  readonly method: "POST";
+  readonly method: "GET" | "POST";
   readonly path: string;
-  readonly body: Readonly<Record<string, unknown>>;
+  readonly body?: Readonly<Record<string, unknown>>;
 }
 
 class NotDone extends Error {}
@@ -57,6 +63,7 @@ const FLAGS: Readonly<
   },
   [TASK_TAKE_COMMAND]: { required: ["issue", "task"], optional: [] },
   [ISSUE_CLOSE_COMMAND]: { required: ["issue", "reason"], optional: [] },
+  [GOAL_COMMAND]: { required: [], optional: ["part", "after"] },
 };
 
 export function architectCommand(argv: readonly string[]): ArchitectCommand | undefined {
@@ -82,6 +89,11 @@ export async function runArchitectCommand(
     rest.filter((arg) => arg !== "--dry-run")
   );
   const lists = command === PLAN_REGISTER_COMMAND ? planLists(flags, problems) : {};
+  const part = OMITTED_PARTS.find((known) => known === flags["part"]);
+  if ("part" in flags && part === undefined) {
+    problems.push(`--part is ${OMITTED_PARTS.slice(0, -1).join(", ")} or ${OMITTED_PARTS.at(-1)}`);
+  }
+  if ("after" in flags && !("part" in flags)) problems.push("--after needs --part");
   if (problems.length > 0) {
     io.stderr(
       `${problems.map((problem) => `dispatch ${command}: ${problem}\n`).join("")}Run dispatch ${command} --help.\n`
@@ -96,6 +108,25 @@ export async function runArchitectCommand(
       return OK;
     }
     const signer = await daemonSigner(env);
+    if (command === GOAL_COMMAND) {
+      const root = env[ISSUE]?.trim() ?? "";
+      if (root === "")
+        throw new NotDone(
+          `${ISSUE} is not set. Only an agent that Legion started can run this command.`
+        );
+      const text = await goalText({
+        root,
+        part,
+        after: flags["after"],
+        daemon: signer,
+        dispatch: () => io.dispatch(),
+        fetchImpl: io.fetchImpl ?? fetch,
+        sleep: io.sleep ?? pause,
+        now: io.now ?? Date.now,
+      });
+      if (text !== "") io.stdout(`${text}\n`);
+      return OK;
+    }
     const documentId = await documentIdOf(flags, io);
     const answer = await askDaemon(signer, requestOf(command, flags, documentId, lists), flags, io);
     io.stdout(`${answerText(command, flags, answer)}\n`);
@@ -195,6 +226,8 @@ function requestOf(
         path: "/legion/v1/roots/close",
         body: { issue, reason: flags["reason"] },
       };
+    case GOAL_COMMAND:
+      return { method: "GET", path: `${GOAL_PATH}${GOAL_QUERY}` };
   }
 }
 
@@ -230,7 +263,7 @@ async function askDaemon(
 ): Promise<unknown> {
   const fetchImpl = io.fetchImpl ?? fetch;
   const now = io.now ?? Date.now;
-  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const sleep = io.sleep ?? pause;
   const url = new URL(request.path, base).href;
   const deadline = now() + RESTART_MS;
   const uncertain = (error: unknown) =>
@@ -289,6 +322,10 @@ async function askDaemon(
         : `the Legion daemon answered ${response.status} without a reason`
     );
   }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
 }
 
 function neverSent(error: unknown): boolean {

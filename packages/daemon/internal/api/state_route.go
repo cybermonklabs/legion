@@ -125,8 +125,9 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 }
 
 func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
-	if views := r.URL.Query()["view"]; len(views) == 1 && views[0] == goalView {
-		s.goalStateRoute(w, r)
+	if asksForGoal(r) {
+		root, _ := claim.Token(r.Header.Get(StateClaimHeader)).Issue()
+		s.goalState(w, r, root)
 		return
 	}
 	observed, others := stateViewOf(r)
@@ -151,11 +152,15 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
 }
 
-func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
+func asksForGoal(r *http.Request) bool {
+	views := r.URL.Query()["view"]
+	return len(views) == 1 && views[0] == goalView
+}
+
+func (s *server) goalState(w http.ResponseWriter, r *http.Request, root string) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	r = r.WithContext(ctx)
-	root, _ := claim.Token(r.Header.Get(StateClaimHeader)).Issue()
 	state, ok := s.boundedSnapshot(w, r, "api: goal state source failed", s.flowSnapshotVersion(), func(ctx context.Context, tx pgx.Tx) (State, error) {
 		state, _, err := s.state.State(ctx, tx)
 		return state, err
@@ -184,8 +189,8 @@ func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
 const goalTasksUnavailable = "goal task state unavailable"
 
 // GoalTasksRefusal is the goal state's 502 where it cannot take the plans and tasks of the root's
-// tree from Dispatch. `error` is always goalTasksUnavailable, the one sentence the Oh My Pi goal
-// reader matches on (readGoalState in packages/pi-shared/src/goal-context.ts). `reason` is the
+// tree from Dispatch. `error` is always goalTasksUnavailable, the one sentence the goal readers
+// match on (readGoalState in packages/pi-shared/src/goal-context.ts, and `dispatch goal`). `reason` is the
 // daemon's own sentence for what stands in the way (goalTasksFailure), so the architect's goal
 // context can say it. A caller below the plan-moves entry is served the bare refusal (shapeAnswer).
 type GoalTasksRefusal struct {

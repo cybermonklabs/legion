@@ -1,6 +1,7 @@
 export const PLAN_REGISTER_COMMAND = "plan register";
 export const TASK_TAKE_COMMAND = "task take";
 export const ISSUE_CLOSE_COMMAND = "issue close";
+export const GOAL_COMMAND = "goal";
 
 const NEEDS =
   "Only an agent that Legion started can run it: it signs the request with the key of its own process.\nA Legion daemon that does not take such a signature yet refuses it and changes nothing. There, use the tool that Legion gave you.\nRequires LEGION_DAEMON_URL, and LEGION_PROCESS_KEY_FILE or AGENT_SECRETS_KEY_DIR. Legion sets them.";
@@ -23,5 +24,11 @@ export const ARCHITECT_COMMANDS = [
     sentence: "Ask for the verified close of an issue that you own",
     help: () =>
       `dispatch issue close --issue <key> --reason <text> [--dry-run]\n\nAsk for the verified close of an issue that you own, a root or a child. Dispatch closes the issue when its work is merged, its checks passed and nothing of it is open. Otherwise you get the reason as a message.\n\nOnly the issue's own architect, or one of an issue above it, can do this.\n${NEEDS}`,
+  },
+  {
+    name: GOAL_COMMAND,
+    sentence: "Print the goal context of the root issue that you own",
+    help: () =>
+      `dispatch goal [--part <tasks|headlines|unlinked> [--after <key>]] [--dry-run]\n\nPrint the goal context of the root issue that you own: the goal, the approved spec and its summary, the plans, the goal check, each requirement, the requirements that no task serves, and the open tasks. It has at most 8000 characters. Where it leaves lines out, it names the command that prints them, with --part and --after.\nIt prints nothing if your issue has no open goal. That is so for a child issue.\n\nOnly an architect can do this.\n${NEEDS}\nIt reads your issue from LEGION_ISSUE.`,
   },
 ] as const;

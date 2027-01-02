@@ -124,20 +124,28 @@ func (s *server) refusedAgent(r *http.Request, refused *proofRefusal) (*supervis
 
 type provenGrantKey struct{}
 
+func (s *server) provenArchitect(w http.ResponseWriter, r *http.Request) (*supervise.Machine, supervise.Claim, bool) {
+	machine, c, refused := s.provenAgent(r)
+	if refused != nil {
+		s.proofs.challenge(w, refused)
+		s.writeFailure(w, r, refused.status, refused.code, refused.message)
+		return nil, supervise.Claim{}, false
+	}
+	if !claim.OwnsPlan(c.Role) {
+		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "only the architect of the issue can do this; this agent is the "+string(c.Role))
+		return nil, supervise.Claim{}, false
+	}
+	return machine, c, true
+}
+
 func (s *server) byProof(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(proofHeader) == "" {
 			next(w, r)
 			return
 		}
-		machine, c, refused := s.provenAgent(r)
-		if refused != nil {
-			s.proofs.challenge(w, refused)
-			s.writeFailure(w, r, refused.status, refused.code, refused.message)
-			return
-		}
-		if !claim.OwnsPlan(c.Role) {
-			s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "only the architect of the issue can do this; this agent is the "+string(c.Role))
+		machine, c, ok := s.provenArchitect(w, r)
+		if !ok {
 			return
 		}
 		grant, ok := s.mintFor(w, r, machine, c)
@@ -145,6 +153,18 @@ func (s *server) byProof(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), provenGrantKey{}, grant.ID)))
+	}
+}
+
+func (s *server) goalByProof(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(proofHeader) == "" || !asksForGoal(r) {
+			next(w, r)
+			return
+		}
+		if _, c, ok := s.provenArchitect(w, r); ok {
+			s.goalState(w, r, c.Issue)
+		}
 	}
 }
 

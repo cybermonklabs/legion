@@ -3,8 +3,12 @@ package api
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +73,7 @@ func (a *provingAgent) hello(token claim.Token) {
 
 func (a *provingAgent) sign(method, path string) http.Header {
 	a.t.Helper()
+	path, _, _ = strings.Cut(path, "?")
 	proof, err := ciphertest.SignDPoP(a.key, method, testDaemonURL+path, a.nonce, "")
 	if err != nil {
 		a.t.Fatal(err)
@@ -185,6 +190,49 @@ func TestAnArchitectClosesItsRootWithTheKeyOfItsProcess(t *testing.T) {
 	if got := facts.recorded(); len(got) != 1 || got[0] != want {
 		t.Errorf("the close left the facts %#v, want %#v", got, want)
 	}
+}
+
+func TestARootArchitectReadsItsGoalWithTheKeyOfItsProcess(t *testing.T) {
+	t.Parallel()
+	const goal = "/legion/v1/state?view=goal"
+	opened := time.Now().UTC().Truncate(time.Second)
+	open := &GoalView{OpenedAt: opened, NextCheckAt: opened.Add(time.Hour)}
+	held := stateOptions(State{Issues: map[string]Issue{
+		"LEGION-208": {Tree: "LEGION-208", Goal: open},
+		"LEGION-209": {Tree: "LEGION-208"},
+		"LEGION-210": {Tree: "LEGION-210", Goal: open},
+	}}, nil)
+	h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
+		o.DaemonURL, o.State, o.StateTransactions = testDaemonURL, held.State, readableTaskClaims()
+	})
+	seedTree(t, h, "LEGION-208", "LEGION-209")
+	root, _ := provenArchitect(t, h)
+	child, worker := newProvingAgent(t, h), newProvingAgent(t, h)
+	child.hello(newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect).token)
+	worker.hello(newLiveClaimIn(t, h, "LEGION-208", "LEGION-208", claim.RolePlanner).token)
+
+	for _, tc := range []struct {
+		name  string
+		agent *provingAgent
+		want  []string
+	}{
+		{"the root's architect", root, []string{"LEGION-208", "LEGION-209"}},
+		{"a child's architect", child, nil},
+	} {
+		answer := tc.agent.ask(http.MethodGet, goal, nil)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the goal of %s = %d %s, want 200", tc.name, answer.Code, answer.Body)
+		}
+		var got State
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if issues := slices.Sorted(maps.Keys(got.Issues)); !slices.Equal(issues, tc.want) {
+			t.Errorf("the goal of %s holds the issues %v, want %v", tc.name, issues, tc.want)
+		}
+	}
+	refused(t, worker.ask(http.MethodGet, goal, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
+	refused(t, newProvingAgent(t, h).ask(http.MethodGet, goal, nil), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
 }
 
 func TestARouteThatTakesNoProofStillWantsItsGrant(t *testing.T) {

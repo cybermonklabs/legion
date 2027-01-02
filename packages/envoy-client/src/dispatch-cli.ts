@@ -500,20 +500,22 @@ export async function runDispatchCli(
 
   const architect = architectCommand(argv);
   if (architect !== undefined) {
+    const dispatchOfAgent = async () => {
+      const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+      if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
+      const resolved = await unhostedDispatch(env, architect);
+      if ("problem" in resolved) throw new Error(resolved.problem);
+      const { url, credential } = resolved.config;
+      return new DispatchClient(url, credential, dispatchFetch(credential), {
+        userAgent: io.userAgent,
+      });
+    };
     return await runArchitectCommand(architect, argv, rawEnv, {
       stdout: (text) => io.stdout(text),
       stderr: (text) => io.stderr(text),
-      documentId: async (issue, reference) => {
-        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
-        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
-        const resolved = await unhostedDispatch(env, architect);
-        if ("problem" in resolved) throw new Error(resolved.problem);
-        const { url, credential } = resolved.config;
-        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
-          userAgent: io.userAgent,
-        });
-        return await resolveIssueDocumentId(client, issue, reference);
-      },
+      dispatch: dispatchOfAgent,
+      documentId: async (issue, reference) =>
+        await resolveIssueDocumentId(await dispatchOfAgent(), issue, reference),
       fetchImpl: io.fetchImpl,
     });
   }
