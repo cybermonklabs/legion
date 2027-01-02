@@ -158,41 +158,61 @@ test("another issue's short repo: label picked beside the 20 others is refused a
   }
 });
 
-for (const { value, address } of GITHUB_ADDRESSES) {
-  const own = address?.kind === "issue" && githubAddressURL(address) === value;
-  test(`beside the link ${value}, the repo: label is ${own ? "the issue's own" : "an ordinary label"}`, async () => {
-    const user = userEvent.setup();
-    const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
-    const repoLabel = address === null ? "repo:o/r" : `repo:${address.owner}/${address.name}`;
-    const labels = [repoLabel, ...twentyLabels.slice(0, 19)];
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-    });
-    queryClient.setQueryData(projectLabelsQuery("CORE").queryKey, ["triaged"]);
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <IssueLabels
-          disabled={false}
-          externalLinks={[{ kind: "url", url: value }]}
-          labels={labels}
-          onSave={() => Promise.resolve()}
-          project="CORE"
-          saving={false}
-        />
-      </QueryClientProvider>
-    );
+async function pickTwentyFirstLabel(repoLabel: string, link: string) {
+  const user = userEvent.setup();
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  queryClient.setQueryData(projectLabelsQuery("CORE").queryKey, ["triaged"]);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <IssueLabels
+        disabled={false}
+        externalLinks={[{ kind: "url", url: link }]}
+        labels={[repoLabel, ...twentyLabels.slice(0, 19)]}
+        onSave={() => Promise.resolve()}
+        project="CORE"
+        saving={false}
+      />
+    </QueryClientProvider>
+  );
 
-    try {
-      await user.click(screen.getByRole("button", { name: "Edit labels" }));
-      await screen.findByRole("combobox", { name: "Search or create label" });
-      await user.click(screen.getByRole("option", { name: "triaged" }));
-      expect({
-        refused: screen.queryByText("An issue can have at most 20 labels.") !== null,
-        selected: screen.getByRole("option", { name: "triaged" }).getAttribute("aria-selected"),
-      }).toEqual({ refused: !own, selected: own ? "true" : "false" });
-    } finally {
-      view.unmount();
-      getProjectLabels.mockRestore();
-    }
+  try {
+    await user.click(screen.getByRole("button", { name: "Edit labels" }));
+    await screen.findByRole("combobox", { name: "Search or create label" });
+    await user.click(screen.getByRole("option", { name: "triaged" }));
+    return {
+      refused: screen.queryByText("An issue can have at most 20 labels.") !== null,
+      selected: screen.getByRole("option", { name: "triaged" }).getAttribute("aria-selected"),
+    };
+  } finally {
+    view.unmount();
+    getProjectLabels.mockRestore();
+  }
+}
+
+const numberStartsWithZero = /^https:\/\/github\.com\/o\/r\/issues\/0[0-9]*$/;
+
+for (const { value, address } of GITHUB_ADDRESSES) {
+  const own =
+    numberStartsWithZero.test(value) ||
+    (address?.kind === "issue" && githubAddressURL(address) === value);
+  test(`beside the link ${value}, the repo: label is ${own ? "the issue's own" : "an ordinary label"}`, async () => {
+    const repoLabel = address === null ? "repo:o/r" : `repo:${address.owner}/${address.name}`;
+
+    expect(await pickTwentyFirstLabel(repoLabel, value)).toEqual({
+      refused: !own,
+      selected: own ? "true" : "false",
+    });
   });
 }
+
+test("a repo: label whose capital letter Dispatch lowers to the i of its link is the issue's own", async () => {
+  expect(
+    await pickTwentyFirstLabel(
+      "repo:\u0130stanbul/widgets",
+      "https://github.com/istanbul/widgets/issues/7"
+    )
+  ).toEqual({ refused: false, selected: "true" });
+});
