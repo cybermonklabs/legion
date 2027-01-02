@@ -34,11 +34,11 @@ INFRA-9351. The hub's file names three keys of its login: the one by which the l
 
 Every test ran on the build machines.
 
-- **All labels that the change reaches, at the head of this branch, `@SHA7@`** (run `@RUNJOIN@`): `natscallout_login_keys_test`, the whole `natscallout_test`, `natslogin_test` and `cipherd_test`, `airlock_mutants_apply_test`, `gazelle_test`, `changelog_fragments_test` and `bun_test_semantic_line_breaks_guides`. @RUNJOINTEXT@
+- **All labels that the change reaches, at the head of this branch, `4cde7114640e`** (run `20270102T124126Z-4cde7114640e-e1b3`): `natscallout_login_keys_test`, the whole `natscallout_test`, `natslogin_test` and `cipherd_test`, `airlock_mutants_apply_test`, `gazelle_test`, `changelog_fragments_test` and `bun_test_semantic_line_breaks_guides`. 69 of 69 pass.
 - **The change of keys itself,** `TestTheKeysChangeServerByServer`: a hub of three servers under steady sign-ins. The new file reaches each running server, then one after another restarts. The first goes back to its old file and forward again, and a third copy joins in the middle. Nobody is refused at a server that runs, and at the end the old key opens no server.
 - **Why an operator looks at the names first,** `TestACopyWithTheOldKeysAloneIsNoUseToARestartedServer`: a copy with the old set alone answers no question of a restarted server.
 - **Red with three faults and the old name, `a5592a462e92`** (run `20270102T120450Z-a5592a462e92-cabf`): six of the seven new tests fail by assertions. In nine of the sixteen pairs of states a copy says the wrong thing about its readiness. An answer comes with the keys of the wrong set, the login admits its own key, the names show no keys, and a client is refused at the first server that restarts.
-- **Red where only the first set is compared with the key of ClickHouse, `93bda83e7d44`** (run `@RED7@`): @RED7TEXT@
+- **Red where only the first set is compared with the key of ClickHouse, `93bda83e7d44`** (run `20270102T125948Z-93bda83e7d44-be6a`): only `TestNeitherSetOfKeysSignsAsClickHouse`, the seventh, fails. The login starts although its next signing key is the key of ClickHouse.
 - **Six stored faults in full, at `44f6a7ec3149`** (run `20270102T121457Z-44f6a7ec3149-0189`): each is caught by the tests that it names. Three are new, and three older ones have moved lines. Since then only one line of a build file came in, from the branch below.
 
 Chain: this stands on #23208 (`legion/INFRA-9351.login-start`, `14df8e5c671d`).
