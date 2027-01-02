@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "@legion/contracts";
 import {
   CancelledError,
   QueryClient,
@@ -28,6 +29,7 @@ import {
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issueMilestonesQuery,
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
@@ -44,7 +46,6 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
@@ -2591,13 +2592,85 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
-test("a milestone record refreshes only its issue reads and requests no reload", () => {
+test("a milestone record refreshes only its issue reads, its milestones among them, and requests no reload", () => {
   const incoming = eventsByType["milestone.recorded"];
   expect(reloadsOnLive(incoming)).toEqual([]);
   expect(eventRefreshTargets(incoming, "alice")).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "milestones"] },
   ]);
+});
+
+test.each(["issue.updated", "issue.closed"] as const)(
+  "%s of an issue in a milestone, or one a milestone waits for, reads that milestone list again and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const holds = issueMilestonesQuery("ROOT-1").queryKey;
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { issues: [], milestones: [], omitted_issues: 0 };
+    client.setQueryData(holds, [{ id: "m1", issues: ["CORE-1"], waits_for: none }] as never);
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, issues: ["CORE-1"] } },
+    ] as never);
+    client.setQueryData(other, [{ id: "m3", issues: ["CORE-9"], waits_for: none }] as never);
+    const changed = event(type, issue({ ancestors: [], changed: ["status"], status: "done" }));
+    expect(changed.issue_key).toBe("CORE-1");
+    refreshQueries(client, eventRefreshTargets(changed, "alice"));
+    expect([holds, waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test.each(["ask.answered", "ask.resolved", "ask.opened", "ask.edited", "ask.asked_of"] as const)(
+  "%s of a question a milestone waits for reads that milestone list again, on another issue too, and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 };
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, asks: ["ask-1"] } },
+    ] as never);
+    client.setQueryData(other, [
+      { id: "m3", issues: [], waits_for: { ...none, asks: ["ask-9"] } },
+    ] as never);
+    const incoming = eventsByType[type];
+    expect(incoming.payload).toMatchObject({ id: "ask-1" });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect([waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test("a plan record reads the issue's milestones again, and a run record does not", () => {
+  const plan = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { issue: "CORE-1" },
+      type: "plan.recorded",
+    } as never,
+    "alice"
+  );
+  const run = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { changed: ["ended_at"], id: "run-1", issue: "CORE-1" },
+      type: "step.recorded",
+    } as never,
+    "alice"
+  );
+  const milestones = { exact: true, queryKey: ["issue", "CORE-1", "milestones"] };
+  expect(plan).toContainEqual(milestones);
+  expect(run).not.toContainEqual(milestones);
 });
 
 test.each(["check_in.changed", "check_in.reminded"] as const)(

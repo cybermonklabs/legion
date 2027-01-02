@@ -17,7 +17,11 @@ import {
 import { Link } from "react-router-dom";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueTimelineQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueMilestonesQuery,
+  issueTimelineQuery,
+} from "../../../api/queries";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -35,6 +39,7 @@ import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } f
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { ownDocumentRefs, showsWork } from "../timeline/own-documents";
 import { Timeline, TimelineLate } from "../timeline/Timeline";
+import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import type { FailedRead } from "../tree-read-state";
 import { estimateWords, planTaskRows } from "./gantt-rows";
 import { planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
@@ -222,11 +227,12 @@ export function PlanFilterBody({
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? inView.has(entry.row.key) : entry.rows.some((row) => inView.has(row.key))
   );
-  const timelineRead = useQuery({
-    ...issueTimelineQuery(issue.key),
-    enabled: empty && drawsRows && !filtered,
-  });
+  const charting = empty && drawsRows && !filtered;
+  const timelineRead = useQuery({ ...issueTimelineQuery(issue.key), enabled: charting });
+  const milestonesRead = useQuery({ ...issueMilestonesQuery(issue.key), enabled: charting });
   const timeline = timelineRead.data;
+  const milestones = milestonesRead.data;
+  const milestonesFailed = milestonesRead.isError && milestones === undefined;
   const lands = (key: string): boolean =>
     timeline === undefined
       ? !timelineRead.isError
@@ -250,13 +256,17 @@ export function PlanFilterBody({
   ];
   const timelineTasks = timeline?.tasks;
   const chartsWork =
-    timeline === undefined || showsWork(timeline, ownDocumentRefs(issue, undefined));
+    timeline === undefined ||
+    showsWork(timeline, ownDocumentRefs(issue, undefined)) ||
+    (milestones !== undefined && milestones.length > 0);
+  const chartless = charting && timeline !== undefined && !chartsWork;
   const saysEmpty =
     empty &&
     drawsRows &&
     reads.state !== "runs-again" &&
     emptyLine !== undefined &&
-    (filtered || timelineTasks?.some((task) => task.in_plan) === false);
+    (filtered ||
+      (timelineTasks?.some((task) => task.in_plan) === false && milestones?.length === 0));
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(
@@ -320,8 +330,23 @@ export function PlanFilterBody({
             role="tree"
             tabIndex={-1}
           />
-          {drawsRows && !filtered && timeline !== undefined && !chartsWork ? (
+          {chartless && (milestones !== undefined || milestonesFailed) ? (
             <TimelineLate read={timeline} />
+          ) : null}
+          {chartless && milestones === undefined && !milestonesFailed ? (
+            <LoadingLine className="text-sm" {...pageChrome}>
+              {TIMELINE_WORDS.loading}
+            </LoadingLine>
+          ) : null}
+          {chartless && milestonesFailed ? (
+            <div className="mb-3" data-plan-unreadable="milestones">
+              <FailedReadLine
+                failure={milestonesRead.errorUpdateCount}
+                message={TIMELINE_WORDS.milestones_unreadable}
+                onRetry={() => void milestonesRead.refetch()}
+                retrying={milestonesRead.isFetching}
+              />
+            </div>
           ) : null}
           {saysEmpty ? (
             <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>

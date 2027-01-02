@@ -470,11 +470,11 @@ export function slotHolders(tasks: readonly TimelineTask[], now: number): readon
 
 export function unplannedCount(
   tasks: readonly TimelineTask[],
-  planned: ReadonlyMap<string, Span>
+  planned: ReadonlyMap<string, Span>,
+  of: readonly TimelineTask[] = tasks
 ): number {
   const dated = datedTasks(tasks);
-  return tasks.filter((task) => !isDone(task) && dated.has(task.key) && !planned.has(task.key))
-    .length;
+  return of.filter((task) => !isDone(task) && dated.has(task.key) && !planned.has(task.key)).length;
 }
 
 export function forecasts(
@@ -683,6 +683,8 @@ export interface Finish {
   readonly lateness: Lateness | undefined;
   /** A counted run has a result and no end, or the read left runs out: the finish may come sooner and is never "late". */
   readonly sooner: boolean;
+  /** The latest expected time the owners gave the milestones that are not done. */
+  readonly milestones?: true;
   readonly undated: number;
   readonly unestimated: number;
 }
@@ -690,7 +692,14 @@ export interface Finish {
 /** Why the issue has no finish date. */
 export type NoFinish =
   | { readonly reason: "left_out"; readonly tasks: number; readonly children: number }
-  | { readonly reason: "held"; readonly holders: number };
+  | { readonly reason: "held"; readonly holders: number }
+  | { readonly reason: "milestone"; readonly count: number };
+
+/** A milestone as the issue's finish reads it: done, and its owner's expected time. */
+export interface MilestoneEnd {
+  readonly done: boolean;
+  readonly expectedAt: number | undefined;
+}
 
 function lastEnd(
   tasks: readonly TimelineTask[],
@@ -717,24 +726,34 @@ export function finishOf(
   due: number | undefined,
   now: number,
   ratio?: TimelineEstimateRatio | null,
-  leftOut = false
+  leftOut = false,
+  of: readonly TimelineTask[] = tasks
 ): Finish | undefined {
-  const at = lastEnd(tasks, planned);
-  if (at === undefined || unplannedCount(tasks, planned) > 0) return undefined;
+  const at = lastEnd(of, planned);
+  if (at === undefined || unplannedCount(tasks, planned, of) > 0) return undefined;
   const endWith = (times: number) =>
     ratio === null || ratio === undefined
       ? at
-      : (lastEnd(tasks, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
+      : (lastEnd(of, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
   const sooner =
     leftOut ||
-    tasks.some((task) => task.runs.some((run) => run.role !== "plan" && endNotKnown(run)));
+    tasks.some((task) =>
+      task.runs.some(
+        (run) =>
+          run.role !== "plan" &&
+          endNotKnown(run) &&
+          (of === tasks ||
+            of.includes(task) ||
+            (instant(run.started_at) ?? Number.NEGATIVE_INFINITY) < at)
+      )
+    );
   const early = sooner ? at : Math.min(at, endWith(ratio?.q25 ?? 1));
   const last = sooner ? at : Math.max(at, endWith(ratio?.q75 ?? 1));
-  const unestimated = tasks.filter(
+  const unestimated = of.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
   const estimated = new Set(
-    tasks.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
+    of.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
   );
   const undated = [...undatedTasks(tasks).keys()].filter((key) => estimated.has(key)).length;
   const lateness = latenessOf(early, last, due, sooner);
@@ -748,8 +767,25 @@ export function issueFinish(
   planned: ReadonlyMap<string, Span>,
   due: number | undefined,
   now: number,
-  ratio?: TimelineEstimateRatio | null
+  ratio?: TimelineEstimateRatio | null,
+  milestones: readonly MilestoneEnd[] = []
 ): Finish | NoFinish | undefined {
+  const open = milestones.filter((one) => !one.done);
+  if (open.length > 0) {
+    const count = open.filter((one) => one.expectedAt === undefined).length;
+    if (count > 0) return { count, reason: "milestone" };
+    const at = Math.max(...open.flatMap((one) => one.expectedAt ?? []));
+    return {
+      at,
+      early: at,
+      last: at,
+      lateness: latenessOf(at, at, due),
+      milestones: true,
+      sooner: false,
+      undated: 0,
+      unestimated: 0,
+    };
+  }
   if (read.omitted_tasks > 0 || read.omitted_child_issues > 0) {
     return { children: read.omitted_child_issues, reason: "left_out", tasks: read.omitted_tasks };
   }

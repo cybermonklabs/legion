@@ -4,6 +4,7 @@ import { type CSSProperties, memo, type ReactNode } from "react";
 import {
   pageGanttNow,
   pageGuideLineBg,
+  pageHairBg,
   pageInkBorder,
   pageMarkBg,
   pagePaperBg,
@@ -75,12 +76,18 @@ function endsAt(axis: GanttAxis, at: number): CSSProperties {
 
 /** The axis's faint lines, one at each tick, across a row's track and the head row: decoration,
  *  not drawn at 760 px and below, where a card's track is a strip. */
-export const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): ReactNode {
+export const AxisGrid = memo(function AxisGrid({
+  axis,
+  strong = false,
+}: {
+  axis: GanttAxis;
+  strong?: boolean;
+}): ReactNode {
   return (
     <span aria-hidden="true" className="absolute inset-0 block max-[761px]:hidden">
       {axis.ticks.map((tick) => (
         <i
-          className={`absolute inset-y-0 w-px ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px ${strong ? pageHairBg : pageGuideLineBg}`}
           key={tick.at}
           style={lineStyle(axis, tick.at)}
         />

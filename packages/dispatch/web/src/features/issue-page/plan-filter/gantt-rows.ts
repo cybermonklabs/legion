@@ -111,6 +111,12 @@ export interface GanttBars {
   readonly row: GanttRow;
   readonly late?: boolean;
   readonly planned?: GanttSpan;
+  /** A heading between rows: its label only, with no track, and on a phone no card. */
+  readonly heading?: boolean;
+  /** A row over a group of rows, drawn on a band; `open` where its rows follow it. */
+  readonly summary?: "closed" | "open";
+  /** A row of an open group, a step in under the group's row, and on a phone in its card. */
+  readonly member?: "inside" | "last";
 }
 
 /** An arrow from the end of the row depended on to the start of the dependent. One the chart

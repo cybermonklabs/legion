@@ -1078,7 +1078,7 @@ test("on a phone at 390 and 320 px a run's name on focus stays whole inside its 
 });
 
 // SLOW(>=2s): seeds six unsized tasks with runs weeks apart and a due date, and reads the rows at many phone widths.
-test("on a phone each row of time choices stands on one line after its label, no head of dates is drawn, and each row's due date stands whole inside its track @phone", async ({
+test("on a phone each row of time choices stands on one line after its label, no head of dates is drawn, and the issue's due date stands once, whole inside the track at the top @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLA", name: "Timeline axis" });
@@ -1115,31 +1115,42 @@ test("on a phone each row of time choices stands on one line after its label, no
     await expect
       .poll(async () => (await choiceRows()).map((row) => row.label), { message: "at 320 px" })
       .toEqual(["Time shown", "Changed"]);
-    const rowsAt = () =>
-      taskRows(page).evaluateAll((all) =>
-        all.map((one) => {
-          const [track, label] = [
-            one.querySelector("[data-plan-track]")?.getBoundingClientRect(),
-            one.querySelector("[data-plan-due-label]"),
-          ];
-          const words = label?.getBoundingClientRect();
-          return {
-            key: one.getAttribute("data-timeline-task"),
-            whole:
-              track !== undefined &&
-              words !== undefined &&
-              words.width > 0 &&
-              words.height > 0 &&
-              words.left >= track.left &&
-              words.right <= track.right &&
-              words.top >= track.top &&
-              words.bottom <= track.bottom,
-            words: label?.textContent ?? null,
-          };
-        })
-      );
+    const rowKeys = () =>
+      taskRows(page).evaluateAll((all) => all.map((one) => one.getAttribute("data-timeline-task")));
+    const dueLabels = () =>
+      timeline(page)
+        .locator("[data-plan-strip], [data-timeline-task]")
+        .evaluateAll((all) =>
+          all.flatMap((one, index) => {
+            const label = one.querySelector("[data-plan-due-label]");
+            if (label === null) return [];
+            const track = (
+              one.hasAttribute("data-plan-strip")
+                ? one.children[1]
+                : one.querySelector("[data-plan-track]")
+            )?.getBoundingClientRect();
+            const words = label.getBoundingClientRect();
+            return [
+              {
+                index,
+                whole:
+                  track !== undefined &&
+                  words.width > 0 &&
+                  words.height > 0 &&
+                  words.left >= track.left &&
+                  words.right <= track.right &&
+                  words.top >= track.top &&
+                  words.bottom <= track.bottom,
+                words: label.textContent,
+              },
+            ];
+          })
+        );
     const broken: { label: string | null; width: number }[] = [];
-    const outside: { key: string | null; width: number; words: string | null }[] = [];
+    const outside: {
+      labels: { index: number; whole: boolean; words: string | null }[];
+      width: number;
+    }[] = [];
     const counted = new Set<string>();
     for (let width = 320; width <= 430; width += 2) {
       await page.setViewportSize({ height: PHONE.height, width });
@@ -1149,17 +1160,21 @@ test("on a phone each row of time choices stands on one line after its label, no
       for (const row of await choiceRows()) {
         if (!row.oneLine) broken.push({ label: row.label, width });
       }
-      const rows = await rowsAt();
-      counted.add(rows.map((one) => one.key).join(" "));
-      for (const one of rows) {
-        if (!one.whole || one.words !== TIMELINE_WORDS.due(day(11))) {
-          outside.push({ key: one.key, width, words: one.words });
-        }
+      counted.add((await rowKeys()).join(" "));
+      const labels = await dueLabels();
+      const [only] = labels;
+      if (
+        labels.length !== 1 ||
+        only?.index !== 0 ||
+        !only.whole ||
+        only.words !== TIMELINE_WORDS.due(day(11))
+      ) {
+        outside.push({ labels, width });
       }
     }
     expect([...counted], "the rows read at each width").toEqual(["t1 t2 t3 t4 t5 t6"]);
     expect(broken, "a row of time choices leaves its label's line").toEqual([]);
-    expect(outside, "a row's due date is missing or leaves its track").toEqual([]);
+    expect(outside, "the issue's due date is not drawn once, whole, at the top").toEqual([]);
   } finally {
     await context.close();
   }
@@ -1791,11 +1806,6 @@ test("in Portuguese and German, which write long dates, no date of the head row 
 
 function cardFaults(page: Page): Promise<string[]> {
   return timeline(page).evaluate((section) => {
-    const probe = document.createElement("span");
-    probe.className = "text-page-step";
-    section.append(probe);
-    const step = getComputedStyle(probe).color;
-    probe.remove();
     const inside = (box: DOMRect, held: DOMRect) =>
       box.height > 0 &&
       box.left >= held.left - 0.5 &&
@@ -1807,16 +1817,18 @@ function cardFaults(page: Page): Promise<string[]> {
       const track = card.querySelector("[data-plan-track]");
       const facts = card.querySelector("[data-plan-facts]");
       if (track === null || facts === null) return [`${key} draws no track or no facts`];
-      const { borderLeftColor, borderLeftWidth } = getComputedStyle(card);
+      const { borderLeftColor, borderLeftWidth, borderTopColor, borderTopWidth } =
+        getComputedStyle(card);
       const held = track.getBoundingClientRect();
       const shapes = card.hasAttribute("data-timeline-outputs")
         ? ["data-plan-now", "data-plan-due"]
         : ["data-plan-bar", "data-plan-now", "data-plan-due"];
       return [
-        ...(borderLeftWidth === "4px" ? [] : [`${key}'s left edge is ${borderLeftWidth}`]),
-        ...(borderLeftColor === step
+        ...(borderLeftWidth === borderTopWidth && borderLeftColor === borderTopColor
           ? []
-          : [`${key}'s left edge is ${borderLeftColor}, not the step's ${step}`]),
+          : [
+              `${key}'s left edge is ${borderLeftWidth} ${borderLeftColor}, not its top edge's ${borderTopWidth} ${borderTopColor}`,
+            ]),
         ...(held.height >= 28 ? [] : [`${key}'s track is ${held.height} px high`]),
         ...shapes.flatMap((mark) => {
           const shape = track.querySelector(`[${mark}]`);
@@ -1833,7 +1845,7 @@ function cardFaults(page: Page): Promise<string[]> {
 }
 
 // SLOW(>=2s): seeds three sized tasks and a due date, and reads the cards at 390 and 320 px.
-test("on a phone at 390 and 320 px each row is a card with a 4 px left edge in the step's colour and a track of 28 px or more that holds its forecast bar, the now line and the due mark, with its facts below the track, and the page fits @phone", async ({
+test("on a phone at 390 and 320 px each row is a card whose left edge is drawn like its top edge, with a track of 28 px or more that holds its forecast bar, the now line and the due mark, with its facts below the track, and the page fits @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLT", name: "Timeline cards" });
@@ -1942,6 +1954,144 @@ test("on a phone End on the focused last card and ArrowUp on the focused first c
       timeline(page).locator("[data-plan-bar-row]:focus-within"),
       "a second Tab stops on another row"
     ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+function milestoneRead(fields: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ask_details: [],
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
+    id: "one",
+    issue_details: [],
+    issues: [],
+    missing_tasks: [],
+    name: "First part",
+    omitted_issues: 0,
+    order: 0,
+    tasks: [],
+    updated_at: at(-48),
+    updated_by: { id: "architect", kind: "session" },
+    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    ...fields,
+  };
+}
+
+async function withMilestones(
+  context: BrowserContext,
+  key: string,
+  milestones: readonly Record<string, unknown>[]
+): Promise<void> {
+  await context.route(
+    (url) => url.pathname === `/api/v2/issues/${key}` && url.search.includes("milestones"),
+    async (route) => {
+      const response = await route.fetch();
+      const read = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ json: { ...read, milestones }, response });
+    }
+  );
+}
+
+// SLOW(>=2s): seeds three tasks, draws one milestone over them, and walks its row by Tab.
+test("in the focused milestone row Tab walks the due-day box, Clear, the question and the issue, Shift+Tab walks back, and Escape gives the row back", async ({
+  browser,
+}) => {
+  await createProject({ key: "TMS", name: "Timeline milestones" });
+  const { key } = await createIssue({ project: "TMS", title: "Walk the milestone" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await withMilestones(context, key, [
+      milestoneRead({
+        ask_details: [
+          {
+            id: "q1",
+            issue_key: key,
+            recipient: "bob@example.test",
+            state: "open",
+            title: "Pick the host",
+          },
+        ],
+        due_date: RUN_DAY,
+        issue_details: [
+          {
+            closed_at: null,
+            due_date: null,
+            key: "TMS-9",
+            status: "in_progress",
+            title: "Sign the build",
+          },
+        ],
+        issues: ["TMS-9"],
+        tasks: ["t1"],
+        waits_for: { asks: ["q1"], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+      }),
+    ]);
+    await openTimeline(page, key);
+    const group = row(page, "milestone:one");
+    await group.locator("[data-timeline-milestone-name] button").click();
+    await expect(group).toHaveAttribute("aria-expanded", "true");
+    await group.focus();
+    const stops = [
+      group.getByLabel("Due day of First part", { exact: true }),
+      group.getByRole("button", { name: "Clear the due day of First part" }),
+      group.getByRole("link", { name: "Pick the host" }),
+      group.getByRole("link", { name: "TMS-9" }),
+    ];
+    const reach = async (stop: Locator, press: string, name: string) => {
+      for (let pressed = 0; pressed < 4; pressed += 1) {
+        await page.keyboard.press(press);
+        if (await stop.evaluate((element) => element === document.activeElement)) return;
+      }
+      await expect(stop, `${press} does not reach ${name}`).toBeFocused();
+    };
+    const names = ["the due-day box", "Clear", "the question", "the issue"];
+    for (const [index, stop] of stops.entries()) {
+      await reach(stop, "Tab", names[index] ?? "");
+    }
+    for (const index of [2, 1, 0]) {
+      await reach(stops[index] ?? group, "Shift+Tab", names[index] ?? "");
+    }
+    await page.keyboard.press("Escape");
+    await expect(group, "Escape in the due-day box does not give the row back").toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and draws one late milestone at two phone widths.
+test("a milestone row with all three red phrases breaks between them and keeps the page as wide as the phone at 390 and 320 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLW", name: "Timeline widths" });
+  const { key } = await createIssue({ project: "TLW", title: "Fit the milestone" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  const { context, page } = await readerOn(browser, "alice", { height: 844, width: 390 });
+  try {
+    await withMilestones(context, key, [
+      milestoneRead({
+        due_date: new Date(NOW - 366 * 24 * HOUR).toISOString().slice(0, 10),
+        expected_at: new Date(NOW - 365 * 24 * HOUR).toISOString(),
+        tasks: ["t1", "t2", "t3"],
+      }),
+    ]);
+    await openTimeline(page, key);
+    const facts = row(page, "milestone:one").locator("[data-timeline-milestone-facts]");
+    await expect(facts).toHaveText(
+      /^Late: due [^.]+\. Expected [^.]+, not done\. Its tasks point to [^.]+\.$/u
+    );
+    await expect(facts.locator(".text-page-failed")).toHaveCount(3);
+    await assertPageFits(page);
+    await page.setViewportSize({ height: 844, width: 320 });
+    await assertPageFits(page);
   } finally {
     await context.close();
   }

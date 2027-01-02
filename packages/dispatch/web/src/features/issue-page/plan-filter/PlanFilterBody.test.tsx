@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
-import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
+import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { SegmentedControl } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
@@ -16,6 +16,7 @@ import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueCoverageQuery,
+  issueMilestonesQuery,
   issueResultsQuery,
   issueStepsQuery,
   issueTimelineQuery,
@@ -38,6 +39,7 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
+import { NoTooltips } from "../NoTooltips";
 import {
   ANSWER_LINES,
   BLOCK_ATTRIBUTE_LABELS,
@@ -252,6 +254,7 @@ function renderBody(
     addressActs,
     client: given,
     container,
+    milestones = [],
     plan,
     published,
     reads = ANSWERED,
@@ -265,6 +268,7 @@ function renderBody(
     addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
+    milestones?: readonly MilestoneRead[] | null;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
     reads?: PlanReads;
@@ -282,6 +286,7 @@ function renderBody(
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
   client.setQueryData(issueTimelineQuery(KEY).queryKey, timeline);
+  if (milestones !== null) client.setQueryData(issueMilestonesQuery(KEY).queryKey, [...milestones]);
   const artifacts = new Map<string, Artifact>();
   const blockIds =
     written ??
@@ -357,7 +362,7 @@ function renderBody(
   };
   const view = render(
     drawn(root, reads, published ?? publishedFor(root), beside),
-    container === undefined ? {} : { container }
+    container === undefined ? { wrapper: NoTooltips } : { container, wrapper: NoTooltips }
   );
   return {
     ...view,
@@ -1021,6 +1026,7 @@ function slotClient({
   if (specHeld) client.setQueryData(artifactBlocksQuery(SPEC_ARTIFACT).queryKey, []);
   if (steps !== null) client.setQueryData(issueStepsQuery(KEY).queryKey, steps);
   client.setQueryData(issueTimelineQuery(KEY).queryKey, timeline);
+  client.setQueryData(issueMilestonesQuery(KEY).queryKey, []);
   return client;
 }
 
@@ -2811,5 +2817,73 @@ test("a focus moved while the steps Retry waits stays where it went when the rea
     elsewhere.remove();
     listSteps.mockRestore();
     names.mockRestore();
+  }
+});
+
+const RELEASE = {
+  done_at: null,
+  due_date: null,
+  due_date_by: null,
+  due_date_set_at: null,
+  id: "m1",
+  missing_tasks: [],
+  name: "Release",
+  order: 0,
+  tasks: [],
+  updated_at: "2026-11-20T00:00:00Z",
+  updated_by: { id: "architect", kind: "session" },
+} as unknown as MilestoneRead;
+
+test("an empty plan whose issue has a milestone draws the timeline with the milestone's row and no empty line", async () => {
+  setViewport(1440);
+  const view = renderBody(issue([]), { milestones: [RELEASE], timeline: timelineRead([]) });
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-timeline-task="milestone:m1"]')).not.toBeNull()
+    );
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an empty plan says its empty line only once its milestones are read and there are none, and says nothing empty while they are out", async () => {
+  setViewport(1440);
+  const out = Promise.withResolvers<MilestoneRead[]>();
+  const read = spyOn(api, "getIssueMilestones").mockReturnValue(out.promise);
+  const view = renderBody(issue([]), { milestones: null, timeline: timelineRead([]) });
+  try {
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    await act(async () => out.resolve([]));
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("an empty plan whose milestones could not be read says so with a Retry that reads them again, and not the empty line", async () => {
+  setViewport(1440);
+  const read = spyOn(api, "getIssueMilestones").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+  );
+  const view = renderBody(issue([]), { milestones: null, timeline: timelineRead([]) });
+  try {
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="milestones"]');
+      if (found === null) throw new Error("the view says nothing of the refused milestones read");
+      return found;
+    });
+    expect(line.textContent).toContain(TIMELINE_WORDS.milestones_unreadable);
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    const before = read.mock.calls.length;
+    const retry = line.querySelector<HTMLElement>("button");
+    if (retry === null) throw new Error("no Retry");
+    await userEvent.click(retry);
+    await waitFor(() => expect(read.mock.calls.length).toBe(before + 1));
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });

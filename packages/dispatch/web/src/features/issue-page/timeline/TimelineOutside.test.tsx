@@ -6,7 +6,7 @@ import { act, type RenderResult, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { issueTimelineQuery } from "../../../api/queries";
+import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { PAGE_COLORS } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildAgentLivePath } from "../../refs/page-routes";
@@ -56,6 +56,7 @@ function renderTimeline(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
+  client.setQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey, []);
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

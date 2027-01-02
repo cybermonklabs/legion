@@ -1076,6 +1076,47 @@ test("the finish runs the same forecast with the quartile ratios, with the same 
   expect(finishOf([], new Map(), undefined, NOW, ratio)).toBeUndefined();
 });
 
+test("the finish of a part of the tasks takes its ends from the forecast of all of them: a task that waits for another ends where that forecast ends it", () => {
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  const a = timelineTask("a", { estimate_minutes: 10 * 60 });
+  const b = timelineTask("b", { estimate_minutes: 10 * 60, needs: ["a"] });
+  const c = timelineTask("c", { estimate_minutes: null });
+  const d = timelineTask("d", { estimate_minutes: 60, needs: ["d"] });
+  const tasks = [a, b, c, d];
+  const planned = forecasts(tasks, NOW, ratio);
+  const part = (of: readonly TimelineTask[], due?: number) =>
+    finishOf(tasks, planned, due, NOW, ratio, false, of);
+  expect(part([b])).toEqual({
+    at: at(20),
+    early: at(10),
+    last: at(40),
+    lateness: undefined,
+    sooner: false,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(part([a])).toEqual({
+    at: at(10),
+    early: at(5),
+    last: at(20),
+    lateness: undefined,
+    sooner: false,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(part([b, c, d], at(30))).toEqual({
+    at: at(20),
+    early: at(10),
+    last: at(40),
+    lateness: "may_be_late",
+    sooner: false,
+    undated: 1,
+    unestimated: 1,
+  });
+  expect(part([c])).toBeUndefined();
+  expect(part([])).toBeUndefined();
+});
+
 test("an issue is late once the early end reaches the due date's end, may be late when that end falls inside the range, and in time when the late end comes before it", () => {
   expect(latenessOf(at(10), at(40), undefined)).toBeUndefined();
   expect(latenessOf(at(10), at(40), at(10) + 1)).toBe("may_be_late");
@@ -1353,6 +1394,51 @@ test("the issue's finish is a finish, or why it has none: tasks or issues under 
   ];
   expect(finish(read(0, 0), held)).toEqual({ holders: 1, reason: "held" });
   expect(finish(read(0, 0), [])).toBeUndefined();
+});
+
+test("with milestones, the issue's finish is the latest expected time of those not done; where one not done has none, there is no finish and the reason counts them", () => {
+  const tasks = [timelineTask("a", { estimate_minutes: 60 })];
+  const planned = forecasts(tasks, NOW);
+  const read = { omitted_child_issues: 0, omitted_tasks: 0 };
+  expect(
+    issueFinish(read, { leftOut: false, tasks }, planned, at(30), NOW, null, [
+      { done: false, expectedAt: at(20) },
+      { done: false, expectedAt: at(40) },
+      { done: true, expectedAt: undefined },
+    ])
+  ).toEqual({
+    at: at(40),
+    early: at(40),
+    last: at(40),
+    lateness: "late",
+    milestones: true,
+    sooner: false,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(
+    issueFinish(read, { leftOut: false, tasks }, planned, undefined, NOW, null, [
+      { done: false, expectedAt: at(20) },
+      { done: false, expectedAt: undefined },
+      { done: false, expectedAt: undefined },
+    ])
+  ).toEqual({ count: 2, reason: "milestone" });
+  expect(
+    issueFinish(read, { leftOut: false, tasks }, planned, undefined, NOW, null, [
+      { done: true, expectedAt: undefined },
+    ])
+  ).toMatchObject({ at: at(1) });
+  expect(
+    issueFinish(
+      { omitted_child_issues: 0, omitted_tasks: 3 },
+      { leftOut: false, tasks },
+      planned,
+      undefined,
+      NOW,
+      null,
+      [{ done: false, expectedAt: at(20) }]
+    )
+  ).toMatchObject({ at: at(20), milestones: true });
 });
 
 test("the one list of counted runs holds the tasks, those under it without runs, a task for each run of a child's list and for each folded span, and says where the read left runs out", () => {

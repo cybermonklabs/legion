@@ -26,7 +26,7 @@ import { graphNode } from "../../../__tests__/graph-fixture";
 import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { lostConnectionReads } from "../../../api/event-refresh";
-import { issueTimelineQuery } from "../../../api/queries";
+import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -94,6 +94,9 @@ function renderTimeline(
   })
 ): RenderResult {
   if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
+  if (client.getQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey) === undefined) {
+    client.setQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey, []);
+  }
   return render(timelineTree(props, client));
 }
 
@@ -2486,6 +2489,32 @@ test("an arrow that would turn down within 5 pixels of the due, finish or now li
     expect(Math.abs(startX - dueX), "the arrow would turn on the due line").toBeLessThan(5);
     expect(turns).toHaveLength(1);
     expect(turns.every((turn) => turn - dueX >= 5)).toBe(true);
+  } finally {
+    view?.unmount();
+    rects.mockRestore();
+  }
+});
+
+test("an arrow leaves its bar at the bar's right end and goes down, and does not run back along the bar to a start before that end", () => {
+  const rects = trackRects(["a", "b"]);
+  let view: RenderResult | undefined;
+  try {
+    view = renderTimeline(
+      timelineRead([
+        timelineTask("a", {
+          estimate_minutes: 20 * 60,
+          runs: [timelineRun("implement", -2, null)],
+        }),
+        timelineTask("b", {
+          estimate_minutes: 10 * 60,
+          needs: ["a"],
+          runs: [timelineRun("implement", -1, null)],
+        }),
+      ])
+    );
+    const path = /^M(\d+) (\d+)H(\d+)V/.exec(linkPaths(view));
+    expect(path, linkPaths(view)).not.toBeNull();
+    expect(Number(path?.[3])).toBeGreaterThan(Number(path?.[1]));
   } finally {
     view?.unmount();
     rects.mockRestore();

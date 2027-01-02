@@ -94,6 +94,7 @@ export interface Frame {
   readonly now: number;
   readonly ratio: TimelineEstimateRatio | null;
   readonly room: number;
+  readonly sameDay: (one: number, other: number) => boolean;
   readonly when: (at: number) => string;
 }
 
@@ -135,7 +136,7 @@ export const DOCUMENT_LOOK = pageTimelineDocument;
 
 export const CLOSED_LOOK = pageTimelineClosed;
 
-const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
+export const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
   done: ["done", "text-issue-ring-done"],
   not_started: ["backlog", "text-issue-ring-idle"],
   under_way: ["testing", "text-issue-ring-active"],

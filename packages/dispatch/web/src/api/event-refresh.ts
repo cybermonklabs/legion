@@ -24,6 +24,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
   IssueTimeline,
+  MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -1451,7 +1452,8 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && (key[2] === "steps" || key[2] === "timeline"),
+    matchesKey: (key) =>
+      key.length === 3 && (key[2] === "steps" || key[2] === "timeline" || key[2] === "milestones"),
     discardData: true,
   },
 ];
@@ -1578,6 +1580,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       },
       { exact: true, queryKey: ["issue", issue, "timeline"] },
       timelinesListing([issue]),
+      ...(event.type === "plan.recorded"
+        ? [{ exact: true, queryKey: ["issue", issue, "milestones"] }]
+        : []),
     ];
   }
   if (event.type === "milestone.recorded") {
@@ -1585,6 +1590,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
+      { exact: true, queryKey: ["issue", key, "milestones"] },
     ];
   }
   if (event.type === "priority.updated") {
@@ -2230,8 +2236,50 @@ export function newVersionTargets(
   );
 }
 
+function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
+  const key = event.issue_key;
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
+        ),
+    },
+  ];
+}
+
+const MILESTONE_ASK_EVENTS: ReadonlySet<string> = new Set([
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.opened",
+  "ask.resolved",
+]);
+
+function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
+  if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
+  const id = payloadString(event, "id");
+  if (id === undefined) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          (milestone.waits_for?.asks ?? []).includes(id)
+        ),
+    },
+  ];
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...milestoneMemberTargets(event), ...milestoneAskTargets(event));
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);

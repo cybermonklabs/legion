@@ -13,6 +13,7 @@ import {
   pageGanttLink,
   pageGanttLinkFocused,
   pageGanttPlanned,
+  pageHairBorder,
   pagePaperBg,
   pageTimelineLate,
 } from "../../../theme/classes";
@@ -228,7 +229,7 @@ function pressesRow(target: EventTarget | null, before: string | undefined): boo
   const selection = window.getSelection();
   return (
     target instanceof Element &&
-    target.closest("a, button") === null &&
+    target.closest("a, button, input, [data-plan-control]") === null &&
     (selection?.type !== "Range" || selection.toString() === before)
   );
 }
@@ -322,7 +323,7 @@ export function GanttChart({
         if (from === undefined || to === undefined) return [];
         const x1 = Math.round(from.right - frame.left);
         const y1 = Math.round(from.top - frame.top + from.height / 2);
-        const x = clear(Math.round(to.left - frame.left + ARROW_INSET));
+        const x = clear(Math.max(x1 + ARROW_INSET, Math.round(to.left - frame.left + ARROW_INSET)));
         const down = to.top > from.top;
         const end = Math.round(down ? to.top - frame.top - 1 : to.bottom - frame.top + 1);
         const head = down ? end - ARROW_HEAD : end + ARROW_HEAD;
@@ -406,7 +407,7 @@ export function GanttChart({
           />
         </div>
       </div>
-      {strips.map((strip) => (
+      {strips.map((strip, index) => (
         <div
           className={`${CHART_COLUMNS} items-stretch border-t max-[761px]:flex max-[761px]:flex-col max-[761px]:items-stretch max-[761px]:border-0 ${pageLineBorder}`}
           data-plan-strip={strip}
@@ -415,12 +416,12 @@ export function GanttChart({
           <div className="min-w-0 px-3 py-2 text-sm max-[761px]:px-0">
             {draw({ kind: "label", strip })}
           </div>
-          <div className="relative min-h-[54px] min-w-0 max-[761px]:h-10">
+          <div className="relative min-h-[54px] min-w-0 max-[761px]:min-h-10">
             <AxisGrid axis={axis} />
             {draw({ kind: "track", strip })}
             <TimeMarks
               axis={axis}
-              band={false}
+              band={index === 0}
               due={due}
               dueDate={dueDate}
               finish={finish}
@@ -430,9 +431,10 @@ export function GanttChart({
         </div>
       ))}
       <div aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={blur} role="tree">
-        {places.map((place) => (
+        {places.map((place, index) => (
           <BarRow
             axis={axis}
+            band={strips.length === 0 && index === 0}
             bars={place.line}
             due={due}
             dueDate={dueDate}
@@ -482,6 +484,17 @@ export function GanttChart({
   );
 }
 
+const HEADING_ROW =
+  "min-h-9 items-end border-t outline-none max-[761px]:mt-4 max-[761px]:block max-[761px]:border-t-0";
+const CARD_ROW =
+  "min-h-[54px] cursor-pointer items-stretch border-t outline-none max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:border-x max-[761px]:px-3 max-[761px]:py-2";
+const CARD_PLACE = {
+  alone: "max-[761px]:my-2 max-[761px]:rounded-lg max-[761px]:border-b",
+  head: "max-[761px]:mt-2 max-[761px]:rounded-t-lg",
+  inside: "",
+  last: "max-[761px]:mb-2 max-[761px]:rounded-b-lg max-[761px]:border-b",
+} as const;
+
 /**
  * One row of the chart (the prototype's `.prow`, and its `.pitem` card at 760 px and below): its
  * words - its label, its facts, and its details where the caller opens them - and its track. The
@@ -506,6 +519,7 @@ export function GanttChart({
  */
 function BarRow({
   axis,
+  band,
   bars,
   children: draw,
   due,
@@ -521,6 +535,7 @@ function BarRow({
   tabStop,
 }: {
   axis: GanttAxis;
+  band: boolean;
   bars: GanttBars;
   children: GanttChartProps["children"];
   due: number | undefined;
@@ -535,7 +550,8 @@ function BarRow({
   open: boolean;
   tabStop: boolean;
 }): ReactNode {
-  const { late = false, planned, row } = bars;
+  const { heading = false, late = false, member, planned, row, summary } = bars;
+  const step = member === undefined ? "" : "max-[761px]:pl-6";
   const ref = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(ref, focused);
   const down = useRef<
@@ -547,11 +563,17 @@ function BarRow({
   return (
     <div
       aria-labelledby={`${nameId}-words ${nameId}-facts`}
-      aria-level={1}
-      className={`${CHART_COLUMNS} min-h-[54px] cursor-pointer items-stretch border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
-        focused ? pageFocusedRow : ""
-      }`}
+      aria-level={member === undefined ? 1 : 2}
+      className={`${CHART_COLUMNS} ${
+        heading
+          ? HEADING_ROW
+          : `${CARD_ROW} ${CARD_PLACE[summary === "open" ? "head" : (member ?? "alone")]}`
+      } ${summary === undefined || focused ? "" : "bg-page-mark"} ${
+        summary === undefined ? pageLineBorder : pageHairBorder
+      } ${focused ? pageFocusedRow : ""}`}
       {...marks}
+      data-plan-member={member}
+      data-plan-summary={summary}
       data-plan-bar-row={row.key}
       onClick={(event) => {
         const from = down.current;
@@ -587,48 +609,64 @@ function BarRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className="min-w-0 px-3 py-2 max-[761px]:contents">
+      <div
+        className={`min-w-0 py-2 pr-3 ${member === undefined ? "pl-3" : "pl-8"} max-[761px]:contents`}
+      >
         <p
-          className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
+          className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full ${step}`}
           data-node-words=""
           id={`${nameId}-words`}
         >
           {draw({ kind: "label", row })}
         </p>
         <div
-          className={`mt-px min-w-0 text-xs ${pageQuietText} max-[761px]:basis-full`}
+          className={`mt-px min-w-0 text-xs ${pageQuietText} max-[761px]:basis-full ${step}`}
           data-plan-facts=""
           id={`${nameId}-facts`}
         >
           {draw({ kind: "facts", row })}
         </div>
         {details === null || details === undefined ? null : (
-          <div className="mt-1 min-w-0 text-xs max-[761px]:basis-full" data-plan-details="">
+          <div
+            className={`mt-1 min-w-0 text-xs max-[761px]:basis-full ${step}`}
+            data-plan-details=""
+          >
             {details}
           </div>
         )}
       </div>
-      <div
-        className="relative min-h-[54px] min-w-0 overflow-x-clip max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md max-[761px]:bg-page-mark"
-        data-plan-track=""
-      >
-        <AxisGrid axis={axis} />
-        {planned === undefined || plannedStyle === undefined ? null : (
-          <span
-            aria-hidden="true"
-            className={`absolute top-[14px] block h-2.5 rounded-xs ${
-              late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
-            } max-[761px]:top-1`}
-            data-from={iso(planned.from)}
-            data-plan-bar={row.key}
-            {...(late ? { "data-plan-late": "" } : {})}
-            data-to={iso(planned.to)}
-            style={plannedStyle}
+      {heading ? null : (
+        <div
+          className={`relative min-h-[54px] min-w-0 overflow-x-clip max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md ${
+            summary === undefined ? "max-[761px]:bg-page-mark" : "max-[761px]:bg-page-paper"
+          }`}
+          data-plan-track=""
+        >
+          <AxisGrid axis={axis} strong={summary !== undefined} />
+          {planned === undefined || plannedStyle === undefined ? null : (
+            <span
+              aria-hidden="true"
+              className={`absolute top-[14px] block h-2.5 rounded-xs ${
+                late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
+              } max-[761px]:top-1`}
+              data-from={iso(planned.from)}
+              data-plan-bar={row.key}
+              {...(late ? { "data-plan-late": "" } : {})}
+              data-to={iso(planned.to)}
+              style={plannedStyle}
+            />
+          )}
+          {draw({ kind: "track", row })}
+          <TimeMarks
+            axis={axis}
+            band={band}
+            due={due}
+            dueDate={dueDate}
+            finish={finish}
+            now={now}
           />
-        )}
-        {draw({ kind: "track", row })}
-        <TimeMarks axis={axis} due={due} dueDate={dueDate} finish={finish} now={now} />
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -13,6 +13,10 @@ function cut(name: string): string {
   return `${title.slice(0, space > 0 ? space : TITLE_LENGTH).trimEnd()}…`;
 }
 
+function orSooner(day: string, sooner: boolean): string {
+  return sooner ? `${day} or sooner` : day;
+}
+
 export const TIMELINE_WORDS = {
   agents: "Legion's agents",
   agents_most: (most: number, atLeast = false) =>
@@ -89,8 +93,7 @@ export const TIMELINE_WORDS = {
       ...(underWay === 0 ? [] : [`${underWay} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
-  finish: (day: string, sooner = false) =>
-    `Expected to finish about ${day}${sooner ? " or sooner" : ""}`,
+  finish: (day: string, sooner = false) => `Expected to finish about ${orSooner(day, sooner)}`,
   finish_at_once: (most: number, atLeast = false) =>
     atLeast
       ? `At least ${most} ${most === 1 ? "task" : "tasks"} at once so far; the forecast takes ${most}.`
@@ -103,8 +106,69 @@ export const TIMELINE_WORDS = {
       ? "A running task with no expected day holds one of them."
       : `${held} running tasks with no expected day hold ${held} of them.`,
   finish_between: (days: string) => `(${days})`,
-  finish_edge: (day: string, sooner = false) => `Finish ${day}${sooner ? " or sooner" : ""}`,
+  finish_edge: (day: string, sooner = false) => `Finish ${orSooner(day, sooner)}`,
   finish_late: (due: string) => `Late: due ${due}.`,
+  milestone_late: (due: string) => `Late: due ${due}.`,
+  milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
+  milestone_due: (due: string) => `Due ${due}.`,
+  milestone_no_due: "No due day.",
+  needs_you: "needs you",
+  needs_you_title: (title: string) => `Open the question: ${title}`,
+  needs_you_more: (count: number) => ` and ${count} more`,
+  milestone_asks: "Questions:",
+  milestone_ask_state: { answered: "answered", open: "not answered", resolved: "closed" },
+  milestone_asks_more: (count: number) => `and ${count} more`,
+  milestone_due_label: "Due day",
+  milestone_due_control: (name: string) => `Due day of ${name}`,
+  milestone_due_clear: (name: string) => `Clear the due day of ${name}`,
+  milestone_due_write: (name: string, key: string) => `Due day of ${name} on ${key}`,
+  milestone_expected: (day: string) => ` Expected ${day}.`,
+  milestone_expected_moved: (day: string) => ` Expected ${day},`,
+  milestone_first_said: (day: string) => ` first said ${day}.`,
+  milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
+  milestone_no_estimate: " No estimate.",
+  milestone_tasks_point: (day: string, none: number, sooner = false) =>
+    none === 0
+      ? `Its tasks point to ${orSooner(day, sooner)}.`
+      : `Its tasks point to ${orSooner(day, sooner)}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
+  milestone_forecast_late: (day: string, sooner = false) =>
+    ` Its tasks point to ${orSooner(day, sooner)}.`,
+  milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
+  milestone_waits_more: (names: readonly string[], more: number) =>
+    names.length === 0
+      ? `Waits for ${more} ${more === 1 ? "issue" : "issues"} not shown.`
+      : more > 0
+        ? `Waits for ${names.join(", ")} and ${more} more.`
+        : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
+  milestone_issues: "Issues:",
+  milestone_issues_more: (more: number) => `and ${more} more`,
+  milestone_issues_hidden: (count: number) =>
+    count === 1 ? "1 issue not shown" : `${count} issues not shown`,
+  milestone_asks_hidden: (count: number) =>
+    count === 1 ? "1 question not shown" : `${count} questions not shown`,
+  milestones_unreadable: "The milestones could not be read.",
+  milestone_member_closed: (day: string) => `closed ${day}`,
+  milestone_no_end: (unseen: number) =>
+    unseen > 0
+      ? ` No expected end: ${unseen} of its tasks ${unseen === 1 ? "is" : "are"} not on this timeline.`
+      : " No expected end: some of its tasks have no date.",
+  milestone_done: (day: string, late: number) =>
+    late > 0 ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} late.` : `Done ${day}.`,
+  milestone_finished: "All tasks finished, not marked done.",
+  milestone_empty: "No tasks in the plan.",
+  milestone_tasks: (done: number, of: number) => `${done} of ${of} tasks finished`,
+  milestone_unseen: (count: number) => `, ${count} not on this timeline`,
+  milestone_missing: (count: number) => `, ${count} no longer in the plan`,
+  milestone_hours: (used: string, expected: string) => `${used} used of ${expected} expected`,
+  milestone_unestimated: (count: number) =>
+    `, ${count} ${count === 1 ? "task" : "tasks"} without an estimate`,
+  milestone_range: (early: string, last: string) => `Expected between ${early} and ${last}.`,
+  milestone_set_by: (who: string, day: string) => `Due day set by ${who} on ${day}.`,
+  milestone_diamond: (name: string, due: string) => `${name}: due ${due}`,
+  milestone_phone_due: (due: string) => `Due ${due}`,
+  milestone_due_key: "Milestone due day",
+  milestone_after_due_key: "After a milestone's due day",
+  milestone_outside: "Tasks in no milestone",
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_sooner:
     "Some runs have no end time or were left out of the read, so the work may finish sooner.",
@@ -137,6 +201,9 @@ export const TIMELINE_WORDS = {
   more_tasks: (count: number) => `${count} more ${count === 1 ? "task" : "tasks"}`,
   need: (name: string) => inSentence(name),
   no_finish: (why: string) => `No finish date: ${why}.`,
+  milestones_unestimated: (count: number) =>
+    count === 1 ? "1 milestone has no estimate" : `${count} milestones have no estimate`,
+  finish_from_milestones: "The latest day that the owners of its open milestones expect.",
   not_shown: (tasks: number, children: number) =>
     `${[
       ...(tasks === 0 ? [] : [`${tasks} ${tasks === 1 ? "task" : "tasks"}`]),

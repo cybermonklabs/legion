@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -87,6 +88,14 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
 		return false, legionkit.ErrReportMissing
 	}
+	worker := cmp.Or(headers.Get("X-Dispatch-Task-Session"), headers.Get("X-Dispatch-Task-Team"), headers.Get("X-Dispatch-Task-Binding")) == ""
+	if worker {
+		if err := legionkit.AuthorizeTaskLaunchWorker(ctx, tx, target, number, writer, attempt); err != nil {
+			return false, err
+		}
+	} else if !writer.ProvesProjectDaemon(attempt.TeamProject) {
+		return false, core.ErrReportSession
+	}
 	latest := attempt.LatestLaunch()
 	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
 	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
@@ -95,8 +104,10 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 		return false, core.ErrReportStale
 	}
 	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
-	if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
-		return false, err
+	if !worker {
+		if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+			return false, err
+		}
 	}
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 		return false, err
