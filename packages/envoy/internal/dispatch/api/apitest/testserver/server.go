@@ -497,7 +497,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
 	}
-	return mux, database, deps, served
+	return apitest.ObserveRouteMisses(t, mux, mux), database, deps, served
 }
 
 func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
