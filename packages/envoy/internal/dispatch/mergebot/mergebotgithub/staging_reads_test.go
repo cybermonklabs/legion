@@ -201,8 +201,6 @@ func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The staging reads the members' changes only for a file with the build graph; without it
-			// the staging's cause is StagingCause with no changes.
 			for _, job := range failures.Jobs {
 				if job.Evidence.File != nil && job.Evidence.File.HasGraph() {
 					t.Fatalf("job %s: a labels-only artifact gave a file with the build graph: %+v", job.Name, job.Evidence.File)
@@ -226,9 +224,6 @@ func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
 	}
 }
 
-// oneJobLandBEP is the build event file of a staging's one CI job for a failure: a failed test, a
-// failed or killed build, or both, stamped with the staging's commit and base unless the failure is
-// "unstamped".
 func oneJobLandBEP(failure, failed, mixed string) string {
 	var completion, testEvents string
 	switch failure {
