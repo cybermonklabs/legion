@@ -29,9 +29,9 @@ func TestAWriteThatWaitedLongMeetsTheChangesThatItLetGoBeforeIt(t *testing.T) {
 	limits := process.store.Pool.TurnLimits()
 	limits.Release = 200 * time.Millisecond
 	process.store.Pool.SetTurnLimitsForTest(limits)
-	read := apitest.ReadTestIssue(t, process.handler, child)
+	read := apitest.ReadIssue(t, process.handler, child, "alice")
 
-	release := process.holdOwner(t, store.IssueOwner(parent))
+	release := holdIssueInTheProcessOf(t, process.store.Pool, parent)
 	status := process.send(t, turnPatch(child, "the status write", map[string]any{"status": "in_progress", "expected_sequence": read.LastSeq}))
 	if place := process.awaitPlaces(t, "the status write to wait for the parent", status); place.InMemory != 1 {
 		t.Fatalf("while the parent is busy, the status write has the place %s", place)
@@ -45,7 +45,7 @@ func TestAWriteThatWaitedLongMeetsTheChangesThatItLetGoBeforeIt(t *testing.T) {
 
 	testwait.Receive(t, "the status write to answer once the parent is free", status.done)
 	apitest.RequireRefused(t, status.response, http.StatusConflict, "ISSUE_CHANGED")
-	if after := apitest.ReadTestIssue(t, process.handler, child); after.Status != read.Status {
+	if after := apitest.ReadIssue(t, process.handler, child, "alice"); after.Status != read.Status {
 		t.Errorf("the refused write changed the status from %s to %s", read.Status, after.Status)
 	}
 }
@@ -82,7 +82,7 @@ func TestAWriteThatPostgresEndsForADeadlockTriesAgain(t *testing.T) {
 	crossed.Release()
 
 	requireTurnsSucceed(t, status)
-	if after := apitest.ReadTestIssue(t, process.handler, child); after.Status != "in_progress" {
+	if after := apitest.ReadIssue(t, process.handler, child, "alice"); after.Status != "in_progress" {
 		t.Errorf("the status after the write = %s, want in_progress", after.Status)
 	}
 }

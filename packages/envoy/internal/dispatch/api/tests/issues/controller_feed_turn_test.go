@@ -218,6 +218,10 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 			[]store.Owner{store.IssueOwner(issue)}},
 		{"a parent", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": nil}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(child)}},
+		{"a close through the state route", http.MethodPut, "/api/v2/issues/" + child + "/state", map[string]any{"state": "done"}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child)}},
+		{"a parent through the state route", http.MethodPut, "/api/v2/issues/" + child + "/state", map[string]any{"parent": nil}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child)}},
 		{"a priority above an issue of the project", http.MethodPatch, "/api/v1/issues/" + elsewhere, map[string]any{"priority": 1}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(elsewhere)}},
 	} {

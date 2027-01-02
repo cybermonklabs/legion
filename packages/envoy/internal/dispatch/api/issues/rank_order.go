@@ -142,7 +142,8 @@ func (s *Server) projectsAwaitingRankOrder(ctx context.Context) ([]string, error
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (waiting string, err error) {
-		return waiting, row.Scan(&waiting, nil)
+		err = row.Scan(&waiting, nil)
+		return waiting, err
 	})
 }
 

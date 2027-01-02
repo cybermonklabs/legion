@@ -14,6 +14,8 @@ type ControllerFeed struct {
 	Closed, Changed []string
 }
 
+const tellsItsController = `exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)`
+
 // LockProjects takes the row of each project whose events the write can number, in one statement and
 // in the order of the keys, as the trigger events_controller_feed_lock does. It stands before the
 // write's first write, and in the opening only when no work on a document follows: a write that waits
@@ -34,7 +36,7 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 				select i.project_key from issues i where i.key = any($1::text[])
 				union all select b.project_key from below b
 			)
-			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
+			and `+tellsItsController+`
 		order by p.key for no key update of p`, feed.Closed, feed.Changed)
 	return err
 }
@@ -42,7 +44,7 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 const projectsServing = `
 	from projects p
 	where p.key in (select i.project_key from priority_members m join issues i on i.key = m.issue_key where m.priority_id = $1)
-		and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
+		and ` + tellsItsController + `
 	order by p.key`
 
 // LockOwnersServing takes the owner lock of each project whose controller a change of the priority id

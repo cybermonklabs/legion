@@ -106,51 +106,28 @@ func TestAWriterPassesAnEditOnlyWhileADocumentLoads(t *testing.T) {
 
 func TestAnEditCountsAmongTheRequestsThatWaitFromItsArrival(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database, issue := openTestStore(t), turnIssues(1)[0]
 	limits := defaultTurnLimits
 	limits.Requests = 2
-	for _, behind := range []struct {
-		name   string
-		holder bool
-		issue  Owner
-		want   turnCounts
-	}{
-		{"a writer of its issue", true, IssueOwner("TRN-1"), turnCounts{inMemory: 2, working: 1}},
-		{"the load of an earlier edit", false, IssueOwner("TRN-2"), turnCounts{inMemory: 1, loading: 1}},
-	} {
-		t.Run(behind.name, func(t *testing.T) {
-			t.Parallel()
-			process := newTurnProcess(t, database, "turn-load-full", limits)
-			load := newParkedLoad(behind.issue)
-			t.Cleanup(load.finish)
-			edit := func(what string) <-chan turnWriteResult {
-				return process.startLoading(turnRequestContext(t), what, load.TurnLoad, lockEach(behind.issue))
-			}
-			var holder pgx.Tx
-			if behind.holder {
-				holder = process.begin(turnRequestContext(t), "the holder", behind.issue)
-			}
-			first := edit("the first edit")
-			if !behind.holder {
-				testwait.Receive(t, "the first edit to load", load.reached)
-			}
-			second := edit("the second edit")
-			process.awaitCounts("as many edits as may wait", behind.want)
-			loaded := load.loads.Load()
-			got := testwait.Receive(t, "one more edit to be refused", edit("one more edit"))
-			var refusal *TurnRefusedError
-			if !errors.As(got.err, &refusal) || !refusal.Full || refusal.Owner != behind.issue {
-				t.Errorf("one more edit got %v, want a refusal for a full queue that names %s", got.err, behind.issue.Key)
-			}
-			load.requireLoads(t, "with the refused edit the document", loaded)
-			if holder != nil {
-				requireTurnCommit(t, holder)
-			}
-			load.finish()
-			commitEach(t, process, []<-chan turnWriteResult{first, second})
-			process.requireNobodyLeft()
-		})
+	process := newTurnProcess(t, database, "turn-load-full", limits)
+	load := newParkedLoad(issue)
+	t.Cleanup(load.finish)
+	edit := func(what string) <-chan turnWriteResult {
+		return process.startLoading(turnRequestContext(t), what, load.TurnLoad, lockEach(issue))
 	}
+	holder := process.begin(turnRequestContext(t), "the holder", issue)
+	waiting := []<-chan turnWriteResult{edit("the first edit"), edit("the second edit")}
+	process.awaitCounts("as many edits as may wait", turnCounts{inMemory: 2, working: 1})
+	got := testwait.Receive(t, "one more edit to be refused", edit("one more edit"))
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || !refusal.Full || refusal.Owner != issue {
+		t.Errorf("one more edit got %v, want a refusal for a full queue that names %s", got.err, issue.Key)
+	}
+	load.requireLoads(t, "with the refused edit the document", 0)
+	requireTurnCommit(t, holder)
+	load.finish()
+	commitEach(t, process, waiting)
+	process.requireNobodyLeft()
 }
 
 func TestAnEditWhoseOpeningRunsAgainLoadsOnce(t *testing.T) {
@@ -238,6 +215,38 @@ func TestTheNextEditGoesHoweverALoadEnds(t *testing.T) {
 			process.requireNobodyLeft()
 		})
 	}
+}
+
+func TestEditsThatWaitForTheirDocumentTakeNoPlaceOfTheRequestsOfTheIssue(t *testing.T) {
+	t.Parallel()
+	database, issue := openTestStore(t), turnIssues(1)[0]
+	limits := defaultTurnLimits
+	limits.Requests = 2
+	process := newTurnProcess(t, database, "turn-load-aside", limits)
+	load := newParkedLoad(issue)
+	t.Cleanup(load.finish)
+	first := process.startLoading(turnRequestContext(t), "the first edit", load.TurnLoad, lockEach(issue))
+	testwait.Receive(t, "the first edit to load", load.reached)
+	edits := []<-chan turnWriteResult{first}
+	for _, what := range []string{"the second edit", "the third edit"} {
+		edits = append(edits, process.startLoading(turnRequestContext(t), what, load.TurnLoad, lockEach(issue)))
+	}
+	process.awaitCounts("two edits behind the load", turnCounts{inMemory: 2, loading: 1})
+	holder := process.begin(turnRequestContext(t), "a comment that passes the edits", issue)
+	waiting := []<-chan turnWriteResult{
+		process.start(turnRequestContext(t), "the first comment that waits", lockEach(issue)),
+		process.start(turnRequestContext(t), "the second comment that waits", lockEach(issue)),
+	}
+	process.awaitCounts("two comments beside the three edits", turnCounts{inMemory: 4, loading: 1, working: 1})
+	got := testwait.Receive(t, "one more comment to be refused", process.start(turnRequestContext(t), "one more comment", lockEach(issue)))
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || !refusal.Full {
+		t.Errorf("one more comment got %v, want a refusal for a full queue", got.err)
+	}
+	requireTurnCommit(t, holder)
+	load.finish()
+	commitEach(t, process, append(waiting, edits...))
+	process.requireNobodyLeft()
 }
 
 func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {

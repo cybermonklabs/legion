@@ -18,11 +18,9 @@ import (
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
 
 type shippedPullRequest struct {
-	Repo        string
-	Number      int
-	IssueKey    string
-	RunID       int64
-	CompletedAt time.Time
+	Repo     string
+	Number   int
+	IssueKey string
 }
 
 const deployedEventRecorded = `exists (
@@ -68,7 +66,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
 	rows, err := pool.Query(ctx, `
-		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
+		select pr.repo, pr.number, pr.issue_key
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
 		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
@@ -82,7 +80,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	var shipped []shippedPullRequest
 	for rows.Next() {
 		var pr shippedPullRequest
-		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt); err != nil {
+		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey); err != nil {
 			return nil, err
 		}
 		shipped = append(shipped, pr)
@@ -101,14 +99,15 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 			return store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
-			var deploy int64
+			var deploy, run int64
+			var completedAt time.Time
 			switch err := tx.QueryRow(ctx, `
 				select ship.ship_deploy, ship.ship_run, ship.ship_at
 				from delivery_pull_requests pr
 				`+pullRequestShipJoin("pr")+`
 				where pr.repo = $1 and pr.number = $2 and pr.issue_key = $3 and pr.merged_at is not null and pr.deployed_event_at is null
 					and ship.ship_run is not null and not `+deployedEventRecorded+`
-			`, pr.Repo, pr.Number, pr.IssueKey).Scan(&deploy, &pr.RunID, &pr.CompletedAt); {
+			`, pr.Repo, pr.Number, pr.IssueKey).Scan(&deploy, &run, &completedAt); {
 			case errors.Is(err, pgx.ErrNoRows):
 				return tx.Rollback(ctx)
 			case err != nil:
@@ -122,7 +121,7 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 				return tx.Rollback(ctx)
 			}
 			event, err = broker.Append(ctx, tx, model.IssueDeployed.New(model.Event{IssueKey: &pr.IssueKey}, DeployedEventActor,
-				model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC()}))
+				model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: run, CompletedAt: completedAt.UTC()}))
 			if err != nil {
 				return err
 			}

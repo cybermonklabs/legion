@@ -416,7 +416,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			attributeLinearHistory(t, ctx, pool, deliveryRepo, settings.Production())
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})
+				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue})
 				return err
 			}
 		}, text(`select count(*)::text from events where type = 'issue.deployed'`)},

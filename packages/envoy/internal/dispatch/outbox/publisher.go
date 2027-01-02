@@ -557,8 +557,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
 		// accepted and releases the rest. The ends of the refused copies wait for their issues, and
-		// have one time together, since each keeps the publisher's lane lock while it waits. The
-		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
+		// those of one call have one time together, since each keeps the publisher's lane lock while
+		// it waits. The record has a time of its own, so that a busy issue never leaves the batch unrecorded.
 		written := context.WithoutCancel(ctx)
 		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
 		defer endsOver()

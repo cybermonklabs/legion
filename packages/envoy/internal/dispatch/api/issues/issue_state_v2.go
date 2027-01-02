@@ -152,8 +152,9 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		}
 		var failed *docs.ClosePreparationError
 		var missed *issueStateTreesMissedError
+		var refused *store.TurnRefusedError
 		switch {
-		case docs.IsTransactionSchemaChanged(err):
+		case docs.IsTransactionSchemaChanged(err), errors.As(err, &refused):
 			return core.StatusChangeAnswer{}, err
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
@@ -526,7 +527,7 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 		}
 		locks.chains[step.Key] = chain
 		locks.owners = append(locks.owners, chain...)
-		if !step.Reparent && !step.ChangesStatus() && !reopens[step.Key] {
+		if !step.Reparent && !step.ChangesStatus() && !step.Closes() && !reopens[step.Key] {
 			continue
 		}
 		if step.Reparent {

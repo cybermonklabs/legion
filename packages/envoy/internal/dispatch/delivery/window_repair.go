@@ -158,12 +158,16 @@ func (r *WindowReconcile) Sweep(ctx context.Context) (bool, error) {
 	return r.sweep(ctx, r.events == nil)
 }
 
+func (r *WindowReconcile) passContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
+	return r.clock.WithTimeout(outer, windowPassTimeout)
+}
+
 func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
 	if len(r.repos) == 0 {
 		return true, nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
-	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
+	ctx, cancel := r.passContext(ctx)
 	defer cancel()
 	start := r.clock.Now()
 	cost := windowPassCost{lane: githubapp.GraphQLBulk}

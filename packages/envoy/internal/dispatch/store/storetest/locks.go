@@ -269,6 +269,9 @@ func OpenFollowed(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, C
 	return opened, lent.pid.Load, nil
 }
 
+// WaitForQueuedBehind waits until backend waits in PostgreSQL behind a lock of holder, or its call has
+// answered. It does not see a write that waits for its turn in its process's memory (Pool.BeginInTurn),
+// which has no backend yet.
 func WaitForQueuedBehind[T any, B BackendPID](t testing.TB, holder pgx.Tx, backend B, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()

@@ -1364,6 +1364,28 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		{"a commit of work that outlives the request", true, func(ctx context.Context) error {
 			return commits(write)(WithoutAttempt(ctx))
 		}},
+		{"a statement on the pool that writes nothing", true, func(ctx context.Context) error {
+			_, err := process.pool.Exec(ctx, `select 1`)
+			return err
+		}},
+		{"a write on the pool with no transaction of its own", false, func(ctx context.Context) error {
+			_, err := process.pool.Exec(ctx, write)
+			return err
+		}},
+		{"a batch on the pool that writes", false, func(ctx context.Context) error {
+			batch := &pgx.Batch{}
+			batch.Queue(`select 1`)
+			batch.Queue(write)
+			return process.pool.SendBatch(ctx, batch).Close()
+		}},
+		{"rows copied in on the pool", false, func(ctx context.Context) error {
+			_, err := process.pool.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{"key"}, pgx.CopyFromRows(nil))
+			return err
+		}},
+		{"a write on the pool beside the request's change", true, func(ctx context.Context) error {
+			_, err := process.pool.Exec(AsideFromRequest(ctx), write)
+			return err
+		}},
 		{"a rollback", true, func(ctx context.Context) error {
 			tx, err := begin(ctx, write)
 			if err != nil {

@@ -308,7 +308,7 @@ func (s *Server) markInboxReadUnder(
 // the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
-// (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
+// (lockThreadRead, replies.go) and in step 2 the row of its project too. A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 5 once for all the marks the request names
 // (writeMarksIn and lockMarkTargets, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
 // exclusively where the request moves a thread's read mark, and step 2 with the projects of the
@@ -502,21 +502,15 @@ func (s *Server) beginInboxMarks(
 			}
 			found = &read
 		}
-		if err := lockInboxReadOwners(ctx, tx, *found, store.LockOwnersShared); err != nil {
-			return err
+		targets := markTargets{threads: *found, projects: found.threadProjects()}
+		switch {
+		case dismissal == nil:
+		case dismissal.restore:
+			targets.restore.read = *found
+		default:
+			targets.dismiss.read = *found
 		}
-		if err := lockInboxProjects(ctx, tx, found.threadProjects()); err != nil {
-			return err
-		}
-		if dismissal != nil && !dismissal.restore {
-			if err := lockInboxAgentRoots(ctx, tx, found.agentRoots); err != nil {
-				return err
-			}
-		}
-		if err := lockInboxThreads(ctx, tx, login, *found); err != nil || dismissal == nil {
-			return err
-		}
-		return lockInboxAgentThreads(ctx, tx, login, found.agentRoots)
+		return lockMarkTargets(ctx, tx, login, targets)
 	})
 	if err != nil {
 		return inboxReadThreads{}, nil, err

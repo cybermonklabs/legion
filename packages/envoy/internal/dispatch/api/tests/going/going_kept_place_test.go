@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -160,7 +160,7 @@ func TestAGoingCallThatWaitsForItsRunHoldsUpNoWriteOfTheIssue(t *testing.T) {
 		storetest.WaitForLockWaiters(t, hold.Tx, 1)
 		rival := &lockstep.Hold{Name: "the lock of the run in another process", Step: lockstep.StepOwner}
 		lockstep.Begin(t, other, rival)
-		if err := core.LockGoingWrites(t.Context(), rival.Tx, scene.run); err != nil {
+		if err := going.LockGoingWrites(t.Context(), rival.Tx, scene.run); err != nil {
 			t.Fatalf("hold the run between two tries: %v", err)
 		}
 		answered := scene.comment(t, "the later comment")

@@ -11,7 +11,9 @@ import (
 )
 
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if err := LockAdvisory(ctx, tx, AdvisoryLock{Key: `hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0)`, Arg: email}); err != nil {
+	lock := AdvisoryLock{Key: `hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0)`, Arg: email}
+	take := advisorystore.LockMachineLoginApprovals(email, advisorystore.Exclusive)
+	if err := LockRegistered(ctx, tx, lock, take, advisorystore.Exclusive); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil

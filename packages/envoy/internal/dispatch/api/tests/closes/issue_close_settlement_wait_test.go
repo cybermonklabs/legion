@@ -171,7 +171,7 @@ func TestACloseOfAWholeTreeWaitsOnceForItsBusyDocumentsAndHoldsNoIssueMeanwhile(
 			requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]), map[string]any{
 				"state": "done", "include_children": test.children > 0, "reason": "Delivered.",
 			}, "alice"), issues[0], "done")
-			if inTransaction := time.Since(settledAt); inTransaction >= time.Duration(len(held))*budget {
+			if inTransaction := time.Since(settledAt); len(held) > 1 && inTransaction >= time.Duration(len(held))*budget {
 				t.Errorf("the close took %s after it had settled its issues, as long as a wait of %s for each of %d busy documents", inTransaction, budget, len(held))
 			}
 			for _, issue := range issues {

@@ -176,6 +176,16 @@ func lockMergeEvidence(ctx context.Context, tx pgx.Tx, issue string, basis workf
 	return held, nil
 }
 
+func (g *GateReader) beginWithMergeEvidence(
+	ctx context.Context, issue string, basis workflowstore.MergeEvidenceBasis,
+) (tx pgx.Tx, held *workflowstore.TaskWorkflow, err error) {
+	tx, err = g.S.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) (err error) {
+		held, err = lockMergeEvidence(ctx, tx, issue, basis)
+		return err
+	})
+	return tx, held, err
+}
+
 // evidenceOwners is issue and owners, sorted and without repeats.
 func evidenceOwners(issue string, owners []string) []string {
 	all := append([]string{issue}, owners...)
@@ -345,13 +355,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		}
 		receipts[i] = proof.Receipt
 	}
-	ctx = store.WithoutTurnRequest(ctx)
-	var held *workflowstore.TaskWorkflow
-	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		held = nil
-		held, err = lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
-		return err
-	})
+	tx, held, err := g.beginWithMergeEvidence(ctx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
 	if err != nil {
 		return err
 	}
@@ -405,13 +409,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
 		return core.ErrReportStale
 	}
-	ctx = store.WithoutTurnRequest(ctx)
-	var held *workflowstore.TaskWorkflow
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		held = nil
-		held, err = lockMergeEvidence(ctx, tx, issue, decided)
-		return err
-	})
+	tx, held, err := g.beginWithMergeEvidence(ctx, issue, decided)
 	if err != nil {
 		return err
 	}

@@ -47,12 +47,7 @@ func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, nu
 }
 
 func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult, wake bool) error {
-	ctx = store.WithoutTurnRequest(ctx)
-	var held *workflowstore.TaskWorkflow
-	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		held, err = lockMergeEvidence(ctx, tx, issue, evidence.basis)
-		return err
-	})
+	tx, held, err := g.beginWithMergeEvidence(ctx, issue, evidence.basis)
 	if err != nil {
 		return err
 	}
@@ -125,13 +120,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 
 func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string, live *joinedLiveVerification) error {
 	s := g.S
-	ctx = store.WithoutTurnRequest(ctx)
-	var held *workflowstore.TaskWorkflow
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		held = nil
-		held, err = lockMergeEvidence(ctx, tx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
-		return err
-	})
+	tx, held, err := g.beginWithMergeEvidence(ctx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
 	if err != nil {
 		return err
 	}
