@@ -358,6 +358,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"ask_block", removedAskPart},
 		{"lens_kind", "pre-mortem"},
 		{"constraint", "5eed0000-1e45-4000-8000-000000000001"},
+		{graphstore.KindRequirement, "5eed0000-1e45-4000-8000-000000000002"},
+		{graphstore.KindCheck, "5eed0000-1e45-4000-8000-000000000003"},
 		{"lens", backlinkLens},
 		{"lens_block", backlinkFinding},
 		{"risk", backlinkRisk},

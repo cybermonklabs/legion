@@ -71,7 +71,7 @@ func TestAPostThatCitesARequirementOrACheckNodeIsAnEdgeIntoIt(t *testing.T) {
 		if read.Node.Kind != node.kind || read.Node.Ref != node.address || read.Node.IssueKey == nil || *read.Node.IssueKey != rig.issue {
 			t.Errorf("GET /api/v1/references?to=%s answers the node %+v, want the %s of %s", node.address, read.Node, node.kind, rig.issue)
 		}
-		if got, want := apitest.EdgeEnds(read.Edges), []string{"in mentions " + comment}; !slices.Equal(got, want) {
+		if got, want := apitest.EdgeEnds(read.Edges), []string{"in mentions " + comment + "#b-b1"}; !slices.Equal(got, want) {
 			t.Errorf("GET /api/v1/references?to=%s answers the edges %q, want %q", node.address, got, want)
 		}
 	}
@@ -186,5 +186,20 @@ func TestAPlanTaskThatServesARequirementNodeIsAnEdgeIntoIt(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from block_refs where to_kind = 'requirement' and to_id = $1 and kind = 'serves'`,
 		nodeAddressID(requirement.Address)).Scan(&stored); err != nil || stored != 1 {
 		t.Errorf("block_refs holds %d serves into the requirement (%v), want 1", stored, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestALensOnARequirementOrCheckNodeAnswersAsAnAddressNobodyHolds(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	requirement := rig.requirement("alice", rig.source())
+	check := rig.check("alice", requirement.Address)
+	for _, on := range []string{requirement.Address, check.Address} {
+		refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice")
+		apitest.RequireRefused(t, refused, http.StatusNotFound, "NOT_FOUND", on)
+	}
+	if lenses := apitest.CountRows(t, rig.database, `select count(*) from graph_nodes where kind = 'lens'`); lenses != 0 {
+		t.Errorf("the refused invocations left %d lenses, want none", lenses)
 	}
 }
