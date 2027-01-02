@@ -33,11 +33,17 @@ def positive(value):
     return type(value) is int and 0 < value <= 2**63 - 1
 
 
+def nonnegative(value):
+    return type(value) is int and 0 <= value <= 2**63 - 1
+
+
 def matches(value, rule):
     if type(rule) is dict:
         return type(value) is dict and value.keys() == rule.keys() and all(
             matches(value[key], kind) for key, kind in rule.items()
         )
+    if type(rule) is list:
+        return type(value) is list and all(matches(item, rule[0]) for item in value)
     if isinstance(rule, re.Pattern):
         return type(value) is str and rule.fullmatch(value) is not None
     if callable(rule):
@@ -59,6 +65,19 @@ def unique_object(pairs):
 GRANT = {"task": WORK_TASK_KEY, "attempt": UUID, "team_run": UUID}
 LAUNCH = {**GRANT, "number": positive, "binding_id": UUID}
 REPORT = {"id": UUID, "attempt": UUID, "launch": positive, "binding_id": UUID, "count": 1}
+
+
+def task_key(value):
+    return value == "@plan" or matches(value, WORK_TASK_KEY)
+
+
+OBSERVATION = {
+    "plan": lambda value: value is None or matches(value, UUID),
+    "tasks": [task_key],
+    "attempts": [{**GRANT, "task": task_key, "current": lambda value: type(value) is bool}],
+    "merge_heads": [REF],
+    "verification_passes": nonnegative,
+}
 MOVE = {
     "issue": ISSUE, "event_type": "issue.updated", "status": "backlog", "event_id": positive,
     "head_before": positive, "before_seq": positive, "event_seq": positive, "committed_seq": positive, "oidc_cookie": True,
@@ -69,6 +88,7 @@ COMMON = {
     "take": GRANT, "launch": LAUNCH, "input_head_before": REF, "input_head_after": REF,
     "current_take_observed": True, "canonical_work_preserved": True,
     "parentage_unchanged": True, "no_duplicate_team": True,
+    "before": OBSERVATION, "after": OBSERVATION,
 }
 PLAN_TAKE = {
     "take": {**GRANT, "task": "@plan"}, "launch": {**LAUNCH, "task": "@plan"},
@@ -128,6 +148,14 @@ def validate_fixtures(fixtures):
         issues.update((source, executing))
         launch, take = row["launch"], row["take"]
         require(all(take[key] == launch[key] for key in GRANT))
+        before, after = row["before"], row["after"]
+        require(before["plan"] == row.get("plan_before") and after["plan"] == row["plan_after"])
+        require(take["task"] in after["tasks"] and set(before["tasks"]).issubset(after["tasks"]))
+        require(any(all(attempt[key] == take[key] for key in GRANT) for attempt in after["attempts"]))
+        for observation in (before, after):
+            require(len(observation["tasks"]) == len(set(observation["tasks"])))
+            observed_attempts = {attempt["attempt"] for attempt in observation["attempts"]}
+            require(len(observation["attempts"]) == len(observed_attempts))
         require(row["input_head_before"] == row["input_head_after"])
         require(take["attempt"] not in attempts and take["team_run"] not in teams and launch["binding_id"] not in bindings)
         attempts.add(take["attempt"])

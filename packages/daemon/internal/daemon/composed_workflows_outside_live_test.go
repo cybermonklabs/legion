@@ -544,6 +544,7 @@ type composedOutsidePull struct {
 	Repository string `json:"repository"`
 	Number     int    `json:"number"`
 	Head       string `json:"head"`
+	Merge      string `json:"merge"`
 }
 
 type composedOutsideWorkflow struct {
@@ -555,9 +556,10 @@ type composedOutsideWorkflow struct {
 		Version int                         `json:"version"`
 		Tasks   []composedOutsideDefinition `json:"tasks"`
 	} `json:"plan"`
-	Tasks        []composedOutsideSlot `json:"tasks"`
-	Attempts     []json.RawMessage     `json:"attempts"`
-	PullRequests []composedOutsidePull `json:"pull_requests"`
+	Tasks        []composedOutsideSlot       `json:"tasks"`
+	Attempts     []json.RawMessage           `json:"attempts"`
+	PullRequests []composedOutsidePull       `json:"pull_requests"`
+	Checks       []dispatch.WorkflowCheckSet `json:"checks"`
 }
 
 func (w composedOutsideWorkflow) slot(t *testing.T, id string) composedOutsideSlot {

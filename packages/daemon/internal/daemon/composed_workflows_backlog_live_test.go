@@ -257,6 +257,10 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 				gone := observe().gone()
 				return gone, gone
 			})
+			attempt := composedReviewAttemptAt(t, f.workflow("stopped-without-current-result", source.Key), taken.Attempt)
+			if attempt.Report != nil {
+				t.Fatal("the wrongly stopped scope already has a current result")
+			}
 		}
 		retained := observe()
 		if launch := readLaunch(); !retained.alive() || launch.ScopeEnd != nil || launch.ExecutionEndedAt != nil {

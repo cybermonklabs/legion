@@ -28,6 +28,7 @@ import (
 const workflowProductionModelWait = 90 * time.Second
 
 var setWorkflowProductionParentDeathSignal func(*exec.Cmd)
+var workflowProductionPeerPID func(net.Conn) int
 
 type workflowProductionAgent struct {
 	pid        int
@@ -83,7 +84,7 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 	if setup.ProductionRoot == "" {
 		return nil, nil
 	}
-	if setWorkflowProductionParentDeathSignal == nil {
+	if setWorkflowProductionParentDeathSignal == nil || workflowProductionPeerPID == nil {
 		return nil, errors.New("production gateway workers require Linux process lifetime tracking")
 	}
 	if !filepath.IsAbs(setup.ProductionRoot) || len(assignment) != 1 || assignment[0] == "" || start.BindingID == "" || start.Task == "" {
@@ -98,7 +99,7 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 		return nil, errors.New("WORKFLOW_PRODUCTION_GATEWAY_SECRET must name one broker secret")
 	}
 	base, err := url.Parse(setting(rigModelBaseEnv))
-	if err != nil || base.User != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || base.RawQuery != "" || base.Fragment != "" {
+	if err != nil || base.User != nil || base.Host == "" || base.Scheme != "https" || base.RawQuery != "" || base.Fragment != "" {
 		return nil, fmt.Errorf("%s must name the model gateway URL", rigModelBaseEnv)
 	}
 	omp := setting(liveOmpPathEnv)
@@ -182,7 +183,12 @@ func startWorkflowProductionAgent(t *testing.T, setup composedWorkerInput, start
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /receive", a.receiveWork)
 	mux.HandleFunc("POST /report", a.receiveReport)
-	a.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	a.server = &http.Server{
+		Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, workflowAgentPIDKey{}, workflowProductionPeerPID(conn))
+		},
+	}
 	go func(open net.Listener) { _ = a.server.Serve(open) }(listener)
 	listener = nil
 	t.Cleanup(a.stop)
@@ -280,10 +286,16 @@ func (a *workflowProductionAgent) author(t *testing.T, input composedWorkerRepor
 }
 
 type workflowProductionAgentCall struct {
-	PID       int    `json:"pid"`
 	Task      string `json:"task"`
 	BindingID string `json:"binding_id"`
 	FactsJSON string `json:"facts_json"`
+}
+
+type workflowAgentPIDKey struct{}
+
+func workflowAgentPID(r *http.Request) int {
+	pid, _ := r.Context().Value(workflowAgentPIDKey{}).(int)
+	return pid
 }
 
 func readWorkflowAgentJSON(reader io.Reader, dest any) bool {
@@ -295,19 +307,20 @@ func readWorkflowAgentJSON(reader io.Reader, dest any) bool {
 
 func (a *workflowProductionAgent) receiveWork(w http.ResponseWriter, r *http.Request) {
 	var call workflowProductionAgentCall
+	pid := workflowAgentPID(r)
 	if !readWorkflowAgentJSON(http.MaxBytesReader(w, r.Body, 64<<10), &call) ||
-		call.PID <= 1 || call.Task != a.start.Task || call.BindingID != a.start.BindingID {
+		pid <= 1 || call.Task != a.start.Task || call.BindingID != a.start.BindingID {
 		http.Error(w, "This is not the launch's task and binding.", http.StatusBadRequest)
 		return
 	}
 	a.mu.Lock()
 	if a.participant == 0 {
-		a.participant = call.PID
-		a.ready <- call.PID
+		a.participant = pid
+		a.ready <- pid
 	}
 	participant := a.participant
 	a.mu.Unlock()
-	if call.PID != participant {
+	if pid != participant {
 		http.Error(w, "The bound task already belongs to another process.", http.StatusConflict)
 		return
 	}
@@ -321,6 +334,7 @@ func (a *workflowProductionAgent) receiveWork(w http.ResponseWriter, r *http.Req
 func (a *workflowProductionAgent) receiveReport(w http.ResponseWriter, r *http.Request) {
 	var call workflowProductionAgentCall
 	var facts report.Facts
+	pid := workflowAgentPID(r)
 	if !readWorkflowAgentJSON(http.MaxBytesReader(w, r.Body, 64<<10), &call) ||
 		call.BindingID != a.start.BindingID || !readWorkflowAgentJSON(strings.NewReader(call.FactsJSON), &facts) {
 		http.Error(w, "Use this launch's binding and submit only the report facts as JSON text.", http.StatusBadRequest)
@@ -334,7 +348,7 @@ func (a *workflowProductionAgent) receiveReport(w http.ResponseWriter, r *http.R
 		http.Error(w, "Receive the assignment before reporting it.", http.StatusConflict)
 		return
 	}
-	if call.PID <= 1 || call.PID != a.participant || !facts.SameAs(a.facts) || a.reportWritten {
+	if pid <= 1 || pid != a.participant || !facts.SameAs(a.facts) || a.reportWritten {
 		a.mu.Unlock()
 		http.Error(w, "The report must preserve the facts returned for this assignment and can be submitted once.", http.StatusConflict)
 		return

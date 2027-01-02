@@ -132,6 +132,52 @@ func (f *composedOutside) productionCommon(source scratchIssue, team composedTea
 		"input_head_before": headBefore, "input_head_after": headAfter,
 		"current_take_observed": true, "canonical_work_preserved": true,
 		"parentage_unchanged": true, "no_duplicate_team": true,
+		"before": productionWorkflowObservation(f.t, before), "after": productionWorkflowObservation(f.t, after),
+	}
+}
+
+func productionWorkflowObservation(t *testing.T, view composedOutsideWorkflow) map[string]any {
+	t.Helper()
+	tasks := make([]string, 0, len(view.Tasks)+1)
+	if view.PlanTask != nil {
+		tasks = append(tasks, view.PlanTask.Key)
+	}
+	for _, task := range view.Tasks {
+		tasks = append(tasks, task.Key)
+	}
+	attempts := make([]map[string]any, 0, len(view.Attempts))
+	for _, raw := range view.Attempts {
+		var attempt dispatch.WorkflowAttempt
+		if json.Unmarshal(raw, &attempt) != nil {
+			t.Fatal("could not read workflow custody for the receipt")
+		}
+		if attempt.TaskKey == "" {
+			continue
+		}
+		attempts = append(attempts, map[string]any{
+			"task": attempt.TaskKey, "attempt": attempt.ID, "team_run": attempt.TeamRun, "current": attempt.Current,
+		})
+	}
+	merges := make([]string, 0, len(view.PullRequests))
+	for _, pull := range view.PullRequests {
+		if pull.Merge != "" {
+			merges = append(merges, pull.Merge)
+		}
+	}
+	passes := 0
+	for _, set := range view.Checks {
+		for _, check := range set.Checks {
+			if set.Current && check.Cursor > 0 && check.State == "yes" {
+				passes++
+			}
+		}
+	}
+	var plan any
+	if view.Plan != nil {
+		plan = view.Plan.ID
+	}
+	return map[string]any{
+		"plan": plan, "tasks": tasks, "attempts": attempts, "merge_heads": merges, "verification_passes": passes,
 	}
 }
 

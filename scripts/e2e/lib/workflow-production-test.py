@@ -36,23 +36,33 @@ def fixture_receipt(ref, test_person_ref):
         report = {"id": uid(n + 4), "attempt": take["attempt"], "launch": 1, "binding_id": launch["binding_id"], "count": 1}
         source, executing = f"SRC-{index}", f"EXEC-{index}"
         plan = uid(n + 5)
+        tasks = [task_key] if index != 1 else ["@plan", "b-original"]
+        previous_tasks = tasks if index != 1 else ["@plan"]
+        previous = {"plan": plan if index != 1 else None, "tasks": previous_tasks,
+                    "attempts": [], "merge_heads": [], "verification_passes": 0}
+        current = {"plan": plan, "tasks": tasks, "attempts": [{**take, "current": index < 5}],
+                   "merge_heads": [], "verification_passes": 0}
         row = {
             "source": source, "executing_issue": executing, "spec_approval": uid(n + 6),
             "take": take, "launch": launch, "plan_after": plan,
             "input_head_before": "1" * 40, "input_head_after": "1" * 40,
             "current_take_observed": True, "canonical_work_preserved": True,
             "parentage_unchanged": True, "no_duplicate_team": True,
+            "before": previous, "after": current,
         }
         if index == 1:
-            row.update(plan_selected_before_implementation=True, report=report)
-        if index == 1:
-            row.update(no_selected_plan_before=True)
+            row.update(plan_selected_before_implementation=True, report=report, no_selected_plan_before=True)
         if index == 2:
             retained = {"task": "working", "attempt": uid(901), "team_run": uid(902), "number": 1, "binding_id": uid(903)}
             retained_report = {"id": uid(904), "attempt": uid(901), "launch": 1, "binding_id": uid(903), "count": 1}
             row.update(plan_before=plan, plan_take={**take, "task": "@plan", "attempt": uid(905)},
                        report=report, retained_before=retained, retained_after=dict(retained),
                        retained_report=retained_report, unheld_tasks_taken=1)
+            held = {"task": retained["task"], "attempt": retained["attempt"], "team_run": retained["team_run"], "current": True}
+            tasks.extend(("@plan", retained["task"]))
+            previous["attempts"].append(held)
+            current["attempts"].append(held)
+            current["attempts"].append({**row["plan_take"], "current": True})
         if index >= 3:
             row.update(plan_before=plan)
         if index == 3:
@@ -249,6 +259,10 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(attempt=uid(41)))
     rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(team_run=uid(940)))
     rejected(lambda doc: doc["fixtures"]["subset"]["verification"].update(result_head="c" * 40))
+    rejected(lambda doc: doc["fixtures"]["subset"]["after"].update(tasks=[]))
+    rejected(lambda doc: doc["fixtures"]["subset"]["after"]["attempts"][0].update(team_run=uid(940)))
+    rejected(lambda doc: doc["fixtures"]["subset"]["before"].update(merge_heads=[HOSTILE]))
+    rejected(lambda doc: doc["fixtures"]["subset"]["before"].update(verification_passes=True))
     print("PASS: malformed, duplicate, incomplete and nonmatching receipts refused")
 
     def dry_run(doc):

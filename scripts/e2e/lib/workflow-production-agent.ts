@@ -41,7 +41,7 @@ export default function (pi: { registerTool(tool: WorkflowTool): void }) {
           unix: socket,
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...input, pid: process.pid }),
+          body: JSON.stringify(input),
           signal,
         });
         const text = await response.text();
