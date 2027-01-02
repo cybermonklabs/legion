@@ -272,7 +272,6 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 			unmerged.Hooks.MeaningWalkSettings = walkTwinWalkLowered
 			unmerged.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 				kind = walkTwinTuning(kind)
-				kind.D = 2 * walkTwinWalkDepth
 				return kind
 			}
 			return handler
