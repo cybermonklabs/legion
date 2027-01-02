@@ -345,38 +345,27 @@ func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
 	holdATokenWithoutAProjectToNone(t, newGateWalk(t, core.ApiV2), apitest.PersonlessAccountToken)
 }
 
-func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1(t *testing.T) {
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
-}
-
-func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2(t *testing.T) {
-	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
+	holdATokenWithoutAProjectToNone(t, newGateWalk(t, core.ApiV1), personsToken(lossFullMember, cipheroauth.ProjectScopeNamed))
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
+	holdAPersonsTokenWithoutAProjectToNoneOnV2(t)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
+	holdAPersonsTokenWithoutAProjectToNoneOnV2(t)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
+	holdAPersonsTokenWithoutAProjectToNoneOnV2(t)
 }
 
-func personsTokenWalkTests(version core.ApiVersionForTest) []func(*testing.T) {
-	if version == core.ApiV1 {
-		return []func(*testing.T){
-			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1,
-			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2,
-		}
-	}
+func personsTokenWalkTestsOnV2() []func(*testing.T) {
 	return []func(*testing.T){
 		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1,
 		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2,
@@ -384,11 +373,11 @@ func personsTokenWalkTests(version core.ApiVersionForTest) []func(*testing.T) {
 	}
 }
 
-func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest) {
+func holdAPersonsTokenWithoutAProjectToNoneOnV2(t *testing.T) {
 	t.Helper()
-	tests := personsTokenWalkTests(version)
+	tests := personsTokenWalkTestsOnV2()
 	part := testPartOf(t, len(tests), tests)
-	walk := newGateWalk(t, version)
+	walk := newGateWalk(t, core.ApiV2)
 	share := make([]core.ApiRouteForTest, 0, len(walk.routes)/len(tests)+1)
 	for at := part; at < len(walk.routes); at += len(tests) {
 		share = append(share, walk.routes[at])
