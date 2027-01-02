@@ -1,6 +1,6 @@
 **Outcome:** No test, test helper or stand-in server in `packages/daemon` calls or serves an `/api/v1` route of Dispatch, except the lines named below with their reasons. A team can delete an old route without a red daemon test.
 
-**Why:** Teams delete Dispatch's `/api/v1` routes now, and the daemon's tests start a real Dispatch. This is the second and last pull request for INFRA-10568. The first one is #FIRST.
+**Why:** Teams delete Dispatch's `/api/v1` routes now, and the daemon's tests start a real Dispatch. This is the second and last pull request for INFRA-10568. The first one is #22551.
 
 **Change:**
 
