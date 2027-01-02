@@ -21,14 +21,12 @@ const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"
 
-// OwnerReadsPlanHolder reads who holds the planning task of one issue: the attempt, and the issue, project and run of its team. A request asks
-// it of the issue that it writes about, and twice of an issue that its caller may not see: a plan that drops a task asks it of each issue that
-// waits on the task, to find where the notice goes, and a result asks it of its check's issue, to decide whether to read pull requests at GitHub.
-// No answer and no refusal holds what it read there.
+// OwnerReadsPlanHolder reads who holds the planning task of one issue, which the caller may not see: the attempt, and the issue, project and run
+// of its team. No answer or refusal may hold what it read of an issue hidden from the caller.
 const OwnerReadsPlanHolder ownerrule.Rule = "read who holds an issue's planning task"
 
-// OwnerChecksTeamRun reads whether a named run of a team still holds the planning task of the team's own issue, one hidden from the caller too,
-// and by which attempt. The run and its project come from a stored attempt, or from a daemon that names a run of its own project.
+// OwnerChecksTeamRun reads whether a named run of a team still holds the planning task of the team's own issue, and by which attempt. The run
+// and its project come from a stored attempt, or from a daemon that names a run of its own project.
 const OwnerChecksTeamRun ownerrule.Rule = "check that a team's run still holds its plan"
 
 // OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
