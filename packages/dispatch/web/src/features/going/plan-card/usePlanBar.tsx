@@ -176,12 +176,14 @@ export interface BarAsk {
   readonly line: RunLine | undefined;
   readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
+  readonly stop?: boolean;
   readonly words: string;
 }
 
 export interface PlanBar {
   readonly ask: (asked: BarAsk) => void;
   readonly asking: string | undefined;
+  readonly askStopped: boolean;
   readonly head: { readonly title: string } | undefined;
   readonly box:
     | {
@@ -1729,14 +1731,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     input.onReturn(wordsBack(shown));
   };
 
-  const stopWorking = () => {
-    if (shown === undefined) return;
-    const { ticket } = shown;
-    if (shown.id !== undefined) {
-      if (ticket.moved) ticket.held = true;
-      live.stop();
-      return;
-    }
+  const stopTicket = (ticket: Ticket) => {
     ticket.cancelled = true;
     setShown((current) => (current?.ticket === ticket ? { ...current, stopped: true } : current));
     void ticket.ending?.then(() => {
@@ -1745,6 +1740,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         setShown((current) => (current?.ticket === ticket ? { ...current } : current));
       }
     });
+  };
+
+  const stopWorking = () => {
+    if (shown === undefined) return;
+    const { ticket } = shown;
+    if (shown.id !== undefined) {
+      if (ticket.moved) ticket.held = true;
+      live.stop();
+      return;
+    }
+    stopTicket(ticket);
   };
 
   const openKept = (kept: StoredRun, asNew = false) => {
@@ -1813,11 +1819,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     line,
     mode: chosen,
     place,
+    stop,
     words: said,
   }: BarAsk) => {
     keepWaiting(shownNow.current);
     begin(freshFacts());
-    start({
+    const made = start({
       again,
       continues,
       key,
@@ -1829,6 +1836,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       typed: said,
       words: said,
     });
+    if (stop === true) stopTicket(made);
   };
   const words = input.words;
   const step = (line: RunLine): StepRow | undefined =>
@@ -1909,6 +1917,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       ask: askFromOutside,
       asking: undefined,
+      askStopped: false,
       askBelow: doLeads ? askRow : undefined,
       box: undefined,
       foot: onTop === row ? undefined : row,
@@ -2205,9 +2214,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   return {
     ask: askFromOutside,
     asking:
-      shown.id === undefined && shown.error === undefined && !shown.stopped
+      shown.id === undefined && shown.error === undefined && ticket.stopAnswered !== true
         ? ticket.key
         : undefined,
+    askStopped: shown.stopped,
     askBelow: undefined,
     head: {
       title:
