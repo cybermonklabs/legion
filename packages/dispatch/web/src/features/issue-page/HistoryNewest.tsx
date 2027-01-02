@@ -1,17 +1,19 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry } from "./history-entries";
 import { buildHistory, HISTORY_EXCLUDED_TYPES } from "./history-model";
+import { HistoryReadLine } from "./history-read-line";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -35,6 +37,7 @@ export function HistoryNewest({
   state: UserState | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const heading = useRef<HTMLHeadingElement>(null);
   const issueKey = issue.key;
   const log = useQuery({
     ...EVENT_FRESH,
@@ -84,10 +87,22 @@ export function HistoryNewest({
       className="flex min-w-0 flex-col gap-1"
       data-testid="issue-history-newest"
     >
-      <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
+      <h2
+        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        ref={heading}
+        tabIndex={-1}
+        {...pageChrome}
+      >
         {CONTROL_LABELS.history}
       </h2>
-      {events === undefined ? (
+      <HistoryReadLine
+        failed={false}
+        heading={heading}
+        notRefreshed={ANSWER_LINES.history_unreadable}
+        read={log}
+        unread={ANSWER_LINES.history_unreadable}
+      />
+      {standsFailed(log) ? null : events === undefined ? (
         <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
           {ANSWER_LINES.loading_history}
         </p>
