@@ -231,6 +231,33 @@ func (r *installationReads) heldStale(limit installationLimit, res githubrate.Ad
 	return unknown
 }
 
+// asking puts the pass's permit on ctx, and its deadline as the send-by of each admitted call
+// (githubapp.WithRESTSendBy): a shared installation lookup runs detached from the pass, so a wait
+// for the App holds' slot after its place still ends by the deadline, and sends nothing after it.
+func (r *installationReads) asking(ctx context.Context) context.Context {
+	return githubapp.WithRESTSendBy(githubapp.WithRESTRequestPermit(ctx, r.permit), r.deadline, errPastDeadline)
+}
+
+// untaken gives back the place an admitted attempt took where the attempt ended unsent at or after
+// the pass's deadline (githubapp.WithRESTSendBy): the pass takes no place after it, so the place
+// lets no other request out, and the pass's places count only what it sent.
+func (r *installationReads) untaken(place passPlaces, end func(bool)) func(bool) {
+	return func(sent bool) {
+		end(sent)
+		if sent || time.Now().Before(r.deadline) {
+			return
+		}
+		r.pass.mu.Lock()
+		defer r.pass.mu.Unlock()
+		r.own = r.own.less(place)
+		if r.counts != nil {
+			r.counts.places = r.counts.places.less(place)
+			return
+		}
+		r.unnamed, r.pass.unnamed = r.unnamed.less(place), r.pass.unnamed.less(place)
+	}
+}
+
 func (r *installationReads) permit(ctx context.Context, attempt githubapp.RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 	guarded, limit := r.guards(attempt), installationLimit{attempt.Installation, attempt.Resource}
 	freshFor, probed := CIRepairQuotaAskAfter, false
@@ -240,19 +267,19 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 			return nil, nil, err
 		}
 		now := time.Now()
-		ticket, res, err := r.takePlace(now, limit, guarded, freshFor, probed)
+		ticket, res, place, err := r.takePlace(now, limit, guarded, freshFor, probed)
 		switch {
 		case errors.Is(err, errTurnTaken):
 			continue
 		case err != nil:
 			return nil, nil, err
 		case !guarded:
-			return func(bool) {}, nil, nil
+			return r.untaken(place, func(bool) {}), nil, nil
 		}
 		switch {
 		case res.Verdict == githubrate.Admitted:
 			r.holds.admitted(limit)
-			return ticket.End, ticket, nil
+			return r.untaken(place, ticket.End), ticket, nil
 		case res.Verdict == githubrate.AtCeiling:
 			r.fullFlag(limit.resource).Store(true)
 			return nil, nil, atCeiling(limit.resource)
@@ -324,24 +351,24 @@ func (r *installationReads) awaitTurn(ctx context.Context, held func() error, gu
 	return nil
 }
 
-func (r *installationReads) takePlace(now time.Time, limit installationLimit, guarded bool, freshFor time.Duration, probed bool) (ticket *githubrate.Ticket, res githubrate.AdmitResult, err error) {
+func (r *installationReads) takePlace(now time.Time, limit installationLimit, guarded bool, freshFor time.Duration, probed bool) (ticket *githubrate.Ticket, res githubrate.AdmitResult, taken passPlaces, err error) {
 	r.pass.mu.Lock()
 	defer r.pass.mu.Unlock()
 	if now.Before(r.nextTurn()) {
-		return nil, res, errTurnTaken
+		return nil, res, taken, errTurnTaken
 	}
 	before := r.placesTaken()
 	moment := repairMoment{counted: true, sent: before.requests, passesBegun: r.pass.begunBefore()}
 	if passRoom(moment.sent, moment.passesBegun) == 0 {
 		r.stopped.Store(true)
-		return nil, res, errPassSpent
+		return nil, res, taken, errPassSpent
 	}
 	place := passPlaces{requests: 1}
 	if r.needs {
 		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries, silent: r.silent,
 			silentNeeds: before.silent, lostOwed: r.lostOwed, graphQL: limit.resource == githubrate.GraphQL}
 		if needRoom(need) == 0 {
-			return nil, res, errPassSpent
+			return nil, res, taken, errPassSpent
 		}
 		place.needs = 1
 		if need.graphQL {
@@ -360,7 +387,7 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 			return repairCeiling(w)
 		}, freshFor, probed)
 		if res.Verdict != githubrate.Admitted {
-			return nil, res, nil
+			return nil, res, taken, nil
 		}
 		on := onREST
 		if limit.resource == githubrate.GraphQL {
@@ -374,7 +401,7 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 	} else {
 		r.unnamed, r.pass.unnamed, r.last = r.unnamed.plus(place), r.pass.unnamed.plus(place), now
 	}
-	return ticket, res, nil
+	return ticket, res, place, nil
 }
 
 func (r *installationReads) nextTurn() time.Time {

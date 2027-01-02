@@ -144,6 +144,21 @@ func restRequestPermit(ctx context.Context) RequestPermit {
 	return permit
 }
 
+type restSendByKey struct{}
+
+type restSendBy struct {
+	at    time.Time
+	cause error
+}
+
+// WithRESTSendBy bounds each REST call on ctx that a RequestPermit admitted by at: its wait for the
+// App holds' slot after the permit (AppAdmission.Confirm) ends at at, and a trip that reaches its
+// send at or after at is not sent and answers cause. A shared lookup on context.WithoutCancel keeps
+// this bound, as it keeps the permit, so its request goes out no later than the permit's deadline.
+func WithRESTSendBy(ctx context.Context, at time.Time, cause error) context.Context {
+	return context.WithValue(ctx, restSendByKey{}, restSendBy{at: at, cause: cause})
+}
+
 type restInstallationPermitKey struct{}
 
 // WithRESTInstallationPermit asks permit, before each send of a REST request on ctx that carries an
@@ -525,12 +540,22 @@ func (c *Client) buildREST() error {
 		// the trip, and a call admitted with no slot while the process's view of the listener's
 		// hold was current takes the slot where that view no longer is (AppAdmission.Confirm). The
 		// check reads only what the process keeps.
+		//
+		// The wait for the slot here ends by the permit's send-by (WithRESTSendBy): the permit
+		// took its place before it, and a shared lookup's caller is detached, so the wait alone
+		// would send the trip after the permit's deadline, in the next hour of the credential.
+		sendBy, sendsBy := permitCtx.Value(restSendByKey{}).(restSendBy)
 		if call.confirm != nil {
 			confirmCtx := call.caller
 			if call.bounded != nil {
 				confirmCtx = call.bounded
 			}
+			stop := context.CancelFunc(func() {})
+			if sendsBy {
+				confirmCtx, stop = context.WithDeadlineCause(confirmCtx, sendBy.at, sendBy.cause)
+			}
 			again, held, err := c.confirmAppAdmission(confirmCtx, call.confirm)
+			stop()
 			switch {
 			case held != nil:
 				call.slot.close()
@@ -546,6 +571,12 @@ func (c *Client) buildREST() error {
 				call.holdSlot(again.Release, c.appSlotBound)
 				call.appRefused, call.confirm = again.Refused, again.Confirm
 			}
+		}
+		if sendsBy && !time.Now().Before(sendBy.at) {
+			call.slot.close()
+			span.shut()
+			call.refused = &restPermitRefusal{sendBy.cause}
+			return refuse(call.refused)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
 			span.shut()

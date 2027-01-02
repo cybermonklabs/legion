@@ -80,7 +80,7 @@ func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string)
 			return s.readCountInTime(githubapp.WithRESTRequestPermit(ctx, r.permitToken), r, id)
 		})
 	}
-	r.ctx = githubapp.WithRESTRequestPermit(githubreads.WithBudget(githubrate.WithCaller(ctx, RepairCaller), r.allowance), r.permit)
+	r.ctx = r.asking(githubreads.WithBudget(githubrate.WithCaller(ctx, RepairCaller), r.allowance))
 	r.ctx = notingRuns(r.ctx, r.runs)
 	return r
 }

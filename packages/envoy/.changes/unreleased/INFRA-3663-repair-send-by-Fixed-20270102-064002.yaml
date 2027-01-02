@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A CI repair pass no longer sends a GitHub App request after its deadline. Before, an installation
+  lookup of the pass could wait for the App's slot after the pass ended, and then go out in the next
+  hour of the credential. Now that wait ends at the pass's deadline, and the request is not sent.
+  The pass then does not count that request as one it sent.
+time: 2027-01-02T06:40:02Z
+custom:
+  Issue: INFRA-3663
