@@ -21,7 +21,7 @@ func TakeOverKeptApprovals(ctx context.Context, tx pgx.Tx, project string) ([]st
 	}
 	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery)
 		select issue, coalesce(nullif(step, ''), 'spec'), artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery
-		from readmitted_approvals where `+projectIssues+` and coalesce(nullif(step, ''), 'spec') = any($2::text[])
+		from readmitted_approvals where `+projectIssues+` and coalesce(nullif(step, ''), 'spec') = any($2::text[]) -- kept for one release: design-gate-rows
 		on conflict (issue, step) do update set artifact = excluded.artifact, approved_version = excluded.approved_version,
 		latest_version = excluded.latest_version, claimed_by = excluded.claimed_by, held_by_claim = excluded.held_by_claim,
 		held_by_delivery = excluded.held_by_delivery
@@ -39,7 +39,7 @@ func TakeOverKeptApprovals(ctx context.Context, tx pgx.Tx, project string) ([]st
 		cross join lateral (select coalesce(nullif(pending.kept_decisions->>'step', ''), 'spec') as step,
 			coalesce(pending.kept_decisions->>'artifact', '') as artifact, (pending.kept_decisions->>'approved')::integer as approved,
 			(pending.kept_decisions->>'latest')::integer as latest) named
-		where pending.generation > 0 and pending.confirmed_at is null and named.approved > 0 and named.step = any($2::text[])
+		where pending.generation > 0 and pending.confirmed_at is null and named.approved > 0 and named.step = any($2::text[]) -- kept for one release: design-gate-rows
 			and not exists (select from processed_events marked where marked.source = 'kept-approvals-boot'
 				and marked.event_id = (select id::text from daemon_boot where project = $1 order by id desc limit 1))
 			and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events where source = $3) decided
