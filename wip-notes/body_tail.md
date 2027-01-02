@@ -1,0 +1,16 @@
+
+### Why the stored links and values go in a migration and not in a background job
+
+`graph_tuples` has over 100 million rows, and no index begins with the kind of a link. The file finds all rows before it deletes the first: the links from the nodes of the people, the values from the nodes of the decisions, through `graph_tuples_as_of_in` and `graph_tuples_values`. It then deletes by `seq`. On production the search took 2.3 s over 11,619 decisions, with index scans alone and no lock on a row, and found 0 links and 0 values (2 January, 03:45Z, before release 1 deployed; release 1's triggers write a few). In a test database with 80,000 such rows over 40,000 decisions, this file took less than 1.5 s. Beside them, 1,945 writes of other rows of the same decisions went through, and the longest took 41 ms (93 ms before the migration).
+
+## Contract change census
+
+| Contract | Who writes or reads it | What changes for them |
+|---|---|---|
+| view `answer_agreements`, table `decision_keeps` | no program since `legion-envoy-v102.7.0`; the triggers of `agreements` | gone. `git grep "decision_keeps\|answer_agreements"` over this tree finds no statement of the product that reads or writes either. What is left: run migrations, the three Go files that render them (`row_security_agreements.go`, `row_security_migrations.go`, `row_security_one_plan.go`), tests, records in `testdata` and under `tools`, and the guide on backfills. No deployment job and no login of production names either ([the searches](dispatch://INFRA-10514/comment/ead0cff7-8eaf-43ff-b1be-018f823d2b8a)) |
+| links `kept_by`, values `kept_text_sum` in `graph_tuples` | the same triggers; no reader | gone |
+| attributes `kept_by`, `kept_text_sum` of the block type `decision` (`GET /api/v2/block-schema`, `blocks.json`) | the document service, the web app, the editor | they stay declared and hold nothing: the server drops them from each write, and no link or value comes from them. A removal would close each open document for the older server beside this one (code 4409) |
+| API fields `kept`, `kept_by`, `kept_text_sum`, event `decision.kept` | `dispatch` command, web app, Legion | no change |
+| rows `decision_keeps`, `answer_agreements` of `key_fills` | the key fill | gone. A release that holds #22250 does not add them again |
+
+Order of the rollout: #22160, then #22250 on every server of production and staging, then this. A release before #22250 serves people on a database without the old places, but its key fill stops there and pauses itself. This version ends the step that such a server left open, also while the fill is paused. An operator then only clears the stop and lifts the pause.

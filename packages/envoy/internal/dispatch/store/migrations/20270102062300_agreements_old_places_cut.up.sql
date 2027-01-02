@@ -45,6 +45,5 @@ drop function agreement_actor(agreements);
 -- squawk-ignore ban-drop-function
 drop function decision_keeps_row_security_stamp();
 
--- A server ends the row of a table that it knows, and no other. An operator who begins the key fill again after a restore opens
--- every row, and it would never end while these two are there.
+-- No server of this schema fills these two.
 delete from key_fills where table_name in ('answer_agreements', 'decision_keeps');
