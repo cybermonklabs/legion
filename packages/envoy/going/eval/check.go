@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -88,17 +89,19 @@ func approvedLandings(ctx context.Context, q Querier, person string) ([]approved
 }
 
 func itemRoutes(c Change, after *Store) (string, func(path string) bool) {
-	var run, kind string
+	var run string
 	var owners []string
+	routes := []string{"/comments"}
 	if c.Field == FieldMessage {
 		m := after.Messages[c.ID]
-		run, kind = m.Author.Act.Run, "messages"
+		run = m.Author.Act.Run
+		routes = append(routes, "/messages")
 		if m.Issue != "" {
 			owners = append(owners, "/issues/"+m.Issue+"/")
 		}
 	} else {
 		comment := after.Comments[c.ID]
-		run, kind = comment.Author.Act.Run, "comments"
+		run = comment.Author.Act.Run
 		if comment.Issue != "" {
 			owners = append(owners, "/issues/"+comment.Issue+"/")
 		}
@@ -115,7 +118,7 @@ func itemRoutes(c Change, after *Store) (string, func(path string) bool) {
 		}
 	}
 	return run, func(path string) bool {
-		if !strings.HasSuffix(path, "/"+kind) {
+		if !slices.ContainsFunc(routes, func(route string) bool { return strings.HasSuffix(path, route) }) {
 			return false
 		}
 		for _, owner := range owners {

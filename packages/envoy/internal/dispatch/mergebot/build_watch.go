@@ -26,6 +26,8 @@ type buildWatched struct {
 	retired     map[string]bool
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
+	ends        int
+	refused     map[string]time.Time
 }
 
 type buildSeen struct {
@@ -37,6 +39,8 @@ type buildSeen struct {
 type buildReadMark struct {
 	listed int
 	again  time.Time
+	ends   int
+	held   bool
 }
 
 type buildObserved struct {
@@ -60,7 +64,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
-			reads: map[string]buildReadMark{}}
+			reads: map[string]buildReadMark{}, refused: map[string]time.Time{}}
 	}
 	return &t.watched
 }
@@ -227,6 +231,10 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 		}
 		if manager {
 			w.seeManager(o)
+			if j := o.Job; j != nil && (o.Deleted || !j.holdsSlot()) {
+				w.ends++
+				changed = changed || w.holdsLocked()
+			}
 		} else {
 			w.see(cluster, resource, o)
 		}
@@ -425,6 +433,7 @@ func (w *buildWatched) forgetLocked(key string) {
 		w.retired[key] = true
 	}
 	delete(w.reads, key)
+	delete(w.refused, key)
 	for token := range w.runs[key] {
 		w.dropLocked(token)
 	}
@@ -477,7 +486,7 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 		}
 	}
 	mark, read := w.reads[key]
-	due := !read || mark.listed < w.listed || !mark.again.IsZero() && !now.Before(mark.again)
+	due := !read || mark.listed < w.listed || !mark.again.IsZero() && !now.Before(mark.again) || mark.held && mark.ends < w.ends
 	for _, j := range run.jobs {
 		due = due || w.changed[j.token]
 	}
@@ -487,7 +496,7 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 	for _, j := range run.jobs {
 		delete(w.changed, j.token)
 	}
-	w.reads[key] = buildReadMark{listed: w.listed}
+	w.reads[key] = buildReadMark{listed: w.listed, ends: w.ends}
 	return true, time.Time{}, observed
 }
 
@@ -495,6 +504,43 @@ func (t *BuildTester) readAgain(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.watchedLocked().reads, key)
+}
+
+func (t *BuildTester) hold(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	if mark, ok := w.reads[key]; ok {
+		mark.held = true
+		w.reads[key] = mark
+	}
+}
+
+func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	first, ok := w.refused[key]
+	if !ok {
+		w.refused[key] = now
+		first = now
+	}
+	return first
+}
+
+func (t *BuildTester) planReadAnswered(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.watchedLocked().refused, key)
+}
+
+func (w *buildWatched) holdsLocked() bool {
+	for _, mark := range w.reads {
+		if mark.held {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *BuildTester) setReadAgainAt(key string, at time.Time) {

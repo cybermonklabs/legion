@@ -303,6 +303,17 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
+// missingObjectLines leaves out the failed build of an index that is none of this removal's: once a later migration drops a
+// table, the previous build still owes that table's index.
+func missingObjectLines(output string) []string {
+	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
+		return strings.Contains(line, indexBuildFailedLine) && !slices.ContainsFunc(olderUpkeepObjects, func(object string) bool {
+			relation, found := strings.CutPrefix(object, "relation ")
+			return found && strings.Contains(line, "public."+relation)
+		})
+	})
+}
+
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
 	t.Helper()
 	waitForNoOwnerOwedWindows(t, run.database)
@@ -312,7 +323,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		if lines := missingObjectLine.FindAllString(p.process.Output.String(), -1); len(lines) != 0 {
+		if lines := missingObjectLines(p.process.Output.String()); len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}
@@ -560,12 +571,14 @@ func requireRemovalDocumentStates(t *testing.T, run *upkeepRemovalBuilds, docume
 	states, err := refs.BlockEmbeddingStates(testwait.Context(t), run.database.Pool, refs.DocumentWindowKind, document)
 	upkeepRequire(t, err)
 	for _, p := range serving {
-		var blocks []model.ArtifactBlock
-		getJSON(t, p, "/api/v1/artifacts/"+document+"/blocks", &blocks)
-		if len(blocks) == 0 || len(blocks) != len(states) {
-			t.Fatalf("the %s returned %d blocks of document %s, whose windows cover %d", run.buildName(p), len(blocks), document, len(states))
+		var read struct {
+			Blocks []model.ArtifactBlock `json:"blocks"`
 		}
-		for _, block := range blocks {
+		getJSON(t, p, "/api/v2/artifacts/"+document+"?include=blocks", &read)
+		if len(read.Blocks) == 0 || len(read.Blocks) != len(states) {
+			t.Fatalf("the %s returned %d blocks of document %s, whose windows cover %d", run.buildName(p), len(read.Blocks), document, len(states))
+		}
+		for _, block := range read.Blocks {
 			want := model.BlockEmbedded
 			if slices.Contains(pending, block.ID) {
 				want = model.BlockEmbeddingPending
@@ -600,7 +613,7 @@ func changeRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 
 func returnRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, first, second, incoming string, serving ...*dispatchProcess) {
 	t.Helper()
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
+	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, []map[string]any{
 		{"op": "delete", "block": second},
 		{"op": "replace", "find": "A newly indexed passage.", "with": "The returned passage."},
 	}, "Return the passage"))
@@ -627,12 +640,12 @@ func deleteRemovalSections(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 		deletes = append(deletes, map[string]any{"op": "delete", "block": passage}, map[string]any{"op": "delete", "block": heading})
 	}
 	requireRemovalStoredAndQueued(t, run.database, "document_block", windows[0], windows[1])
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, deletes, "Delete both sections"))
+	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, deletes, "Delete both sections"))
 	requireNoRemovalWindows(t, run.database, "document_block", windows...)
 	requireRemovalDocumentStates(t, run, document, nil, serving...)
 
 	empty := makeTypedDocument(t, writer, run.buildName(writer), run.issue.Key, "Deleted with section "+stored+".md")
-	writer.call(t, http.MethodDelete, "/api/v1/artifacts/"+empty.id, "", http.StatusNoContent)
+	writer.call(t, http.MethodDelete, "/api/v2/artifacts/"+empty.id, "", http.StatusNoContent)
 	requireRemovalSettled(t, run, serving...)
 }
 

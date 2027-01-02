@@ -18,13 +18,13 @@ import { issueSummary, pictureDocument } from "../../../__tests__/document-rows"
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { ApiError, api } from "../../../api/client";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { appKeymap } from "../../../hooks/keymap";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { issueSummaryQuery } from "../../refs/reference-queries";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";

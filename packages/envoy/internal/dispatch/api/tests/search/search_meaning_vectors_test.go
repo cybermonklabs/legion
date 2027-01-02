@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type vectorArmWorld struct {
@@ -43,7 +44,7 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	return buildVectorArmWorld(t, project, options)
 }
 
@@ -67,9 +68,24 @@ func graphs(t testing.TB, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the meaning vector graphs: %v", err)
-	}
+	buildAwaitedGraphs(t, database)
+}
+
+func buildAwaitedGraphs(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "the passes to build every meaning vector graph that is awaited", func() ([]string, bool) {
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil {
+			t.Fatalf("build the meaning vector graphs: %v", err)
+		}
+		var awaited bool
+		if err := database.Pool.QueryRow(ctx, `select f.done and not f.paused and `+store.MeaningPartitionAwaitsGraphSQL+`
+			from public.meaning_vectors_fill f where f.singleton`).Scan(&awaited); err != nil {
+			t.Fatalf("read whether a meaning vector graph is awaited: %v", err)
+		}
+		return built, !awaited
+	})
 }
 
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {
@@ -344,11 +360,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues",
 			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
-		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
-			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
 		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
-		deletedMessage := w.Message(t, "The anchor is aweigh.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 		apitest.ProcessAllPending(t, w.database, w.embedder)
 		graphs(t, w.database)
@@ -370,8 +383,6 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		rows := []struct{ name, kind, owner string }{
 			{"an issue moved to another project", "issue", moved},
 			{"an ask moved to another project", "ask", movedAsk},
-			{"a message moved to another project", "message", movedMessage},
-			{"a deleted message", "message", deletedMessage},
 			{"a deleted comment", "comment", deletedComment},
 			{"a document whose window covers a block reserved for its author", "document", coveringDocument.ID},
 		}
@@ -383,12 +394,10 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 
 		storetest.StopMeaningVectorSync(t, w.database)
-		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
-			alter table messages disable trigger meaning_vectors_message_hidden`)
+		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden`)
 		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-		apitest.SeedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
-		apitest.SeedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
-			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
+		apitest.SeedExec(t, w.database, "move the issue, with its ask", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
+		apitest.SeedExec(t, w.database, "delete a comment", `update comments set deleted_at = now() where id = $1::uuid`, deletedComment)
 		apitest.SeedExec(t, w.database, "make a document's window cover the reserved block", `update embeddings set covers = array[$2::text]
 			where kind = 'document_block' and split_part(id, '#', 1) = $1`, coveringDocument.ID, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
@@ -479,14 +488,14 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
 // giving a keyword candidate of a walked project the meaning of its own windows exactly where its
-// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// kind's vector arm does not list it (searchOwnWindowLegs), and to one meaning row for it either way.
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the
 // graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
 // "moved in" the issue and the notes move from another warm project into the searched one, whose
 // partition holds no copy of them until their repair, which no loop runs here, copies them. The
-// issue's move queues its comments', messages' and asks' rows of search_items in its own
+// issue's move queues its comments' and asks' rows of search_items in its own
 // transaction, so the worker relabels them with the new project, as every move must since a
 // scoped search tests that label (searchBM25Label);
 // the notes' own row is queued by the artifact's move. In
@@ -524,7 +533,6 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 					`with moved as (update issues set project_key = $2, number = 1000 where key = $1 returning key)
 					 insert into search_items_queue (kind, item_id)
 					 select 'comment', c.id::text from comments c join moved on c.issue_key = moved.key
-					 union all select 'message', m.id::text from messages m join moved on m.issue_key = moved.key
 					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.issue, row.to)
 				apitest.SeedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
 				apitest.DrainSearchItems(t, ctx, w.database)

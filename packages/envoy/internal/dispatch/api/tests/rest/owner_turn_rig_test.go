@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -223,17 +224,18 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 }
 
 type turnProcess struct {
-	application string
-	handler     http.Handler
-	served      *api.ServerForTest
-	documents   *docs.Service
-	subscribe   func() (<-chan model.Event, func())
-	store       *store.Store
-	seen        *store.Store
-	observer    *turnObserver
-	metrics     *metrics.Registry
-	requests    *accesslog.Observer
-	holds       []*commitHold
+	application   string
+	handler       http.Handler
+	served        *api.ServerForTest
+	documents     *docs.Service
+	subscribe     func() (<-chan model.Event, func())
+	store         *store.Store
+	seen          *store.Store
+	observer      *turnObserver
+	metrics       *metrics.Registry
+	requests      *accesslog.Observer
+	holds         []*commitHold
+	documentClock *clocktest.Fake
 }
 
 func newTurnProcess(t *testing.T, database *store.Store, application string, connections int32) *turnProcess {
@@ -507,14 +509,14 @@ func turnReview(artifactID, name string) turnRequest {
 
 func turnEdit(artifactID, paragraph string) turnRequest {
 	return turnRequest{
-		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		name: "edit of " + paragraph + " in " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/edits",
 		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": paragraph, "with": paragraph + ", edited"}}},
 	}
 }
 
 func turnVersion(artifactID, summary string) turnRequest {
 	return turnRequest{
-		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/versions",
+		name: summary + " of " + artifactID, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/versions",
 		body: map[string]any{"summary": summary},
 	}
 }
@@ -535,7 +537,7 @@ func turnReplacement(t *testing.T, handler http.Handler, target, name, content s
 
 func turnRename(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v2/artifacts/" + artifactID,
 		body: map[string]any{"name": name},
 	}
 }

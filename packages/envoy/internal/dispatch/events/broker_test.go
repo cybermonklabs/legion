@@ -399,7 +399,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 		{
 			name:  "neither owner nor agent target",
 			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}},
-			want:  "ownerless event requires session target",
+			want:  "ownerless comment event requires the session of a direct post",
 		},
 		{
 			name:  "priority type without the priority payload",

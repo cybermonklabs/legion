@@ -1,11 +1,4 @@
-import type {
-  AskRead,
-  CommentRead,
-  Handoff,
-  InboxRow,
-  MessageRead,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { AskRead, CommentRead, Handoff, InboxRow, MyReplyRow } from "@legion/contracts";
 import {
   infiniteQueryOptions,
   type QueryKey,
@@ -34,7 +27,7 @@ import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery, standsFailed } from "../refs/reference-target";
+import { askQuery, commentQuery, standsFailed } from "../refs/reference-target";
 import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
@@ -58,44 +51,24 @@ export const ISSUE_THREADS_PAGE = 20;
 
 const TAB_READ = "issue-threads";
 
-interface ThreadNarrowing {
+interface CommentNarrowing {
   readonly author?: string;
   readonly person: "in" | "none";
 }
 
-export const issueCommentThreadsQuery = (
-  key: string,
-  author?: string,
-  person: ThreadNarrowing["person"] = "in"
-) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person }],
-    queryFn: ({ pageParam }) =>
-      api.listCommentThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: ISSUE_THREADS_PAGE,
-        person,
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
-export const issueMessageThreadsQuery = (key: string, narrowing: ThreadNarrowing) =>
+export const issueCommentThreadsQuery = (key: string, narrowing: CommentNarrowing) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: [
-      "issue-messages",
+      "comments",
       key,
       "threads",
       TAB_READ,
       { author: narrowing.author ?? null, person: narrowing.person },
     ],
     queryFn: ({ pageParam }) =>
-      api.listMessageThreads(key, {
+      api.listCommentThreads(key, {
         ...narrowing,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
@@ -124,7 +97,6 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
 export function issueThreadLists(key: string): readonly QueryKey[] {
   return [
     ["comments", key, "threads", TAB_READ],
-    ["issue-messages", key, "threads", TAB_READ],
     ["asks", key, "threads", TAB_READ],
     handoffsQuery(key).queryKey,
     dashboardRepliesQuery(key).queryKey,
@@ -237,17 +209,14 @@ export function useIssueThreads(
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const commentRead = issueCommentThreadsQuery(key, mine, section === "agents" ? "none" : "in");
-  const messageRead = issueMessageThreadsQuery(
+  const commentRead = issueCommentThreadsQuery(
     key,
     section === "agents" ? { person: "none" } : { author: mine, person: "in" }
   );
   const askRead = issueAskThreadsQuery(key, mine);
   const comments = useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" });
-  const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
   const asks = useInfiniteQuery({ ...askRead, enabled: posts });
   const commentsLost = useLostFirstPage(commentRead.queryKey);
-  const messagesLost = useLostFirstPage(messageRead.queryKey);
   const asksLost = useLostFirstPage(askRead.queryKey);
   const handoffs = useQuery({ ...handoffsQuery(key), enabled: section === "agents" });
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
@@ -289,14 +258,10 @@ export function useIssueThreads(
   const closedRoots = commentRootReads.flatMap((read) =>
     read.data !== undefined && isClosedComment(read.data.comment) ? [read.data.comment.id] : []
   );
-  type PostRead = typeof comments | typeof messages | typeof asks;
-  type PostReadName = "asks" | "comments" | "messages";
+  type PostRead = typeof comments | typeof asks;
+  type PostReadName = "asks" | "comments";
   const reads: readonly PostRead[] =
-    section === "waiting"
-      ? []
-      : section === "agents"
-        ? [comments, messages]
-        : [comments, messages, asks];
+    section === "waiting" ? [] : section === "agents" ? [comments] : [comments, asks];
   const commentSources = useMemo(
     (): IssueThreadSource[] | undefined =>
       comments.data?.pages.flatMap((page) =>
@@ -327,18 +292,6 @@ export function useIssueThreads(
         },
       });
     }
-    if (messages.data !== undefined) {
-      drawn.push({
-        from: "messages",
-        stream: {
-          more: messages.hasNextPage,
-          reach: messages.data.pages.at(-1)?.before ?? undefined,
-          sources: messages.data.pages.flatMap((page) =>
-            (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "message", row }))
-          ),
-        },
-      });
-    }
     if (section !== "agents" && asks.data !== undefined) {
       drawn.push({
         from: "asks",
@@ -358,13 +311,11 @@ export function useIssueThreads(
     commentSources,
     comments.data,
     comments.hasNextPage,
-    messages.data,
-    messages.hasNextPage,
     mine,
     section,
     waitingOn,
   ]);
-  const postReads: Record<PostReadName, PostRead> = { asks, comments, messages };
+  const postReads: Record<PostReadName, PostRead> = { asks, comments };
   const streamReads = (streamed?.from ?? []).map((name) => postReads[name]);
   const markRows = Array.isArray(marks.data) ? undefined : marks.data?.rows;
   const askRows = useMemo(
@@ -475,7 +426,6 @@ export function useIssueThreads(
   const lost = reads.filter(standsFailed).length + (handoffsLost ? 1 : 0);
   const firstPageErrors = new Map<unknown, Error | undefined>([
     [comments, comments.data && commentsLost],
-    [messages, messages.data && messagesLost],
     [asks, asks.data && asksLost],
   ]);
   const firstPageError = (read: unknown) => firstPageErrors.get(read);
@@ -811,13 +761,12 @@ export function useIssueThread(
     queries: [
       { ...askQuery(id), enabled: look, retry: false },
       { ...commentQuery(id), enabled: look, retry: false },
-      { ...messageQuery(issue.key, id), enabled: look, retry: false },
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },
     ],
   });
   const opening = threadOpening(issue, id, listed, reads);
   const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
-  const holds = opening?.kind === "opening" && shown?.id === id && !reads[3].isError;
+  const holds = opening?.kind === "opening" && shown?.id === id && !reads[2].isError;
   const kept = opening?.kind === "handoff" ? opening.handoff : holds ? shown : undefined;
   if (kept?.id !== shown?.id) setShown(kept === undefined ? undefined : unsigned(kept));
   return holds && shown !== undefined ? { handoff: shown, kind: "handoff" } : opening;
@@ -830,7 +779,6 @@ function unsigned({ created_at, id, issue_key, phase, version }: HandoffHead): H
 type ThreadReads = readonly [
   UseQueryResult<AskRead>,
   UseQueryResult<CommentRead>,
-  UseQueryResult<MessageRead>,
   UseQueryResult<Handoff>,
 ];
 
@@ -838,7 +786,7 @@ function threadOpening(
   issue: IssueOfThreads,
   id: string | undefined,
   listed: IssueThreadsEntry | undefined,
-  [ask, comment, message, handoff]: ThreadReads
+  [ask, comment, handoff]: ThreadReads
 ): IssueThreadOpening | undefined {
   if (id === undefined) return undefined;
   if (listed !== undefined) {
@@ -867,22 +815,6 @@ function threadOpening(
         })
     );
   }
-  if (message.data !== undefined) {
-    const { message: root, replies } = message.data;
-    return placed(
-      issue,
-      { id, issueKey: root.issue_key, thread: root.in_reply_to ?? root.id },
-      () =>
-        issueThreadRow(issue, {
-          kind: "message",
-          row: {
-            last_activity_at: newestAt([root, ...(replies ?? [])]) ?? root.created_at,
-            message: root,
-            replies,
-          },
-        })
-    );
-  }
   if (ask.data !== undefined) {
     const { ask: root, ...thread } = ask.data;
     const at = newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at;
@@ -893,7 +825,7 @@ function threadOpening(
       { ask: askReadRow(issue, ask.data, at), kind: "ask" }
     );
   }
-  const reads = [ask, comment, message, handoff];
+  const reads = [ask, comment, handoff];
   if (reads.some((read) => !read.isError)) return { kind: "opening" };
   return reads.every((read) => isMissingOrForbidden(read.error))
     ? { kind: "missing" }

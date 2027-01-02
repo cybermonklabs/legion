@@ -30,8 +30,6 @@ var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text
 
 var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
-var messageScopeJoin = issueSpecJoin("join", "s", "m")
-
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
@@ -57,7 +55,10 @@ func AskScopeJoin(ask, spec string) string {
 }
 
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+	return join + ` lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = ` + holder + `.issue_key and issue_spec.is_primary limit 1
+	) ` + spec + ` on true`
 }
 
 func issueSpecID(issueKey string) string {
@@ -138,16 +139,8 @@ func scopeStatementOf(ctx context.Context, q store.Queryer, who *model.Actor, ki
 			       k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
 			`+askFrom, args.values)
-	case "comment":
+	case "comment", "message":
 		return commentScopeStatement(ctx, q, who, id), ScopeMeta{}, true
-	case "message":
-		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
-		statement.query(ctx, q, `
-			select s.id::text,
-			       m.issue_key,
-			       null::text,
-			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			`+messageFrom, args.values)
 	default:
 		return scopeStatement{}, ScopeMeta{}, false
 	}
@@ -306,10 +299,6 @@ var pendingCommentScopeQuery = `
 	)
 	` + commentScopeSelect + ` from c ` + commentOwnScopeJoin + ` ` + commentSpecJoin
 
-var pendingMessageScopeQuery = `
-	with m (issue_key) as (select $1::text)
-	select s.id::text from m ` + messageScopeJoin
-
 func pendingScope(ctx context.Context, q store.Queryer, kind string, source PendingSource) (string, error) {
 	switch kind {
 	case "ask":
@@ -328,8 +317,6 @@ func pendingScope(ctx context.Context, q store.Queryer, kind string, source Pend
 		}
 		meta, err := commentScope(ctx, q, nil, next)
 		return meta.Document, err
-	case "message":
-		return scopeRow(q.QueryRow(ctx, pendingMessageScopeQuery, source.IssueKey))
 	}
 	return "", nil
 }
@@ -409,8 +396,6 @@ var scopeSourcesQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 

@@ -266,8 +266,7 @@ test(
     expect(answers()).toEqual(["received", "done"])
 
     await waitFor(
-      async () =>
-        stderr().includes("envoy-channel: this session receives again"),
+      async () => stderr().includes("envoy-channel: this session receives again"),
       "the restored outage on stderr",
       state,
     )
@@ -322,10 +321,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   const gaveUp = "envoy-channel: gave up opening a new NATS connection"
   const awaitServing = (what: string, condition: () => boolean): Promise<true> =>
     until(what, whileServing(run, condition)).catch((error: unknown) => {
-      throw new Error(
-        `${String(error)}; ${run.state()}`,
-        { cause: error },
-      )
+      throw new Error(`${String(error)}; ${run.state()}`, { cause: error })
     })
   await run.checkConnects(
     broker.connects[0]?.["nkey"] === user.getPublicKey(),
@@ -348,7 +344,9 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   ).toEqual([])
   expect(count(stderr(), "this session receives nothing")).toBe(1)
   expect(
-    stderr().split("\n").find((line) => line.includes("this session receives nothing")),
+    stderr()
+      .split("\n")
+      .find((line) => line.includes("this session receives nothing")),
   ).toContain("because its relay subject could not be opened: Authorization Violation")
   expect(notices("Envoy inbound unavailable")).toEqual([])
 
