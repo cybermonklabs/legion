@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A done issue's task reconcile now releases the task of the agent of an open retro after the close when that agent's claim runs no process: a stop of the agent, its own exit, the death of its process or the daemon's end of its session leaves the claim queued on the done issue. Before, the reconcile kept that task and its launch until the retro ended, which might never happen. An open production check of the claim's role still keeps the task; only a check that an earlier release opened can be open, since each boot closes them.
+  Each of those ends tells the daemon at once, so the issue's task reconcile releases the task then; this now includes the daemon's end of a session over a process it already found gone.
+time: 2027-01-02T04:54:31Z
+custom:
+  Issue: INFRA-10393
