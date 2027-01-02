@@ -13,9 +13,9 @@ go_library(
 
 go_test(
     name = "outbox_test",
-    srcs = ["registry_test.go"],
     size = "small",  # keep
     timeout = "short",  # keep
+    srcs = ["registry_test.go"],
     deadline = 60,  # keep
     tags = ["x86_64"],
     deps = [
