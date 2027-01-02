@@ -257,8 +257,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var architectCalls []string
 	var starts int
 	if schedule == "finished-tree" {
-		if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
-			where key = $1`, custodyTestIssue); err != nil {
+		if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
 		m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
@@ -277,6 +276,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		testwait.Returns(t, "the architect's stop to end its decisions", m.Wait)
 		if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
 			t.Fatalf("the stop left the architect %s with locator %v, want it queued with no process", c.State, c.Locator)
+		}
+		if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
+			where key = $1`, custodyTestIssue); err != nil {
+			t.Fatal(err)
 		}
 		stoppedArchitect, architectCalls = m, rig.rt.Methods()
 		if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
