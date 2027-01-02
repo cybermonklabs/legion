@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -182,8 +183,18 @@ func replayPageBenchPart(database *store.Store, part pageBenchPart) (wall, backe
 			continue
 		}
 		for _, value := range values {
-			if elements, ok := value.([]any); ok {
-				count += len(elements) - 1
+			var elements []json.RawMessage
+			switch text := value.(type) {
+			case string:
+				if json.Unmarshal([]byte(text), &elements) == nil {
+					count += len(elements) - 1
+				}
+			case []byte:
+				if json.Unmarshal(text, &elements) == nil {
+					count += len(elements) - 1
+				}
+			case []any:
+				count += len(text) - 1
 			}
 		}
 	}

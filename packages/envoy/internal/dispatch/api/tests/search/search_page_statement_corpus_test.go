@@ -106,17 +106,46 @@ func TestPageStatementOnCorpus(t *testing.T) {
 	searches, runs := pageBenchCount("PAGE_BENCH_SEARCHES", 7), pageBenchCount("PAGE_BENCH_RUNS", 20)
 	planned := map[string]bool{}
 	forms := os.Getenv("PAGE_BENCH_FORMS")
-	for _, form := range []struct {
-		name   string
-		header string
-		ask    func(store.MeaningGraphKind) store.MeaningGraphKind
-	}{
+	every := []pageBenchForm{
 		{"today", "", nil},
 		{"arms", "on", nil},
 		{"walk150", "on", pageBenchAskWalk(0, 150, 400, 400)},
 		{"wide1000", "on", pageBenchAskWalk(1000, 400, 400, 400)},
 		{"all", "all", nil},
-	} {
+	}
+	if rounds := pageBenchCount("PAGE_BENCH_INTERLEAVE", 0); rounds > 0 {
+		search := func(form pageBenchForm, query corpusReadsQuery) (float64, float64, pageBenchAnswer) {
+			served.Hooks.MeaningGraphTuning = form.ask
+			values := url.Values{"q": {query.text}, "limit": {"20"}}
+			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+values.Encode(), nil, pageBenchReader)
+			if form.header != "" {
+				request.Header.Set(searchkit.MeaningVectorArmsHeader, form.header)
+			}
+			response := httptest.NewRecorder()
+			podBefore, _ := pageBenchPodCPU(database)
+			started := time.Now()
+			handler.ServeHTTP(response, request)
+			route := pageBenchMS(time.Since(started))
+			podAfter, _ := pageBenchPodCPU(database)
+			recorder.reset()
+			return route, podAfter - podBefore, readPageBenchAnswer(t, response)
+		}
+		for _, query := range queries {
+			for _, form := range every {
+				search(form, query)
+			}
+		}
+		for round := range rounds {
+			for index, query := range queries {
+				for turn := range every {
+					form := every[(round+index+turn)%len(every)]
+					route, pod, answer := search(form, query)
+					t.Logf("IEACH form=%s class=%s round=%d route_ms=%.1f pod_cpu_ms=%.1f status=%d degraded=%q", form.name, query.class, round, route, pod, answer.status, answer.degraded)
+				}
+			}
+		}
+	}
+	for _, form := range every {
 		if forms != "" && !slices.Contains(strings.Split(forms, ","), form.name) {
 			continue
 		}
@@ -510,6 +539,12 @@ func (r *pageBenchRecorder) take() []pageBenchStatement {
 	taken := r.captured
 	r.captured, r.open = nil, nil
 	return taken
+}
+
+type pageBenchForm struct {
+	name   string
+	header string
+	ask    func(store.MeaningGraphKind) store.MeaningGraphKind
 }
 
 func pageBenchAskWalk(search, rows, merged, oneProject int) func(store.MeaningGraphKind) store.MeaningGraphKind {
