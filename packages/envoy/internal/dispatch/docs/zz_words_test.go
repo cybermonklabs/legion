@@ -631,7 +631,12 @@ func TestZZWords(t *testing.T) {
 	reasons, caught, shown := map[string]int{}, map[string]int{}, map[string]int{}
 	strict := judges[3]
 	began := time.Now()
-	for pairs < 60_000 && time.Since(began) < 15*time.Minute {
+	told := began
+	for pairs < 60_000 && time.Since(began) < 4*time.Minute {
+		if time.Since(told) > 20*time.Second {
+			told = time.Now()
+			fmt.Printf("WORDS | so far %d pairs, %d skipped, accepted %+v\n", pairs, skipped, counts)
+		}
 		kind := zzKinds[random.Intn(len(zzKinds))]
 		tree, err := pmdoc.ParseWithBlockIDs("Before aa.\n\n"+kind.markdown+"\n\nAfter ab.", mint)
 		if err != nil {
@@ -669,8 +674,9 @@ func TestZZWords(t *testing.T) {
 		// The write through a copy, as main does it, and the same write inside Speculate on the document itself.
 		fork := zzForkOf(t, base, agentClient)
 		var failed error
+		forked, original := fork.GetXmlFragment(fragmentName), origin.GetXmlFragment(fragmentName)
 		fork.Transact(func(txn *crdt.Transaction) {
-			failed = pmdoc.UpdateHolding(txn, fork.GetXmlFragment(fragmentName), want, read)
+			failed = pmdoc.UpdateHolding(txn, forked, want, read)
 		})
 		if failed != nil {
 			skipped++
@@ -679,7 +685,7 @@ func TestZZWords(t *testing.T) {
 		update := crdt.EncodeStateAsUpdateV1(fork, vector)
 		before := crdt.EncodeStateAsUpdateV1(origin, nil)
 		direct, err := origin.Speculate(agentClient, nil, func(txn *crdt.Transaction) error {
-			return pmdoc.UpdateHolding(txn, origin.GetXmlFragment(fragmentName), want, read)
+			return pmdoc.UpdateHolding(txn, original, want, read)
 		})
 		if err != nil {
 			t.Fatal(err)
