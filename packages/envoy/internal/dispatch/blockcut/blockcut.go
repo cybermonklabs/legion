@@ -1,16 +1,18 @@
 // Package blockcut finds the stretch of a long paragraph that holds a change, so that the document
 // editor's code reads and writes that stretch and not the whole block. It compares letters and knows
-// no rule of Markdown: a stretch ends with its paragraph, or at a blank whose neighbours stand once in
+// little of Markdown: a stretch ends with its paragraph, or at a blank whose neighbours stand once in
 // the block's nodes, once in its text, and in no attribute. Letters, digits and commas are neighbours:
 // another sign can be one that the text alone holds. What it answers is a guess. The editor's code decides
 // whether the stretch reads and writes alone as it does in its block.
 //
-// A stretch is cut only out of a large top-level block whose text the editor's code wrote. That code
-// escapes each sign that could pair with another one, so the words between two blanks read alone as they
-// read in the block. A server remembers such a text by its Sum.
+// The words between two blanks read alone as they read in the paragraph only where a backslash stands
+// before each sign of it that could pair with another one. The editor's code writes paragraphs of at
+// least Large bytes so, and a server remembers such a text by its Sum. In any other paragraph a stretch
+// is the whole of it.
 package blockcut
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -29,23 +31,23 @@ import (
 // it stands in a cell of a table. The stretch holds the changes from First to the one before Last, of
 // those given.
 //
-// Signs and Marks say what stands in the rest of the paragraph: each sign of its text once, between
-// the kinds of the characters beside it ("a" for a letter, "0" for a digit, " " for a blank and "."
-// for another sign or the end of a run), and the types of its marks.
+// Paragraph is the whole paragraph in the block's text, and Marks are the types of the marks in the
+// rest of it.
 type Cut struct {
 	Content                    *pmdoc.Node
 	Start                      int
 	Inner                      pmdoc.Range
-	Text                       textparts.Range
+	Text, Paragraph            textparts.Range
 	Starts, Ends, Nested, Cell bool
-	Signs, Marks               []string
+	Marks                      []string
 	First, Last                int
 }
 
 // OfUpload answers the stretches that hold changes of the block's text, given in order as the bytes
-// that they replace. ok is false where one of them stands in no stretch.
-func OfUpload(block *pmdoc.Node, text string, changes []textparts.Range) (cuts []Cut, ok bool) {
-	b := blockOf(block, text)
+// that they replace. everyEscape says of a paragraph whether its text has every backslash. ok is false
+// where a change stands in no stretch.
+func OfUpload(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, changes []textparts.Range) (cuts []Cut, ok bool) {
+	b := blockOf(block, text, everyEscape)
 	for _, change := range changes {
 		first, starts := b.borderOfText(change.Start-1, -1)
 		last, ends := b.borderOfText(change.End, 1)
@@ -58,10 +60,10 @@ func OfUpload(block *pmdoc.Node, text string, changes []textparts.Range) (cuts [
 }
 
 // OfEdit answers the stretches that hold changes of the block's nodes, given in order as the places
-// that they replace, counted as ProseMirror counts with the block at 0. ok is false where one of them
-// stands in no stretch.
-func OfEdit(block *pmdoc.Node, text string, changes []pmdoc.Range) (cuts []Cut, ok bool) {
-	b := blockOf(block, text)
+// that they replace, counted as ProseMirror counts with the block at 0. everyEscape says of a paragraph
+// whether its text has every backslash. ok is false where a change stands in no stretch.
+func OfEdit(block *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool, changes []pmdoc.Range) (cuts []Cut, ok bool) {
+	b := blockOf(block, text, everyEscape)
 	for _, change := range changes {
 		p, from, to := b.lettersAt(change)
 		if p == nil {
@@ -84,13 +86,14 @@ const (
 )
 
 type block struct {
-	text       string
-	nested     bool
-	letters    string
-	values     string
-	paragraphs []*paragraph
-	runs       []run
-	cuts       []stretch
+	text        string
+	everyEscape func(paragraph textparts.Range) bool
+	nested      bool
+	letters     string
+	values      string
+	paragraphs  []*paragraph
+	runs        []run
+	cuts        []stretch
 }
 
 type paragraph struct {
@@ -100,7 +103,6 @@ type paragraph struct {
 	letters textparts.Range
 	inCell  bool
 	broken  bool
-	signs   *signs
 }
 
 type run struct {
@@ -116,13 +118,14 @@ type border struct {
 }
 
 type stretch struct {
+	paragraph    textparts.Range
 	first, last  border
 	starts, ends bool
 	changes      int
 }
 
-func blockOf(node *pmdoc.Node, text string) *block {
-	b := &block{text: text, nested: node.Type != "paragraph"}
+func blockOf(node *pmdoc.Node, text string, everyEscape func(paragraph textparts.Range) bool) *block {
+	b := &block{text: text, everyEscape: everyEscape, nested: node.Type != "paragraph"}
 	var letters, values strings.Builder
 	value := func(text string) {
 		values.WriteString(text)
@@ -307,22 +310,32 @@ func (b *block) stretchOf(first, last border, starts, ends bool) (stretch, bool)
 	case p == nil && !b.nested:
 		p = b.paragraphs[0]
 	}
-	if p == nil || last.in != nil && last.in != p || p.inCell && !(starts && ends) {
+	if p == nil || p.size == 0 || last.in != nil && last.in != p {
 		return stretch{}, false
 	}
+	near := first.text
 	if !starts {
-		var ok bool
-		if first, ok = b.opening(p); !ok {
+		near = last.text
+	}
+	if !starts && !ends && b.nested {
+		if near = b.firstLetters(p); near < 0 {
 			return stretch{}, false
 		}
+	}
+	whole, ok := b.textOf(p, near)
+	if !ok {
+		return stretch{}, false
+	}
+	if !b.everyEscape(whole) {
+		starts, ends = false, false
+	}
+	if !starts {
+		first = border{in: p, letters: p.letters.Start, text: whole.Start}
 	}
 	if !ends {
-		var ok bool
-		if last, ok = b.closing(p, first.text); !ok {
-			return stretch{}, false
-		}
+		last = border{in: p, unit: p.size, letters: p.letters.End, text: whole.End}
 	}
-	return stretch{first: first, last: last, starts: !starts, ends: !ends, changes: 1}, first.unit <= last.unit && first.text <= last.text
+	return stretch{paragraph: whole, first: first, last: last, starts: !starts, ends: !ends, changes: 1}, first.unit <= last.unit && first.text <= last.text
 }
 
 func (b *block) add(s stretch) bool {
@@ -333,29 +346,65 @@ func (b *block) add(s stretch) bool {
 	return true
 }
 
-func (b *block) opening(p *paragraph) (border, bool) {
-	if !b.nested {
-		return border{in: p, letters: p.letters.Start}, true
-	}
-	if len(p.node.Children) == 0 || p.node.Children[0].Type != "text" || len(p.node.Children[0].Marks) > 0 {
-		return border{}, false
+func (b *block) firstLetters(p *paragraph) int {
+	first := p.node.Children[0]
+	if first.Type != "text" || len(first.Marks) > 0 {
+		return -1
 	}
 	at := p.letters.Start
-	place, ok := b.placeOf(at, b.letters, b.text, textparts.Range{Start: at, End: at + len(p.node.Children[0].Text)})
-	return border{in: p, letters: at, text: place}, ok && b.letters[at] != ' '
+	place, ok := b.placeOf(at, b.letters, b.text, textparts.Range{Start: at, End: at + len(first.Text)})
+	if !ok {
+		return -1
+	}
+	return place
 }
 
-func (b *block) closing(p *paragraph, from int) (border, bool) {
-	end := len(b.text)
-	if b.nested {
-		if p.broken {
-			return border{}, false
-		}
-		if line := strings.IndexByte(b.text[from:], '\n'); line >= 0 {
-			end = from + line
+var beforeAParagraph = regexp.MustCompile(`^(?:[ >]|[-*+] |[0-9]+[.)] |\[[ xX]\] )*`)
+
+func (b *block) textOf(p *paragraph, near int) (whole textparts.Range, ok bool) {
+	if !b.nested {
+		return textparts.Range{End: len(b.text)}, true
+	}
+	if p.broken {
+		return textparts.Range{}, false
+	}
+	start, end := strings.LastIndexByte(b.text[:near], '\n')+1, len(b.text)
+	if line := strings.IndexByte(b.text[near:], '\n'); line >= 0 {
+		end = near + line
+	}
+	if p.inCell {
+		start, end = start+pipeBefore(b.text[start:near]), near+pipeFrom(b.text[near:end])
+		text := strings.TrimLeft(b.text[start:end], " ")
+		start = end - len(text)
+		return textparts.Range{Start: start, End: start + len(strings.TrimRight(text, " "))}, true
+	}
+	start += len(beforeAParagraph.FindString(b.text[start:end]))
+	return textparts.Range{Start: start, End: end}, start <= near
+}
+
+func pipeBefore(text string) int {
+	after := 0
+	for at := 0; at < len(text); at++ {
+		switch text[at] {
+		case '\\':
+			at++
+		case '|':
+			after = at + 1
 		}
 	}
-	return border{in: p, unit: p.size, letters: p.letters.End, text: end}, true
+	return after
+}
+
+func pipeFrom(text string) int {
+	for at := 0; at < len(text); at++ {
+		switch text[at] {
+		case '\\':
+			at++
+		case '|':
+			return at
+		}
+	}
+	return len(text)
 }
 
 func (s *stretch) join(next stretch) bool {
@@ -379,10 +428,10 @@ func (b *block) answer() ([]Cut, bool) {
 		p := s.first.in
 		c := Cut{
 			Start: p.start, Inner: pmdoc.Range{From: s.first.unit, To: s.last.unit},
-			Text:   textparts.Range{Start: s.first.text, End: s.last.text},
+			Text: textparts.Range{Start: s.first.text, End: s.last.text}, Paragraph: s.paragraph,
 			Starts: s.starts, Ends: s.ends, Nested: b.nested, Cell: p.inCell, First: at, Last: at + s.changes,
+			Marks: b.marksAround(p, textparts.Range{Start: s.first.letters, End: s.last.letters}),
 		}
-		c.Signs, c.Marks = b.around(p, textparts.Range{Start: s.first.letters, End: s.last.letters})
 		if !s.ends {
 			c.Inner.To++
 			c.Text.End++

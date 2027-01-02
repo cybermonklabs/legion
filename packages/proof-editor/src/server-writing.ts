@@ -2,7 +2,9 @@ import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import { bareWords } from "./bare-words.js";
 import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
+import { forgetWrittenHtml } from "./hard-break-before-html.js";
 import { tableHandler } from "./table-writer.js";
+import { utf8Offsets } from "./utf8-offsets.js";
 import { BlockTrace } from "./written-blocks.js";
 
 const DELIMITERS: Readonly<Record<string, string>> = {
@@ -87,6 +89,13 @@ const writeRule: Handle = (node, parent) => {
   return opensItem || (isTight && before?.type === "paragraph") ? "***" : "---";
 };
 
+const LARGE = 4096;
+
+function lettersIn(node: { value?: string; children?: readonly object[] }): number {
+  const inside = node.children?.reduce((sum, child) => sum + lettersIn(child), 0);
+  return (inside ?? 0) + (node.value?.length ?? 0);
+}
+
 export class ServerWriting {
   readonly trace = new BlockTrace();
   #everyEscape = false;
@@ -103,7 +112,15 @@ export class ServerWriting {
   settings(editor: typeof markdownWriterSettings): RemarkStringifyOptions {
     const { root, paragraph, heading } = editor.handlers;
     const escaped = (every: Handle, own: Handle): Handle => {
-      return (...args) => (this.#everyEscape ? every : own)(...args);
+      return (...args) => {
+        if (this.#everyEscape) return every(...args);
+        if (lettersIn(args[0]) > LARGE / 4) {
+          const written = every(...args);
+          if (utf8Offsets(written)(written.length) >= LARGE) return written;
+          forgetWrittenHtml(args[2]);
+        }
+        return own(...args);
+      };
     };
     return {
       ...editor,

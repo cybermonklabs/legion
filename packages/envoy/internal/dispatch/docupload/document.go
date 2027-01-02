@@ -95,7 +95,10 @@ func (d Document) laidOut(codec doctext.Codec, schema pmdoc.Schema, written doct
 		return nil, fmt.Errorf("%w: the text of a whole upload does not say where its %d blocks stand", doctext.ErrRequest, len(d.Tree.Children))
 	}
 	if _, edits := codec.Editor(); edits && written.Same {
-		document.Layout = document.Layout.WithEditorBlocks(func(int) bool { return true })
+		blocks := document.Layout.Blocks()
+		document.Layout = document.Layout.WithEditorBytes(func(block int) []pmdoc.Bytes {
+			return []pmdoc.Bytes{{To: blocks[block].To - blocks[block].From}}
+		})
 	}
 	return document, nil
 }

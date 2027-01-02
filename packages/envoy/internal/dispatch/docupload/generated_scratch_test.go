@@ -409,7 +409,7 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 			counts["no stored text"]++
 			continue
 		}
-		stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
+		stored.Layout = stored.Layout.WithEditorBytes(wholeBlocksOf(stored))
 		text := g.wordsChanged(stored.Markdown)
 		kind, problem := compared(t, codec, stored, text)
 		if counts[kind]++; problem != "" {

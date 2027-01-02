@@ -7,7 +7,8 @@ bash $here/bundle.sh || exit 1
 cat > /tmp/stretch.sh <<'S'
 cd packages/proof-editor && echo "== stretch" && bun run typecheck 2>&1 | tail -20
 bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts src/engine-bundle.ts tests/stretch.test.ts 2>&1 | tail -30
-for seed in 1 2 3; do STRETCH_SEED=$seed STRETCH_ROUNDS=4000 bun test tests/stretch.test.ts > /tmp/stretch.$seed 2>&1 & done; wait
+sed -i 's/^const ROUNDS = .*/const ROUNDS = Number(process.env.STRETCH_ROUNDS ?? 60);/; s/generator(20270102)/generator(Number(process.env.STRETCH_SEED ?? 1))/' tests/stretch.test.ts
+for seed in 1 2 3; do STRETCH_SEED=$seed STRETCH_ROUNDS=1500 bun test tests/stretch.test.ts > /tmp/stretch.$seed 2>&1 & done; wait
 cut -c1-900 /tmp/stretch.[123] | grep -v '^$' | head -90
 S
 (cd "$(git rev-parse --show-toplevel)" && bash /tmp/stretch.sh) > /tmp/stretch.log 2>&1 &
@@ -16,7 +17,7 @@ go vet ./internal/dispatch/{blockcut,doctext,docupload,textparts,uploadtest,pmdo
 go test ./internal/dispatch/{blockcut,textparts} 2>&1 | cut -c1-900 | head -c 9000
 go test ./internal/dispatch/uploadtest 2>&1 | cut -c1-900 | grep -v '^ *uploads_test.go.*knowing' | head -c 30000
 go test -c -o /tmp/docupload.test ./internal/dispatch/docupload || exit 1
-go test ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc -run "Piece|Codec|WithInline|BlockJSON|GoCopy|Go" 2>&1 | cut -c1-600 | head -c 9000
+go test ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc -run "Piece|Codec|WithInline|BlockJSON|GoCopy|Go|Splice|Parts|Assembl|Layout|Written" 2>&1 | cut -c1-600 | head -c 9000
 cd internal/dispatch/docupload || exit 1
 echo "== table and inside"; /tmp/docupload.test -test.run 'TestAnUpload|TestAChange|TestChanged|TestHeld' 2>&1 | cut -c1-1200 | head -c 30000
 echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000

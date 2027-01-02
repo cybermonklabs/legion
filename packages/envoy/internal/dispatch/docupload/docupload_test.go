@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -221,6 +220,11 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	}
 }
 
+func wholeBlocksOf(document *pmdoc.RenderedDocument) func(block int) []pmdoc.Bytes {
+	blocks := document.Layout.Blocks()
+	return func(block int) []pmdoc.Bytes { return []pmdoc.Bytes{{To: blocks[block].To - blocks[block].From}} }
+}
+
 type wordsEditor struct {
 	doctext.Codec
 	t        *testing.T
@@ -235,7 +239,6 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 		Markdown string `json:"markdown"`
 		Sent     string `json:"sent"`
 		Inside   struct {
-			Signs []string `json:"signs"`
 			Marks []string `json:"marks"`
 		} `json:"inside"`
 	}
@@ -263,7 +266,7 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			continue
 		}
 		for _, one := range stretches {
-			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. ", "a.."}) || len(one.Inside.Marks) > 0 {
+			if len(one.Markdown) > 200 || len(one.Sent) > 200 || len(one.Inside.Marks) > 0 {
 				e.t.Errorf("the request hands over %+v", one)
 			}
 			read, err := e.Codec.Read(ctx, []doctext.Piece{
@@ -312,7 +315,7 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			t.Parallel()
 			stored, text := storedText(t, test.before+paragraph+test.after), test.before+changed+test.after
 			if !test.foreign {
-				stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
+				stored.Layout = stored.Layout.WithEditorBytes(wholeBlocksOf(stored))
 			}
 			codec := &counted{Codec: wordsEditor{Codec: doctext.Go(), t: t, declines: test.declines}}
 			reading, err := docupload.Read(t.Context(), codec, stored, text)
@@ -329,8 +332,8 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(got.Tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)
 			}
-			if !got.Layout.Blocks()[1].ByEditor {
-				t.Error("the changed block is not known to be written by the editor's code")
+			if block := got.Layout.Blocks()[1]; len(block.ByEditor) != 1 || block.ByEditor[0].To-block.ByEditor[0].From < len(changed) {
+				t.Errorf("the editor's code is known to have written %v of a block of %d bytes", block.ByEditor, block.To-block.From)
 			}
 			if !test.foreign {
 				return

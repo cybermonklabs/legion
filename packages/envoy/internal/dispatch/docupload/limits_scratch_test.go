@@ -81,26 +81,48 @@ func (w words) around(block string, size int) string {
 type sized struct {
 	name, markdown string
 	least          int
+	asSent         bool
+}
+
+func (w words) withSigns(size int) string {
+	var out strings.Builder
+	out.WriteString("Signs")
+	for out.Len() < size {
+		switch w.IntN(12) {
+		case 0:
+			fmt.Fprintf(&out, " %s_%s", w.some(1), w.some(1))
+		case 1:
+			fmt.Fprintf(&out, " [%s]", w.some(1))
+		case 2:
+			fmt.Fprintf(&out, " https://example.test/%s_%d", w.some(1), w.IntN(100))
+		default:
+			out.WriteString(" " + w.some(6))
+		}
+	}
+	return out.String() + "."
 }
 
 func (w words) documents() []sized {
 	const mib = 1<<20 - 4096
 	var out []sized
 	for _, size := range []int{7 << 10, 68 << 10, 308 << 10, mib} {
-		out = append(out, sized{fmt.Sprintf("%d KB", size>>10), w.around(w.paragraph(1000), size), 100})
+		out = append(out, sized{fmt.Sprintf("%d KB", size>>10), w.around(w.paragraph(1000), size), 100, false})
 	}
-	out = append(out, sized{"308 KB, a paragraph of 3.9 KB", w.around(w.paragraph(3900), 308<<10), 3800}, sized{"308 KB, a paragraph of 15 KB", w.around(w.paragraph(15<<10), 308<<10), 14 << 10})
-	out = append(out, sized{"1 MB, one paragraph of 640 KB", w.around(w.paragraph(640_000), mib), 600_000})
+	out = append(out, sized{"308 KB, a paragraph of 3.9 KB", w.around(w.paragraph(3900), 308<<10), 3800, false}, sized{"308 KB, a paragraph of 15 KB", w.around(w.paragraph(15<<10), 308<<10), 14 << 10, false})
+	for _, size := range []int{4, 16, 32} {
+		out = append(out, sized{name: fmt.Sprintf("68 KB, %d KB in the agent's spelling", size), markdown: w.around(w.withSigns(size<<10), 68<<10), least: 100, asSent: true})
+	}
+	out = append(out, sized{name: "1 MB, one paragraph of 640 KB", least: 600_000, markdown: w.around(w.paragraph(640_000), mib)})
 	var long []string
 	for size := 50_000; size <= 100_000; size += 10_000 {
 		long = append(long, w.paragraph(size), w.paragraph(400))
 	}
-	out = append(out, sized{"1 MB, paragraphs of 50 to 100 KB", w.around(strings.Join(long, "\n\n"), mib), 50_000})
+	out = append(out, sized{"1 MB, paragraphs of 50 to 100 KB", w.around(strings.Join(long, "\n\n"), mib), 50_000, false})
 	rows := []string{"| Name | What it says | Where |", "| --- | --- | --- |"}
 	for range 1000 {
 		rows = append(rows, "| "+w.some(2)+" | "+strings.TrimSuffix(w.paragraph(500), ".")+" | `"+w.some(1)+"` |")
 	}
-	out = append(out, sized{"1 MB, a table of 1,000 rows", w.around(strings.Join(rows, "\n"), mib), 400_000})
+	out = append(out, sized{"1 MB, a table of 1,000 rows", w.around(strings.Join(rows, "\n"), mib), 400_000, false})
 	var tasks []string
 	for size := 50_000; size <= 150_000; size += 20_000 {
 		var inner []string
@@ -111,7 +133,7 @@ func (w words) documents() []sized {
 		}
 		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
 	}
-	return append(out, sized{"1 MB, typed blocks of 50 to 150 KB", w.around(strings.Join(tasks, "\n\n"), mib), 50_000})
+	return append(out, sized{"1 MB, typed blocks of 50 to 150 KB", w.around(strings.Join(tasks, "\n\n"), mib), 50_000, false})
 }
 
 var wordsAlone = regexp.MustCompile(` [a-z]+( [a-z]+){2,}`)
@@ -190,19 +212,38 @@ func TestLimits(t *testing.T) {
 	fmt.Printf("processors %d, uploads of each kind %d\n", runtime.GOMAXPROCS(0), count)
 	w := words{rand.New(rand.NewPCG(8402, 1))}
 	for _, document := range w.documents() {
-		stored := settled(t, document.markdown)
-		stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
-		layout := stored.Layout.Blocks()
-		var large []int
-		for index, block := range layout {
-			if block.To-block.From >= document.least && stored.Tree.Children[index].Type != "heading" {
-				large = append(large, index)
-			}
+		byGo := settled(t, document.markdown)
+		byEditor, ok := respelled(t, editor, document.markdown)
+		if !ok {
+			t.Fatalf("%s has no text of the editor", document.name)
 		}
-		uploads := make([]string, count)
-		for index := range uploads {
-			block := layout[large[w.IntN(len(large))]]
-			uploads[index] = stored.Markdown[:block.From] + w.changed(stored.Markdown[block.From:block.To]) + stored.Markdown[block.To:]
+		byEditor.Layout = byEditor.Layout.WithEditorBytes(wholeBlocksOf(byEditor))
+		storedOf := map[string]*pmdoc.RenderedDocument{"go    ": byGo, "editor": byEditor}
+		sentOf := map[string][]string{}
+		for arm, stored := range storedOf {
+			changes := words{rand.New(rand.NewPCG(8402, 2))}
+			text, layout := stored.Markdown, stored.Layout.Blocks()
+			var large []pmdoc.Bytes
+			if document.asSent {
+				text = document.markdown
+				at := 0
+				for block := range strings.SplitSeq(text, "\n\n") {
+					if len(block) >= document.least && !strings.HasPrefix(block, "Signs") {
+						large = append(large, pmdoc.Bytes{From: at, To: at + len(block)})
+					}
+					at += len(block) + 2
+				}
+			} else {
+				for index, block := range layout {
+					if block.To-block.From >= document.least && stored.Tree.Children[index].Type != "heading" {
+						large = append(large, pmdoc.Bytes{From: block.From, To: block.To})
+					}
+				}
+			}
+			for range count {
+				block := large[changes.IntN(len(large))]
+				sentOf[arm] = append(sentOf[arm], text[:block.From]+changes.changed(text[block.From:block.To])+text[block.To:])
+			}
 		}
 		results := map[string][]string{}
 		for _, load := range []struct {
@@ -223,7 +264,7 @@ func TestLimits(t *testing.T) {
 				var running sync.WaitGroup
 				begun := time.Now()
 				upload := func(at int, started time.Time) {
-					text, why := uploadOnce(t, arm.codec, stored, uploads[at%count])
+					text, why := uploadOnce(t, arm.codec, storedOf[arm.name], sentOf[arm.name][at%count])
 					walls[at] = time.Since(started)
 					mu.Lock()
 					defer mu.Unlock()
@@ -256,7 +297,7 @@ func TestLimits(t *testing.T) {
 			}
 		}
 		differ := 0
-		for index := range uploads {
+		for index := range count {
 			if results["go    "][index] != results["editor"][index] {
 				if differ++; differ <= 2 {
 					fmt.Printf("differ: %s\n", apart(results["go    "][index], results["editor"][index]))

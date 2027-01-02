@@ -40,6 +40,8 @@ func shown(text string, cuts []blockcut.Cut) string {
 	return strings.Join(out, "\n")
 }
 
+func every(textparts.Range) bool { return true }
+
 func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -52,7 +54,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"at the end of a paragraph", "One two three. Four five six.", []string{"six"}, `" six." starts false, ends true, nested false, changes 0 to 1`},
 		{"words that stand twice", "so it goes on and so it goes on and so it goes *off* and so it goes on and so it goes on", []string{"off"}, `" so it goes *off* and so it goes " starts false, ends false, nested false, changes 0 to 1`},
 		{"beside words that an attribute holds too", "Say aa bb **cc** and then a [link](https://example.com/x \"aa bb cc\")!", []string{"!"}, `" a [link](https://example.com/x \"aa bb cc\")!" starts false, ends true, nested false, changes 0 to 1`},
-		{"at the start of a list item that begins with a mark", "- one plain item\n- **another** item with words in it", []string{"another"}, ""},
+		{"at the start of a list item that begins with a mark", "- one plain item\n- **another** item with words in it", []string{"another"}, `"**another** item " starts true, ends false, nested true, changes 0 to 1`},
 		{"two changes far apart", "Alpha beta gamma. Delta epsilon zeta. Eta theta iota. Kappa lambda mu.", []string{"beta", "theta"}, "\" beta \" starts false, ends false, nested false, changes 0 to 1\n\" theta \" starts false, ends false, nested false, changes 1 to 2"},
 		{"two changes side by side", "Alpha beta gamma delta epsilon zeta.", []string{"gamma", "delta"}, `" gamma delta " starts false, ends false, nested false, changes 0 to 2`},
 		{"in a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"with"}, `" with " starts false, ends false, nested true, changes 0 to 1`},
@@ -60,7 +62,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"the sign of a list item", "- one plain item\n- another item with words in it", []string{"- o"}, ""},
 		{"at the end of a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"words in it"}, `" words in it" starts false, ends true, nested true, changes 0 to 1`},
 		{"in the cell of a table", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"first"}, `" first " starts false, ends false, nested true, changes 0 to 1`},
-		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, ""},
+		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, `"other" starts true, ends true, nested true, changes 0 to 1`},
 		{"across two list items", "- one plain item\n- another item with words", []string{"item\n- another"}, ""},
 		{"a heading", "## Words of a heading that is long", []string{"heading"}, ""},
 		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" Der *schöne* Tag." starts false, ends true, nested false, changes 0 to 1`},
@@ -72,7 +74,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 			for index, change := range test.changes {
 				changes[index] = rangeIn(t, text, change)
 			}
-			cuts, ok := blockcut.OfUpload(block, text, changes)
+			cuts, ok := blockcut.OfUpload(block, text, every, changes)
 			if got := shown(text, cuts); got != test.want || ok != (test.want != "") {
 				t.Errorf("the change is cut at\n%s (%t), want\n%s", got, ok, test.want)
 			}
@@ -107,7 +109,7 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 		for text[at]&0xc0 == 0x80 {
 			at++
 		}
-		cuts, ok := blockcut.OfUpload(block, text, []textparts.Range{{Start: at, End: at}})
+		cuts, ok := blockcut.OfUpload(block, text, every, []textparts.Range{{Start: at, End: at}})
 		if !ok {
 			without++
 			continue
@@ -124,7 +126,7 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 			t.Errorf("seed %d: the cut holds the letters %q, and its text %q", seed, got, want)
 		}
 		place := pmdoc.Range{From: cut.Start + cut.Inner.From + 1, To: cut.Start + cut.Inner.To - 1}
-		again, ok := blockcut.OfEdit(block, text, []pmdoc.Range{place})
+		again, ok := blockcut.OfEdit(block, text, every, []pmdoc.Range{place})
 		if !ok || again[0].Text.Start > cut.Text.Start+1 || again[0].Text.End < cut.Text.End-1 || again[0].Start != cut.Start {
 			t.Errorf("seed %d: an edit of the nodes %v is cut at %v (%t), and its text stands at %v", seed, place, again, ok, cut.Text)
 		}
@@ -134,15 +136,52 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 	}
 }
 
+func TestAParagraphWithoutEveryBackslashIsCutWhole(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, block, change, want string }{
+		{"a block of its own", "One two three. Four five six.", "three", "One two three. Four five six."},
+		{"a list item", "- one plain item\n- another item with words in it\n- the last item", "with", "another item with words in it"},
+		{"an item that begins with a mark", "- one plain item\n- **another** item with words in it", "with", "**another** item with words in it"},
+		{"a finished item in a quote", "> - one plain item\n> - [x] another item with words in it", "with", "another item with words in it"},
+		{"an item with a number", "9. one plain item\n10. another item with words in it", "with", "another item with words in it"},
+		{"a cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", "first", "the first words here"},
+		{"a cell with its own line", "| h one | h two |\n| --- | --- |\n| a \\| b and the first words | other |", "first", "a \\| b and the first words"},
+		{"an item of two lines", "- one plain item\n- another item\n  with words in it", "words", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			block, text := storedBlock(t, test.block)
+			cuts, ok := blockcut.OfUpload(block, text, func(paragraph textparts.Range) bool {
+				if got := text[paragraph.Start:paragraph.End]; got != test.want {
+					t.Errorf("asked about %q, want %q", got, test.want)
+				}
+				return false
+			}, []textparts.Range{rangeIn(t, text, test.change)})
+			if ok != (test.want != "") {
+				t.Fatalf("the change is cut: %t", ok)
+			}
+			if !ok {
+				return
+			}
+			if cut := cuts[0]; len(cuts) != 1 || text[cut.Text.Start:cut.Text.End] != test.want || !cut.Starts || !cut.Ends || cut.Paragraph != cut.Text {
+				t.Errorf("the change is cut at\n%s, want %q", shown(text, cuts), test.want)
+			}
+		})
+	}
+}
+
 func TestACutSaysWhatStandsInTheRestOfItsParagraph(t *testing.T) {
 	t.Parallel()
 	block, text := storedBlock(t, "A \\*b c. Words of it, and more. **Bold** and `a_b` 1.5 end.")
-	cuts, ok := blockcut.OfUpload(block, text, []textparts.Range{rangeIn(t, text, "it,")})
+	cuts, ok := blockcut.OfUpload(block, text, every, []textparts.Range{rangeIn(t, text, "it,")})
 	if !ok || text[cuts[0].Text.Start:cuts[0].Text.End] != " it, " {
 		t.Fatalf("the change is cut at %+v", cuts)
 	}
-	if got, want := fmt.Sprintf("%q %q", cuts[0].Signs, cuts[0].Marks), `[" *a" "a. " "a.." "0.0"] ["strong" "inlineCode"]`; got != want {
+	if got, want := fmt.Sprintf("%q", cuts[0].Marks), `["strong" "inlineCode"]`; got != want {
 		t.Errorf("around it stand %s, want %s", got, want)
+	}
+	if whole := (textparts.Range{End: len(text)}); cuts[0].Paragraph != whole {
+		t.Errorf("its paragraph is at %+v, want %+v", cuts[0].Paragraph, whole)
 	}
 }
 
@@ -160,14 +199,14 @@ func TestAnEditIsCutAroundItsPlace(t *testing.T) {
 	block, text := storedBlock(t, "- one plain item\n- another **item** with words in it\n- the last item")
 	const secondItem = len("one plain item") + 4 + 3
 	from := secondItem + len("another ")
-	cuts, ok := blockcut.OfEdit(block, text, []pmdoc.Range{{From: from, To: from + len("item")}})
+	cuts, ok := blockcut.OfEdit(block, text, every, []pmdoc.Range{{From: from, To: from + len("item")}})
 	if got, want := shown(text, cuts), `"another **item** with " starts true, ends false, nested true, changes 0 to 1`; !ok || got != want {
 		t.Fatalf("the edit is cut at\n%s (%t), want\n%s", got, ok, want)
 	}
 	if cut := cuts[0]; cut.Start != secondItem || cut.Inner != (pmdoc.Range{From: 0, To: len("another item with ")}) || len(cut.Content.Children) != 3 {
 		t.Errorf("the cut is %+v with %d nodes", cut, len(cut.Content.Children))
 	}
-	if _, ok := blockcut.OfEdit(block, text, []pmdoc.Range{{From: 3, To: from}}); ok {
+	if _, ok := blockcut.OfEdit(block, text, every, []pmdoc.Range{{From: 3, To: from}}); ok {
 		t.Error("an edit across two items has a cut")
 	}
 }

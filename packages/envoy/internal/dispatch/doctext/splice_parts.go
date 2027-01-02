@@ -133,6 +133,7 @@ func headingEnd(table string) int {
 type placedPart struct {
 	from, to, grew int
 	offsets        []pmdoc.BlockOffset
+	byEditor       bool
 }
 
 func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stretch, error) {
@@ -140,7 +141,7 @@ func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stret
 	table := block.node.Type == "table"
 	made := make([]byte, 0, len(stored)+256)
 	placed := make([]placedPart, 0, len(block.parts))
-	refusal, byEditor := ErrWriteWhole, s.byEditor && s.old[block.old].ByEditor
+	refusal := ErrWriteWhole
 	at := 0
 	for _, part := range block.parts {
 		from, to := max(part.Inside.From, at), max(part.Inside.To, at)
@@ -169,17 +170,57 @@ func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stret
 			writing.Markdown = before + strings.TrimSuffix(writing.Markdown, "\n") + after
 			writing.Offsets = movedAll(writing.Offsets, len(before))
 		}
-		placed = append(placed, placedPart{from: from, to: to, grew: len(writing.Markdown) - (to - from), offsets: movedAll(writing.Offsets, len(made))})
+		placed = append(placed, placedPart{
+			from: from, to: to, grew: len(writing.Markdown) - (to - from), offsets: movedAll(writing.Offsets, len(made)),
+			byEditor: s.byEditor && (writing.Same || writing.Markdown == ""),
+		})
 		made, at = append(made, writing.Markdown...), to
-		byEditor = byEditor && (writing.Same || writing.Markdown == "")
 	}
 	offsets, ok := offsetsWithParts(s.storedOffsets(block), block.node, placed)
 	if !ok {
 		return pmdoc.Stretch{}, fmt.Errorf("%w: the parts of block %d do not say where its blocks stand", refusal, block.old)
 	}
 	return pmdoc.Stretch{
-		Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)), Starts: []int{0}, Offsets: offsets, ByEditor: byEditor,
+		Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)), Starts: []int{0}, Offsets: offsets,
+		ByEditor: byEditorWithParts(s.old[block.old].ByEditor, placed),
 	}, nil
+}
+
+func writtenBytes(byEditor bool, size int) []pmdoc.Bytes {
+	if !byEditor {
+		return nil
+	}
+	return []pmdoc.Bytes{{From: 0, To: size}}
+}
+
+func byEditorWithParts(stored []pmdoc.Bytes, parts []placedPart) []pmdoc.Bytes {
+	var wrote []pmdoc.Bytes
+	for _, old := range stored {
+		now, stands := old, true
+		for _, part := range parts {
+			switch {
+			case part.to <= old.From:
+				now.From, now.To = now.From+part.grew, now.To+part.grew
+			case part.from >= old.To:
+			case part.byEditor && old.Hold(pmdoc.Bytes{From: part.from, To: part.to}):
+				now.To += part.grew
+			default:
+				stands = false
+			}
+		}
+		if stands {
+			wrote = append(wrote, now)
+		}
+	}
+	grew := 0
+	for _, part := range parts {
+		now := pmdoc.Bytes{From: part.from + grew, To: part.to + grew + part.grew}
+		grew += part.grew
+		if part.byEditor && now.From < now.To && !slices.ContainsFunc(wrote, func(other pmdoc.Bytes) bool { return other.Hold(now) }) {
+			wrote = append(wrote, now)
+		}
+	}
+	return wrote
 }
 
 func lineEndsBefore(text string) int { return len(text) - len(strings.TrimRight(text, "\n")) }

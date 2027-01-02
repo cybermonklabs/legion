@@ -4,66 +4,147 @@ import (
 	"crypto/sha256"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
-// Large is the size in bytes from which a change inside a top-level block is read in a stretch of its
-// own. A smaller block is always read whole.
+// Large is the size in bytes from which the editor's code writes a paragraph with every backslash. A
+// change in a smaller one is read and written with the whole paragraph.
 const Large = 4 << 10
 
-// Sum stands for the Markdown of a block that the editor's code of this build wrote. It holds the
-// number of that code too, so nothing has to forget a sum: a text that something else wrote, or another
-// version of the code, has another one.
+// Sum stands for a text that the editor's code of this build wrote. It holds the number of that code
+// too, so nothing has to forget a sum: a text that something else wrote, or another version of the
+// code, has another one.
 func Sum(markdown string) []byte {
 	text := pmdoc.TextSum(markdown)
 	sum := sha256.Sum256(strconv.AppendInt(text[:], doctext.EditorWriter, 10))
 	return sum[:]
 }
 
-// Sums are those of the large top-level blocks of markdown, and of those among them that the editor's
-// code wrote. There are none where it wrote none of them. layout is the layout of markdown.
-func Sums(markdown string, layout *pmdoc.Layout) (large, byEditor [][]byte) {
-	blocks := slices.DeleteFunc(layout.Blocks(), func(block pmdoc.LaidOutBlock) bool { return block.To-block.From < Large })
-	if !slices.ContainsFunc(blocks, func(block pmdoc.LaidOutBlock) bool { return block.ByEditor }) {
+// LongTexts are the parts of a top-level block's text that can hold a paragraph of at least Large
+// bytes: each such line, and the whole text of a paragraph of more than one line.
+func LongTexts(block string) []pmdoc.Bytes {
+	if len(block) < Large {
+		return nil
+	}
+	var long []pmdoc.Bytes
+	from, lines := 0, 0
+	for line := range strings.Lines(block) {
+		if line := strings.TrimSuffix(line, "\n"); len(line) >= Large {
+			long = append(long, pmdoc.Bytes{From: from, To: from + len(line)})
+		}
+		from, lines = from+len(line), lines+1
+	}
+	if lines > 1 && !framed(block) {
+		long = append(long, pmdoc.Bytes{To: len(block)})
+	}
+	return long
+}
+
+func framed(block string) bool {
+	return slices.ContainsFunc([]string{"|", "> ", ":::", "```", "~~~", "- ", "* "}, func(frame string) bool {
+		return strings.HasPrefix(block, frame)
+	})
+}
+
+func inOne(parts []pmdoc.Bytes, text pmdoc.Bytes) bool {
+	return slices.ContainsFunc(parts, func(part pmdoc.Bytes) bool { return part.Hold(text) })
+}
+
+// Sums are those of the LongTexts of markdown, and of those among them that the editor's code wrote.
+// There are none where it wrote none of them. layout is the layout of markdown.
+func Sums(markdown string, layout *pmdoc.Layout) (long, byEditor [][]byte) {
+	for _, block := range layout.Blocks() {
+		text := markdown[block.From:block.To]
+		for _, part := range LongTexts(text) {
+			sum := Sum(text[part.From:part.To])
+			long = append(long, sum)
+			if inOne(block.ByEditor, part) {
+				byEditor = append(byEditor, sum)
+			}
+		}
+	}
+	if len(byEditor) == 0 {
 		return nil, nil
 	}
-	for _, block := range blocks {
-		sum := Sum(markdown[block.From:block.To])
-		large = append(large, sum)
-		if block.ByEditor {
-			byEditor = append(byEditor, sum)
-		}
-	}
-	return large, byEditor
+	return long, byEditor
 }
 
-// Unsure says whether document has a large top-level block that is not known to be written by the
-// editor's code.
-func Unsure(document *pmdoc.RenderedDocument) bool {
-	return slices.ContainsFunc(document.Layout.Blocks(), func(block pmdoc.LaidOutBlock) bool {
-		return block.To-block.From >= Large && !block.ByEditor
-	})
-}
-
-// WithKnown is document, where each large top-level block that has one of the sums is ByEditor.
-func WithKnown(document *pmdoc.RenderedDocument, sums [][]byte) *pmdoc.RenderedDocument {
-	if len(sums) == 0 || document.Layout == nil {
-		return document
+// WithKnown is document, where ByEditor of each block holds those of its LongTexts that have one of
+// the sums. It calls for the sums only where the editor's code is not known to have written one of them.
+func WithKnown(document *pmdoc.RenderedDocument, sums func() ([][]byte, error)) (*pmdoc.RenderedDocument, error) {
+	if document.Layout == nil {
+		return document, nil
 	}
-	blocks, kept := document.Layout.Blocks(), make(map[string]struct{}, len(sums))
-	for _, sum := range sums {
-		kept[string(sum)] = struct{}{}
+	blocks := document.Layout.Blocks()
+	unsure := make([][]pmdoc.Bytes, len(blocks))
+	found := false
+	for index, block := range blocks {
+		unsure[index] = slices.DeleteFunc(LongTexts(document.Markdown[block.From:block.To]), func(part pmdoc.Bytes) bool {
+			return inOne(block.ByEditor, part)
+		})
+		found = found || len(unsure[index]) > 0
+	}
+	if !found {
+		return document, nil
+	}
+	kept, err := sums()
+	if err != nil || len(kept) == 0 {
+		return document, err
+	}
+	stands := make(map[string]struct{}, len(kept))
+	for _, sum := range kept {
+		stands[string(sum)] = struct{}{}
 	}
 	known := *document
-	known.Layout = document.Layout.WithEditorBlocks(func(index int) bool {
+	known.Layout = document.Layout.WithEditorBytes(func(index int) []pmdoc.Bytes {
 		block := blocks[index]
-		if block.ByEditor || block.To-block.From < Large {
-			return block.ByEditor
+		byEditor := block.ByEditor
+		for _, part := range unsure[index] {
+			if _, ok := stands[string(Sum(document.Markdown[block.From+part.From:block.From+part.To]))]; ok {
+				byEditor = append(byEditor, part)
+			}
 		}
-		_, found := kept[string(Sum(document.Markdown[block.From:block.To]))]
-		return found
+		return byEditor
 	})
-	return &known
+	return &known, nil
+}
+
+// StayLong says whether each paragraph that is not cut whole still has at least Large bytes where
+// written stands in the place of the cuts' texts. Otherwise the editor's code would write it with fewer
+// backslashes.
+func StayLong(text string, cuts []Cut, written []string) bool {
+	size := map[textparts.Range]int{}
+	for index, cut := range cuts {
+		if cut.Starts && cut.Ends {
+			continue
+		}
+		if _, counted := size[cut.Paragraph]; !counted {
+			size[cut.Paragraph] = ownSize(text, cut.Paragraph)
+		}
+		size[cut.Paragraph] += len(written[index]) - (cut.Text.End - cut.Text.Start)
+	}
+	for _, size := range size {
+		if size < Large {
+			return false
+		}
+	}
+	return true
+}
+
+func ownSize(text string, paragraph textparts.Range) int {
+	return paragraph.End - paragraph.Start - strings.Count(text[paragraph.Start:paragraph.End], `\|`)
+}
+
+// EveryEscape answers, for a paragraph of a top-level block whose text has byEditor, whether that text
+// has a backslash before each sign that could pair with another one: the editor's code wrote it, and it
+// has at least Large bytes, before and after the changes, which replace bytes of text by so many.
+func EveryEscape(text string, byEditor []pmdoc.Bytes, grew func(paragraph textparts.Range) int) func(paragraph textparts.Range) bool {
+	return func(paragraph textparts.Range) bool {
+		size := ownSize(text, paragraph)
+		return min(size, size+grew(paragraph)) >= Large && inOne(byEditor, pmdoc.Bytes{From: paragraph.Start, To: paragraph.End})
+	}
 }

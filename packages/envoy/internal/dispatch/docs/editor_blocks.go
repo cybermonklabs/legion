@@ -23,19 +23,20 @@ const keepEditorBlocksStatement = `
 	where kept.sums is distinct from ` + sumsThatStaySQL
 
 func queueEditorBlocks(b *store.WriteBatch, artifactID, markdown string, layout *pmdoc.Layout) {
-	if large, byEditor := blockcut.Sums(markdown, layout); len(byEditor) > 0 {
-		b.Queue("keep the sums of the blocks that the editor's code wrote", keepEditorBlocksStatement, artifactID, byEditor, large)
+	if long, byEditor := blockcut.Sums(markdown, layout); len(byEditor) > 0 {
+		b.Queue("keep the sums of the long texts that the editor's code wrote", keepEditorBlocksStatement, artifactID, byEditor, long)
 	}
 }
 
 func (s *Service) withEditorBlocks(ctx context.Context, artifactID string, document *pmdoc.RenderedDocument) (*pmdoc.RenderedDocument, error) {
-	if _, edits := s.codec.Editor(); !edits || document == nil || !blockcut.Unsure(document) {
+	if _, edits := s.codec.Editor(); !edits || document == nil {
 		return document, nil
 	}
-	var sums [][]byte
-	err := s.queryFrom(ctx).QueryRow(ctx, `select sums from document_editor_blocks where artifact_id = $1`, artifactID).Scan(&sums)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read which blocks of document %s the editor's code wrote: %w", artifactID, err)
-	}
-	return blockcut.WithKnown(document, sums), nil
+	return blockcut.WithKnown(document, func() (sums [][]byte, err error) {
+		err = s.queryFrom(ctx).QueryRow(ctx, `select sums from document_editor_blocks where artifact_id = $1`, artifactID).Scan(&sums)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("read which texts of document %s the editor's code wrote: %w", artifactID, err)
+		}
+		return sums, nil
+	})
 }

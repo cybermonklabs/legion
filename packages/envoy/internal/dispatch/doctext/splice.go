@@ -65,7 +65,7 @@ type Within struct{ From, To int }
 //
 // The Layout of the answer has a reading where the one of before has: it says that the text reads as
 // the document. It has none where a part reads back otherwise, and the caller then reads the whole.
-// A block that the editor's code writes is ByEditor in it, and so is one that was and has a new part.
+// ByEditor of its blocks holds what the editor's code writes, and stays for the rest.
 func Splice(ctx context.Context, codec Codec, before *pmdoc.RenderedDocument, changes []Change) (*pmdoc.RenderedDocument, error) {
 	if before == nil || before.Tree == nil {
 		return nil, fmt.Errorf("%w: Splice needs the tree of the earlier document", ErrRequest)
@@ -216,7 +216,7 @@ func eachWritten(blocks []*pmdoc.Node, written Writing) ([]pmdoc.Stretch, error)
 		if index == 0 && from != 0 || to < from || index+1 < len(blocks) && !strings.HasPrefix(markdown[to:], "\n\n") {
 			return misfit()
 		}
-		each[index] = pmdoc.Stretch{Blocks: []*pmdoc.Node{block}, Markdown: markdown[from:to], Starts: []int{0}, ByEditor: written.Same}
+		each[index] = pmdoc.Stretch{Blocks: []*pmdoc.Node{block}, Markdown: markdown[from:to], Starts: []int{0}, ByEditor: writtenBytes(written.Same, to-from)}
 		if !utf8.ValidString(each[index].Markdown) || (from == to) != pmdoc.ShapeOf(block).Unwritten {
 			return misfit()
 		}

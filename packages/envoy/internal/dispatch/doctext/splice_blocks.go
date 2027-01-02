@@ -320,12 +320,14 @@ func (s *splice) stretches(writings []Writing) ([]pmdoc.Stretch, error) {
 		switch {
 		case block.written:
 			writing, blocks := writings[block.run], s.runs[block.run].Blocks
-			stretches = append(stretches, pmdoc.Stretch{Blocks: blocks, Markdown: writing.Markdown, Starts: writing.Starts, Offsets: writing.Offsets, ByEditor: s.byEditor && writing.Same})
+			stretches = append(stretches, pmdoc.Stretch{Blocks: blocks, Markdown: writing.Markdown, Starts: writing.Starts, Offsets: writing.Offsets, ByEditor: writtenBytes(s.byEditor && writing.Same, len(writing.Markdown))})
 			index += len(blocks)
 			continue
 		case block.given != nil:
 			given := *block.given
-			given.ByEditor = s.byEditor && given.ByEditor
+			if !s.byEditor {
+				given.ByEditor = nil
+			}
 			stretches = append(stretches, given)
 		case block.parts != nil:
 			stretch, err := s.withParts(block, writings)

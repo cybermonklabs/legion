@@ -8,7 +8,6 @@ export interface Inside {
   readonly ends: boolean;
   readonly nested: boolean;
   readonly cell: boolean;
-  readonly signs: readonly string[];
   readonly marks: readonly string[];
 }
 
@@ -165,34 +164,31 @@ function escapesOf(text: string, sign: string): number {
   return (text.match(/\\[!-/:-@[-`{-~]/g) ?? []).filter((escaped) => escaped[1] === sign).length;
 }
 
-interface Words {
-  readonly was: ProseMirrorNode;
+interface Sent {
   readonly line: ProseMirrorNode;
-  readonly texts: readonly string[];
+  readonly sent: string;
   readonly everyEscape: string;
 }
 
-function pairsOutside({ was, line, texts, everyEscape }: Words, { signs, marks }: Inside): boolean {
+interface Outside {
+  readonly signs: readonly string[];
+  readonly marks: readonly string[];
+}
+
+function pairsOutside({ line, sent, everyEscape }: Sent, { signs, marks }: Outside): boolean {
   const outside = (sign: string) => signs.filter((one) => one[1] === sign);
-  const holds = (sign: string) => texts.some((text) => text.includes(sign));
-  if (outside("`").length > 0 && holds("`")) return true;
-  if (outside("<").some((sign) => /[a.]$/.test(sign)) && (holds(">") || outside(">").length > 0)) {
-    return true;
-  }
-  if (outside("[").length > 0 && [was, line].some((one) => hasMark(one, "link"))) return true;
+  const bare = (sign: string) => escapesOf(everyEscape, sign) > escapesOf(sent, sign);
+  if (["`", "<", "("].some(bare) || (bare("[") && outside("]").length > 0)) return true;
+  if (outside("[").length > 0 && hasMark(line, "link")) return true;
   if (marksThatMayClose(line).some((sign) => outside(sign).some(opens))) return true;
-  return texts.some((text) => {
-    const bare = (sign: string) => escapesOf(everyEscape, sign) > escapesOf(text, sign);
-    if (["`", "<", "("].some(bare) || (bare("[") && outside("]").length > 0)) return true;
-    return signsOf(line).some((own) => {
-      const sign = own[1];
-      if (!/[*_~]/.test(sign) || !bare(sign) || (!opens(own) && !closes(own))) return false;
-      return (
-        marks.some((mark) => MARK_SIGNS[mark]?.includes(sign)) ||
-        (opens(own) && outside(sign).some(closes)) ||
-        (closes(own) && outside(sign).some(opens))
-      );
-    });
+  return signsOf(line).some((own) => {
+    const sign = own[1];
+    if (!/[*_~]/.test(sign) || !bare(sign) || (!opens(own) && !closes(own))) return false;
+    return (
+      marks.some((mark) => MARK_SIGNS[mark]?.includes(sign)) ||
+      (opens(own) && outside(sign).some(closes)) ||
+      (closes(own) && outside(sign).some(opens))
+    );
   });
 }
 
@@ -203,27 +199,31 @@ function marksOf(line: ProseMirrorNode): string[] {
 function writtenAlone(
   text: ServerText,
   { stored, words }: ChangedStretch,
-  inside: Inside
+  outside: Outside
 ): WrittenStretch | undefined {
   const before = countsWhereItStands(text, stored);
   if (before === undefined) return undefined;
+  const { inside, footnotes } = stored;
+  const isWhole = inside.starts && inside.ends;
   const line = withoutUnwrittenMarks(words.line);
-  const run = {
-    blocks: [heldLine(line, inside)],
-    place: "inside" as const,
-    footnotes: stored.footnotes,
-  };
-  const [written, escaped] = text.writeRuns([run, { ...run, everyEscape: true }]);
-  if (written.kind !== "written" || !written.same || escaped.kind !== "written") return undefined;
-  const whole = written.markdown.replace(/\n$/, "");
-  const own = whole.slice(
+  if (isWhole && firstMisread(withoutUnwrittenMarks(stored.line), line) === undefined) {
+    return { line: words.line, markdown: stored.markdown, counts: { before, after: before } };
+  }
+  const [written] = text.writeRuns([
+    { blocks: [heldLine(line, inside)], place: "inside", footnotes, everyEscape: !isWhole },
+  ]);
+  if (written.kind !== "written" || !written.same) return undefined;
+  const all = written.markdown.replace(/\n$/, "");
+  const markdown = all.slice(
     inside.starts ? 0 : FIRST.length,
-    whole.length - (inside.ends ? 0 : LAST.length)
+    all.length - (inside.ends ? 0 : LAST.length)
   );
-  const texts = words.sent === undefined ? [own] : [own, words.sent];
-  const given = { was: stored.line, line, texts, everyEscape: escaped.markdown };
-  if (!staysInItsPlace(own, inside) || pairsOutside(given, inside)) return undefined;
-  return { line: words.line, markdown: own, counts: { before, after: written.counts } };
+  if (!staysInItsPlace(markdown, inside)) return undefined;
+  const { sent } = words;
+  if (!isWhole && sent !== undefined && pairsOutside({ line, sent, everyEscape: all }, outside)) {
+    return undefined;
+  }
+  return { line: words.line, markdown, counts: { before, after: written.counts } };
 }
 
 export function readStretch(
@@ -239,18 +239,12 @@ export function writeStretches(
   text: ServerText,
   ofOneParagraph: readonly ChangedStretch[]
 ): readonly WrittenStretch[] | undefined {
-  const brought = ofOneParagraph.map(({ words: { line } }) => ({
-    signs: signsOf(line),
-    marks: marksOf(line),
-  }));
   const written: WrittenStretch[] = [];
   for (const [at, changed] of ofOneParagraph.entries()) {
-    const { inside } = changed.stored;
-    const others = brought.filter((_, index) => index !== at);
+    const others = ofOneParagraph.filter((_, index) => index !== at).map(({ words }) => words.line);
     const own = writtenAlone(text, changed, {
-      ...inside,
-      signs: [...inside.signs, ...others.flatMap(({ signs }) => signs)],
-      marks: [...inside.marks, ...others.flatMap(({ marks }) => marks)],
+      signs: others.flatMap(signsOf),
+      marks: [...changed.stored.inside.marks, ...others.flatMap(marksOf)],
     });
     if (own === undefined) return undefined;
     written.push(own);

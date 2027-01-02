@@ -85,9 +85,9 @@ func TestAnUploadKeepsWhichLargeBlocksTheEditorsCodeWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index, want := range []bool{false, true, true} {
-		if got := document.Layout.Blocks()[index].ByEditor; got != want {
-			t.Errorf("block %d is known after a restart: %t, want %t", index, got, want)
+	for index, want := range []int{0, 1, 1} {
+		if got := document.Layout.Blocks()[index].ByEditor; len(got) != want {
+			t.Errorf("the editor's code wrote %v of block %d after a restart, want %d parts", got, index, want)
 		}
 	}
 }

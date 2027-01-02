@@ -7,6 +7,7 @@ type Layout struct {
 	flags       []blockFlags
 	labels      []blockLabels
 	charges     []blockCharge
+	byEditor    []blockBytes
 	footnotes   footnoteLabelSet
 	incremental bool
 	reading     TextReading
@@ -14,6 +15,11 @@ type Layout struct {
 
 type blockCharge struct {
 	block, cells int32
+}
+
+type blockBytes struct {
+	block int32
+	Bytes
 }
 
 type blockFlags uint8
@@ -24,7 +30,6 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
-	blockByEditor
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
