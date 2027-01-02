@@ -1,0 +1,40 @@
+case	named_test_or_observer	overlay_patch	first_failing_line	product_file_and_line_or_fixture	historical_status
+C01	TestReadbackOrdersOneIssuesEventReadsWithoutHoldingAnother	patches/c01-retry.patch	-	-	pass
+C02	TestReadbackAcknowledgesAbsentApprovalAtVisibleRevision	patches/readback-recovery.patch	readback_recovery_test.go:38	packages/daemon/internal/intake/task_issue.go:134 packages/daemon/internal/intake/task_issue.go:1045	fail
+C03	TestReadbackDropsAnAbsentAnswerAtVisibleRevision	patches/forged-visible.patch	readback_visible_forged_test.go:18	packages/daemon/internal/intake/task_issue.go:134 packages/daemon/internal/intake/task_issue.go:1045	fail
+C04	TestReadbackDropsAnAbsentPriorityUpdateAtVisibleRevision	patches/forged-visible.patch	readback_visible_forged_test.go:34	packages/daemon/internal/daemon/task_admission.go:377 packages/daemon/internal/intake/task_issue.go:134 packages/daemon/internal/intake/task_issue.go:1045	fail
+C05	TestReadbackAppliesACopiedIDOnlyWhenItExists	patches/forged-visible.patch	readback_visible_forged_test.go:54	packages/daemon/internal/intake/task_issue.go:134 packages/daemon/internal/intake/task_issue.go:127 packages/daemon/internal/intake/task_issue.go:1045	fail
+C06	TestReadbackRequiresTheIssueAsWellAsTheStoredID	patches/forged-visible.patch	readback_visible_forged_test.go:86	packages/daemon/internal/daemon/task_admission.go:377 packages/daemon/internal/intake/task_issue.go:134 packages/daemon/internal/intake/task_issue.go:1045	fail
+C07	TestReadbackUsesTheStoredIssueSequenceAndStatusOnTheBus	patches/c07-retry.patch	readback_payload_c07_c08_test.go:30	packages/daemon/internal/intake/task_issue.go:127	fail
+C08	TestReadbackUsesTheStoredEventTypeOnTheBus	patches/c07-c08.patch	readback_payload_c07_c08_test.go:59	packages/daemon/internal/intake/task_issue.go:127	fail
+C09	TestReadbackUsesTheStoredApprovalActorOnTheBus	patches/c09-c11.patch	-	-	pass
+C10	TestReadbackUsesTheStoredAskResponderOnTheBus	patches/c09-c11.patch	-	-	pass
+C11	TestReadbackUsesTheStoredChangeRequestActorAndReasonOnTheBus	patches/c09-c11.patch	readback_actors_c09_c11_test.go:119	fixture	absent
+C12	-	-	-	-	absent
+C13	TestReadbackDuplicateDoesNotReadOrApplyTwice	patches/readback-recovery.patch	readback_recovery_test.go:81	packages/daemon/internal/daemon/task_review_facts.go:19	fail
+C14	TestReadbackRetriesAnEventLookupFailure	patches/readback-recovery.patch	-	-	pass
+C15	TestReadbackRetriesAHistoryReadFailure	patches/readback-recovery.patch	-	-	pass
+C16	TestReadbackWaitsForTheSnapshotRevision	patches/readback-recovery.patch	-	-	pass
+C17	TestReadbackWaitsWhenBothReadsLag	patches/readback-recovery.patch	readback_recovery_test.go:99	packages/daemon/internal/daemon/task_reconcile.go:208	fail
+C18	TestReadbackQueuesRootsForAParentChangeOnlyInDispatch	patches/parent.patch	readback_parent_c18_c19_test.go:16	packages/daemon/internal/intake/task_issue.go:1007 packages/daemon/internal/daemon/task_reconcile.go:299	fail
+C19	TestReadbackLeavesRootsUnqueuedForAParentChangeOnlyInTheNotice	patches/parent.patch	-	-	pass
+C20	-	-	-	-	absent
+C21	TestAForgedRankCueLeavesTheRealCueItsInvalidation/a_forged_future_project_update	patches/rank-exhaustion-clean.patch	readback_rank_bus_test.go:4:2	fixture	absent
+C22	TestAForgedRankCueLeavesTheRealCueItsInvalidation/a_gap_id	patches/rank-baseline.patch	-	-	pass
+C23	TestAForgedRankCueLeavesTheRealCueItsInvalidation/a_forged_future_foreign_issue_event	patches/proposal-rerun.patch	-	-	pass
+C24	publisher-binaries preparation. Required observer is actual dependency wake and affected launch.	patches/publisher-binaries.patch	bridge_routes_testhooks.go:265:45	fixture	absent
+C25	publisher-binaries preparation. Required observer is actual dependency wake and affected launch.	patches/publisher-binaries.patch	bridge_routes_testhooks.go:265:45	fixture	absent
+C26	-	-	-	-	absent
+C27	-	-	-	-	absent
+C28	-	-	-	-	absent
+C29	-	-	-	-	absent
+C30	-	-	-	-	absent
+C31	-	-	-	-	absent
+C32	-	-	-	-	absent
+C33	-	-	-	-	absent
+C34	-	-	-	-	absent
+C35	-	-	-	-	absent
+C36	-	-	-	-	absent
+C37	-	-	-	-	absent
+C38	TestComposedWorkflowsLive/outside-verified-close	patches/close-intake.patch	composed_workflows_outside_close_live_test.go:188	packages/daemon/internal/daemon/task_reconcile.go:253 packages/daemon/internal/daemon/task_reconcile.go:693	fail
+C39	TestComposedWorkflowsLive/outside-verified-close	patches/close-intake.patch	composed_workflows_outside_close_live_test.go:188	fixture	fail

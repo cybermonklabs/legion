@@ -1,0 +1,203 @@
+diff --git a/packages/daemon/internal/daemon/readback_order_c01_test.go b/packages/daemon/internal/daemon/readback_order_c01_test.go
+new file mode 100644
+index 0000000..82ed591
+--- /dev/null
++++ b/packages/daemon/internal/daemon/readback_order_c01_test.go
+@@ -0,0 +1,128 @@
++package daemon
++
++import (
++	"fmt"
++	"net/http"
++	"sync"
++	"testing"
++
++	"github.com/nats-io/nats.go/jetstream"
++
++	"github.com/sjawhar/legion/daemon/internal/phase"
++	"github.com/sjawhar/legion/daemon/internal/testwait"
++)
++
++func TestReadbackOrdersOneIssuesEventReadsWithoutHoldingAnother(t *testing.T) {
++	t.Parallel()
++	r := newBusRig(t)
++	a, b := r.key(1), r.key(2)
++	r.seedRoot(r.rootAt(a, phase.Admitted))
++	r.seedRoot(r.rootAt(b, phase.Admitted))
++	a1 := r.issueUpdated(a, "in_progress", 2)
++	a2 := r.issueUpdated(a, "in_progress", 3)
++	b1 := r.issueUpdated(b, "in_progress", 2)
++
++	a1Entered := make(chan struct{})
++	a1Exited := make(chan struct{})
++	a1Release := make(chan struct{})
++	a2ReadDuringA1 := make(chan bool, 1)
++	bReadDuringA1 := make(chan bool, 1)
++	var firstA1, firstA2, firstB sync.Once
++	release := sync.OnceFunc(func() { close(a1Release) })
++	defer release()
++
++	matches := func(req *http.Request, event busEvent) bool {
++		return req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+event.Key+"/events" &&
++			req.URL.Query().Get("ids") == fmt.Sprint(event.ID)
++	}
++	held := func() bool {
++		select {
++		case <-a1Entered:
++		default:
++			return false
++		}
++		select {
++		case <-a1Release:
++			return false
++		case <-a1Exited:
++			return false
++		default:
++			return true
++		}
++	}
++	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
++		switch {
++		case matches(req, a1):
++			firstA1.Do(func() {
++				defer close(a1Exited)
++				close(a1Entered)
++				select {
++				case <-a1Release:
++				case <-req.Context().Done():
++				}
++			})
++		case matches(req, a2):
++			firstA2.Do(func() { a2ReadDuringA1 <- held() })
++		case matches(req, b1):
++			firstB.Do(func() { bReadDuringA1 <- held() })
++		}
++		return false
++	})
++	r.boot()
++	r.store(a1)
++	r.board.feed(a, a1.Seq)
++	a1Stream := r.publish(a1)
++	testwait.ReceiveWithin(t, taskCutoverObservation, "A1's held event-ID read", "Dispatch must receive the exact ID before A2 is offered", a1Entered)
++	if !held() {
++		t.Fatal("A1's event-ID read ended before A2 was offered")
++	}
++	r.store(a2)
++	r.board.feed(a, a2.Seq)
++	a2Stream := r.publish(a2)
++	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
++	if err != nil {
++		t.Fatal(err)
++	}
++	consumerName := "legion-go-" + r.cfg.Project + "-dispatch"
++	var delivered *jetstream.ConsumerInfo
++	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "JetStream to deliver A2 while both A notices are pending", func() bool {
++		select {
++		case <-a2ReadDuringA1:
++			t.Fatal("A2 read its event ID while A1 was held")
++		default:
++		}
++		consumer, err := stream.Consumer(t.Context(), consumerName)
++		if err != nil {
++			return false
++		}
++		delivered = consumer.CachedInfo()
++		return delivered.Delivered.Stream >= a2Stream && delivered.AckFloor.Stream < a1Stream && delivered.NumAckPending >= 2
++	})
++	t.Logf("A1 issue=%s event=%d stream=%d held, A2 event=%d stream=%d delivered, ack_floor=%d pending=%d", a, a1.ID, a1Stream, a2.ID, a2Stream, delivered.AckFloor.Stream, delivered.NumAckPending)
++
++	r.store(b1)
++	r.board.feed(b, b1.Seq)
++	bStream := r.publish(b1)
++	if overlapping := testwait.ReceiveWithin(t, taskCutoverObservation, "B's event-ID read", "B must read while A1 remains held", bReadDuringA1); !overlapping {
++		t.Fatal("B reached its event-ID read after A1 had left the hold")
++	}
++	t.Logf("B issue=%s event=%d stream=%d read while A1 held", b, b1.ID, bStream)
++	if !held() {
++		t.Fatal("A1 left the hold before the test released it")
++	}
++	select {
++	case <-a2ReadDuringA1:
++		t.Fatal("A2 read its event ID before A1 was released")
++	default:
++	}
++	release()
++	if early := testwait.ReceiveWithin(t, taskCutoverObservation, "A2's ordered event-ID read", "A2 must read after the release", a2ReadDuringA1); early {
++		t.Fatal("A2 read its event ID while A1 was held")
++	}
++	t.Logf("A2 event=%d read after release of A1 event=%d", a2.ID, a1.ID)
++	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "the durable ACK floor to cross all three notices", func() bool {
++		consumer, err := stream.Consumer(t.Context(), consumerName)
++		return err == nil && consumer.CachedInfo().AckFloor.Stream >= bStream
++	})
++	t.Logf("durable ACK floor crossed stream=%d after the held read was released", bStream)
++}
+diff --git a/scripts/e2e/docs/readback-order-c01-go-job.md b/scripts/e2e/docs/readback-order-c01-go-job.md
+new file mode 100644
+index 0000000..1c994e8
+--- /dev/null
++++ b/scripts/e2e/docs/readback-order-c01-go-job.md
+@@ -0,0 +1,2 @@
++Tools: `go`, `gofmt`, `jq`, `git`, `awk`, `sha256sum`
++Cases: `C01`
+diff --git a/scripts/e2e/readback-order-c01-go-job.sh b/scripts/e2e/readback-order-c01-go-job.sh
+new file mode 100644
+index 0000000..2de60d9
+--- /dev/null
++++ b/scripts/e2e/readback-order-c01-go-job.sh
+@@ -0,0 +1,55 @@
++#!/usr/bin/env bash
++set -euo pipefail
++root=$(pwd -P)
++out="$TMPDIR/readback-evidence"
++bin="$TMPDIR/readback-bin"
++mkdir -p "$out" "$bin"
++subject=$(git rev-parse HEAD)
++test "$subject" = 3cd5468c82196a32093ac3630ea4f3526bc9b8ee
++test "$(git rev-parse HEAD^{tree})" = 676dde79d2c237305f95f3188f93acb18af343f4
++git show -s --format='%H%n%P' "$subject" > "$out/source"
++export LEGION_TEST_PG_DSN="$DATABASE_URL"
++export LEGION_E2E_REPO_ROOT="$root"
++mapfile -t stamp < <(bash packages/envoy/scripts/nats-server-stamp.sh)
++package=$(go -C packages/daemon list -f '{{.ImportPath}}' ./internal/daemon)
++test -z "$(gofmt -l packages/daemon/internal/daemon/readback_order_c01_test.go)"
++go -C packages/daemon test -c -tags e2e "${stamp[@]}" -o "$bin/daemon.test" ./internal/daemon
++go -C packages/envoy build "${stamp[@]}" -o "$bin/natsd" ./internal/testnats/cmd/natsd
++( cd "$bin" && sha256sum daemon.test natsd ) | tee "$out/binaries.sha256"
++for binary in "$bin"/*; do go version -m "$binary" >> "$out/buildinfo"; done
++"$bin/natsd" -js -a 127.0.0.1 -p -1 -m -1 -sd "$TMPDIR/nats-store" > "$out/nats.log" 2>&1 &
++nats_pid=$!
++stop_nats() {
++  kill "$nats_pid" 2>/dev/null || true
++  wait "$nats_pid" || true
++}
++trap stop_nats EXIT
++for ((i=0; i<100; i++)); do
++  if grep -q 'Server is ready' "$out/nats.log"; then break; fi
++  if ! kill -0 "$nats_pid" 2>/dev/null; then break; fi
++  sleep 0.05
++done
++grep -q 'Server is ready' "$out/nats.log"
++export LEGION_TEST_NATS_URL=$(awk '/Listening for client connections on/{print "nats://" $NF;exit}' "$out/nats.log")
++export LEGION_TEST_NATS_MONITOR_URL=$(awk '/Starting http monitor on/{print "http://" $NF;exit}' "$out/nats.log")
++test -n "$LEGION_TEST_NATS_URL" && test -n "$LEGION_TEST_NATS_MONITOR_URL"
++selector='^TestReadbackOrdersOneIssuesEventReadsWithoutHoldingAnother$'
++name=TestReadbackOrdersOneIssuesEventReadsWithoutHoldingAnother
++printf 'Running %s on %s without a result cache\n' "$name" "$subject"
++exit_status=0
++(
++  cd "$root/packages/daemon/internal/daemon"
++  go tool test2json -t -p "$package" "$bin/daemon.test" -test.v=test2json -test.count=1 -test.timeout=3m -test.run "$selector"
++) > "$out/test.jsonl" 2> "$out/test.stderr" || exit_status=$?
++jq -r 'select(.Action == "output" and (.Output | test("C01|A1|A2|B issue=|durable ACK floor"))) | .Output' "$out/test.jsonl" > "$out/order-trace.log"
++jq -c 'select(.Test and (.Action == "run" or .Action == "pass" or .Action == "fail" or .Action == "skip")) | {Test,Action,Elapsed}' "$out/test.jsonl" | tee "$out/test-results.jsonl"
++jq -r 'select(.Action == "output" and (.Output | test("[.]go:[0-9]+:|subtest may have called FailNow|could not settle the notification"))) | .Output' "$out/test.jsonl" > "$out/diagnostic-lines.log"
++awk 'NF {print; n++} n >= 10 {exit}' "$out/diagnostic-lines.log"
++result=$(jq -rs --arg name "$name" '[.[]|select(.Test==$name and (.Action=="pass" or .Action=="fail" or .Action=="skip"))|.Action] | if length == 1 then .[0] else "missing" end' "$out/test.jsonl")
++hashes=$(jq -Rn '[inputs | capture("(?<sha256>[0-9a-f]{64})  (?<name>.+)")]' < "$out/binaries.sha256")
++observed=$(jq -sc . "$out/test-results.jsonl")
++jq -n --arg subject "$subject" --arg parents "$(git show -s --format=%P "$subject")" --arg leg proposal \
++  --arg selector "$selector" --arg result "$result" --argjson exit "$exit_status" --argjson binaries "$hashes" --argjson observed "$observed" \
++  '{check_sha256:"61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f",subject_sha:$subject,subject_parents:($parents|split(" ")),leg:$leg,selector:$selector,terminal_verdict:$result,exit:$exit,binaries:$binaries,observed:$observed,faults:[]}' > "$out/manifest.json"
++if [[ $result != missing ]]; then printf '%s\n' C01 >> "$LEGION_E2E_CASE_RECEIPTS"; fi
++[[ "$result" == pass && "$exit_status" == 0 ]]

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/readback_close_intake_test.go b/packages/daemon/internal/daemon/readback_close_intake_test.go
+index 3aec24a71f57e3b6529e012da5edcec858cb8adf..b27ccdf7ab486f55eb4c96529d12ef48cce8e21a 100644
+--- a/packages/daemon/internal/daemon/readback_close_intake_test.go
++++ b/packages/daemon/internal/daemon/readback_close_intake_test.go
+@@ -24,7 +24,7 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/testwait"
+ )
+ 
+-const readbackCloseEventAPIVersion = "v2"
++const readbackCloseEventAPIVersion = "v1"
+ 
+ type readbackCloseRequest struct {
+ 	At     time.Time `json:"at"`

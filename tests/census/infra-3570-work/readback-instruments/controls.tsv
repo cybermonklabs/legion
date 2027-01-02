@@ -1,0 +1,14 @@
+control	case	historical_status	patch	patch_sha256	observation	first_failing_line_or_reader_result	note
+F01	C02	not_run	-	-	Absent offer remains pending when the acknowledgment is suppressed.	-	Clean proposal also left the offer pending.
+F02	C17	not_run	-	-	Acknowledgment floor advances before release of both reads.	-	The baseline did not enter the empty event route.
+F03	C18	not_run	-	-	The affected root is missing from the queue observation.	-	The clean proposal reported no affected root.
+F04	C12	not_run	-	-	The genuine task fails to launch after the roster listing resumes.	-	No qualifying baseline execution.
+F05	C21	setup_failed	patches/F05.patch	0216d93239435d8947aeb8347f9cf8316e2bd9d9774b489a8970f6f0c7b736e9	A processed marker appears before the rank cue is confirmed.	-	Compilation stopped on an unused import.
+F06	C22	detected	patches/F06.patch	8ade22e72e06142bf734c9a898ed264f7addef3ae7f3dcce8276a0dddcb1edeb	Warning fields include an empty or incorrect project.	readback_rank_bus_test.go:80	Baseline passed the same named assertion.
+F07	C01 evidence	detected	patches/F07-drop-terminal.patch	5b688b38fc5df28f3737e684940a5c8795b3ee6c7bc23d8c90c9d50279f10161	The named result is missing while the package result remains successful.	MISSING	The evidence reader rejected the modified stream.
+F08	C26	not_run	-	-	The invalid offer follows the valid dependency reload path.	-	Actual publisher output was unavailable.
+F09	C29/C32/C35	not_run	-	-	The first input contains the offer that the listener rejected.	-	Executable pairing unavailable.
+F10	C36	not_run	-	-	The original agent or writer survives the connected stop.	-	No qualifying baseline execution.
+F11	C37	not_run	-	-	The original agent or writer survives the recovered stop.	-	No qualifying baseline execution.
+F12	C36	not_run	-	-	A writer starts after the connected-case deadline.	-	No qualifying baseline execution.
+F13	C37	not_run	-	-	A writer starts after the recovered-case cutoff.	-	No qualifying baseline execution.

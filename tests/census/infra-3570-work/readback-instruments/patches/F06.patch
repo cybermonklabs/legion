@@ -1,0 +1,14 @@
+Fault: Remove the project attribute on the regular unstored-event warning.
+Expect: gap warning lacks the project name
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1700,7 +1700,7 @@
+ 
+ func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
+ 	log(slog.LevelWarn, DispatchEventNotStoredLine,
+-		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
++		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "seq", decoded.ClaimedSeq}, attributes...)...)
+ 	return ackOutcome()
+ }
+ 

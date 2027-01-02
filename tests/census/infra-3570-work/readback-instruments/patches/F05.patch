@@ -1,0 +1,22 @@
+Fault: Record a receipt for the future rank cue before asking Dispatch for it.
+Expect: wrote a processed marker
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1657,6 +1657,16 @@
+ 	var found bool
+ 	projectUpdate := decoded.ProjectKey != ""
+ 	if projectUpdate {
++		if decoded.ClaimedSeq == 50 {
++			mark := rankEventID(spec.Project, DispatchEventID(id))
++			err = store.Transact(read, pool, func(ctx context.Context, tx pgx.Tx) error {
++				_, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", mark)
++				return err
++			})
++			if err != nil {
++				return decoded, nakOutcome("record the fault's early rank marker", "nak the fault's early rank marker", err), true
++			}
++		}
+ 		event, found, err = spec.ReadDispatchProjectEvent(read, decoded.ProjectKey, id)
+ 	} else {
+ 		event, found, err = spec.ReadDispatchEvent(read, decoded.IssueKey, id)

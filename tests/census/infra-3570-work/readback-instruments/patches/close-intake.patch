@@ -1,0 +1,276 @@
+diff --git a/packages/daemon/internal/daemon/readback_close_intake_test.go b/packages/daemon/internal/daemon/readback_close_intake_test.go
+new file mode 100644
+index 0000000..f5cdac6
+--- /dev/null
++++ b/packages/daemon/internal/daemon/readback_close_intake_test.go
+@@ -0,0 +1,125 @@
++//go:build e2e
++
++package daemon
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/url"
++	"reflect"
++	"strings"
++	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
++
++	"github.com/sjawhar/legion/daemon/internal/testnats"
++	"github.com/sjawhar/legion/daemon/internal/testwait"
++)
++
++func (f *composedOutside) observeReadbackClose(issue, eventID string, afterCheck int, revision int64) {
++	t := f.t
++	t.Helper()
++	ctx := t.Context()
++	js, err := jetstream.New(testnats.Connect(t, f.home.cfg.NatsURLs[0]))
++	if err != nil {
++		t.Fatalf("open JetStream for the verified Close: %v", err)
++	}
++	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
++	if err != nil {
++		t.Fatalf("open the verified Close notification stream: %v", err)
++	}
++	subject := dispatchSubject(issue, "issue.closed")
++	factID := "dispatch-" + eventID
++	var raw *jetstream.RawStreamMsg
++	var envelope struct {
++		EventID       string `json:"event_id"`
++		SourceEventID string `json:"source_event_id"`
++		Payload       string `json:"payload"`
++	}
++	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the verified Close's original notification in JetStream", func() bool {
++		message, err := stream.GetLastMsgForSubject(ctx, subject)
++		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != factID {
++			return false
++		}
++		raw = message
++		return true
++	})
++	var stored scratchEvent
++	for _, event := range scratchEventsOf(t, f.board.base, issue) {
++		if event.factID() == factID {
++			stored = event
++			break
++		}
++	}
++	var delivered scratchEvent
++	if err := json.Unmarshal([]byte(envelope.Payload), &delivered); err != nil {
++		t.Fatalf("decode verified Close notification payload: %v", err)
++	}
++	if stored.ID <= 0 || stored.Type != "issue.closed" || stored.Seq != revision || envelope.SourceEventID != eventID ||
++		delivered.ID != stored.ID || delivered.Seq != stored.Seq || delivered.Type != stored.Type || delivered.Actor != stored.Actor {
++		t.Fatalf("verified Close notification disagrees with the stored event or Close receipt: event=%s delivered=%+v stored=%+v revision=%d", eventID, delivered, stored, revision)
++	}
++
++	consumerName := "legion-go-" + f.home.cfg.Project + "-dispatch"
++	acknowledged := func(label string, sequence uint64) uint64 {
++		t.Helper()
++		var floor uint64
++		testwait.WithinPolling(t, 20*time.Second, testwait.Poll, fmt.Sprintf("the owner durable to acknowledge %s at stream sequence %d", label, sequence), func() bool {
++			consumer, err := stream.Consumer(ctx, consumerName)
++			if err != nil {
++				return false
++			}
++			floor = consumer.CachedInfo().AckFloor.Stream
++			return floor >= sequence
++		})
++		return floor
++	}
++	countReadsAndCloses := func(mark int) (reads, closes int) {
++		for _, request := range f.proxy.since(t, mark) {
++			route, err := url.ParseRequestURI(request.Route)
++			if err != nil {
++				t.Fatalf("parse recorded Dispatch route %q: %v", request.Route, err)
++			}
++			if request.Method == http.MethodGet && route.Path == "/api/v1/issues/"+issue+"/events" {
++				for _, id := range strings.Split(route.Query().Get("ids"), ",") {
++					if id == eventID {
++						reads++
++						break
++					}
++				}
++			}
++			if request.Method == http.MethodPost && route.Path == "/api/v2/issues/"+issue+"/close" {
++				closes++
++			}
++		}
++		return reads, closes
++	}
++	originalAck := acknowledged("the original verified Close", raw.Sequence)
++	originalReads, _ := countReadsAndCloses(afterCheck)
++	before := f.readClose("before-close-notice-duplicate", issue)
++	processedBefore := f.home.processed("dispatch", factID)
++	mark := f.proxy.count()
++	duplicate, err := js.Publish(ctx, subject, raw.Data, jetstream.WithMsgID("test-duplicate-close-"+factID))
++	if err != nil || duplicate.Duplicate || duplicate.Sequence <= raw.Sequence {
++		t.Fatalf("publish a second delivery of verified Close %s: receipt=%+v error=%v", factID, duplicate, err)
++	}
++	duplicateAck := acknowledged("the separate duplicate verified Close delivery", duplicate.Sequence)
++	duplicateReads, duplicateCloses := countReadsAndCloses(mark)
++	after := f.readClose("after-close-notice-duplicate", issue)
++	processedAfter := f.home.processed("dispatch", factID)
++	composedCapture(t, f.name+"-close-intake.json", map[string]any{
++		"issue": issue, "stored_event_id": eventID, "stored_revision": revision, "subject": subject,
++		"owner_durable": consumerName, "original_stream_sequence": raw.Sequence, "original_ack_floor": originalAck,
++		"duplicate_stream_sequence": duplicate.Sequence, "duplicate_ack_floor": duplicateAck,
++		"original_event_id_reads": originalReads, "duplicate_event_id_reads": duplicateReads, "duplicate_close_posts": duplicateCloses,
++		"processed_before": processedBefore, "processed_after": processedAfter,
++		"original_envelope": json.RawMessage(raw.Data),
++	})
++	if originalReads == 0 {
++		t.Errorf("verified Close %s was acknowledged without an observed read of its event ID", factID)
++	}
++	if duplicateReads != 0 || duplicateCloses != 0 || processedBefore != processedAfter || !reflect.DeepEqual(before, after) {
++		t.Errorf("duplicate verified Close %s caused %d new event-ID reads, %d Close requests, processed receipt %t to %t, close state unchanged=%t", factID, duplicateReads, duplicateCloses, processedBefore, processedAfter, reflect.DeepEqual(before, after))
++	}
++}
+diff --git a/scripts/e2e/docs/readback-close-intake-c38-go-job.md b/scripts/e2e/docs/readback-close-intake-c38-go-job.md
+new file mode 100644
+index 0000000..9eb1464
+--- /dev/null
++++ b/scripts/e2e/docs/readback-close-intake-c38-go-job.md
+@@ -0,0 +1,2 @@
++Tools: `go`, `gofmt`, `jq`, `git`, `awk`, `sha256sum`
++Cases: `C38`
+diff --git a/scripts/e2e/docs/readback-close-intake-c39-go-job.md b/scripts/e2e/docs/readback-close-intake-c39-go-job.md
+new file mode 100644
+index 0000000..a5140db
+--- /dev/null
++++ b/scripts/e2e/docs/readback-close-intake-c39-go-job.md
+@@ -0,0 +1,2 @@
++Tools: `go`, `gofmt`, `jq`, `git`, `awk`, `sha256sum`
++Cases: `C39`
+diff --git a/scripts/e2e/lib/readback-close-intake.sh b/scripts/e2e/lib/readback-close-intake.sh
+new file mode 100644
+index 0000000..65e3ae9
+--- /dev/null
++++ b/scripts/e2e/lib/readback-close-intake.sh
+@@ -0,0 +1,95 @@
++#!/usr/bin/env bash
++set -euo pipefail
++root=$(pwd -P)
++out="$TMPDIR/readback-evidence"
++bin="$TMPDIR/readback-bin"
++mkdir -p "$out" "$bin"
++subject=$(git rev-parse HEAD)
++case "$READBACK_CLOSE_CASE:$subject" in
++  C38:3cd5468c82196a32093ac3630ea4f3526bc9b8ee) leg=proposal ;;
++  C39:19b7414702f83d647905d8bde90e523691921a7b) leg=protected ;;
++  *) printf 'unexpected Close case or subject %s %s\n' "$READBACK_CLOSE_CASE" "$subject" >&2; exit 2 ;;
++esac
++parents=$(git show -s --format=%P "$subject")
++check=61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f
++printf '%s\n' "$subject" > "$out/subject"
++printf '%s\n' "$parents" > "$out/parents"
++export LEGION_TEST_PG_DSN="$DATABASE_URL" BROKER_TEST_DATABASE_URL="$DATABASE_URL" DISPATCH_TEST_DATABASE_URL="$DATABASE_URL"
++export LEGION_E2E_REPO_ROOT="$root"
++export LEGION_E2E_PREBUILT_ENVOY="$bin"
++mapfile -t stamp < <(bash packages/envoy/scripts/nats-server-stamp.sh)
++package=$(go -C packages/daemon list -f '{{.ImportPath}}' ./internal/daemon)
++test -z "$(gofmt -l packages/daemon/internal/daemon/readback_close_intake_test.go)"
++go -C packages/daemon test -c -tags e2e "${stamp[@]}" -o "$bin/daemon.test" ./internal/daemon
++go -C packages/envoy build -tags testhooks -o "$bin/dispatch" ./cmd/dispatch
++go -C packages/envoy build -o "$bin/listener" ./cmd/listener
++go -C packages/envoy build "${stamp[@]}" -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
++go -C packages/envoy build "${stamp[@]}" -o "$bin/natsd" ./internal/testnats/cmd/natsd
++( cd "$bin" && sha256sum daemon.test dispatch listener fixturebuckets natsd ) | tee "$out/binaries.sha256"
++for binary in "$bin"/*; do go version -m "$binary" >> "$out/buildinfo"; done
++binary_hashes=$(jq -Rn '[inputs | capture("(?<sha256>[0-9a-f]{64})  (?<name>.+)")]' < "$out/binaries.sha256")
++server_pid=
++stop_server() {
++  if [[ -n $server_pid ]]; then
++    kill "$server_pid" 2>/dev/null || true
++    wait "$server_pid" || true
++    server_pid=
++  fi
++}
++trap stop_server EXIT
++status=0
++run_case() {
++  local id=$1 test=$2 subtest=$3 reason='' terminal='' go_status=0 regex actual nats_url monitor_url
++  local dest="$out/$id"
++  mkdir -p "$dest"
++  "$bin/natsd" -js -a 127.0.0.1 -p -1 -m -1 -sd "$TMPDIR/nats-$id" > "$dest/nats.log" 2>&1 &
++  server_pid=$!
++  for ((i=0; i<100; i++)); do
++    if grep -q 'Server is ready' "$dest/nats.log"; then break; fi
++    if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
++    sleep 0.05
++  done
++  nats_url=$(awk '/Listening for client connections on/{print "nats://" $NF;exit}' "$dest/nats.log")
++  monitor_url=$(awk '/Starting http monitor on/{print "http://" $NF;exit}' "$dest/nats.log")
++  regex="^${test}\$"
++  actual=$test
++  if [[ -n $subtest ]]; then
++    regex+="/^${subtest//./\\.}\$"
++    actual+="/$subtest"
++  fi
++  if [[ -n $nats_url ]] && grep -q 'Server is ready' "$dest/nats.log"; then
++    export LEGION_TEST_NATS_URL="$nats_url" LEGION_TEST_NATS_MONITOR_URL="$monitor_url"
++    export LEGION_E2E_NATS_URL="$nats_url" LEGION_E2E_DAEMON_LOG="$dest/daemon.log"
++    export LEGION_E2E_COMPOSED_EVIDENCE="$dest" LEGION_E2E_COMPOSED_CASES=outside-verified-close
++    (
++      cd "$root/packages/daemon/internal/daemon"
++      go tool test2json -t -p "$package" "$bin/daemon.test" -test.v=test2json -test.count=1 -test.timeout=6m -test.run "$regex"
++    ) > "$dest/test.jsonl" 2> "$dest/test.stderr" || go_status=$?
++    terminal=$(jq -rs --arg test "$actual" '[.[] | select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action] | if length == 1 then .[0] else "missing" end' "$dest/test.jsonl")
++    if [[ $terminal == pass && $go_status != 0 ]]; then terminal=fail; reason='test process exited nonzero'; fi
++    if [[ $id == C38 || $id == C39 ]] && [[ $terminal == pass ]] && ! test -s "$dest/outside-verified-close-complete.json"; then
++      terminal=missing
++      reason='Close case did not retain its completion receipt'
++    fi
++  else
++    terminal=missing
++    reason='JetStream fixture did not start'
++  fi
++  stop_server
++  jq -n --arg check "$check" --arg subject "$subject" --arg parents "$parents" --arg case "$id" \
++    --arg leg "$leg" --arg test "$test" --arg subtest "$subtest" --arg verdict "$terminal" --arg reason "$reason" \
++    --argjson exit "$go_status" --argjson binaries "$binary_hashes" \
++    '{check_sha256:$check,subject_sha:$subject,subject_parents:($parents|split(" ")),case:$case,leg:$leg,binaries:$binaries,test:$test,subtest:$subtest,terminal_verdict:$verdict,exit:$exit,reason:$reason,faults:[],evidence:(""+$case)}' > "$dest/manifest.json"
++  printf 'READBACK_CASE '
++  jq -c . "$dest/manifest.json"
++  if [[ $terminal != missing ]]; then
++    printf '%s\n' "$id" >> "$LEGION_E2E_CASE_RECEIPTS"
++  fi
++  if [[ $terminal != pass ]]; then
++    status=1
++    if [[ -s "$dest/test.jsonl" ]]; then jq -r 'select(.Action=="output") | .Output' "$dest/test.jsonl" | tail -45; fi
++    if [[ -s "$dest/test.stderr" ]]; then sed -n '1,35p' "$dest/test.stderr"; fi
++  fi
++}
++run_case "$READBACK_CLOSE_CASE" TestComposedWorkflowsLive outside-verified-close
++exit "$status"
+diff --git a/scripts/e2e/readback-close-intake-c38-go-job.sh b/scripts/e2e/readback-close-intake-c38-go-job.sh
+new file mode 100644
+index 0000000..924c944
+--- /dev/null
++++ b/scripts/e2e/readback-close-intake-c38-go-job.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++export READBACK_CLOSE_CASE=C38
++exec bash scripts/e2e/lib/readback-close-intake.sh
+diff --git a/scripts/e2e/readback-close-intake-c39-go-job.sh b/scripts/e2e/readback-close-intake-c39-go-job.sh
+new file mode 100644
+index 0000000..5474225
+--- /dev/null
++++ b/scripts/e2e/readback-close-intake-c39-go-job.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++export READBACK_CLOSE_CASE=C39
++exec bash scripts/e2e/lib/readback-close-intake.sh
+--- a/packages/daemon/internal/daemon/composed_workflows_outside_close_live_test.go
++++ b/packages/daemon/internal/daemon/composed_workflows_outside_close_live_test.go
+@@ -185,6 +185,7 @@
+ 		!replay.AnsweredAt.Equal(request.AnsweredAt) {
+ 		t.Fatalf("replaying the daemon's original close changed its response: first %+v, replay %+v", request, replay)
+ 	}
++	f.observeReadbackClose(source.Key, evidence, closeMark, *request.Revision)
+ 	f.captureRetroAfterCloseReplay(source.Key, retro)
+ 	var closeEvents []scratchEvent
+ 	for _, event := range scratchEventsOf(t, f.board.base, source.Key) {

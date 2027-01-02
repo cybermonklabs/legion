@@ -1,0 +1,4 @@
+--- clean-test.jsonl
++++ mutated-test.jsonl
+@@ -15 +14,0 @@
+-{"Time":"2027-01-02T07:22:17.579619698Z","Action":"pass","Package":"github.com/sjawhar/legion/daemon/internal/daemon","Test":"TestReadbackOrdersOneIssuesEventReadsWithoutHoldingAnother","Elapsed":3.3}
