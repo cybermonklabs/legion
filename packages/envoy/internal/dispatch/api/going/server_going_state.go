@@ -3,7 +3,6 @@ package going
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -17,7 +16,12 @@ func RegisterGoingRunEvents(s *core.Server, deps core.Deps) {
 }
 
 func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
-	going, err := BuildGoingCatalogueWith(routes, goingtools.WritesV2())
+	table := goingtools.WritesV2()
+	if s.Deps.Routes == nil {
+		// Package api is mounted without the other modules, so a tool that calls a route of one has no entry.
+		table = toolsServedBy(routes, table)
+	}
+	going, err := BuildGoingCatalogueWith(routes, table)
 	if err != nil {
 		// A catalogue entry naming a row this table does not hold at /api/v2 or does not class as a
 		// write, a placeholder no argument of the tool fills, or a relation named in neither edge
@@ -31,26 +35,6 @@ func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {
 	agentReads := http.NewServeMux()
 	s.AgentReads = agentReads
 	return agentReads
-}
-
-// AgentRead is handler as the command bar reads the route of path.
-func AgentRead(path string, handler http.Handler) http.Handler {
-	if path == "/api/v2/agents" {
-		return withoutInclude(handler.ServeHTTP)
-	}
-	return handler
-}
-
-// withoutInclude keeps from the command bar what the list of agents brings only on request: the pods,
-// whose read records demand, and the asks that wait for a person.
-func withoutInclude(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("include") {
-			core.WriteError(w, r, apicode.InvalidQuery, "the command bar reads the list of agents without include")
-			return
-		}
-		handler(w, r)
-	}
 }
 
 func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {

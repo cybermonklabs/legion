@@ -96,6 +96,8 @@ _CONTROLS = [(
     ("dispatch-lane-no-chain", "TestDispatchLaneFollowsTheChainAtTheLogPlace", "Dispatch lane did not follow handover:", ":route"),
     ("dispatch-lane-no-project-dropped", "TestDispatchLaneGoesByTheRightsOfTheListThatCounts", "Dispatch lane, no-project form under the older list: got [], want [ses_a in ctx-older]", ":route"),
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient/named-session", "Dispatch lane direct copies = [], want [ses_a]", ":route"),
+    ("envoy-report-called-forged", "TestTheSourceCheckPassesWhatEnvoyWritesForNoSession/a_wake_report", "a wake report: refused as \"forged_source\" with 0 copies and 0 drops, want \"\" and none", ":route"),
+    ("envoy-source-passes-everywhere", "TestTheSourceCheckPassesWhatEnvoyWritesForNoSession", "TestTheSourceCheckPassesWhatEnvoyWritesForNoSession/an_instruction_stated_as_Envoy's\tan instruction stated as Envoy's: refused as \"\" with 1 copies and 0 drops, want \"forged_source\" and none", ":route"),
     ("first-name-ignored", "TestMailUnderANameOfTheOldDelivery/handed_over_with_a_private_first_name", "old name, handed over with a private first name: copies for the session who sees fewer = [ses_c], want []", ":route"),
     ("first-name-left-out", "TestMailUnderANameOfTheOldDelivery/handed_over_without_a_project", "old name, handed over without a project: the copy's first name = \"\", want \"notifications.agent.ses_a\"", ":route"),
     ("first-name-unchecked", "TestAMessageOfWhichNoCopyCanBeMadeIsDropped/a_first_name_longer_than_a_subject_can_be", "a first name longer than a subject can be: copies for [ses_a], 0 dropped and forged \"\", want ses_a dropped as unreadable", ":route"),

@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -215,8 +215,6 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
-// holdWindowFacts locks the head row of a pull request and then its facts, and makes the facts' row
-// where there is none. It answers whether it made the row or, with touch, dated it.
 func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
 	if err := lockWindowHead(ctx, tx, repo, number); err != nil {
 		return false, err
@@ -743,7 +741,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.CheckRuns = windowPullRequestCheckRuns(view)
 				f.NotPassedChecks = view.NotPassed
 			} else {
-				var view cistore.Summary
+				var view cirecord.Summary
 				if err := json.Unmarshal(settlement, &view); err != nil {
 					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 				}

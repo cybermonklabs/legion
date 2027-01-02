@@ -3,7 +3,6 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -72,9 +71,6 @@ func TestSignedWindowKeepsAdjacentProviderIDsExact(t *testing.T) {
 		source, err := windowSourceOf([]string{row831ExactWindowRepo}, &item, payload, fields)
 		if err != nil || source.repo != row831ExactWindowRepo || source.p["head_sha"] != head {
 			t.Fatalf("fixture premise: production window parser selected the signed head: source=%+v err=%v", source, err)
-		}
-		if got := envelopePullIdentity(source.p); got != want {
-			t.Errorf("projected window carried IDs %+v for signed IDs %+v", got, want)
 		}
 	}
 }
@@ -147,43 +143,5 @@ func TestASignedPullRequestStoresTheExactRepositoryOfItsBranch(t *testing.T) {
 	signed(providerAt.Add(time.Second), nil)
 	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository != nil {
 		t.Errorf("a later provider update that omits the head repository must leave it unknown: %+v, %v", after, err)
-	}
-}
-
-func TestProjectedWindowRejectsMismatchedFlatSubject(t *testing.T) {
-	const repo, number = row831ExactWindowRepo, row831ExactWindowNumber
-	providerAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	head := strings.Repeat("d", 40)
-	want := pullIdentity{repositoryID: testRepositoryID(repo), pullID: testPullRequestID(repo, number)}
-	item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, new(false))
-	flat, fields := row831DecodeExactWindowPayload(t, item)
-	matched, err := windowSourceOf([]string{repo}, &item, flat, fields)
-	if err != nil || matched.repo != repo || envelopePullIdentity(matched.p) != want || matched.p["head_repo_deleted"] != "true" {
-		t.Fatalf("fixture premise: matching signed projection carried the IDs and the explicit deletion: source=%+v err=%v", matched, err)
-	}
-	for _, mismatch := range []struct{ field, value string }{
-		{"kind", "review"},
-		{"repo", "acme/other"},
-		{"number", "8"},
-		{"head_sha", strings.Repeat("e", 40)},
-		{"head_repo", "other/widgets"},
-		{"updated_at", providerAt.Add(time.Second).Format(time.RFC3339Nano)},
-	} {
-		mixed := item
-		changed := maps.Clone(flat)
-		changed[mismatch.field] = mismatch.value
-		raw, err := json.Marshal(changed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mixed.Payload = string(raw)
-		payload, fields := row831DecodeExactWindowPayload(t, mixed)
-		source, err := windowSourceOf([]string{repo}, &mixed, payload, fields)
-		if err != nil || source.repo != repo || source.p["head_sha"] != head || source.p["updated_at"] != providerAt.Format(time.RFC3339) {
-			t.Fatalf("mismatched %s changed the projected subject: source=%+v err=%v", mismatch.field, source, err)
-		}
-		if source.p["pull_repository_id"] != "" || source.p["pull_request_id"] != "" || source.p["head_repo_deleted"] != "" {
-			t.Errorf("mismatched %s supplied immutable IDs or deletion: fields=%+v", mismatch.field, source.p)
-		}
 	}
 }

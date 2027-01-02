@@ -40,14 +40,14 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 
 func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 	t.Helper()
-	fields := map[string]any{"project": r.cfg.Project, "title": title}
+	fields := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
 	if legion {
 		fields["labels"] = []string{"legion"}
 	}
 	var created struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues", fields, &created)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/issues", fields, &created)
 	if created.Key == "" || !claim.KeyOfProject(r.cfg.Project, created.Key) {
 		t.Fatalf("scratch issue %q is not in daemon project %s", created.Key, r.cfg.Project)
 	}

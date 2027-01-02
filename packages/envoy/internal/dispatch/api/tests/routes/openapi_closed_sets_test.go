@@ -27,7 +27,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"AcceptDeliveryStateInput.state":  "the state that a write asks for a post's delivery",
 	"AcceptedCommentDelivery.state":   "a delivery attempt's state",
 	"AcceptedMessageDeliveryV2.state": "a delivery attempt's state",
-	"AgentRow.state":                  "an agent session's state",
+	"Agent.state":                     "an agent session's state",
 	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
 	"ArtifactApproval.state":          "a document's approval state",
 	"ArtifactApprovalWithTrees.state": "a document's approval state",
@@ -98,7 +98,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
 			{name: "a message's urgency", takes: conversationkit.ValidMessageUrgencyForTest},
 			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
-				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
+				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false, false)
 				return err == nil
 			}},
 			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {

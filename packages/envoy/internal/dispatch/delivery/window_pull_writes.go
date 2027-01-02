@@ -114,6 +114,9 @@ const windowFactsInsert = `insert into pull_request_window_facts (repo, number, 
 const windowHeadLock = `select from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo collate "C" for no key update`
 
 func lockWindowHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
+		return err
+	}
 	return store.ExecLockWait(ctx, tx, windowHeadLock, repo, number)
 }
 

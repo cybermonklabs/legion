@@ -174,9 +174,7 @@ var taskPullSupersededByIncomplete = `exists (
 const taskPullHeadFields = `
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, ` + store.PullRequestRepositoryProof + `,
 		       coalesce(h.pull_request_author, ''), h.state, h.attribution_complete,
-		       coalesce(lower(h.verified_head_repository) = lower(h.repo)
-		         and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-		         and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null, false)`
+		       ` + store.LegacyOwnRepositoryObservation
 
 var taskPullHeadIdentityFields = `,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,

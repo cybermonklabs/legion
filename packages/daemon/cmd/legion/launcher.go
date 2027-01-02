@@ -103,8 +103,14 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	actorTokenURL := flags.String(launcher.ActorTokenURLFlag, "", "with --"+launcher.ActorFlag+": the https origin of the token route, whose "+launcher.ActorTokenPath+" answers the actor token for the launcher audience")
 	actorTokenCAFile := flags.String(launcher.ActorTokenCAFileFlag, "", "with --"+launcher.ActorFlag+": the PEM bundle the token route's TLS is trusted by (the system's roots when unset)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+		boot, err := launcher.TakeBootstrap()
+		if err != nil {
+			redact.PrintRefusal(stderr, "launcher", err)
+			return 1
+		}
 		cfg := launcher.Config{
-			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
+			Bootstrap: boot,
+			Connect:   *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
 			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
@@ -234,7 +240,7 @@ func actorLauncher(args []string) bool {
 	return actor
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] [--preloads] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] [--preloads] --status-fd <n> [--" + shimwire.LaunchReportFlag + " <n>] -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -255,6 +261,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
+	reportFD := flags.Int(shimwire.LaunchReportFlag, 0, "the descriptor of the generation's launch report endpoint, which role-init hands to the shim alone")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher role-init: %v\n%s\n", err, roleInitUsage)
 		return clicmd.ExitCode(launcher.RoleInitSetupFailedExit)
@@ -269,7 +276,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			return launcher.RoleInitSetupFailedExit
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
-			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
+			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD, ReportFD: *reportFD,
 			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Preloads: *preloads, Stdout: stdout, Stderr: stderr,
 		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)

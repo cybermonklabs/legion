@@ -352,3 +352,16 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testin
 		t.Fatalf("the gate listed GitHub's check runs at %s %d times; want the record's run alone", apitest.HeadCommit, got)
 	}
 }
+
+func TestTheGateKeepsABranchOnItsNameUntilItsRepositoryIsKnown(t *testing.T) {
+	t.Parallel()
+	const partBranch = "legion/GATE-1-p1"
+	var pulls gatePulls
+	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
+	pulls.Set(70, "feat: change the widget", partBranch, apitest.HeadCommit, "fork/widgets", "Make the part.\n\nDispatch: "+r.issue, time.Now().Add(-time.Hour))
+	r.readClaim(t, 70)
+	requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"w1"})
+	r.push(t, 70, partBranch, apitest.HeadCommit, apitest.NewHeadCommit)
+	requireGateFailures(t, r, apitest.NewHeadCommit, 70, []string{"p1"})
+}

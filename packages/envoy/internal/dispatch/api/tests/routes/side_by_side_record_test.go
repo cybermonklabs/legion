@@ -242,6 +242,8 @@ type sideBySideRecording struct {
 	detail   string
 	pad      *sidebyside.Pad
 	short    []byte
+	form     *sidebyside.PathForm
+	plain    string
 	answered sidebyside.Answer
 	opened   *sidebyside.Request
 	unmade   []sidebyside.UnmadeFor
@@ -422,8 +424,16 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 		if !rec.own {
 			rec.setups++
 			request.Setup = rec.setups
-		} else if rec.pad != nil {
-			request.Body, request.Pad = rec.short, rec.pad
+		} else {
+			if rec.pad != nil {
+				request.Body, request.Pad = rec.short, rec.pad
+			}
+			if rec.form != nil {
+				if sent := rec.form.Of(rec.plain); sent != request.Target {
+					t.Errorf("%s: %s arrives as %s, want %s, which is how a side writes it", rec.mount, rec.detail, request.Target, sent)
+				}
+				request.Target, request.Form = rec.plain, rec.form
+			}
 		}
 		if proof := header.Get("DPoP"); proof != "" {
 			id, err := proofKeyID(proof)
@@ -616,7 +626,7 @@ func recordSessionsWork(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "the work of the tour's sessions", `
 		insert into session_projects (session_id, project_key) select session, $2 from unnest($1::text[]) session`,
-		[]string{apitest.TourRecipient, apitest.InterruptTestSession}, tour.Project(t))
+		[]string{apitest.TourRecipient, apitest.InterruptTestSession, apitest.OtherInterruptTestSession}, tour.Project(t))
 }
 
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTour, step testserver.TourStep) int {

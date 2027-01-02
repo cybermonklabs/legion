@@ -217,7 +217,10 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Priority, read.PriorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
+	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, func() (string, error) {
+		project, _, err := core.IssueProject(ctx, q, call.Key)
+		return project, err
+	}); err != nil {
 		return core.IssueWriteRead{}, err
 	}
 	if read.Parent, read.ParentNamed, err = parseIssueParent(input.Parent); err != nil {
@@ -233,10 +236,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {
-		for i := range *input.ExternalLinks {
-			link := &(*input.ExternalLinks)[i]
-			link.Kind = lineending.ToLF(link.Kind)
-		}
+		*input.ExternalLinks = storedLinks(*input.ExternalLinks)
 	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
@@ -490,6 +490,7 @@ type issueWritePrepared struct {
 type issueWriteRows struct {
 	p0Role     string
 	gateEvents []*model.Event
+	endedRuns  []string
 }
 
 type issueWriteChange struct {

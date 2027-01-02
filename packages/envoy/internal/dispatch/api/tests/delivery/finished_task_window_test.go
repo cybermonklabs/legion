@@ -24,7 +24,7 @@ import (
 
 type windowAttempt struct {
 	id, slot, task, team, role, kind string
-	bound                            bool
+	bound, restarted                 bool
 	started                          time.Time
 	ended                            *time.Time
 }
@@ -117,7 +117,7 @@ func (w *windowFixture) nativeEligibility(issue *windowIssue) {
 	started := issue.closed.Add(-3 * time.Hour)
 	closed := issue.closed.Add(-time.Hour)
 	future := w.asOf.Add(time.Hour)
-	for _, task := range []string{"cancelled", "unbound", "retro", "future-start", "future-close", "open-slot"} {
+	for _, task := range []string{"cancelled", "unbound", "restarted", "retro", "future-start", "future-close", "open-slot"} {
 		slot := windowSlot{key: task, task: task, closed: &closed}
 		a := w.nativeAttempt(slot, "WIN", started)
 		switch task {
@@ -125,6 +125,8 @@ func (w *windowFixture) nativeEligibility(issue *windowIssue) {
 			slot.cancelled = true
 		case "unbound":
 			a.bound = false
+		case "restarted":
+			a.restarted = true
 		case "retro":
 			a.kind, a.role = "retro", "retro"
 		case "future-start":
@@ -243,6 +245,10 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 			}
 			batch.Queue(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
 				values ($1, $2::uuid, 1, $3, $4, 1, $5, $6, gen_random_uuid(), $7)`, is.key, a.id, a.task, a.kind, n+1, session, a.ended)
+			if a.restarted {
+				batch.Queue(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+					values ($1, $2::uuid, 2, $3, $4, 1, $5, '', gen_random_uuid())`, is.key, a.id, a.task, a.kind, len(is.attempts)+n+1)
+			}
 		}
 		for _, st := range is.steps {
 			batch.Queue(`insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)

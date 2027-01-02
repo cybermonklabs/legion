@@ -21,8 +21,6 @@ import (
 
 //carry:part stored_heads.go
 
-// storeNamedIssue keeps the issue that the text of an open pull request names, or an empty text for
-// none, with the commit and the event of that text.
 const storeNamedIssue = `
 	with written as (
 		update pull_request_heads h
@@ -64,8 +62,7 @@ const storeNamedIssue = `
 // nobody whatever its body says (headAttribution), so the cut hides no source from it; and so is
 // an envelope whose head repository GitHub named null (`head_repo_deleted`), a deleted fork's head,
 // cut or not, which a read of GitHub holds complete and crediting nobody too (attributePayload);
-// both writers store such a pull request's merge-bot claim as no claim, of a head outside the
-// repository. An envelope that carries the inputs of its whole body is attributed as one that
+// both writers store that such a pull request names no issue. An envelope that carries the inputs of its whole body is attributed as one that
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
@@ -360,7 +357,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, stored, wasOpen, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -380,7 +377,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -461,6 +458,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		recordMove := records && !sameText(left, head.IssueKey)
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
 			return headWritten{}, err
+		}
+		if !wasOpen && head.State == "open" {
+			if _, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, head.Repo, head.Number); err != nil {
+				return headWritten{}, err
+			}
 		}
 	}
 	if head.windowAttributionPending && applied {

@@ -40,6 +40,16 @@ func OpenAskCandidates(cut, scope string) string {
 				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
+// OpenThen is a CTE of every ask that can be open at the cut (OpenAskCandidates), and AnyOpenThen the
+// value to compare an ask's id with in a statement that holds it. A list of the open asks of every
+// project tests it beside its own conditions, so that it builds no ask that was closed by then: from
+// an array PostgreSQL looks each ask up by its key before it reads the events of one.
+func OpenThen(cut string) string {
+	return `open_then as materialized (` + OpenAskCandidates(cut, `true`) + `)`
+}
+
+const AnyOpenThen = `any(array(select id from open_then))`
+
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
 // since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
 // that asks if there is one: the first that existed at the cut answers it, so such a read builds one
@@ -134,6 +144,11 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
+// asksShadow is the asks table at a cut. The record of an ask's attachments (attached_*) is the one of
+// the cut only where no edit came after the cut, since each edit writes the record anew, even one that
+// keeps the question, and where it was written for the question of the cut (asks.QuestionSHA256),
+// since an earlier build's edit writes the question and leaves the record. Elsewhere the five columns
+// are null: no record is known for the cut.
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -178,13 +193,25 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn
+		a.turn as turn,
+		case when atc.held then a.attached_ref end as attached_ref,
+		case when atc.held then a.attached_ref_at end as attached_ref_at,
+		case when atc.held then a.attached_pictures end as attached_pictures,
+		case when atc.held then a.attached_pictures_at end as attached_pictures_at,
+		case when atc.held then a.attached_question_sha256 end as attached_question_sha256
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
 		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
-	) s`
+	) s
+	cross join lateral (
+		select a.attached_question_sha256 = encode(sha256(convert_to(` + question + `, 'UTF8')), 'hex')
+			and not exists (
+				select from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.edited' and ev.created_at > ` + cut + `
+			) as held
+	) atc`
 }
 
 func askFollowersShadow(cut string) string {

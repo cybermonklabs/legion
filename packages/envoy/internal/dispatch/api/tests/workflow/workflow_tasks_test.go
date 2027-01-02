@@ -2720,7 +2720,7 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 		if err != nil || plan == nil {
 			t.Fatalf("read selected plan: %v", err)
 		}
-		if err := workflowstore.SyncTaskPlan(ctx, tx, f.Issue.Key, plan, plan, nil); err != nil {
+		if _, err := workflowstore.SyncTaskPlan(ctx, tx, f.Issue.Key, plan, plan, nil); err != nil {
 			t.Fatalf("sync the selected plan: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {

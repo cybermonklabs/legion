@@ -180,7 +180,7 @@ var ErrIssueNotLocked = errors.New("the write would tell an issue that its trans
 // It preserves the head's checked read and captured read inputs. The caller publishes the returned events after its commit.
 // locked are the issues whose locks the transaction took: an event for another one ends the write with ErrIssueNotLocked.
 func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) ([]model.Event, error) {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -202,11 +202,6 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
 	return appended, err
 }
-
-const legacyTaskPullRepositoryObservation = `
-	(lower(h.verified_head_repository) = lower(h.repo)
-	  and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-	  and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)`
 
 const currentImportedTaskPullPlacements = `
 	select a.task_key, l.placement
@@ -284,7 +279,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		where ((coalesce(nullif(l.placement->>'repository_id', '0'), binding.repository_id::text, opening.repository_id) is not null
 		    and coalesce(nullif(l.placement->>'pull_id', '0'), binding.pull_id::text, opening.pull_id) is not null)
 		    or (binding.disputed is not true and lower(l.placement->>'repository') = lower(h.repo)
-		        and ` + legacyTaskPullRepositoryObservation + `))
+		        and ` + store.LegacyOwnRepositoryObservation + `))
 		  and l.placement->>'place_key' = h.head_ref
 		  and not l.conflicting
 		  and coalesce(opening.repository_id, '0') in ('0', h.pull_repository_id::text)

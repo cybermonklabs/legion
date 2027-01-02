@@ -76,7 +76,9 @@ const RunsChannel = "dispatch_workflow_runs"
 //
 // The write that finds no node makes it, whichever of the two it is, and states the `part_of`
 // relation to the issue; it must name the step's whole identity (task, kind, step, role and
-// generation), or it is refused ErrStepInput and writes nothing. A write that names a type for a
+// generation), or it is refused ErrStepInput and writes nothing. Under the id of an attempt of a
+// task of the issue, only the daemon of the attempt's project makes a node, and every other writer
+// is refused ErrStepOtherWriter (refuseNodeOfAnotherRun). A write that names a type for a
 // node of kind retro or merge is refused ErrStepInput too, since neither has one. The write that
 // sets the report states the `reports` relation to that handoff. A type and a rating are judged
 // against the kind the write names and against the kind the node holds (typeOfKind,
@@ -96,13 +98,13 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // PutOwnAcceptance writes one run of role acceptance as PutStep writes a run, for a writer that may
 // touch only a run it made itself: the issue's assignee, or a session acting with the assignee's
 // person-scoped token, recording that it accepted a pull request. The route has held actor to that
-// writer. A write of an id whose node another actor made, the daemon's run among them, is refused
-// ErrStepOtherWriter and writes nothing, so such a writer never sets a field of another writer's
-// run; actors are the same where model.Actor.SameAs says so (a person by the canonical login,
-// whatever session it acted through). A write that names another role than RoleAcceptance or
-// another kind than StepKindStep is refused ErrStepOtherWriter too: such a run is the daemon's
-// record alone, and so is a write that states a field an acceptance does not have
-// (ownAttributes), each field only the daemon's run of an agent has among them. It answers the
+// writer. A write of an id whose node another actor made, the daemon's run among them, or that would
+// make the node of an attempt of a task, is refused ErrStepOtherWriter and writes nothing, so such a
+// writer never sets a field of another writer's run; actors are the same where model.Actor.SameAs says so (a
+// person by the canonical login, whatever session it acted through). A write that names another
+// role than RoleAcceptance or another kind than StepKindStep is refused ErrStepOtherWriter too: such
+// a run is the daemon's record alone, and so is a write that states a field an acceptance does not
+// have (ownAttributes), each field only the daemon's run of an agent has among them. It answers the
 // fields it set beside the run, as PutStep does.
 //
 // Its id is a random (version 4) uuid, or the acceptance id of the record's own pull request and
@@ -215,6 +217,11 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 					return err
 				}
 			}
+			if len(held) == 0 {
+				if err := refuseNodeOfAnotherRun(ctx, tx, write.Issue, id, actor); err != nil {
+					return err
+				}
+			}
 			fixes := write.FixCheck != nil && *write.FixCheck != ""
 			if write.Type == nil && write.Rating == nil && !fixes {
 				return nil
@@ -279,6 +286,23 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, err
 	}
 	return step, set, nil
+}
+
+func refuseNodeOfAnotherRun(ctx context.Context, tx pgx.Tx, issue, id string, actor model.Actor) error {
+	var project string
+	err := tx.QueryRow(ctx, `
+		select coalesce(nullif(a.team_project, ''), i.project_key)
+		from workflow_task_attempts a join issues i on i.key = a.issue_key
+		where a.issue_key = $1 and a.id = $2::uuid`, issue, id).Scan(&project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the run %s of a task of %s: %w", id, issue, err)
+	case actor.Kind == "session" && actor.ID == contracts.LegionDaemonSessionPrefix+project:
+		return nil
+	}
+	return fmt.Errorf("%w: step %s is a run of a task, and only the daemon of the project that runs it makes its step record", ErrStepOtherWriter, id)
 }
 
 // nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,

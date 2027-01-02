@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  In the Spec of the conversation tree, each answered question that a statement cites in its own words now
+  stands beside the statement with its other decisions, each once. An open question it cites is not a decision.
+  In the Conversation, a cited question gets no extra line, as its link already stands in the statement's words.
+time: 2027-01-02T01:17:37Z
+custom:
+  Issue: INFRA-1253

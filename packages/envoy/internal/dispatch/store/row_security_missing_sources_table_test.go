@@ -421,7 +421,7 @@ func openSourceTrial(t *testing.T, database *Store) *sourceTrial {
 			  and not exists (select from pg_constraint k where k.conrelid = c.oid and k.contype = 'p' and a.attnum = any(k.conkey))
 			union all
 			select t.tgrelid::regclass, format('disable trigger %I', t.tgname) from pg_trigger t join pg_class c on c.oid = t.tgrelid
-			where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgparentid = 0
+			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not t.tgisinternal and t.tgparentid = 0
 			  and t.tgname not like 'zz_row_security%' and t.tgname <> 'session_titles_writer'
 		) changes group by relation order by relation`)
 	if err != nil {

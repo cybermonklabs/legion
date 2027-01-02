@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -186,6 +187,18 @@ type Actor struct {
 	Credential *Credential  `json:"-"`
 	Viewer     *Viewer      `json:"-"`
 	CausedBy   string       `json:"-"`
+}
+
+// WorkflowActor is the actor as the rules that hide the agents of a project read it.
+func (a Actor) WorkflowActor() contracts.DispatchWorkflowActor {
+	named := contracts.DispatchWorkflowActor{Kind: a.Kind, ID: a.ID}
+	if a.Project != nil {
+		named.Project = *a.Project
+	}
+	if a.Act != nil {
+		named.ActingSession = a.Act.Session
+	}
+	return named
 }
 
 // Recorded is the actor as a write records it: the request's credential and viewer dropped. A

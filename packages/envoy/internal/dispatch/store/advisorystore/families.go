@@ -289,7 +289,7 @@ var (
 	}
 	WorkflowTaskAttemptKeysFill = Row{
 		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The release pass that copies workflow task attempt keys and advances the durable cursor.",
+		Guards:        "The release pass of an earlier release that copies workflow task attempt keys and advances the durable cursor.",
 		Why:           "Concurrent release passes wait without a transaction so the active runner can commit each batch and release source row locks.",
 		KeyCapturedAt: "75581d57f00",
 		Statements:    []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
@@ -361,7 +361,7 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
+		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them. An insert of the merge window's facts of a pull request takes it before the head row too (delivery.lockWindowHead and the trigger pull_request_window_facts_from_head), since neither row need exist yet; the read of GitHub's merge queue, which inserts the facts of several pull requests, does not.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "7481eb71",
 		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadTry}, {Tried, Transaction, pullRequestLinkReadSharedTry}},

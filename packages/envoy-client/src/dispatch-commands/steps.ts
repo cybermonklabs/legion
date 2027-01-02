@@ -75,9 +75,10 @@ function taskLine(
 }
 
 function variantLines(records: readonly StepRecord[]): string[] {
-  const newest = Math.max(...records.map((record) => record.generation));
+  const newest = Math.max(...records.map((record) => record.generation ?? 0));
   const named = records.find(
-    (record) => record.generation === newest && record.experiment != null && record.variant != null
+    (record) =>
+      (record.generation ?? 0) === newest && record.experiment != null && record.variant != null
   );
   return named === undefined ? [] : [`Experiment ${named.experiment}: variant ${named.variant}.`];
 }
