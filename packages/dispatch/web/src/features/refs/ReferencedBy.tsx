@@ -233,7 +233,7 @@ function Excerpt({
   );
 }
 
-const ROOM_BY_TOUCH = "any-pointer-coarse:min-h-11";
+const ROOM_BY_TOUCH = "";
 
 const TOGGLE_LOOKS = {
   app: `text-sm font-medium ${textPrimaryOnSurface} ${ROOM_BY_TOUCH}`,
