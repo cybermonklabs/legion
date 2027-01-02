@@ -7,12 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
-import {
-  EMPTY_STATE_LINES,
-  PLAN_WORDS,
-  PRESET_NAMES,
-  STATE_LINES,
-} from "../issue-page/page-words";
+import { EMPTY_STATE_LINES, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../issue-page/page-words";
 import { FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -199,7 +194,9 @@ test("a bare /plan draws the chart under one switch named Plan, and Tasks draws 
       "href"
     )
   ).toBe("/issues/CORE-1/spec#b-r1");
-  expect(row.getByText("Steps and runs").closest("details")?.open).toBe(false);
+  expect(row.getByRole("button", { name: "Steps and runs" }).getAttribute("aria-expanded")).toBe(
+    "false"
+  );
   expect(screen.queryByRole("table")).toBeNull();
 });
 
@@ -207,7 +204,11 @@ test("?task= opens the steps with the addressed task's runs open and the others 
   renderPanel({ path: "/issues/CORE-1/plan?task=t1" });
   await waitFor(() => expect(pressed(PLAN_WORDS.tasks)).toBe("true"));
   expect(await screen.findByRole("table", { name: "Steps of task t1" })).toBeDefined();
-  const opened = stepRows().filter((row) => row.querySelector("details")?.open === true);
+  const opened = stepRows().filter(
+    (row) =>
+      row.querySelector("[data-plan-runs] [aria-expanded]")?.getAttribute("aria-expanded") ===
+      "true"
+  );
   expect(opened.map((row) => row.getAttribute("data-plan-task"))).toEqual(["t1"]);
   expect(screen.queryByRole("table", { name: "Steps of task old" })).toBeNull();
 });

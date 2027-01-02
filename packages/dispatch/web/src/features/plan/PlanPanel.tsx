@@ -1,4 +1,5 @@
 import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
+import { DisclosureButton } from "@legion/design/ui";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -49,6 +50,7 @@ import { useBlockWords } from "./block-words";
 import { newestRun, planRuns } from "./plan-runs";
 import { usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey, taskNeeds } from "./plan-tasks";
+import { useRunsFold } from "./runs-fold";
 
 type Targets = ReadonlyMap<string, ReferenceTarget>;
 type ChartNode = PlanTaskReads["tasks"][number];
@@ -262,31 +264,16 @@ function RunDetails({
   arrival: string | undefined;
   children: ReactNode;
 }): ReactNode {
-  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
-    arrival === undefined ? null : "address"
-  );
-  useEffect(() => {
-    if (arrival !== undefined) setOpenedBy((source) => source ?? "address");
-  }, [arrival]);
-  const open = openedBy !== null;
+  const { expanded, press } = useRunsFold(arrival, false);
   return (
-    <details
-      className="min-w-0 space-y-2"
-      data-plan-runs=""
-      onToggle={({ currentTarget }) => {
-        if (currentTarget.open) {
-          setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
-        } else {
-          setOpenedBy(null);
-        }
-      }}
-      open={open}
-    >
-      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
-        Steps and runs
-      </summary>
-      {open ? children : null}
-    </details>
+    <div className="min-w-0 space-y-2" data-plan-runs="">
+      <div className="flex text-sm font-medium">
+        <DisclosureButton onClick={press} open={expanded} size="page">
+          Steps and runs
+        </DisclosureButton>
+      </div>
+      {expanded ? children : null}
+    </div>
   );
 }
 
