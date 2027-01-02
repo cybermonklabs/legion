@@ -43,8 +43,9 @@ It carries:
   On a push it uses the version from the release plan.
   On a manual run it uses the version from `release-resolve-version.sh --resolved`.
   Without a version override the package keeps its source version.
-  The image check runs `dispatch --help` from both `/opt/legion/pi-envoy/bin` and `/opt/legion/pi-dispatch/bin`.
-  No pod names it as an extension;
+  No pod names it as an extension.
+  `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
+  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.

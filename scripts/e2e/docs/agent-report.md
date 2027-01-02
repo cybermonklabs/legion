@@ -3,9 +3,12 @@
 The script shows on staging that a report of a real agent arrives in Dispatch once, also when Dispatch does not answer or the agent program has died.
 It judges what Dispatch, the pod and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-report.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-report.sh --program claude-code|omp --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 The script reads from the processes of the pod which program the implementer runs, and prints it.
-It can read only the conversations of Claude Code, so a run with any other program exits 2 and names that program.
+It can read only the conversations of Claude Code and Oh My Pi (`omp`), so a run with any other program exits 2 and names that program.
+When Oh My Pi moves a command to the background, its output comes later, in a message or as the result of its tool `wait`.
+The script reads it there, and takes only the part of that command.
+`agent-report.runs` has the lines of both programs, and a project can show only those whose `--program` is the program of its implementer, its two controls included.
 `FILE` must lead to one task of an implementer; for `replaced` it leads to a second task as well.
 
 The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `work.md` for every other case.
@@ -56,7 +59,7 @@ In these three cases the run deletes the issue's pod without a grace period (`do
 |`lost-disk`|Away until the report is saved, then the pod is lost and the fault ends|One new launch of the same attempt starts and Dispatch counts one report, from that launch. It names the pull request of the saved report, and a commit that is the head of that pull request at the loss or comes after it|
 |`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent runs in a pod of the issue. After the fault, as `lost-disk`|
 
-The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`.
+The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`, and on a copy of the system the GitHub that `STAGING_RUN_GITHUB_URL` names.
 When the pod still has the same ID 5 minutes after the deletion, the run exits 2.
 The saved reports are on the issue's volume, which goes with the pod where it is an ephemeral volume; a kept issue volume of a microVM stays.
 When the new pod's disk holds the saved report, the disk was not lost, and `lost-disk` and `lost-disk-unread` exit 2.

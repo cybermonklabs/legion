@@ -14,8 +14,9 @@ import { parseArgs } from "node:util";
 import { startBroker } from "./lib/agent-broker";
 import { type Cluster, startCluster } from "./lib/agent-system/cluster";
 import { daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
+import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
 import { githubNames, startGithub } from "./lib/agent-system/github";
-import { freePort, Processes, tell } from "./lib/agent-system/processes";
+import { freePort, ownAddress, Processes, tell } from "./lib/agent-system/processes";
 import {
   keep,
   type Ports,
@@ -37,6 +38,7 @@ without one. COMMAND finds kubectl for the copy on its PATH, and AGENT_SYSTEM na
 the address of each part. Exit: COMMAND's own, or 2 when the copy did not start.
 MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every ten minutes.
 
+  --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent (claude-sonnet-5-6)
@@ -57,6 +59,7 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
+    program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
     "services-only": { type: "boolean" },
@@ -74,7 +77,8 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-if (values.help || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const backend = { omp: "omp", "claude-code": "claude" }[values.program];
+if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -146,6 +150,14 @@ async function start() {
   };
   const secret = values["webhook-secret"];
   const { project, person, repository } = values;
+  const daemonOwn = ownAddress();
+  const { doors, host: doorsHost, ...planned } = await planDoors(namespace, {
+    dispatch: `http://${dispatchName}:${ports.dispatch}`,
+    envoy: `http://${listenerName}:${ports.listener}`,
+    model: values.model,
+    daemon: `http://${daemonOwn}:13370`,
+    stream: `http://${daemonOwn}:13371`,
+  });
   const settings = {
     processes,
     built,
@@ -159,7 +171,7 @@ async function start() {
     dispatchEnv: settingsOf(values["dispatch-env"]),
     listenerEnv: settingsOf(values["listener-env"]),
     webhookSecret: secret ? readFileSync(secret, "utf8").trim() : random(),
-    names: { dispatch: [dispatchName], listener: [listenerName] },
+    names: { dispatch: [dispatchName, doorsHost], listener: [listenerName, doorsHost] },
   };
   const described = (services: Services) => ({
     directory,
@@ -193,7 +205,7 @@ async function start() {
     processes,
     built,
     directory,
-    over: { ...builtOver(), ...github.over },
+    over: { ...builtOver(), ...doorsOver(built), ...github.over },
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
@@ -239,24 +251,23 @@ async function start() {
   mkdirSync(bin);
   const program = `#!/bin/sh\nexec ${process.execPath} ${join(import.meta.dir, "lib/agent-system/kubectl.ts")} "$@"\n`;
   writeFileSync(join(bin, "kubectl"), program, { mode: 0o755 });
+  const kubectl = join(built, "bin/kubectl");
+  await startDoors(cluster, kubectl, image, planned);
   const daemon = await startDaemon({
     cluster,
-    kubectl: join(built, "bin/kubectl"),
+    kubectl,
     services,
     broker,
     directory,
     project,
+    backend,
     settings: values.settings ? Bun.YAML.parse(readFileSync(values.settings, "utf8")) : {},
     model: {
-      url: values.model,
+      url: doors.model,
       name: values["model-name"],
       tokenCommand: process.env.MODEL_TOKEN_COMMAND,
     },
-    addresses: {
-      dispatch: `http://${dispatchName}:${ports.dispatch}`,
-      envoy: `http://${listenerName}:${ports.listener}`,
-      nats: `nats://${natsName}:${ports.nats}`,
-    },
+    addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },
     image,
     github,
   });
@@ -274,7 +285,25 @@ async function start() {
       },
       daemon: { deployment: daemonName, ...daemon },
     },
-    env: { ...cluster.env, PATH: `${bin}:${process.env.PATH}` },
+    env: {
+      ...cluster.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
+      AGENT_STAGING_NAMESPACE: namespace,
+      AGENT_STAGING_DAEMON: daemonName,
+      AGENT_STAGING_DISPATCH_HOST: dispatchName,
+      AGENT_STAGING_DATABASE: keep(join(tokens, "legion-database"), services.databases.legion),
+      AGENT_ROLES_ENVOY_URL: services.listener,
+      AGENT_ROLES_ENVOY_TOKEN_FILE: join(tokens, "listener"),
+      STAGING_RUN_TARGET: "scratch",
+      STAGING_RUN_PROJECT: project,
+      STAGING_RUN_REPOSITORY: repository,
+      STAGING_RUN_DISPATCH_URL: services.dispatch,
+      STAGING_RUN_DISPATCH_BIN: join(built, "legion/pi-envoy/bin/dispatch"),
+      STAGING_RUN_SCRATCH_TOKEN: services.dispatchToken,
+      STAGING_RUN_GITHUB_URL: github.url,
+      STAGING_RUN_BROKER_URL: broker.url,
+    },
   };
 }
 
