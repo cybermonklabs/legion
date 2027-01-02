@@ -76,7 +76,9 @@ const furtherWrite = "Does `request`, typed by a person in Dispatch's command ba
 	"in `chosen`? A write changes or posts something: it changes an issue or a document, or sends a message, a comment, an ask " +
 	"or a review to somebody. Words that ask to be told or shown something, a reason, and a remark about a person are not writes."
 
-const leftPart = "Left out: a part of your request. Say so if you want it too."
+const sayToo = " Say so if you want it too."
+
+const leftPart = leftPrefix + "a part of your request." + sayToo
 
 const furtherID = "further"
 

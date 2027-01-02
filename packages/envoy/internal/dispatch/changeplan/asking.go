@@ -84,11 +84,11 @@ func (f *filler) fieldAsk(field field) string {
 func (f *filler) leftOut(field field) string {
 	switch word := f.operation.Word(field.name); {
 	case word != "":
-		return "Left out: the " + word + ", which I cannot fill yet"
+		return leftPrefix + "the " + word + ", which I cannot fill yet"
 	case f.read:
-		return "Left out: a part of this read that I cannot fill yet"
+		return leftPrefix + "a part of this read that I cannot fill yet"
 	}
-	return "Left out: a part of this change that I cannot fill yet"
+	return leftPrefix + "a part of this change that I cannot fill yet"
 }
 
 func (f *filler) whereAsk(name string, headings []string) string {

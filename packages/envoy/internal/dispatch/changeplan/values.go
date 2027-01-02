@@ -269,7 +269,7 @@ func (p *planner) askLabel(asked intent, unlabelled []string) error {
 	}
 	if len(p.changes) != 0 {
 		p.labelLeft = true
-		return p.source.Note(p.ctx, "Left out: a label, as I still need to know: "+question)
+		return p.source.Note(p.ctx, leftPrefix+"a label, as I still need to know: "+question)
 	}
 	return ask("%s", question)
 }

@@ -692,3 +692,39 @@ func TestALineThatAPartOfTheRequestIsLeftOutStandsBesideTheRows(t *testing.T) {
 		})
 	}
 }
+
+func TestALeftOutLineQuotesTheWordsOfTheRequestThatNoRowMakes(t *testing.T) {
+	t.Parallel()
+	const words = "comment that it shipped on Monday and ask the reviewer to check every line of the new retention rules against the legal text from March"
+	for _, tc := range []struct {
+		name    string
+		written string
+		noted   []string
+	}{
+		{"words of the request", `{"words":"ask the reviewer to check every line"}`, []string{"Left out: “ask the reviewer to check every line”. Say so if you want it too."}},
+		{"words cut at a word", `{"words":"ask the reviewer to check every line of the new retention rules against the legal text from March"}`, []string{"Left out: “ask the reviewer to check every line of the new retention rules against the…”. Say so if you want it too."}},
+		{"none", `{"words":""}`, nil},
+		{"words that the request does not hold", `{"words":"ask the planner to check it"}`, []string{"Left out: a part of your request. Say so if you want it too."}},
+		{"no answer it can read", "I cannot tell.", []string{"Left out: a part of your request. Say so if you want it too."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(commenting("op:status"), `{"body":"`+commentSaid+`"}`)
+			source.titles = tc.written
+			source.odds = map[string]map[string]float64{
+				"change:2": {none: 0.73, changeIssue: 0.08, reviewIssue: 0.07},
+				"further":  {"yes": 0.4, "no": 0.6},
+			}
+			outcome, got := plannedChosen(t, source, Request{Words: words, Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
+			var noted []string
+			for _, note := range *source.notes {
+				if strings.HasPrefix(note, "Left out: a part") || strings.HasPrefix(note, "Left out: “") {
+					noted = append(noted, note)
+				}
+			}
+			if !slices.Equal(got, []string{commentRow}) || outcome.Question != "" || !slices.Equal(noted, tc.noted) {
+				t.Errorf("plan %s, question %q, noted %q; want plan [%s], no question and noted %q: the line quotes the words of the request that no row makes", got, outcome.Question, noted, commentRow, tc.noted)
+			}
+		})
+	}
+}

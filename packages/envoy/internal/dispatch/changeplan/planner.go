@@ -312,13 +312,13 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() && p.beside {
-		return nil, p.source.Note(p.ctx, "Left out: the change of an issue, as I found nothing in the request to change")
+		return nil, p.source.Note(p.ctx, leftPrefix+"the change of an issue, as I found nothing in the request to change")
 	}
 	if !asked.changes() {
 		return nil, askError{question: "I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?", none: true}
 	}
 	if asked.beyond && !p.beside {
-		if err := p.source.Note(p.ctx, "Left out: what the request asks beside changes to issues, for which I found no write"); err != nil {
+		if err := p.source.Note(p.ctx, leftPrefix+"what the request asks beside changes to issues, for which I found no write"); err != nil {
 			return nil, err
 		}
 	}
@@ -354,7 +354,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
 	case count == 0 && p.beside:
-		return nil, p.source.Note(p.ctx, "Left out: I found nothing to change on "+joined(p.targets))
+		return nil, p.source.Note(p.ctx, leftPrefix+"I found nothing to change on "+joined(p.targets))
 	case count == 0:
 		return nil, ask("I found nothing to change on %s. What should be different?", joined(p.targets))
 	case count > goingplan.MaxRows:
@@ -371,7 +371,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 
 func (p *planner) noteEmpty() error {
 	for _, empty := range p.empty {
-		if err := p.source.Note(p.ctx, "Left out: "+strings.TrimSuffix(empty, ".")); err != nil {
+		if err := p.source.Note(p.ctx, leftPrefix+strings.TrimSuffix(empty, ".")); err != nil {
 			return err
 		}
 	}

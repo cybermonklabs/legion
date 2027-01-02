@@ -1035,7 +1035,7 @@ func (f *filler) readRecords(slots []slot, early listing, found answers) error {
 		switch {
 		case !s.wanted || f.settled(s):
 		case !s.required && s.list == "":
-			if err := f.leave("Left out: the " + s.noun + ", as I could not tell which one"); err != nil {
+			if err := f.leave(leftPrefix + "the " + s.noun + ", as I could not tell which one"); err != nil {
 				return err
 			}
 		case len(s.unfound) != 0:

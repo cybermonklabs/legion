@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -237,8 +238,10 @@ func joined(keys []string) string {
 	}
 }
 
+const leftPrefix = question.LeftOut
+
 const (
-	selectedUnseenStart = "Left out: "
+	selectedUnseenStart = leftPrefix
 	selectedUnseenEnd   = ", which you selected and I cannot find"
 )
 
