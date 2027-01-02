@@ -212,9 +212,11 @@ export function RunAgent({
 }
 
 export function TaskSection({
+  children,
   standalone = false,
   task: { needs, planned, planVersions, rows, runsInHistory, task },
 }: {
+  children?: ReactNode;
   standalone?: boolean;
   task: StepTaskRows;
 }): ReactNode {
@@ -244,12 +246,17 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>
-          {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
-        </p>
+        runsInHistory === true ? (
+          <p className={`text-xs ${textMutedOnCanvas}`}>
+            See this task’s runs under Other task runs.
+          </p>
+        ) : children === undefined ? (
+          <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        ) : null
       ) : (
         <RunsTable planVersions={planVersions} rows={rows} task={task} />
       )}
+      {children}
     </section>
   );
 }
@@ -288,7 +295,7 @@ function RunsTable({
         </TableHead>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id}>
+            <TableRow data-step-run={row.id} key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
                 {planVersions?.has(row.id) === true ? (

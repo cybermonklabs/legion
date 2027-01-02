@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  `GET /api/v1/issues/{key}/steps` and `GET /api/v2/issues/{key}/step-tasks` answer `child_issue` on a task the newest plan binds to a child issue, and leave it out for a child the caller cannot see. Dispatch's Plan card of such a task shows the child's attempts, a link to the child, and its delivery and pending verification from the child's verified-close read.
+time: 2027-01-02T07:49:22Z
+custom:
+  Issue: INFRA-3570

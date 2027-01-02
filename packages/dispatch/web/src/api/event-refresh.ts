@@ -1362,6 +1362,21 @@ function changesTimeline(event: DispatchEvent): boolean {
   }
 }
 
+function changesCloseState(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "check.state_changed":
+    case "deploy.recorded":
+    case "deploy.written":
+    case "issue.deployed":
+    case "result.recorded":
+    case "result.retracted":
+    case "result.superseded":
+      return true;
+    default:
+      return changesTimeline(event) || isAskEvent(event);
+  }
+}
+
 function changesListedTimeline(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.created":
@@ -1738,6 +1753,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (changesCloseState(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "close"] });
   }
   if (changesTimeline(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });

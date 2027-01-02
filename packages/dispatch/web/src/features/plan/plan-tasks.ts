@@ -4,13 +4,26 @@ import { referenceTargetsQuery } from "../../api/queries";
 import { blockPointers } from "../doc/block-pointers";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
-import { buildDispatchReference, documentRoute, type ItemReference } from "../refs/routes";
+import {
+  buildDispatchReference,
+  documentRoute,
+  type ItemReference,
+  parseNodeReference,
+} from "../refs/routes";
 
 export interface PlanTask {
   readonly id: string;
   readonly reference: ItemReference;
   readonly serves: readonly string[];
   readonly needs: readonly string[];
+  readonly child?: { readonly key: string; readonly reference: string };
+}
+
+function boundChild(block: ArtifactBlock): PlanTask["child"] {
+  const value = block.attributes?.find((attribute) => attribute.name === "issue")?.value;
+  const route = typeof value === "string" ? parseNodeReference(value) : undefined;
+  if (route?.kind !== "issue") return undefined;
+  return { key: route.key, reference: buildDispatchReference({ key: route.key, kind: "issue" }) };
 }
 
 export function planTasks(
@@ -23,16 +36,17 @@ export function planTasks(
     .filter((block) => block.type === "plan_task")
     .flatMap((block) => {
       const route = withBlock(document, block.id);
-      return route === undefined
-        ? []
-        : [
-            {
-              id: block.id,
-              reference: buildDispatchReference(route),
-              serves: blockPointers(block, "serves"),
-              needs: blockPointers(block, "needs"),
-            },
-          ];
+      if (route === undefined) return [];
+      const child = boundChild(block);
+      return [
+        {
+          id: block.id,
+          reference: buildDispatchReference(route),
+          serves: blockPointers(block, "serves"),
+          needs: blockPointers(block, "needs"),
+          ...(child === undefined ? {} : { child }),
+        },
+      ];
     });
 }
 
@@ -43,6 +57,7 @@ export function planTaskNamesQuery(tasks: readonly PlanTask[]) {
     for (const reference of [task.reference, ...serves, ...task.needs]) {
       addAskedReference(asked, reference);
     }
+    if (task.child !== undefined) addAskedReference(asked, task.child.reference);
   }
   return referenceTargetsQuery([...asked]);
 }

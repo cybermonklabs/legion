@@ -171,12 +171,15 @@ type IssueAttestations struct {
 // none of whose steps ran.
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
+// ChildIssue is the issue that plan binds the task to, whose own steps and close hold the task's
+// work; it is absent for a task bound to no issue and for a child issue the caller cannot see.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document   *StepPlanDocument `json:"document"`
+	Task       string            `json:"task"`
+	Needs      *[]string         `json:"needs"`
+	Planned    []PlannedStep     `json:"planned,omitempty"`
+	ChildIssue string            `json:"child_issue,omitempty" description:"The issue the newest plan binds the task to, whose own steps and close hold its work. Absent for a task bound to no issue and for a child the caller cannot see."`
+	Steps      []StepRecord      `json:"steps"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
