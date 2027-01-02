@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
@@ -25,5 +26,20 @@ go_binary(
 go_test(
     name = "protocolgen_test",
     srcs = ["generate_test.go"],
+    data = [
+        "//packages/claude-envoy:hooks/mod-protocol.gen.ts",
+        "//packages/envoy/agenthost/abi/engine:engine-protocol.gen.ts",
+    ],
     embed = [":protocolgen_lib"],
+)
+
+bun_test(
+    name = "protocol_test",
+    size = "small",
+    srcs = ["protocol.test.ts"],
+    data = [
+        "//packages/claude-envoy:hooks/mod-protocol.gen.ts",
+        "//packages/envoy/agenthost/abi/engine:engine-protocol.gen.ts",
+    ],
+    install = False,
 )

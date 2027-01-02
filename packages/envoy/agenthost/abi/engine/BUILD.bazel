@@ -13,3 +13,9 @@ go_test(
     srcs = ["engine_test.go"],
     embed = [":engine"],
 )
+
+# keep
+exports_files(
+    ["engine-protocol.gen.ts"],
+    visibility = ["//packages/envoy/agenthost/abi/protocolgen:__pkg__"],
+)

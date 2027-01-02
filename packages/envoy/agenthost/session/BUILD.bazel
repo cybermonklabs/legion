@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "session",
+    srcs = [
+        "roles.go",
+        "session.go",
+        "state.go",
+        "topics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/session",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "session_test",
+    srcs = [
+        "roles_test.go",
+        "session_test.go",
+    ],
+    embed = [":session"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+    ],
+)

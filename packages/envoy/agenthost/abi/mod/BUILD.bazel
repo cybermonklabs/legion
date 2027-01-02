@@ -17,3 +17,9 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":mod"],
 )
+
+# keep
+exports_files(
+    ["testdata/socket-path.json"],
+    visibility = ["//packages/envoy/agenthost/hosts/claude:__pkg__"],
+)

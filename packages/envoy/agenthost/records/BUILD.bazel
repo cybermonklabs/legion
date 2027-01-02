@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "records",
+    srcs = ["records.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/records",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/agenthost/abi"],
+)
+
+go_test(
+    name = "records_test",
+    srcs = ["records_test.go"],
+    embed = [":records"],
+    deps = ["//packages/envoy/agenthost/abi"],
+)

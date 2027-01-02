@@ -1,0 +1,48 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "claude",
+    srcs = [
+        "card.go",
+        "link.go",
+        "seat.go",
+        "sink.go",
+        "socket.go",
+        "sources.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/hosts/claude",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/abi/mod",
+    ],
+)
+
+go_test(
+    name = "claude_test",
+    srcs = [
+        "deps_test.go",
+        "handover_test.go",
+        "link_test.go",
+        "modclient_test.go",
+        "sink_test.go",
+    ],
+    embed = [":claude"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/abi/mod",
+    ],
+)
+
+bun_test(
+    name = "mod_runtime_test",
+    size = "small",
+    srcs = ["mod-runtime.test.ts"],
+    data = [
+        "//packages/claude-envoy:hooks/mod-protocol.gen.ts",
+        "//packages/claude-envoy:hooks/mod-runtime.ts",
+        "//packages/envoy/agenthost/abi/mod:testdata/socket-path.json",
+    ],
+    install = False,
+)

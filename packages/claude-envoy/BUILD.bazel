@@ -1168,6 +1168,21 @@ filegroup(
     visibility = ["//:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["hooks/mod-protocol.gen.ts"],
+    visibility = [
+        "//packages/envoy/agenthost/abi/protocolgen:__pkg__",
+        "//packages/envoy/agenthost/hosts/claude:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["hooks/mod-runtime.ts"],
+    visibility = ["//packages/envoy/agenthost/hosts/claude:__pkg__"],
+)
+
 all_files()
 
 workspace_sources(name = "tree")

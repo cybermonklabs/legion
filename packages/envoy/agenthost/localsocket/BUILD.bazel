@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "localsocket",
+    srcs = ["socket.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/localsocket",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "localsocket_test",
+    srcs = [
+        "deps_test.go",
+        "integration_test.go",
+        "socket_test.go",
+    ],
+    embed = [":localsocket"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/session",
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+    ],
+)

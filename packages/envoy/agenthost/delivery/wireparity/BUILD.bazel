@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "wireparity_test",
+    srcs = ["parity_test.go"],
+    data = [
+        "//packages/envoy-client:all_files",
+        "//packages/envoy/internal/beside:go_files",
+        "//packages/envoy/legionacp:go_files",
+    ],
+    deps = [
+        "//packages/envoy/agenthost/delivery",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/testcheckout",
+    ],
+)

@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "delivery",
+    srcs = [
+        "constants.go",
+        "engine.go",
+        "ledger.go",
+        "names.go",
+        "pictures.go",
+        "text.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/delivery",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/records",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "delivery_test",
+    srcs = [
+        "deps_test.go",
+        "engine_test.go",
+        "fakes_test.go",
+        "pictures_test.go",
+    ],
+    embed = [":delivery"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/records",
+        "//packages/envoy/listenerwire",
+    ],
+)
