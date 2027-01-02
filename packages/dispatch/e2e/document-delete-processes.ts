@@ -108,7 +108,7 @@ const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
 const OWNER_LOCK_DUTY_LEASES = [
   "block-index",
   "object-nodes",
-  "refs-forms-one-source",
+  "refs-forms-scope",
   "reference-excerpts",
   "edit-notices",
   "issue-ask-repair",

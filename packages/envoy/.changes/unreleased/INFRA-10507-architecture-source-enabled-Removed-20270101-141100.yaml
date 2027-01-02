@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  An architecture source has no `enabled` any more. The API's answers leave it out, and so does a new
+  `settings.architecture_source.updated` event. Dispatch imports each source that a project has. The
+  value was true for each source, and no command and no page could change it. The column
+  `architecture_sources.enabled` stays until a later release deletes it, and nothing reads it. To stop
+  the imports of a repository, remove it from the project's architecture sources.
+time: 2027-01-01T14:11:00Z
+custom:
+    Issue: INFRA-10507

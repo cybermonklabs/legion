@@ -53,6 +53,9 @@ const (
 	InputNumber
 	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
 	HashInputSlot
+	// HashNamedInputSlot is the hashtext of a table's name with its last 10 bits replaced by those of
+	// the hashtext of an input: one of 1024 keys for each table.
+	HashNamedInputSlot
 )
 
 type InputTransform uint8
@@ -68,6 +71,7 @@ func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Numbe
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
 func hashInputSlot() KeyPart               { return KeyPart{Form: HashInputSlot} }
+func hashNamedInputSlot() KeyPart          { return KeyPart{Form: HashNamedInputSlot} }
 func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
 func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
 func single(part KeyPart) Key              { return Key{First: part} }
@@ -144,34 +148,34 @@ type Row struct {
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
-	&PersonNodesSession, &PersonNodesPerson,
+	&PersonNodesSession, &PersonNodesPerson, &SourceValue,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
-	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,
+	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceGate,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
 	"agent_sessions_first_use":                 {&SessionFirstUse},
-	"begin_qualified_need_activation":          {&DeploymentIssueDependencies},
-	"cancel_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"delivery_change_log":                      {&DeliveryChangeLog},
 	"delivery_changes_drain":                   {&DeliveryChangeLog},
+	"dependency_trees_hold":                    {&DependencyTree, &PriorityMembers},
 	"dispatch_lock_going_inputs":               {&SessionFirstUse},
 	"events_row_security_stamp":                {&SessionFirstUse},
-	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
-	"legion_fence_activation":                  {&LegionFenceActivation},
+	"issue_external_links_item_claims":         {&SourceValue},
+	"issues_value_lock":                        {&SourceValue},
+	"lock_unfound_item_sources":                {&SourceValue},
 	"meaning_vectors_delete_copies":            {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_clear_stmt":     {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt":    {&MeaningVectorsOwner},
@@ -182,9 +186,9 @@ var SQLFunctions = map[string][]*Row{
 	"person_nodes_lock":                        {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                    {&PriorityMembers},
 	"priority_members_lock_shared":             {&PriorityMembers},
-	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
-	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
 	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
+	"settle_pull_request_item_claim_marks":     {&PullRequestLinkRead, &SourceValue},
+	"settled_pull_request_item_claims":         {&SourceValue},
 	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
 }

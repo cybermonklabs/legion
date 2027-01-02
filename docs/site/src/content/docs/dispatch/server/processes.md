@@ -15,19 +15,21 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v102.0.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
-A process of an older release can write no event beside this version.
+Before deploying this version, deploy `legion-envoy-v102.3.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
+A process of a release before `legion-envoy-v102.0.0` can write no event beside this version.
+A process of a release before `legion-envoy-v102.3.0` reads from `comment_thread_follows` who follows a comment's thread, and this version stores no row there, so that process misses each follow and leave that this version takes.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the deployment's rollback floor; fix forward instead.
-An older build reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
+A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take its issue tree's lock as well as its owner lock: without the tree's lock, another writer can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
 Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
-After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
+The database refuses registration below block schema 25 before and after that confirmation, with or without a stored qualified need.
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
@@ -108,7 +110,7 @@ What several processes share, and what each keeps of its own:
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
-  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
+  Session cookies and the sign-in state are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these two.
 
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
@@ -260,7 +262,8 @@ Each process has its own queue of the writes that wait for an issue, a document 
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
 Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 A write that waits in Postgres's line checks each second that its client is still connected, where its session has no check of its own (`client_connection_check_interval`).
-So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 16 seconds later: pgx waits up to 15 seconds for the server's answer before it closes the connection.
+So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 19 seconds later: the server gives a request's cancel up to 3 seconds (the abort bound), pgx then waits up to 15 seconds for the server's answer before it closes the connection, and Postgres sees the close within the check's second.
+A session whose own check is longer than a second takes that much longer.
 Each lock wait that lifts the session's default statement timeout checks its client in the same way: those of the store's lock-wait helpers, and each take of the advisory-lock registry that waits.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
@@ -497,7 +500,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
-  Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
+  Put each new compatibility registration in a column of `server_processes`, nullable and with no default, so that the migration rewrites no row, and give that migration a short `lock_timeout`, because each heartbeat waits behind it.
+  The question whether an older build still serves ends when the rollback floor passes the release that added the column: remove the question and its registration then.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
@@ -538,10 +542,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Writes of the wait graph.**
-  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
-  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
-  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other's dependency locks once no process of an earlier build is left.
-  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
+  Both builds lock the issue trees that a write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority reads and changes, so two builds that serve together commit no ring of waits together.
+  No write takes a lock that every graph write shares, so a build that locks no trees must not serve beside this one: the rollback floor above is later than the first release that locks them.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.

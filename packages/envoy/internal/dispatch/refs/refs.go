@@ -133,7 +133,9 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
 		r.queueDropped(b)
 		r.queueInsert(b, r.kinds, r.ids)
-		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+		if r.forms {
+			queueSettleSourceOwed(b, r.fromKind, r.fromID)
+		}
 	})
 }
 
@@ -166,7 +168,9 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
 				r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
 		}
-		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+		if r.forms {
+			queueSettleSourceOwed(b, r.fromKind, r.fromID)
+		}
 	})
 }
 
@@ -213,25 +217,10 @@ func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
 	}
 }
 
-func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
-	id, ok := canonicalUUID(fromID)
-	if !ok {
-		return
-	}
-	statement := `delete from refs_grammar_owed where kind = $1 and id = $2::uuid`
-	if forms {
-		statement = `
-			with grammar as (delete from refs_grammar_owed where kind = $1 and id = $2::uuid)
-			delete from refs_forms_owed where kind = $1 and id = $2::uuid`
-	}
-	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
-	// kept for one release: decisions-ref-repair
-	// kept for one release: store-forms-ref-repair
-	// kept for one release: result-forms-ref-repair
-	// kept for one release: one-source-ref-repair
-	if forms {
-		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
-			settleRelayedFormsStatement, fromKind, id)
+func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string) {
+	if id, ok := canonicalUUID(fromID); ok {
+		b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID),
+			`delete from refs_forms_owed where kind = $1 and id = $2::uuid and `+formsRuleKnown, fromKind, id)
 	}
 }
 

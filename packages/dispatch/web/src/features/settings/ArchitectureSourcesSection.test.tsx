@@ -27,7 +27,6 @@ const architectureSource: ArchitectureSource = {
   components: 0,
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  enabled: true,
   last_commit: null,
   last_error: null,
   last_sync_at: null,

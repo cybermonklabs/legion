@@ -8,8 +8,8 @@ import (
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 type DispatchRoleArgs struct {
@@ -183,9 +183,9 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 141
+const dispatchConnectionsPerPod = 140
 
-const dispatchWorkerLeaseCallers = 51
+const dispatchWorkerLeaseCallers = 50
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 

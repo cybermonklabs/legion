@@ -89,7 +89,7 @@ func TestAV2WriteOfARecordThatWaitsPastTheLimitNamesItsRefusalInItsDocument(t *t
 	recordHold(t, process.store, store.ProjectOwner("TEST"))
 	records := "/api/v2/issues/" + issue
 	node := records + "/nodes/" + uuid.NewString()
-	source := "/api/v2/projects/TEST/spec-sources/acme/app"
+	source := "/api/v2/projects/TEST/architecture-sources/acme/app"
 	for _, refused := range process.sendAll(t, []turnRequest{
 		{name: "a constraint", method: http.MethodPost, target: records + "/constraints", body: map[string]any{"standard": "WCAG 2.2", "reference": "1.4.3"}},
 		{name: "a risk", method: http.MethodPost, target: records + "/risks", body: map[string]any{
@@ -101,8 +101,8 @@ func TestAV2WriteOfARecordThatWaitsPastTheLimitNamesItsRefusalInItsDocument(t *t
 		}},
 		{name: "a proposed state", method: http.MethodPut, target: node + "/state", body: map[string]any{"state": "proposed"}},
 		{name: "a settled state", method: http.MethodPut, target: node + "/state", body: map[string]any{"state": "settled"}},
-		{name: "a spec source", method: http.MethodPut, target: source, body: map[string]any{"branch": "main"}},
-		{name: "the removal of a spec source", method: http.MethodDelete, target: source},
+		{name: "an architecture source", method: http.MethodPut, target: source, body: map[string]any{"branch": "main"}},
+		{name: "the removal of an architecture source", method: http.MethodDelete, target: source},
 	}) {
 		testwait.Receive(t, refused.name+" to be refused", refused.done)
 		if code := apitest.RefusalCode(refused.response.Body.Bytes()); refused.response.Code != http.StatusTooManyRequests || code != "EDIT_QUEUE_FULL" {

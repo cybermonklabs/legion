@@ -229,19 +229,30 @@ func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (c
 
 const blockIndexTestWakeChannel = "dispatch_test_block_index"
 
-type blockIndexTestWake struct{ wake <-chan struct{} }
+type blockIndexTestWake struct{ blocks, forms <-chan struct{} }
 
 func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, string) <-chan struct{}) blockIndexTestWake {
 	if !boot.BlockIndexTestWake {
 		return blockIndexTestWake{}
 	}
-	return blockIndexTestWake{wake: wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)}
+	return blockIndexTestWake{
+		blocks: wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel),
+		forms:  wakeFor(jobRefsFormsReconciliation, blockIndexTestWakeChannel),
+	}
 }
 
-func (w blockIndexTestWake) run(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
-	if w.wake == nil {
+func (w blockIndexTestWake) runBlocks(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
+	if w.blocks == nil {
 		return false
 	}
-	documents.RunBlockIndexReconciliationOnWake(ctx, leases, w.wake)
+	documents.RunBlockIndexReconciliationOnWake(ctx, leases, w.blocks)
+	return true
+}
+
+func (w blockIndexTestWake) runForms(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
+	if w.forms == nil {
+		return false
+	}
+	documents.RunRefsFormsReconciliationOnWake(ctx, leases, w.forms)
 	return true
 }

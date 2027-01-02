@@ -105,6 +105,7 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 // nodes and tuples of version for raiseBlockSchema.
 func rewindBlockSchemaBelow(t *testing.T, ctx context.Context, database *store.Store, version int) {
 	t.Helper()
+	dropReaderFloor(t, ctx, database.Pool)
 	rewindBlockSchema(t, ctx, database, version)
 	if _, err := database.Pool.Exec(ctx, `
 		create table raised_schema_nodes as
@@ -740,7 +741,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 		t.Fatalf("earlier process serves schema %d while its notification is held, want %d", schema.Version, earlierVersion)
 	}
 
-	edits := "/api/v1/artifacts/" + document + "/edits"
+	edits := "/api/v2/artifacts/" + document + "/edits"
 	pair.b.call(t, http.MethodPost, edits,
 		`{"ops":[{"op":"replace","find":"Review the update.","with":"Review it and run tests."}]}`, http.StatusOK)
 	if text := pair.a.documentText(t, document); !strings.Contains(text, "Review it and run tests.") {

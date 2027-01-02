@@ -41,6 +41,12 @@ var bm25CountsPauseLines = textversions.PauseLines{
 	ReadError: "dispatch: BM25 count fill could not read database load",
 }
 
+var fileTextPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the file text extractor's backlog lane paused: database load reached the bound",
+	Continues: "dispatch: the file text extractor's backlog lane continues: database load fell below the bound",
+	ReadError: "dispatch: the file text extractor's backlog lane could not read database load",
+}
+
 func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
 	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
 }
@@ -75,6 +81,7 @@ func (startup *startupState) startStoreLoops() {
 		search.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { usecases.RunSessionTuples(ctx, database) })
+	runner.startJob(jobItemClaimMarks, func() { usecases.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -89,7 +96,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
-		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
+		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, startup.fillPause(database.Pool, fileTextPauseLines), wakes.fileText)
 	})
 	runner.startJob(jobSearchCounts, func() {
 		search.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
@@ -122,9 +129,6 @@ func (startup *startupState) startStoreLoops() {
 		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
-	runner.startJob(jobTermStatisticsRefresh, func() {
-		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, search.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
-	})
 	runner.startJob(jobSearchItemLengths, func() {
 		search.RunSearchItemLengths(ctx, database, cmp.Or(boot.LeaseInterval, search.SearchItemLengthsInterval), boot.SearchLiveMean)
 	})
@@ -155,7 +159,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
-		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
+		if !wakes.blockIndexTest.runBlocks(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
 	})
@@ -163,7 +167,9 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunObjectNodes(ctx, leases.jobs[jobObjectNodes], boot.LeaseInterval)
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
-		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+		if !wakes.blockIndexTest.runForms(ctx, documentService, leases.jobs[jobRefsFormsReconciliation]) {
+			documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+		}
 	})
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)

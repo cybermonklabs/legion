@@ -76,7 +76,6 @@ import {
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
   EPOCH_NOT_RAISED_CODE,
   FENCE_BUSY_CODE,
-  FENCE_NOT_CHECKED_CODE,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -1006,13 +1005,17 @@ const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
-// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
-// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// of its own for the check. CheckCICasesEnded are all the cases where it ended: that one and the
+// conclusions GitHub writes, which a program asks cievidence for (Conclusion.Ended).
 // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
 // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
 // the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
 // a case is of.
 const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesEnded = []string{
+${CHECK_CI_CASES_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
 
 var CheckCICasesNotEnded = []string{
 ${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
@@ -1555,7 +1558,7 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
 // is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
 // a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
-// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// FenceBusyCode, a raise of the fence, answered with a Retry-After. Beside
 // them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
 // expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
 // packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
@@ -1564,7 +1567,6 @@ const (
 	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
 	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
 	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
-	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
 	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
 )
 
@@ -1828,10 +1830,6 @@ func GithubResourceSubject(owner string, repo string, resourceType string, resou
 
 const GhostWisprTopicPrefix = "notifications.ghostwispr."
 
-func GhostWisprSubject(sessionId string, kind string) string {
-	return GhostWisprTopicPrefix + sessionId + "." + kind
-}
-
 // AgentStreamSubjectPrefix roots the live agent conversation stream. Generated from
 // AGENT_STREAM_SUBJECT_PREFIX in packages/contracts so the session that publishes its own turns
 // and the Dispatch relay that forwards them to a browser cannot drift apart. It sits outside
@@ -1895,10 +1893,6 @@ func AgentStreamFramesSubject(sessionID string) string {
 
 func AgentStreamControlSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".control"
-}
-
-func WhatsappSubject(phone, jid, kind string) string {
-	return "notifications.whatsapp." + phone + "." + jid + "." + kind
 }`;
 
 function title(text: string) {

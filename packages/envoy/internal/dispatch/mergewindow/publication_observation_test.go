@@ -117,7 +117,7 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 	}
 	var id int64
 	var confirmed bool
-	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, confirmed from check_run_verdicts where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, x.p).Scan(&id, &confirmed); err != nil || id != unrecorded.ID || !confirmed {
 		t.Fatalf("the second repository never confirmed its own current publication: posted run %d confirmed %t (%v), want the observed run %d confirmed",
 			id, confirmed, err, unrecorded.ID)
@@ -181,7 +181,7 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 				t.Error("a non-subject head caused publication traffic")
 			}
 			var retained int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha=$1 and unresolved`, x.p).Scan(&retained); err != nil || retained != 1 {
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha=$1 and unresolved`, x.p).Scan(&retained); err != nil || retained != 1 {
 				t.Fatalf("exact-head uncertainty was discarded instead of deferred: count=%d err=%v", retained, err)
 			}
 			isRefused = false
@@ -283,9 +283,9 @@ func TestPublicationObservationRequestsAreBoundedAcrossHeadsAndRepositories(t *t
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Repos = []string{"o/r", "o/other"}
 	h.Evaluator.Load = groupLoad(61)
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts
-		(installation,attempted_at,repo,head_sha,unresolved,creates_run)
-		select 'installation:1',$1,repo,lpad(to_hex(n),40,'0'),true,true
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts
+		(installation,attempted_at,repo,head_sha,check_name,unresolved,creates_run)
+		select 'installation:1',$1,repo,lpad(to_hex(n),40,'0'),'merge-window',true,true
 		from unnest(array['o/r','o/other']) repo cross join generate_series(1,61) n`, h.Clock.Now().Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -504,13 +504,13 @@ func requireLostCreateAdopted(t *testing.T, h *mergewindowtest.Harness, logged *
 	var id int64
 	var conclusion, title string
 	var confirmed bool
-	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from check_run_verdicts where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, lost.Head).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != lost.Conclusion || title != lost.Title || !confirmed {
 		t.Fatalf("the posted run at %s = %d %s %q confirmed %t (%v), want the lost create's run %d %s %q, confirmed",
 			lost.Head, id, conclusion, title, confirmed, err, lost.ID, lost.Conclusion, lost.Title)
 	}
 	var unresolved int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, lost.Head).Scan(&unresolved); err != nil || unresolved != 0 {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha = $1 and unresolved`, lost.Head).Scan(&unresolved); err != nil || unresolved != 0 {
 		t.Fatalf("the unresolved check writes at %s = %d (%v), want the lost create's attempt retired", lost.Head, unresolved, err)
 	}
 }
@@ -540,7 +540,7 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 	}
 	publicationSQL(t, h, `create function refuse_unconfirm() returns trigger language plpgsql as $$
 		begin raise exception 'injected failure to unconfirm the posted run'; end $$;
-		create trigger refuse_unconfirm before update on merge_window_verdicts for each row
+		create trigger refuse_unconfirm before update on check_run_verdicts for each row
 		when (old.check_run_id = new.check_run_id and old.confirmed and not new.confirmed) execute function refuse_unconfirm()`)
 	h.Clock.Advance(time.Minute)
 	logged := logJSON(h.Evaluator)
@@ -632,7 +632,7 @@ func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
 			w.require(t, "the pass that settles the write", posted)
 			requireNoRunLines(t, logged, noRun...)
 			var unresolved int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
 				t.Fatalf("P's unresolved check writes = %d (%v), want the write GitHub did not take settled", unresolved, err)
 			}
 			reads = h.GitHub.PublicationReads()
@@ -988,7 +988,7 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 
 	testwait.Receive(t, "the pass once its create's send ended", done)
 	var unresolved int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and creates_run and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 1 {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha = $1 and creates_run and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 1 {
 		t.Fatalf("P's unresolved creates = %d (%v), want the create GitHub still holds", unresolved, err)
 	}
 }

@@ -13,8 +13,8 @@ type SpecSource struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// SpecSourceEventPayload is `settings.spec_source.updated`: a project's spec source as a save left
-// it, or as it stood when it was removed.
+// SpecSourceEventPayload is `settings.spec_source.updated`, which no write appends and the event log
+// still holds.
 type SpecSourceEventPayload struct {
 	Source  SpecSource `json:"source"`
 	Deleted bool       `json:"deleted"`
@@ -46,7 +46,8 @@ type RepoProjectEventPayload struct {
 	Deleted bool               `json:"deleted"`
 }
 
-// SpecSourceUpdated binds settings.spec_source.updated writers and readers to its payload type.
+// SpecSourceUpdated binds settings.spec_source.updated, which no server code writes, to its payload
+// type, through which the stored rows are decoded.
 var SpecSourceUpdated = declareEventPayload[SpecSourceEventPayload]("settings.spec_source.updated")
 
 // ProjectDefaultAssigneeUpdated binds settings.project_default_assignee.updated writers and readers to
