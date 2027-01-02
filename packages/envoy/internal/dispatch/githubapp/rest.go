@@ -121,9 +121,13 @@ type RequestAttempt struct {
 // goes through the same transport. held reads the shared rate-limit holds of the attempt's scopes
 // again and answers the one that refuses it, so a permit whose turn can come long after the
 // transport's own reading calls it once the turn has come, and returns its error to refuse the
-// attempt. That reading takes time: a permit whose pace or fence must hold up to the send leaves it
-// out. The transport checks each admitted REST attempt against the holds this process has learned
-// since its own reading, and sends it with no wait of its own. A refused attempt sends nothing. An
+// attempt. For an App call held also asks the App holds again (AppAdmission.Confirm), and may wait
+// there for the App holds' slot: a permit with a pace, a turn or a deadline calls held before it
+// takes its turn, as the CI repair's and the CI reconcile verify's permits do, so that wait uses no
+// turn. A permit that leaves held out lets that wait come after it, before the send, and
+// WithRESTSendBy bounds it. The transport checks each admitted REST attempt against the holds this
+// process has learned since its own reading, and asks the App holds again before the send (the
+// wait above). A refused attempt sends nothing. An
 // admitted attempt may carry the CI repair's charge for it (githubrate.Counter.Admit), its ticket,
 // nil for an unguarded attempt: the transport puts the ticket on that attempt's request context
 // alone (githubrate.WithRepairTicket), so the Counter settles it as it counts the attempt's answer,
