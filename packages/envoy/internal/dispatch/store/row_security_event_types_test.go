@@ -25,9 +25,11 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	for kind, want := range map[string]string{
-		"issue.updated":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"node.changed":   `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"issue.unjudged": `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
+		"issue.updated":     `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"node.changed":      `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.accepted":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.withdrawn": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"issue.unjudged":    `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
 				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
@@ -74,6 +76,21 @@ func TestACheckInReminderIsForTheReadersOfItsIssuesProject(t *testing.T) {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
 				insert into events (seq, type, actor, payload, notify) values (0, 'check_in.reminded', '{"kind":"session","id":"s-a"}',
 					jsonb_build_object('issue', $1::text, 'check_in_id', '77777777-7777-4777-8777-777777777777'), false) returning *)
+			select to_jsonb(stored) from stored`, issue), want)
+	}
+}
+
+func TestAMilestoneRecordTakesItsIssuesProjectAndNoTargets(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for issue, want := range map[string]string{
+		"KEYCASE-1": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"KEYCASE-2": `{"subject_project":"SEEDB","target_project_keys":[]}`,
+	} {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
+				insert into events (seq, type, actor, payload, notify) values (0, 'milestone.recorded', '{"kind":"session","id":"s-a","project":"GAMMA"}',
+					jsonb_build_object('issue', $1::text, 'id', 'first-eval', 'removed', false), false) returning *)
 			select to_jsonb(stored) from stored`, issue), want)
 	}
 }

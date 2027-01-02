@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func init() {
-	spell = func(t Take, email string) Take {
-		t.spelled = email
-		return t
-	}
-}
-
 const heldAdvisoryLocks = `select locktype, classid, objid, objsubid, mode from pg_locks
 	where pid = pg_backend_pid() and locktype = 'advisory' and granted`
 
@@ -100,13 +93,13 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 				switch {
 				case statement.Mode == Tried:
 					statements["an exclusive try"] = TryKeys(Exclusive, keys...)
-				case row.takesKeysByText:
+				case keyRules[row].takesKeysByText:
 				case statement.Mode == Exclusive:
 					statements["an exclusive wait"] = WaitKeys(keys, []Mode{Exclusive})
 				case statement.Mode == Shared:
 					statements["a shared wait"] = WaitKeys(keys, []Mode{Shared})
 				}
-				if statement.Mode == Shared && row.triesShared {
+				if statement.Mode == Shared && keyRules[row].triesShared {
 					statements["a shared try"] = TryKeys(Shared, keys...)
 				}
 				for name, s := range statements {

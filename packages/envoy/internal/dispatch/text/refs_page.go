@@ -32,9 +32,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		}
 		path = strings.TrimPrefix(path, basePath)
 	}
-	query := searchParams(value.RawQuery, func(value string) string {
-		return strings.ToValidUTF8(value, "\uFFFD")
-	})
+	query := searchParams(value.RawQuery)
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 2 && parts[0] == "issues" {
 		key := parts[1]
@@ -176,12 +174,12 @@ func documentItem(document Ref, query url.Values) (Ref, bool) {
 	return Ref{Kind: kind, IssueKey: document.IssueKey, Project: document.Project, ID: id, Document: slug}, true
 }
 
-func searchParams(rawQuery string, decodeUTF8 func(string) string) url.Values {
+func searchParams(rawQuery string) url.Values {
 	params := url.Values{}
 	for pair := range strings.SplitSeq(rawQuery, "&") {
 		if pair != "" {
 			name, value, _ := strings.Cut(pair, "=")
-			params.Add(decodeUTF8(formDecode(name)), decodeUTF8(formDecode(value)))
+			params.Add(formDecode(name), formDecode(value))
 		}
 	}
 	return params
@@ -203,5 +201,5 @@ func formDecode(value string) string {
 		}
 		decoded = append(decoded, char)
 	}
-	return string(decoded)
+	return strings.ToValidUTF8(string(decoded), "\uFFFD")
 }

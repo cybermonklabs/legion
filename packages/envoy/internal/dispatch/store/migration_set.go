@@ -1,23 +1,13 @@
 package store
 
 import (
-	"io/fs"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return loadMigrations(migrationFiles, "migrations")
-})
-
-// LoadMigrations is the set of the directory fsys: each edited file names its first text as applied.
-func LoadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
-	return loadMigrations(fsys, ".")
-}
-
-func loadMigrations(fsys fs.FS, dir string) ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(fsys, dir)
+	set, err := pgmigrate.LoadBuilt(Migrations(), "migrations")
 	if err != nil {
 		return nil, err
 	}
@@ -25,4 +15,4 @@ func loadMigrations(fsys fs.FS, dir string) ([]pgmigrate.Migration, error) {
 		return nil, err
 	}
 	return set, nil
-}
+})

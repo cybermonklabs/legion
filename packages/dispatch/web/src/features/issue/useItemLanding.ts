@@ -1,11 +1,10 @@
+import type { IDCandidate, IssueDetails } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError, ambiguousItems } from "../../api/client";
-import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { useWholeRouteRead } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery } from "../refs/reference-target";
 import {
   askInDocument,
   commentInDocument,
@@ -17,10 +16,10 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string; owner?: string }
+  | { kind: "redirect"; id: string; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn" }
+  | { kind: "turn"; id: string }
   | { kind: "missing" }
   | { kind: "unavailable"; retry: () => Promise<unknown>; retrying: boolean };
 
@@ -42,13 +41,9 @@ export function useItemLanding(
   const id = whole?.id;
   const comment = useQuery({
     ...commentQuery(id),
-    enabled: route.kind === "comment" && id !== undefined,
+    enabled: route.kind !== "ask" && id !== undefined,
   });
   const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
-  const message = useQuery({
-    ...messageQuery(route.key, id),
-    enabled: route.kind === "message" && id !== undefined,
-  });
 
   if (!isItemRoute(route)) {
     return undefined;
@@ -78,15 +73,17 @@ export function useItemLanding(
       : { kind: "rewrite", to: buildIssuePath(whole) };
   }
   const resolved =
-    route.kind === "comment"
+    route.kind === "ask"
       ? {
+          inDocument: askInDocument(ask.data?.ask),
+          item: ask.data?.ask,
+          query: ask,
+        }
+      : {
           inDocument: commentInDocument(comment.data?.comment),
           item: comment.data?.comment,
           query: comment,
-        }
-      : route.kind === "ask"
-        ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask, query: ask }
-        : { inDocument: undefined, item: message.data?.message, query: message };
+        };
   const { inDocument, item, query } = resolved;
   if (query.isPending) {
     return { kind: "pending" };
@@ -106,17 +103,19 @@ export function useItemLanding(
     return item.issue_key === null
       ? { kind: "missing" }
       : {
+          id: item.id,
           kind: "redirect",
           owner: item.issue_key,
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
+
   if (inDocument === undefined) {
-    return { kind: "turn" };
+    return { id: item.id, kind: "turn" };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const to = documentAddress(inDocument, issue.artifacts);
-  return to === undefined ? { kind: "turn" } : { kind: "redirect", to };
+  return to === undefined ? { id: item.id, kind: "turn" } : { id: item.id, kind: "redirect", to };
 }

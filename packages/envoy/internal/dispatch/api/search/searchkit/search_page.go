@@ -30,7 +30,7 @@ var (
 	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
 
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -46,7 +46,6 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
         (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   offset 0) txt on true
 `
@@ -138,10 +137,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 %[3]s
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+  -- block texts are kept per version or revision, the latest being the current text.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -156,8 +152,6 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where %[2]s
@@ -171,11 +165,9 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-const searchRerankFirstAsk = `':{3,}ask.*$', ''`
-
-func searchRerankCut(text string) string {
-	return fmt.Sprintf("case when length(left(%[1]s, %[2]d)) > %[3]d then regexp_replace(left(%[1]s, %[3]d), %[4]s) else %[1]s end",
-		text, searchHitRankChars+1, searchHitRankChars, searchRerankFirstAsk)
+func searchRerankDocumentText(text string) string {
+	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d)",
+		text, searchHitRankChars, searchRerankPlanTaskOpening)
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
@@ -193,16 +185,16 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- content and not read from search_items, whose row can be older than the item. Posts use the
     -- caller-visible text. A plan task's opening keeps its name and loses its attribute set: ids
     -- and references say nothing of what the text is about, and a reference can name an item the
-    -- caller cannot read. Each text is cut to its first %[3]d characters, the bound a block's rank
-    -- reads. A longer document body, uploaded file text or issue specification is also cut before its
-    -- first ask opening, wherever it stands, so that no part of an ask that the cut leaves open reaches
-    -- the reranker, which reads an opening and at most one later passage. Its length is read on the
-    -- characters up to one past the bound, and the key and title or the name and slug before it do
-    -- not count toward the bound.
+    -- caller cannot read. Each text is cut to its first %[2]d characters, the bound a block's rank
+    -- reads. search_document_text reads a longer document body, uploaded file text or issue
+    -- specification as cut, so it takes out an ask the cut leaves open to the end of the cut, as it
+    -- takes out every other one, and no part of it reaches the reranker, which reads an opening and
+    -- at most one later passage. Its length is read on the characters up to one past the bound, and
+    -- the key and title or the name and slug before it do not count toward the bound.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                                search_document_text(regexp_replace(%[4]s, %[2]s))
+                                %[3]s
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
@@ -210,12 +202,12 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                                                                       where ad.artifact_id = a.id and ad.deleted_at is not null)
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(regexp_replace(%[5]s, %[2]s))
-      else search_text(left(txt.text, %[3]d))
+                           %[4]s
+      else search_text(left(txt.text, %[2]d))
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchRerankPlanTaskOpening, searchHitRankChars, searchRerankCut("s.markdown"), searchRerankCut("coalesce(txt.text, '')"))
+`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
@@ -278,10 +270,10 @@ func searchPresentOrder(a string) string {
 }
 
 var (
-	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment)}
 
 	SearchRowKinds   = refs.KindsOf(SearchRowNodeKinds...)
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {

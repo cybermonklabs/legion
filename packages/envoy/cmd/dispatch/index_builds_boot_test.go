@@ -162,7 +162,10 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 // of the overdue check, a second apart, reports it. The check writes each read's lines whole before
 // its next read begins, so the third line of ib_empty_k follows every line of two whole reads, and
 // over those the process writes no overdue line of another index; a process whose check never reads
-// fails on ib_empty_k's lines.
+// fails on ib_empty_k's lines. The test builds the search indexes before the boot, as the template
+// does (storetest), so the boot records no first try of them: a search build's first tries are owed
+// from its start and its indexes built one at a time, so under load a later one stays owed past the
+// second and the check reports it.
 func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -188,6 +191,9 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 		t.Errorf("right after the migration from empty, index_build_declarations holds %q of graph_tuples_current_in and the indexes store.RetiredIndexes retires; want none", declared)
 	}
 	tableWithRows(t, database, "ib_empty_t")
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes before the boot: %v", err)
+	}
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
 		"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),

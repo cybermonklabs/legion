@@ -51,8 +51,8 @@ type Events struct {
 // A host's own Dial, around that of NATS, is where it gets the token for each try. It asks for a new one where NATS
 // has refused the last one, always for the same projects, also for one that was taken away: a shorter list is another
 // list, and NATS lets no second list of a session in beside the first. The answer to that request says why a token
-// is refused. Dial returns that as a ListHeldError, ErrPathUnknown or ErrOldPath, and for the first and the last of
-// them the session tells the host a Word. A new token can lack a project that the session had. The host then calls
+// is refused. Dial returns that as a ListHeldError, ErrPathUnknown, a PathUnknownError or ErrOldPath, and the session
+// tells the host a Word for each. A new token can lack a project that the session had. The host then calls
 // SetRights and returns an error, and the session dials again under the new rights.
 type Dial func(ctx context.Context, rights Rights, events Events) (Connection, error)
 
@@ -81,8 +81,17 @@ type Rights struct {
 var ErrOldPath = errors.New("nativeclient: the session is on the old path")
 
 // ErrPathUnknown is what a host's own Dial returns where the answer to its token's request names no path and says why.
-// The session then dials again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+// The session then dials again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer, and tells the
+// host WordPathUnknown. A PathUnknownError is the same with that reason.
 var ErrPathUnknown = errors.New("nativeclient: the path of the session is not known")
+
+// PathUnknownError is an ErrPathUnknown with the reason that the answer to the token's request gives.
+type PathUnknownError struct{ Reason string }
+
+func (e *PathUnknownError) Error() string { return ErrPathUnknown.Error() + ": " + e.Reason }
+
+// Is says that e is an ErrPathUnknown.
+func (e *PathUnknownError) Is(target error) bool { return target == ErrPathUnknown }
 
 // ListHeldError is what a host's own Dial returns where the session is not let in because an older connection of it
 // still stands under another list of projects. Differs are the parts in which the two lists differ, with a space

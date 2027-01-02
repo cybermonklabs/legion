@@ -181,6 +181,7 @@ func stepsToBeginAgain(t *testing.T) string {
 func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	fillClock(t, database)
@@ -263,6 +264,7 @@ func keysOwed(t *testing.T, database *Store, table string) (owed int) {
 func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
@@ -324,6 +326,7 @@ func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
 func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	fillClock(t, database)

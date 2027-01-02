@@ -255,23 +255,6 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
 	},
 	{
-		name: "seed-event-delivery-state", first: 500,
-		seed: func(t *testing.T, db *store.Store) {
-			migrateSQL(t, db, `
-				insert into events (id, seq, type, actor, payload, notify, published_at)
-				select n, n, 'loadtest.delivery_seed', '{"kind":"system","id":"dispatch"}', '{}'::jsonb, false, now()
-				from generate_series(1, 501) n;
-				select setval(pg_get_serial_sequence('events', 'id'), 501);
-				delete from event_delivery_queue;
-				delete from event_delivery_publications;
-				delete from event_delivery_state;
-				update event_delivery_rollout set cursor_id = 0, through_id = 501, seeded = false;`)
-		},
-		triggers: `create trigger repair_count after insert on event_delivery_state for each row when (new.id <= 501) execute function record_boot_repair_update('id');`,
-		lock:     `insert into event_delivery_state (id) values (501) returning pg_backend_pid()`,
-		done:     `select count(*) from event_delivery_state where id <= 501`,
-	},
-	{
 		name: "issue-ask-repair", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
 			facts.LoadHandWrittenRows(t, db.Pool)

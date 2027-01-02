@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -44,7 +45,7 @@ import (
 func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &apitest.RecordingOutboxPublisher{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true, RecipientsAtCommit: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A route past the bound", "A spec")
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
@@ -179,7 +180,7 @@ func newLongRoles(t *testing.T) *longRoles {
 		t.Fatalf("connect the bus client: %v", err)
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := &longRoles{handler: handler, database: database, client: client, logs: &logtest.Buffer{},
 		issue: apitest.CreateInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
 	rig.held = outbox.Deps{
@@ -459,7 +460,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 // most text.MaxTargetBytes, so the longest role an answer can name gets its row.
 func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answer party at the bound", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	role := apitest.RandText(text.MaxTargetBytes)
@@ -484,14 +485,14 @@ func TestAnAnswerInADirectConversationRecordsNoRecipient(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, database, asked, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
-				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true, RecipientsAtCommit: true,
+				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
 			})
-			apitest.SeedExec(t, database, "name who asked", `update messages set author = $2::text::jsonb where id = $1`, asked.ID, asker)
+			facts.SetAuthor(t, database.Pool, "comment", asked.ID, asker)
 			answered := reply("It is on the wiki.")
 			if answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers: status=%d body=%s", answered.Code, answered.Body.String())
 			}
-			event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
+			event := boundEventOf(t, database, "comment.answered", apitest.DecodeBody[model.Message](t, answered).ID)
 			if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
 				t.Errorf("the answer records rows of the reasons %v, want none", reasons)
 			}

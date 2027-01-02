@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UpdateIssueInput,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import {
   hashKey,
   QueryClient,
@@ -11,12 +20,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
@@ -36,21 +43,10 @@ import {
 } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  GraphEdge,
-  Issue,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UpdateIssueInput,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -1951,79 +1947,6 @@ test.each([
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
     } finally {
       unmount();
-    }
-  }
-);
-
-function citation(number: number): GraphEdge {
-  const id = `33333333-3333-4333-8333-${`${number}`.padStart(12, "0")}`;
-  return {
-    created_at: "2026-11-16T10:00:00Z",
-    direction: "in",
-    excerpt: { text: `Citing comment ${number}.` },
-    kind: "mentions",
-    node: graphNode({
-      id,
-      issue_key: "CORE-2",
-      kind: "comment",
-      project: "CORE",
-      ref: `dispatch://CORE-2/comment/${id}`,
-    }),
-    source_seq: number,
-  };
-}
-
-test.each([
-  ["the rows of a list longer than the new page draws at once", 21],
-  ["none for a list with nothing in it", 0],
-] as const)(
-  "Referenced by names no number until its list is read, and then counts %s",
-  async (_name, count) => {
-    const node = graphNode({ id: base.key, issue_key: base.key, kind: "issue" });
-    const edges = Array.from({ length: count }, (_, index) => citation(index + 1));
-    const first = Promise.withResolvers<ReferencedByPage>();
-    const counted = Promise.withResolvers<{ count: number }>();
-    const getReferencedByPage = spyOn(api, "getReferencedByPage").mockImplementation((query) =>
-      (query.offset ?? 0) === 0
-        ? first.promise
-        : Promise.resolve(referencedByPageAt(node, edges, query.offset))
-    );
-    const getReferencedByCount = spyOn(api, "getReferencedByCount").mockReturnValue(
-      counted.promise
-    );
-    const { unmount, user } = header();
-    try {
-      const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
-      const control = within(row).getByRole("button", { name: "Referenced by" });
-      expect(control.textContent).toBe("Referenced by");
-      expect(control).toHaveAttribute("aria-expanded", "false");
-      expect(getReferencedByPage, "the closed list was read").not.toHaveBeenCalled();
-      expect(getReferencedByCount, "the closed list was counted").not.toHaveBeenCalled();
-
-      await user.click(control);
-      const list = await screen.findByRole("region", { name: "Referenced by" });
-      expect(control).toHaveAttribute("aria-expanded", "true");
-      expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
-      expect(control.textContent).toBe("Referenced by");
-
-      await act(async () => first.resolve(referencedByPageAt(node, edges, 0)));
-      await waitFor(() => expect(getReferencedByCount).toHaveBeenCalledTimes(1));
-      expect(getReferencedByCount.mock.calls[0]?.[0].surface).toBe("header");
-      if (count > 20) {
-        await user.click(await within(list).findByRole("button", { name: "Show more" }));
-      }
-      await waitFor(() =>
-        expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count)
-      );
-      expect(control, "the count read is out").toHaveAccessibleName("Referenced by");
-
-      await act(async () => counted.resolve({ count }));
-      await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
-      expect(control.textContent).toBe(`Referenced by (${count})`);
-    } finally {
-      unmount();
-      getReferencedByPage.mockRestore();
-      getReferencedByCount.mockRestore();
     }
   }
 );

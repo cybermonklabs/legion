@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 var messageRecipientControls = map[string]functionEdit{
@@ -21,6 +23,7 @@ var messageRecipientControl = flag.String("message-recipient-control", "",
 func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('RECPUB', 'recipient public', 'alice', 'public', null),
 		('RECPRIV', 'recipient private', 'alice', 'private', 'alice')`)
@@ -106,6 +109,7 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	messagesAlone(t, database)
 	for _, row := range []struct {
 		name, target, want string
 		viewer             Viewer
@@ -143,6 +147,7 @@ func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 func TestAMessageToAnAgentThatItsWriterMayNotSeeReachesTheReadersOfTheAgent(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	messagesAlone(t, database)
 	writer := Viewer{Person: "carol", Sees: []string{"RECPUB"}}
 	send := func(session, body string, replyTo any) string {
 		t.Helper()

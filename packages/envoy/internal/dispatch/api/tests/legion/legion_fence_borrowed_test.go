@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -55,9 +56,11 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 	}
 	operations = append(operations,
 		apitest.DelegationOperation{Name: "own conversation reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix,
-			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers its conversation."}},
 		apitest.DelegationOperation{Name: "own conversation follow-up", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Conversation + suffix + "?follow_up=true",
-			Kind: "message", Event: "message.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}})
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject adds to its conversation."}},
+		apitest.DelegationOperation{Name: "direct post reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Conversation + "/direct-replies",
+			Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject answers the post under its comment."}})
 	markdown, file, related := "/markdown/round-trip", "/markdown/file-round-trip", "/related"
 	if prefix == "/api/v2" {
 		markdown, file, related = "/markdown-round-trips", "/markdown-file-round-trips", "/related-searches"
@@ -151,7 +154,7 @@ func borrowedRouteInventory(t *testing.T) {
 	t.Helper()
 	mounted, covered := map[string]bool{}, map[string]bool{}
 	mux := http.NewServeMux()
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
 			continue
 		}
@@ -563,7 +566,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				if point.name == beforeTie {
-					_, err = hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`, store.SessionOwnerLock, rig.Person)
+					_, err = advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold)
 				} else {
 					err = rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue})
 				}
@@ -747,8 +750,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-					store.SessionOwnerLock, rig.Person); err != nil {
+				if _, err := advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold); err != nil {
 					t.Fatal(err)
 				}
 				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)

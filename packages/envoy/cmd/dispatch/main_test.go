@@ -1919,9 +1919,9 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 func TestWriteRebuildRefsReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Messages: 1, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
+	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
 	requireReportCounts(t, output.String(), map[string]int{
-		"documents": 4, "asks": 3, "comments": 2, "messages": 1, "orphans": 5, "edges": 9,
+		"documents": 4, "asks": 3, "comments": 2, "orphans": 5, "edges": 9,
 		"blocks_owed": 4, "items_owed": 6,
 	})
 }

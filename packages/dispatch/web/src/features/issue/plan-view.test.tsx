@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -13,7 +13,6 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { type ConversationNode, conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, KEY, treeNode } from "../conversation-tree/tree-fixtures";
 import {
@@ -185,7 +184,6 @@ beforeEach(() => {
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ] as never;
 });
@@ -661,7 +659,9 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this instanceof HTMLDetailsElement) landed.push(this.closest("[hidden]") === null);
+    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
+      landed.push(this.closest("[hidden]") === null);
+    }
   });
   try {
     await planWords(openPlan(`/issues/${KEY}/plan?task=t1`));

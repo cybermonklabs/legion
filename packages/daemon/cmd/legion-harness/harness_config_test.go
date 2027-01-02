@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 )
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
@@ -109,25 +113,183 @@ func TestHarnessExecutorCallTimeoutConfig(t *testing.T) {
 	}
 }
 
+func TestHarnessMaxModelStepsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "steps.yaml", "harness:\n  max_model_steps: 2000\n")
+	zero := writeFile(t, "zero.yaml", "harness:\n  max_model_steps: 0\n")
+	fraction := writeFile(t, "fraction.yaml", "harness:\n  max_model_steps: 1.5\n")
+	null := writeFile(t, "null.yaml", "harness:\n  max_model_steps: null\n")
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range []struct {
+			args []string
+			want int
+		}{
+			{nil, 5000},
+			{[]string{"--config", valid}, 2000},
+			{[]string{"--config", valid, "--max-model-steps", "1200"}, 1200},
+			{[]string{"--config", zero}, 0},
+			{[]string{"--max-model-steps", "0"}, 0},
+			{[]string{"--max-model-steps", "-1"}, 0},
+			{[]string{"--config", fraction}, 0},
+			{[]string{"--config", null}, 0},
+		} {
+			cmd := newCommand(io.Discard, io.Discard)
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			err := cmd.PreRunE(cmd, nil)
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "--max-model-steps must be positive") {
+					t.Fatalf("%s %v: got %v; want rejection of a non-positive step limit", cmd.Name(), tc.args, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := cmd.Flags().GetInt("max-model-steps"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: step limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestHarnessMaxActiveDescendantsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "descendants.yaml", "harness:\n  max_active_descendants: 2\n")
+	rows := []struct {
+		args []string
+		want int
+	}{
+		{nil, 32},
+		{[]string{"--config", valid}, 2},
+		{[]string{"--config", valid, "--max-active-descendants", "3"}, 3},
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "null", "unbounded", `"2"`} {
+		file := writeFile(t, "descendants-invalid.yaml", "harness:\n  max_active_descendants: "+invalid+"\n")
+		rows = append(rows, struct {
+			args []string
+			want int
+		}{[]string{"--config", file}, 0},
+			struct {
+				args []string
+				want int
+			}{[]string{"--max-active-descendants", invalid}, 0})
+	}
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range rows {
+			cmd := newCommand(io.Discard, io.Discard)
+			err := cmd.ParseFlags(tc.args)
+			if err == nil {
+				err = cmd.PreRunE(cmd, nil)
+			}
+			if tc.want == 0 {
+				if err == nil {
+					t.Fatalf("%s %v accepted an invalid descendant limit", cmd.Name(), tc.args)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s %v: %v", cmd.Name(), tc.args, err)
+			}
+			if got, err := cmd.Flags().GetInt("max-active-descendants"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: descendant limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
-	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
-	const alias = "legion-test-root-alias"
-	lookup := lookupHarnessToolUser
+	// Not parallel: the test temporarily replaces the account, group and capability checks for the process.
+	const alias, control = "legion-test-root-alias", "legion-test-uid-control"
+	const capabilities = "the test's capability check ran"
+	accounts := map[string]string{alias: "0", control: "21003"}
+	lookup, groups, check := lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities
 	lookupHarnessToolUser = func(name string) (*user.User, error) {
-		if name == alias {
-			return &user.User{Username: alias, Uid: "0", Gid: "0"}, nil
+		if uid, ok := accounts[name]; ok {
+			return &user.User{Username: name, Uid: uid, Gid: "21003"}, nil
 		}
 		return lookup(name)
 	}
-	t.Cleanup(func() { lookupHarnessToolUser = lookup })
+	lookupHarnessToolGroups = func(u *user.User) ([]string, error) {
+		if _, ok := accounts[u.Username]; ok {
+			return []string{"21003", "21004"}, nil
+		}
+		return groups(u)
+	}
+	checkToolUserCapabilities = func() error { return errors.New(capabilities) }
+	t.Cleanup(func() {
+		lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities = lookup, groups, check
+	})
+	next := map[string]struct{ check, stderr string }{
+		"run":      {"the capability check", capabilities},
+		"executor": {"the capability check", capabilities},
+		"driver":   {"the DSN file check", "--postgres-dsn-file names no file"},
+	}
 	for _, command := range []string{"run", "driver", "executor"} {
 		t.Run(command, func(t *testing.T) {
-			for _, name := range []string{"root", alias} {
+			after := next[command]
+			for _, name := range []string{"root", alias, control} {
 				t.Run(name, func(t *testing.T) {
 					code, _, stderr := harnessRun(t, command, "--tool-user", name)
-					if code != 1 || !strings.Contains(stderr, "--tool-user") ||
-						!strings.Contains(stderr, `"`+name+`"`) || !strings.Contains(stderr, "uid 0") {
-						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					refused := code == 1 && strings.Contains(stderr, "--tool-user") &&
+						strings.Contains(stderr, `"`+name+`"`) && strings.Contains(stderr, "uid 0 is not allowed")
+					reached := code == 1 && strings.Contains(stderr, after.stderr)
+					switch {
+					case name == control && !reached:
+						t.Fatalf("a non-root tool user did not pass the identity check and reach %s: %s --tool-user %s exited %d: %s", after.check, command, name, code, stderr)
+					case name != control && reached:
+						t.Fatalf("a uid-0 tool user passed the identity check and reached %s: %s --tool-user %s exited %d: %s", after.check, command, name, code, stderr)
+					case name != control && !refused:
+						t.Fatalf("a uid-0 tool user was not refused for its uid: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					}
+				})
+			}
+		})
+	}
+}
+
+// An account whose primary group or a supplementary group is root's would give its tools every
+// root-owned file that is group-readable, so each command that takes --tool-user refuses it before
+// checking capabilities. Control: a non-root account with no root group (the third alias) passes
+// the identity check and reaches the next one, so the refusal is not of every alias.
+func TestHarnessToolUserRefusesRootGroup(t *testing.T) {
+	// Not parallel: the test temporarily replaces the account and group lookups for the process.
+	accounts := map[string]struct {
+		gid    string
+		groups []string
+		want   string
+	}{
+		"legion-test-root-gid":   {"0", []string{"0"}, "gid 0 is not allowed"},
+		"legion-test-root-group": {"21003", []string{"21003", "0"}, "group 0 is not allowed"},
+		"legion-test-no-root":    {"21003", []string{"21003", "21004"}, ""},
+	}
+	lookup, groups := lookupHarnessToolUser, lookupHarnessToolGroups
+	lookupHarnessToolUser = func(name string) (*user.User, error) {
+		if a, ok := accounts[name]; ok {
+			return &user.User{Username: name, Uid: "21003", Gid: a.gid}, nil
+		}
+		return lookup(name)
+	}
+	lookupHarnessToolGroups = func(u *user.User) ([]string, error) {
+		if a, ok := accounts[u.Username]; ok {
+			return a.groups, nil
+		}
+		return groups(u)
+	}
+	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups = lookup, groups })
+	for _, command := range []string{"run", "driver", "executor"} {
+		t.Run(command, func(t *testing.T) {
+			for name, a := range accounts {
+				t.Run(name, func(t *testing.T) {
+					code, _, stderr := harnessRun(t, command, "--tool-user", name)
+					refused := strings.Contains(stderr, "--tool-user") && strings.Contains(stderr, `"`+name+`"`) &&
+						strings.Contains(stderr, "is not allowed")
+					switch {
+					case a.want == "" && refused:
+						t.Fatalf("a tool user with no root group was refused: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					case a.want != "" && (code != 1 || !refused || !strings.Contains(stderr, a.want)):
+						t.Fatalf("a root-group tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
 					}
 				})
 			}
@@ -228,5 +390,38 @@ func TestReservedActorRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A credential reaches tools only through --tool-secret-env, which masks it in their output. The
+// same name also given to --tool-env is refused, so its value cannot reach a tool unmasked by that
+// route. Control: the name given to --tool-secret-env alone is accepted and stays out of ToolEnv.
+func TestHarnessToolSecretEnvRefusesAToolEnvName(t *testing.T) {
+	// Not parallel: t.Setenv sets the credential for the whole process.
+	const name, value = "LEGION_TEST_TOOL_SECRET", "a-credential-value"
+	t.Setenv(name, value)
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		cmd := newCommand(io.Discard, io.Discard)
+		if usage := cmd.Flags().Lookup("tool-env").Usage; !strings.Contains(usage, "not for credentials: use --tool-secret-env") {
+			t.Errorf("%s --tool-env help %q does not send credentials to --tool-secret-env", cmd.Name(), usage)
+		}
+	}
+	logger := slog.New(slog.DiscardHandler)
+	flags := driverFlags{
+		routeFlags:    routeFlags{agentsDir: t.TempDir(), models: &agentdef.ModelTable{}},
+		toolEnv:       []string{"PATH=/usr/bin:/bin"},
+		toolSecretEnv: []string{name},
+	}
+	cfg, err := flags.config(nil, nil, nil, logger)
+	if err != nil || cfg.ToolSecrets[name] != value {
+		t.Fatalf("--tool-secret-env %s alone: secrets %v, error %v; want the value registered", name, cfg.ToolSecrets, err)
+	}
+	if _, plain := cfg.ToolEnv[name]; plain {
+		t.Fatalf("--tool-secret-env %s also put the value in the unmasked tool environment %v", name, cfg.ToolEnv)
+	}
+	flags.toolEnv = append(flags.toolEnv, name+"="+value)
+	if _, err := flags.config(nil, nil, nil, logger); err == nil ||
+		!strings.Contains(err.Error(), name+" is set by both --tool-env and --tool-secret-env") {
+		t.Fatalf("%s given to both --tool-env and --tool-secret-env: got %v; want a refusal naming both flags", name, err)
 	}
 }

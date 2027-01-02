@@ -54,7 +54,7 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 			t.Errorf("control: an update of %s does not call the propagation", name)
 		}
 	}
-	if !called(`insert into messages (author, body, target, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'person:dave', $1, 0)`, passingBroadcast) {
+	if !called(`insert into messages (author, body, target, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'session:dave', $1, 0)`, passingBroadcast) {
 		t.Error("the insert of a broadcast's message does not call the propagation, so the broadcast takes nobody's keys")
 	}
 }

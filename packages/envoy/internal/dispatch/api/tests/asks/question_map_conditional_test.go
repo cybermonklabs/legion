@@ -537,13 +537,13 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "message before move", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, movedMessage, messageFrom.Key)
 		movedMessageTag, beforeMovedMessage := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before move")
 		t.Run("2u message moved between issues", func(t *testing.T) {
-			apitest.SeedExec(t, db, "move message between issues", `update messages set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
+			apitest.SeedExec(t, db, "move message between issues", `update comments set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2u kind message moved between issues", http.StatusOK, qmIssueMap(messageTo.PrimaryArtifactID, messageTo.Key), &beforeMovedMessage, true)
 		})
 
 		movedMessageTag, _ = requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before delete")
 		t.Run("2v message deleted", func(t *testing.T) {
-			apitest.SeedExec(t, db, "delete moved message", `delete from messages where id = $1::uuid`, movedMessage)
+			apitest.SeedExec(t, db, "delete moved message", `delete from comments where id = $1::uuid`, movedMessage)
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2v kind message deleted", http.StatusNotFound, questionMapAnswer{}, nil, false)
 		})
 	})

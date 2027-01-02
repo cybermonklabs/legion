@@ -5,9 +5,9 @@ import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
-import { useInHeldFoot } from "../ask-body/held-foot";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import type { MentionField } from "../conversation/MentionField";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 
 interface Answered<Name extends string> {

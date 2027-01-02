@@ -77,7 +77,7 @@ func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, servi
 		options := ciphertoken.Options{
 			BrokerURL: fixture.Broker.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
-			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewPatientDPoPProofsForTest(database.Pool), Address: auth.ForwardedAddress,
+			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)), Address: auth.ForwardedAddress,
 			ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		}
 		apitest.ServeDelegationForTest(&options)
@@ -126,6 +126,8 @@ func (rig *DelegationAPIRig) RequireActor(t *testing.T, what string, actor model
 	}
 }
 
+// DeliveredMessage returns the post that create writes once its first delivery has made its last row: the
+// outbox records the post's delivered_to edge after it published the receipt.
 func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string) string {
 	t.Helper()
 	published, stop := rig.Deps.Events.Subscribe()
@@ -133,12 +135,20 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 	RelayBesideOnce(t, rig.Database)
 	id := create()
 	for {
-		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
+		event := testwait.Receive(t, "the relay's comment.delivery receipt for "+id, published)
 		if event.Type == "" {
-			t.Fatalf("the event subscription closed before message %s was delivered", id)
+			t.Fatalf("the event subscription closed before post %s was delivered", id)
 		}
-		if receipt, ok := event.Payload.(model.MessageDeliveryEventPayload); ok &&
-			event.Type == "message.delivery" && receipt.MessageID == id && receipt.Attempt == 1 {
+		if receipt, ok := event.Payload.(model.CommentDeliveryEventPayload); ok &&
+			event.Type == "comment.delivery" && receipt.CommentID == id && receipt.Attempt == 1 {
+			ctx := testwait.ReadingContext(t)
+			testwait.Until(t, "the delivered_to edge of "+id, func() (written, ready bool) {
+				if err := rig.Database.Pool.QueryRow(ctx, `
+					select exists (select from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'delivered_to')`, id).Scan(&written); err != nil {
+					t.Fatalf("read the delivered_to edge of %s: %v", id, err)
+				}
+				return written, written
+			})
 			return id
 		}
 	}

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type itemCopy struct {
@@ -53,6 +55,7 @@ func itemOfKind(kind, id string) string {
 func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedContentProjects(t, database)
 	const message = "7a000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
@@ -260,6 +263,7 @@ func TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo(t *testing.T) {
 func TestAWindowThatLostItsItemIsHiddenOnceAnythingIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedContentProjects(t, database)
 	const message = "7a000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
