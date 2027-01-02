@@ -2593,6 +2593,30 @@ test("a person's card that waits behind another agent's is not written once its 
   expect(await machine.shown()).toBe(0)
 })
 
+test("a Stop on the relay is carried out, and names a message that it took back there, where Claude Code refuses the row of one that the native path still has", async () => {
+  const machine = await new Machine().create()
+  const wordsAhead = "the message that the native path has"
+  const ahead = personMail({ id: KEPT, body: wordsAhead })
+  const behind = personMail()
+  for (const raw of [ahead, behind]) machine.dispatch.stores(raw)
+  const run = await startNative({ machine })
+  const { envoy, process } = run
+  const line = process.holdLine(wordsAhead)
+  void envoy.library.give("m-1", ahead)
+  await line.reached
+  await envoy.moveToRelay()
+  await relayOpens(envoy)
+  const [relayed] = CARD_PATHS
+  relayed?.give(run, behind)
+  await settled()
+
+  const stopping = process.stop()
+  await settled()
+  process.harness("refuses its row")
+  line.letIn()
+  expect(await stopping).toEqual([MESSAGE])
+})
+
 const SENDINGS = [
   ["steer", "aside"],
   ["aside", "steer"],
