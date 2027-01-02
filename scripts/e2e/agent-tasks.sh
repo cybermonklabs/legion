@@ -121,7 +121,8 @@ judge_start() {
     [$plain[] | select(.asked >= ($reports | max))] as $later |
     if $first == null or $first.at >= $stop[0].start then "UNKNOWN the task was not read before the daemon stopped"
     elif ($alone | length) < 2 then "UNKNOWN the agent asked \($alone | length) times for its task while the daemon was stopped"
-    elif any($alone[]; .refused != null) then "while the daemon was stopped, the start said: \(first($alone[] | .refused | values))"
+    elif any($alone[]; .refused == "timed out") then "while the daemon was stopped, the start said: timed out"
+    elif any($alone[]; .refused != null) then "while the daemon was stopped, Dispatch refused a task start"
     elif any($alone[]; .text == null) then "while the daemon was stopped, a task start did not complete successfully"
     elif any($alone[]; . as $start | ($start.text | rtrimstr("\n") | endswith($first.text | rtrimstr("\n"))) | not) then "while the daemon was stopped, the start gave another text"
     elif any($work[0].attempts[]; .definition.role == "implementer" and .report != null) | not then "the task has no report"
@@ -201,8 +202,11 @@ judge_next() {
     elif $second == null or $second.launches == [] then "the second task was not launched while the first report had no answer"
     elif $told == null then "the agent got no message about its second task"
     elif $start == null then "UNKNOWN the agent did not ask for its second task"
-    elif $start.refused != null then "after the message about the second task, the start said: \($start.refused)"
-    elif $start.text == null then "the first task start after the second message ended as \($start.status)"
+    elif $start.refused == "no task is ready" then "after the message about the second task, the start said: no task is ready"
+    elif $start.refused != null then "after the message about the second task, Dispatch refused the start"
+    elif $start.text == null then
+      ($start.status | if IN("error", "timeout", "not_started", "may_have_run", "cancelled") then . else "unknown" end) as $status |
+      "the first task start after the second message ended as \($status)"
     elif $start | same_as($before) then "after the message about the second task, the start gave the first one"
     elif $disk[0].at < $start.at then "UNKNOWN nobody read the disk after the second start"
     elif $saved == [] or any($saved[]; .answer != null) then "UNKNOWN the first report had its answer when the second task started"
@@ -506,7 +510,12 @@ self_test() {
   expect judge_next "UNKNOWN the agent did not ask for its second task" starts "[$do_first]"
   expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready'),$(start 60 61 'do second')]"
   expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready' | jq -c '.text = null'),$(start 60 61 'do second')]"
+  local private_refusal='{"kind":"result","id":"second","at":44,"status":"error","exitCode":1,"text":null,"diagnostic":"dispatch task start: unexpected response private-task-sentinel"}'
+  local refused_start
+  refused_start=$(task_starts <<<"[$(call_at 43 'dispatch task start' | jq -c '.id = "second"'),$private_refusal]")
+  expect judge_next "after the message about the second task, Dispatch refused the start" starts "[$do_first,${refused_start:1:-1},$do_second]"
   expect judge_next "the first task start after the second message ended as timeout" starts "[$do_first,$(start 43 44 '' | jq -c '.text = null | .status = "timeout"'),$do_second]"
+  expect judge_next "the first task start after the second message ended as unknown" starts "[$do_first,$(start 43 44 '' | jq -c '.text = null | .status = "private-status-sentinel"'),$do_second]"
   expect judge_next "after the message about the second task, the start gave the first one" starts "[$do_first,$(start 43 44 'do first')]"
   expect judge_next "UNKNOWN nobody read the disk after the second start" disk '{"at":43,"reports":[{"attempt":"a","answer":null}]}'
   expect judge_next "UNKNOWN the first report had its answer when the second task started" disk '{"at":46,"reports":[{"attempt":"a","answer":{"id":"r1"}}]}'

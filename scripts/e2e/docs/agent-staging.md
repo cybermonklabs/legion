@@ -143,7 +143,8 @@ Times are in Unix seconds.
 
 - `executor ROLE` gives the current Go executor ID, incarnation, registration time, pod UID, generation and process identity.
   It uses the harness database or the data source named by `LEGION_HARNESS_REGISTRATION_DSN_FILE`.
-  That login needs read access to the executor and incarnation metadata.
+  Use a harness build carrying the [executor tunnel](https://github.com/cybermonklabs/legion/pull/22369) and the [Stop migration `20261226213916`](https://github.com/cybermonklabs/legion/blob/65ef4c789ea284588656c56f73f0cd5325fc9a19/packages/daemon/internal/agentsession/sessionlog/migrations/20261226213916_stop.up.sql).
+  The login needs read access to the executor and incarnation metadata. Run `agent-staging.ts check-executor-registration` with the same settings to check the query and its permissions before an executor starts.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
@@ -230,8 +231,9 @@ Once the harness keeper has renewed its enrollment twice, read the evidence for 
 bun scripts/e2e/agent-staging.ts read "$issue" enrollment "$claim" "$harness_pod" --baseline "$run/enrollment-before.json"
 ```
 
-The reading checks the current roles container's readiness file against two increasing renewals of the same unexpired lease. It checks the current worker registration, the enrollment ID in the claim generation's enrollment directory and the injected `AGENT_SECRETS_URL` without printing the environment. The broker log must verify both exact enrollment IDs for the fresh claim, with the expected service accounts and pod UIDs.
-A broker refusal for the claim fails the reading. Missing runtime evidence or a changed replica, executor or enrollment makes the result `UNKNOWN`.
+The reading checks the current roles container's readiness file against two increasing renewals of the same unexpired lease. It checks the worker registration, the enrollment ID in the claim generation's directory and the injected `AGENT_SECRETS_URL` without printing the environment.
+The worker's verified audit record must carry the current executor ID and incarnation in addition to the enrollment ID, claim, account and pod UID. The current broker verifier log omits the registration fields, so it yields `UNKNOWN` until trusted audit evidence includes that binding.
+An explicit proof refusal or conflicting broker settings exit 1. Missing or unreadable evidence and a changed executor, replica or enrollment print `UNKNOWN` and exit 2.
 
 ## The pass-through
 

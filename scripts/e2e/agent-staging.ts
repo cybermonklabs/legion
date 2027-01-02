@@ -13,6 +13,8 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
 
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
+  agent-staging.ts check-executor-registration
+      check the harness database's Stop registration schema and read permissions
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
                    [--body REGEX] [--times N] [--instead NOBODY-1]
   agent-staging.ts off ISSUE [DOOR]
@@ -1296,42 +1298,52 @@ function agentsInPod(observed: Process[], pod: string, issue: string, work: Work
   });
 }
 
-async function liveExecutor(pod: Pod, worker: Process) {
-  if (!worker.claim || !worker.generation || !worker.started)
-    throw new Error("UNKNOWN the executor process has no claim, generation or start");
+class EvidenceUnavailable extends Error {
+  constructor(message: string) {
+    super(`UNKNOWN ${message}`);
+  }
+}
+
+async function executorRegistrations(id: string, pod: { uid: string; name: string }) {
   const dsnFile = process.env.LEGION_HARNESS_REGISTRATION_DSN_FILE ??
     required("LEGION_HARNESS_DSN_FILE");
   let dsn: string;
   try {
     dsn = readFileSync(dsnFile, "utf8").trim();
   } catch {
-    throw new Error("UNKNOWN cannot read the registration database address");
+    throw new EvidenceUnavailable("cannot read the registration database address");
   }
-  if (!dsn) throw new Error("UNKNOWN the registration database address is empty");
-  const id = `${worker.claim}/${worker.generation}`;
+  if (!dsn) throw new EvidenceUnavailable("the registration database address is empty");
   const namespace = required("AGENT_STAGING_NAMESPACE");
   let sql: InstanceType<typeof Bun.SQL> | undefined;
   try {
     sql = new Bun.SQL(dsn, { max: 1, connectionTimeout: 10 });
-    const rows = await sql.begin("read only", (tx) => tx`
+    return await sql.begin("read only", (tx) => tx`
       select e.incarnation::text as incarnation, extract(epoch from i.registered_at)::float8 as at
         from public.executors e join public.executor_incarnations i
           on i.incarnation = e.incarnation and i.executor_id = e.id
         where e.id = ${id} and i.host_ref = ${`pod:${pod.uid}`} and i.pod_namespace = ${namespace}
           and i.pod_name = ${pod.name} and i.container_name = 'roles' and e.expires_at > clock_timestamp()`);
-    const [live, ...others] = rows;
-    if (!live || others.length || !sessionPattern.test(live.incarnation) || !Number.isFinite(live.at))
-      throw new Error("UNKNOWN no unique live executor registration matches the pod");
-    return {
-      id, incarnation: live.incarnation as string, registeredAt: live.at as number,
-      pod: pod.uid, name: pod.name, generation: worker.generation, pid: worker.pid, started: worker.started,
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("UNKNOWN ")) throw error;
-    throw new Error("UNKNOWN cannot read the live executor registration");
+  } catch {
+    throw new EvidenceUnavailable(
+      "cannot read executor registration metadata. The harness database needs the Stop migration (20261226213916) and read access to executors and executor_incarnations"
+    );
   } finally {
-    await sql?.close();
+    await sql?.close().catch(() => {});
   }
+}
+
+async function liveExecutor(pod: Pod, worker: Process) {
+  if (!worker.claim || !worker.generation || !worker.started)
+    throw new EvidenceUnavailable("the executor process has no claim, generation or start");
+  const id = `${worker.claim}/${worker.generation}`;
+  const [live, ...others] = await executorRegistrations(id, pod);
+  if (!live || others.length || !sessionPattern.test(live.incarnation) || !Number.isFinite(live.at))
+    throw new EvidenceUnavailable("no unique live executor registration matches the pod");
+  return {
+    id, incarnation: live.incarnation as string, registeredAt: live.at as number,
+    pod: pod.uid, name: pod.name, generation: worker.generation, pid: worker.pid, started: worker.started,
+  };
 }
 
 async function executorOf(issue: string, role: string) {
@@ -2424,6 +2436,9 @@ async function setRoles(roles: string[], lose?: string) {
 
 type EnrollmentPod = { uid: string; account: string };
 type EnrollmentIdentity = EnrollmentPod & { enrollment: string; since: number };
+type ExecutorEnrollment = EnrollmentIdentity & {
+  registration: { id: string; incarnation: string; registeredAt: number };
+};
 type KeeperReady = { executorListen: string; enrollmentId: string; leaseEnd: string };
 type BrokerLog = Record<string, unknown>;
 const centralAccount = "system:serviceaccount:legion:central-harness";
@@ -2433,6 +2448,23 @@ const daemonAccounts = [
 ];
 const enrollmentVerified = "broker: verified a harness enrollment";
 const enrollmentRefused = "broker: a harness enrollment proof was refused";
+
+class EnrollmentRejected extends Error {}
+
+async function enrollmentEvidence<T>(reason: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof EvidenceUnavailable || error instanceof EnrollmentRejected) throw error;
+    throw new EvidenceUnavailable(reason);
+  }
+}
+
+function enrollmentInput(name: string) {
+  const value = process.env[name];
+  if (!value) throw new EvidenceUnavailable(`${name} is not set`);
+  return value;
+}
 
 function keeperFields(line: string): BrokerLog {
   try {
@@ -2458,26 +2490,26 @@ function timestamped(log: string, fields: (line: string) => BrokerLog) {
 function keeperEnrollment(log: string, ready: KeeperReady, started: number, now: number) {
   const end = Date.parse(ready.leaseEnd);
   if (!ready.enrollmentId || !ready.executorListen || !Number.isFinite(end) || end <= now)
-    throw new Error("UNKNOWN the keeper has no current unexpired ready lease");
+    throw new EvidenceUnavailable("the keeper has no current unexpired ready lease");
   const keeper = timestamped(log, keeperFields).filter(({ at }) => at >= started && at <= now);
   const message = (entry: BrokerLog) => entry.msg ?? entry.message;
   const live = keeper.findLastIndex((entry) =>
     message(entry) === "cipherclient: the pod's enrollment is live" ||
     message(entry) === "cipherclient: the pod enrolled again");
   if (live < 0 || keeper[live].enrollment !== ready.enrollmentId)
-    throw new Error("UNKNOWN the current keeper enrollment is absent from its container log");
+    throw new EvidenceUnavailable("the current keeper enrollment is absent from its container log");
   const later = keeper.slice(live + 1).filter(({ enrollment }) => enrollment === ready.enrollmentId);
   if (later.some((entry) => typeof message(entry) === "string" &&
     String(message(entry)).startsWith("cipherclient: the broker holds the pod's enrollment no longer")))
-    throw new Error("the keeper lost its current enrollment");
+    throw new EnrollmentRejected("the keeper lost its current enrollment");
   const renewed = later
     .filter((entry) => message(entry) === "cipherclient: the pod's enrollment was renewed")
     .map((entry) => Date.parse(String(entry.lease_expires_at)));
   if (renewed.length < 2 ||
     renewed.some((lease, index) => !Number.isFinite(lease) || (index > 0 && lease <= renewed[index - 1])))
-    throw new Error("the keeper did not show two increasing renewals of its current enrollment");
+    throw new EvidenceUnavailable("the keeper did not show two increasing renewals of its current enrollment");
   if (renewed.at(-1) !== Math.floor(end / 1000) * 1000)
-    throw new Error("UNKNOWN the keeper ready lease differs from its latest renewal");
+    throw new EvidenceUnavailable("the keeper ready lease differs from its latest renewal");
   return { enrollment: ready.enrollmentId, since: keeper[live].at, renewals: renewed.length };
 }
 
@@ -2485,24 +2517,29 @@ function enrollmentFrom(
   claim: string,
   broker: BrokerLog[],
   central: EnrollmentIdentity & { renewals: number },
-  executor: EnrollmentIdentity,
+  executor: ExecutorEnrollment,
   daemon: string,
   from: number,
   now: number
 ) {
-  if (broker.length === 0) throw new Error("UNKNOWN the broker log is empty");
+  if (broker.length === 0) throw new EvidenceUnavailable("the broker log is empty");
   const own = broker.filter((entry) => entry.claim === claim && typeof entry.at === "number" &&
     entry.at >= from && entry.at <= now);
   if (own.some((entry) => entry.message === enrollmentRefused))
-    throw new Error("the broker refused an enrollment proof for this claim");
-  const verified = (pod: EnrollmentIdentity, verifier: string) =>
-    own.some((entry) => entry.message === enrollmentVerified && verifier === entry.verifier &&
-      pod.account === entry.service_account && pod.uid === entry.pod_uid &&
-      pod.enrollment !== "" && pod.enrollment === entry.enrollment && Number(entry.at) >= pod.since);
-  if (!verified(central, daemon))
-    throw new Error("the broker did not verify the current keeper enrollment of this harness pod");
-  if (!verified(executor, central.account))
-    throw new Error("the broker did not verify the current enrollment of this executor pod");
+    throw new EnrollmentRejected("the broker refused an enrollment proof for this claim");
+  const verified = (entry: BrokerLog, pod: EnrollmentIdentity, verifier: string) =>
+    entry.message === enrollmentVerified && verifier === entry.verifier &&
+    pod.account === entry.service_account && pod.uid === entry.pod_uid &&
+    pod.enrollment !== "" && pod.enrollment === entry.enrollment && Number(entry.at) >= pod.since;
+  if (!own.some((entry) => verified(entry, central, daemon)))
+    throw new EvidenceUnavailable("the broker did not verify the current keeper enrollment of this harness pod");
+  const registration = executor.registration;
+  // Claim, pod and enrollment alone also match a proof for a prior registration.
+  if (!registration?.id || !registration.incarnation || !Number.isFinite(registration.registeredAt) ||
+    !own.some((entry) => verified(entry, executor, central.account) &&
+      entry.executor_id === registration.id && entry.executor_incarnation === registration.incarnation &&
+      Number(entry.at) >= Math.floor(registration.registeredAt * 1000)))
+    throw new EvidenceUnavailable("no broker verification matches the current executor registration");
   return {
     enrollment: central.enrollment,
     renewals: central.renewals,
@@ -2517,15 +2554,16 @@ function servingContainer(pod: PodItem, name: string) {
   if (pod.metadata.deletionTimestamp || !pod.metadata.uid || pod.status?.phase !== "Running" ||
     !pod.status.conditions?.some((condition) => condition.type === "Ready" && condition.status === "True") ||
     !container?.ready || others.length || !container.containerID || !Number.isFinite(Date.parse(startedAt)))
-    throw new Error(`UNKNOWN the ${name} container is not currently serving`);
+    throw new EvidenceUnavailable("the required container is not currently serving");
   return { ...container, startedAt };
 }
 
 function brokerSettings(env: ContainerEnv[] = []) {
   const read = (name: string) => {
     const [one, ...others] = env.filter((entry) => entry.name === name);
-    if (others.length || !one?.value || one.valueFrom || one.value.includes("$"))
-      throw new Error(`UNKNOWN ${name} does not have one literal value`);
+    if (others.length > 0) throw new EnrollmentRejected(`${name} is declared more than once`);
+    if (!one?.value || one.valueFrom || one.value.includes("$"))
+      throw new EvidenceUnavailable(`${name} does not have one literal value`);
     return one.value;
   };
   const verifiers = read("BROKER_HARNESS_ENROLLMENT_VERIFIERS").trim().split(/\s+/).sort();
@@ -2538,46 +2576,54 @@ function brokerSettings(env: ContainerEnv[] = []) {
   if (JSON.stringify(verifiers) !== JSON.stringify([...daemonAccounts, centralAccount].sort()) ||
     new Set(bindings.map(([, account]) => account)).size !== bindings.length ||
     harnessLogins.length !== 1 || harnessLogins[0] !== `legion-harness=${centralAccount}=dispatch-stg`)
-    throw new Error("the broker has conflicting enrollment verifier or service login settings");
+    throw new EnrollmentRejected("the broker has conflicting enrollment verifier or service login settings");
   return JSON.stringify({ verifiers, logins });
 }
 
 async function brokerEnrollmentLogs(since?: string) {
-  const namespace = required("AGENT_STAGING_BROKER_NAMESPACE");
-  const image = /(?:^|@)(sha256:[a-f0-9]{64})$/.exec(required("AGENT_STAGING_BROKER_IMAGE"))?.[1];
-  if (!image) throw new Error("AGENT_STAGING_BROKER_IMAGE must identify an immutable broker image digest");
-  const broker = (...args: string[]) => kubectlIn(namespace, undefined, ...args);
+  const namespace = enrollmentInput("AGENT_STAGING_BROKER_NAMESPACE");
+  const image = /(?:^|@)(sha256:[a-f0-9]{64})$/.exec(enrollmentInput("AGENT_STAGING_BROKER_IMAGE"))?.[1];
+  if (!image) throw new EvidenceUnavailable("AGENT_STAGING_BROKER_IMAGE must identify an immutable broker image digest");
+  const broker = (...args: string[]) =>
+    enrollmentEvidence(
+      args[0] === "logs" ? "cannot read the broker replica log" : "cannot read the broker deployment or replicas",
+      () => kubectlIn(namespace, undefined, ...args)
+    );
   const deploy: Deployment = JSON.parse(
     await broker("get", "deployment/envoy-broker", "-o", "json")
   );
-  const [brokerContainer, ...otherContainers] = (deploy.spec.template?.spec?.containers ?? []).filter(({ env }) =>
-    env?.some(({ name }) => name === "BROKER_HARNESS_ENROLLMENT_VERIFIERS" || name === "BROKER_SERVICE_LOGINS"));
+  const hasEnrollmentSetting = ({ env }: { env?: ContainerEnv[] }) =>
+    env?.some(({ name }) => name === "BROKER_HARNESS_ENROLLMENT_VERIFIERS" || name === "BROKER_SERVICE_LOGINS");
+  const [brokerContainer, ...otherContainers] = (deploy.spec.template?.spec?.containers ?? [])
+    .filter(hasEnrollmentSetting);
   if (!brokerContainer?.name || otherContainers.length)
-    throw new Error("UNKNOWN the deployment does not identify one broker container");
+    throw new EvidenceUnavailable("the deployment does not identify one broker container");
   const settings = brokerSettings(brokerContainer.env);
   const selector = selectorOf(deploy);
-  if (!selector) throw new Error("UNKNOWN the broker deployment has no pod selector");
+  if (!selector) throw new EvidenceUnavailable("the broker deployment has no pod selector");
   const { items }: { items: PodItem[] } = JSON.parse(
     await broker("get", "pods", "--selector", selector, "-o", "json")
   );
-  if (items.length === 0) throw new Error("UNKNOWN no broker pods were found");
+  if (items.length === 0) throw new EvidenceUnavailable("no broker pods were found");
   const snapshots = await Promise.all(
     items.map(async (item) => {
       const { name, uid } = item.metadata;
-      const [container, ...others] = (item.spec?.containers ?? []).filter((one) => one.name === brokerContainer.name);
+      const [container, ...others] = (item.spec?.containers ?? []).filter(hasEnrollmentSetting);
       const running = servingContainer(item, brokerContainer.name);
-      if (!container || others.length || container.image !== brokerContainer.image ||
-        !running.imageID?.endsWith(image) || brokerSettings(container.env) !== settings)
-        throw new Error(`UNKNOWN broker pod ${name} does not run the verified image and settings`);
+      if (!container || others.length || container.name !== brokerContainer.name ||
+        container.image !== brokerContainer.image || !running.imageID?.endsWith(image))
+        throw new EvidenceUnavailable("a broker pod does not run the verified broker container and image");
+      if (brokerSettings(container.env) !== settings)
+        throw new EnrollmentRejected("a broker replica has different enrollment settings from the deployment");
       const raw = await broker("logs", name, "--container", brokerContainer.name,
         "--timestamps", since ? `--since-time=${since}` : "--since=30m");
       const lines = timestamped(raw, (line) => linesIn([line])[0] ?? {})
         .filter((entry: BrokerLog) => typeof entry.message === "string");
-      if (lines.length === 0) throw new Error(`UNKNOWN the broker log for ${name} is empty`);
+      if (lines.length === 0) throw new EvidenceUnavailable("a broker replica log is empty");
       const current: PodItem = JSON.parse(await broker("get", "pod", name, "-o", "json"));
       const after = servingContainer(current, brokerContainer.name);
       if (uid !== current.metadata.uid || running.containerID !== after.containerID || running.startedAt !== after.startedAt)
-        throw new Error(`UNKNOWN broker pod ${name} changed while its log was read`);
+        throw new EvidenceUnavailable("a broker pod changed while its log was read");
       return { uid, starts: running.restartCount, containerID: running.containerID, lines };
     })
   );
@@ -2588,8 +2634,8 @@ async function brokerEnrollmentLogs(since?: string) {
 }
 
 function brokerEnrollmentURL() {
-  const url = URL.parse(required("AGENT_STAGING_BROKER_URL"));
-  if (!url) throw new Error("AGENT_STAGING_BROKER_URL must name the broker origin");
+  const url = URL.parse(enrollmentInput("AGENT_STAGING_BROKER_URL"));
+  if (!url) throw new EnrollmentRejected("AGENT_STAGING_BROKER_URL must name the broker origin");
   const privateFixture =
     targetMode() === "scratch" && url.protocol === "http:" && url.hostname === "127.0.0.1";
   if (
@@ -2600,23 +2646,31 @@ function brokerEnrollmentURL() {
     url.hash ||
     url.pathname !== "/"
   )
-    throw new Error("AGENT_STAGING_BROKER_URL must name the broker origin");
+    throw new EnrollmentRejected("AGENT_STAGING_BROKER_URL must name the broker origin");
   return url;
 }
 
-async function enrollmentRoute(url: URL) {
+async function enrollmentRoute(
+  url: URL,
+  request: (url: URL, init: RequestInit) => Promise<Response> = fetch
+) {
   const post = (path: string) =>
-    fetch(new URL(path, url), {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
-    });
+    enrollmentEvidence("cannot reach the broker enrollment route", () =>
+      request(new URL(path, url), {
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      })
+    );
   const control = await post("/v1/harness-enrollments-absent");
-  if (control.status !== 404) throw new Error("the control route did not return 404");
+  if (control.status >= 500) throw new EvidenceUnavailable("the broker enrollment route is unavailable");
+  if (control.status !== 404) throw new EnrollmentRejected("the control route did not return 404");
   const answer = await post(`/v1/harness-enrollments/acceptance-probe/${"A".repeat(43)}`);
+  if (answer.status === 404 || answer.status >= 500)
+    throw new EvidenceUnavailable("the broker enrollment route is unavailable");
   const body = await answer.json().catch(() => null);
   if (answer.status !== 401 || (body?.code ?? body?.error?.code) !== "ACCOUNT_TOKEN_INVALID")
-    throw new Error("the enrollment route did not refuse an unauthenticated request as expected");
+    throw new EnrollmentRejected("the enrollment route did not refuse an unauthenticated request as expected");
 }
 
 async function enrollmentBaseline(issue: string, claim: string) {
@@ -2630,7 +2684,7 @@ async function enrollmentBaseline(issue: string, claim: string) {
     ) ||
     (await claimsOf("--issue", issue)).some((entry) => entry.token === claim)
   )
-    throw new Error("the enrollment control started after the claim appeared");
+    throw new EnrollmentRejected("the enrollment control started after the claim appeared");
   await enrollmentRoute(brokerEnrollmentURL());
   return { issue, claim, at, replicas };
 }
@@ -2685,7 +2739,7 @@ async function readExecutorEnrollment(pod: Pod, issue: string, claim: Claim, bro
   const [worker, ...others] = (await processesOf(pod, issue)).filter((entry) =>
     isExecutor(entry) && entry.claim === claim.token && entry.generation === claim.generation);
   if (!worker?.started || others.length)
-    throw new Error("UNKNOWN the issue pod has no unique live executor for this claim generation");
+    throw new EvidenceUnavailable("the issue pod has no unique live executor for this claim generation");
   const identity = { pid: worker.pid, started: worker.started, claim: claim.token, generation: claim.generation };
   const registration = await liveExecutor(pod, worker);
   const args = [identity, pod.uid, broker].map((value) => JSON.stringify(value));
@@ -2693,8 +2747,8 @@ async function readExecutorEnrollment(pod: Pod, issue: string, claim: Claim, bro
   const reading = await inPod(pod, "bun", "-e", check).catch(() => "null");
   const evidence = JSON.parse(reading) as { enrollment: string; since: number } | null;
   if (!evidence?.enrollment || !Number.isFinite(evidence.since))
-    throw new Error("UNKNOWN the current executor enrollment ID or injected broker URL cannot be verified");
-  return { ...evidence, identity, incarnation: registration.incarnation };
+    throw new EvidenceUnavailable("the current executor enrollment ID or injected broker URL cannot be verified");
+  return { ...evidence, registration };
 }
 
 async function readEnrollment(issue: string, claim: string, harness: string, baselinePath: string) {
@@ -2704,7 +2758,7 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
   const from = Date.parse(baseline.at);
   if (baseline.issue !== issue || baseline.claim !== claim || !baseline.replicas?.length ||
     !Number.isFinite(from) || from > Date.now())
-    throw new Error("the enrollment baseline is not for this claim");
+    throw new EnrollmentRejected("the enrollment baseline is not for this claim");
   const broker = brokerEnrollmentURL();
   const getCentral = async () =>
     JSON.parse(await kubectlIn("legion", undefined, "get", "pod", harness, "-o", "json")) as PodItem;
@@ -2712,34 +2766,36 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
     needPod(issue), claimsOf("--issue", issue), deploymentOfDaemon(), getCentral(),
   ]);
   if (central.spec?.serviceAccountName !== "central-harness")
-    throw new Error("the named harness pod does not run as central-harness");
+    throw new EnrollmentRejected("the named harness pod does not run as central-harness");
   const container = process.env.AGENT_STAGING_HARNESS_CONTAINER ?? "roles";
   const running = servingContainer(central, container);
-  const readyPath = required("AGENT_STAGING_HARNESS_READY_FILE");
-  if (!readyPath.startsWith("/")) throw new Error("AGENT_STAGING_HARNESS_READY_FILE must be an absolute path");
+  const readyPath = enrollmentInput("AGENT_STAGING_HARNESS_READY_FILE");
+  if (!readyPath.startsWith("/"))
+    throw new EnrollmentRejected("AGENT_STAGING_HARNESS_READY_FILE must be an absolute path");
   const getReady = async () => {
     try {
       const { executorListen, enrollmentId, leaseEnd }: KeeperReady = JSON.parse(
         await kubectlIn("legion", undefined, "exec", harness, "--container", container, "--", "cat", readyPath));
       return { executorListen, enrollmentId, leaseEnd };
     } catch {
-      throw new Error("UNKNOWN the current roles ready file cannot be read");
+      throw new EvidenceUnavailable("the current roles ready file cannot be read");
     }
   };
   const [one, ...others] = claims.filter(
     (entry) => entry.token === claim && entry.locator?.sandbox?.podUid === where.uid);
   if (!one || others.length || !Number.isSafeInteger(one.generation) || one.generation < 1)
-    throw new Error("UNKNOWN the issue pod does not hold one generation of this claim");
-  const namespace = required("AGENT_STAGING_NAMESPACE");
+    throw new EvidenceUnavailable("the issue pod does not hold one generation of this claim");
+  const namespace = enrollmentInput("AGENT_STAGING_NAMESPACE");
   const daemon = `system:serviceaccount:${namespace}:${deploy.spec.template?.spec?.serviceAccountName}`;
-  if (!daemonAccounts.includes(daemon)) throw new Error("the daemon is not one of the enrollment verifiers");
+  if (!daemonAccounts.includes(daemon))
+    throw new EnrollmentRejected("the daemon is not one of the enrollment verifiers");
   const getWorker = async () => JSON.parse(await kubectl("get", "pod", where.name, "-o", "json")) as PodItem;
   const [before, worker, ready] = await Promise.all([
     readExecutorEnrollment(where, issue, one, broker.origin), getWorker(), getReady(),
   ]);
   const servingWorker = servingContainer(worker, "roles");
   if (worker.metadata.uid !== where.uid || !worker.spec?.serviceAccountName)
-    throw new Error("UNKNOWN the executor pod identity changed");
+    throw new EvidenceUnavailable("the executor pod identity changed");
   const [audit, log] = await Promise.all([
     brokerEnrollmentLogs(baseline.at),
     kubectlIn("legion", undefined, "logs", harness, "--container", container, "--timestamps", `--since-time=${running.startedAt}`),
@@ -2747,18 +2803,18 @@ async function readEnrollment(issue: string, claim: string, harness: string, bas
   if (baseline.replicas.length !== audit.replicas.length ||
     baseline.replicas.some(({ uid, starts, containerID }) =>
       !audit.replicas.some((item) => item.uid === uid && item.starts === starts && item.containerID === containerID)))
-    throw new Error("UNKNOWN the set of serving broker replicas changed after the baseline");
+    throw new EvidenceUnavailable("the set of serving broker replicas changed after the baseline");
   const [after, current, currentWorker, currentReady] = await Promise.all([
     readExecutorEnrollment(where, issue, one, broker.origin), getCentral(), getWorker(), getReady(),
   ]);
   if (current.metadata.uid !== central.metadata.uid ||
     servingContainer(current, container).containerID !== running.containerID ||
     currentReady.enrollmentId !== ready.enrollmentId || currentReady.executorListen !== ready.executorListen)
-    throw new Error("UNKNOWN the keeper identity changed while enrollment was read");
+    throw new EvidenceUnavailable("the keeper identity changed while enrollment was read");
   if (currentWorker.metadata.uid !== where.uid ||
     servingContainer(currentWorker, "roles").containerID !== servingWorker.containerID ||
     JSON.stringify(before) !== JSON.stringify(after))
-    throw new Error("UNKNOWN the executor identity changed while enrollment was read");
+    throw new EvidenceUnavailable("the executor identity changed while enrollment was read");
   const now = Date.now();
   const keeper = keeperEnrollment(log, currentReady, Date.parse(running.startedAt), now);
   return enrollmentFrom(claim, audit.log,
@@ -2991,6 +3047,12 @@ function ofThisRun(issue: string) {
 }
 
 async function call(argv: string[]): Promise<unknown> {
+  if (argv[0] === "check-executor-registration" && argv.length === 1)
+    return enrollmentEvidence("cannot check the executor registration database", async () => {
+      // An impossible ID checks the exact read-only query without requiring a running executor.
+      await executorRegistrations("", { uid: "", name: "" });
+      return { executorRegistrationQuery: true };
+    });
   const option = { type: "string" } as const;
   const { values, positionals } = parseArgs({
     args: argv,
@@ -3068,26 +3130,32 @@ async function call(argv: string[]): Promise<unknown> {
       return;
     }
     case "read":
-      await ask({ verb: "about", issue });
       if (
         words[0] === "enrollment-before" &&
         words.length === 2 &&
         Object.keys(values).length === 0
       )
-        return enrollmentBaseline(issue, words[1]);
+        return enrollmentEvidence("cannot read the enrollment baseline", async () => {
+          await ask({ verb: "about", issue });
+          return enrollmentBaseline(issue, words[1]);
+        });
       if (
         words[0] === "enrollment" &&
         words.length === 3 &&
         Object.keys(values).length === 1 &&
         values.baseline
       )
-        return readEnrollment(issue, words[1], words[2], values.baseline);
+        return enrollmentEvidence("cannot read the current enrollment evidence", async () => {
+          await ask({ verb: "about", issue });
+          return readEnrollment(issue, words[1], words[2], values.baseline as string);
+        });
       if (
         words[0] === "enrollment" ||
         words[0] === "enrollment-before" ||
         values.baseline !== undefined
       )
         throw new Error(usage);
+      await ask({ verb: "about", issue });
       return readOf(issue, words[0] ?? "", words[1] ?? "implementer", words[2]);
     default:
       throw new Error(usage);
@@ -3105,14 +3173,15 @@ async function selfTest() {
   const auditFrom = Date.parse("2030-01-01T00:00:00Z");
   const auditNow = Date.parse("2030-01-01T00:10:00Z");
   const auditCentral = { uid: "central-pod", account: centralAccount };
+  const auditClaim = "claim-for-test";
   const auditExecutor = {
     uid: "worker-pod",
     account: "system:serviceaccount:legion:worker",
     enrollment: "worker-E",
     since: auditFrom + 1000,
+    registration: { id: `${auditClaim}/3`, incarnation: "current", registeredAt: (auditFrom + 3000) / 1000 },
   };
   const auditDaemon = daemonAccounts[0];
-  const auditClaim = "claim-for-test";
   const ready = {
     executorListen: "127.0.0.1:1234",
     enrollmentId: "E",
@@ -3134,7 +3203,12 @@ async function selfTest() {
   });
   const auditBroker = [
     auditVerified(auditCentral, auditDaemon, "E"),
-    auditVerified(auditExecutor, auditCentral.account, auditExecutor.enrollment),
+    {
+      ...auditVerified(auditExecutor, auditCentral.account, auditExecutor.enrollment),
+      executor_id: auditExecutor.registration.id,
+      executor_incarnation: auditExecutor.registration.incarnation,
+      at: auditFrom + 4000,
+    },
   ];
   const tried = (probe: () => unknown) => {
     try {
@@ -3149,14 +3223,25 @@ async function selfTest() {
       { ...auditCentral, ...keeperEnrollment(keeper.join("\n"), lease, auditFrom, auditNow) },
       auditExecutor, auditDaemon, auditFrom, auditNow));
   const accepted = { enrollment: "E", renewals: 2, harnessPod: "central-pod", executorPod: "worker-pod" };
+  const wrongExecutor = "UNKNOWN no broker verification matches the current executor registration";
   same("stale worker enrollment", audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], enrollment: "old" }]),
-    "the broker did not verify the current enrollment of this executor pod");
-  same("proof predating the worker enrollment", audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], at: auditFrom }]),
-    "the broker did not verify the current enrollment of this executor pod");
+    wrongExecutor);
+  same("a restored enrollment ID cannot reuse a previous generation's broker row", audit(auditKeeper, [
+    auditBroker[0], auditVerified(auditExecutor, auditCentral.account, auditExecutor.enrollment),
+  ]), wrongExecutor);
+  same("a fresh row for another generation cannot certify this executor", audit(auditKeeper, [
+    auditBroker[0], { ...auditBroker[1], executor_id: `${auditClaim}/2` },
+  ]), wrongExecutor);
+  same("a fresh row for another incarnation cannot certify this executor", audit(auditKeeper, [
+    auditBroker[0], { ...auditBroker[1], executor_incarnation: "earlier" },
+  ]), wrongExecutor);
+  same("a row before registration cannot certify this executor", audit(auditKeeper, [
+    auditBroker[0], { ...auditBroker[1], at: auditFrom + 2000 },
+  ]), wrongExecutor);
   same("a single keeper renewal is insufficient", audit(auditKeeper.slice(0, 2), auditBroker),
-    "the keeper did not show two increasing renewals of its current enrollment");
+    "UNKNOWN the keeper did not show two increasing renewals of its current enrollment");
   same("a repeated keeper lease is insufficient", audit([...auditKeeper.slice(0, 2), auditKeeper[1]], auditBroker),
-    "the keeper did not show two increasing renewals of its current enrollment");
+    "UNKNOWN the keeper did not show two increasing renewals of its current enrollment");
   same("an expired ready lease is insufficient",
     audit(auditKeeper, auditBroker, { ...ready, leaseEnd: "2030-01-01T00:09:00Z" }),
     "UNKNOWN the keeper has no current unexpired ready lease");
@@ -3166,11 +3251,11 @@ async function selfTest() {
   ]), "the broker refused an enrollment proof for this claim");
   same("an empty broker log is unknown", audit(auditKeeper, []), "UNKNOWN the broker log is empty");
   same("a verification from another executor pod", audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], pod_uid: "other" }]),
-    "the broker did not verify the current enrollment of this executor pod");
+    wrongExecutor);
   same("a verification for another keeper enrollment", audit(auditKeeper, [{ ...auditBroker[0], enrollment: "other" }, auditBroker[1]]),
-    "the broker did not verify the current keeper enrollment of this harness pod");
+    "UNKNOWN the broker did not verify the current keeper enrollment of this harness pod");
   same("both current enrollments after two renewals", audit(auditKeeper, auditBroker), accepted);
-  const again = auditKeeper.map((line) => line.replace("enrollment is live", "enrolled again")
+  const again = auditKeeper.map((line) => line.replace("the pod's enrollment is live", "the pod enrolled again")
     .replace('enrollment":"E"', 'enrollment":"new"').replace("enrollment=E", "enrollment=new"));
   same("re-enrollment after a historical enrollment", audit([auditKeeper[0], ...again],
     [{ ...auditBroker[0], enrollment: "new" }, auditBroker[1]], { ...ready, enrollmentId: "new" }),
@@ -3180,7 +3265,7 @@ async function selfTest() {
     { name: "BROKER_SERVICE_LOGINS", value: `legion-harness=${centralAccount}=dispatch-stg` },
   ];
   same("duplicate broker environment setting", tried(() => brokerSettings([...brokerEnv, brokerEnv[0]])),
-    "UNKNOWN BROKER_HARNESS_ENROLLMENT_VERIFIERS does not have one literal value");
+    "BROKER_HARNESS_ENROLLMENT_VERIFIERS is declared more than once");
   same("unresolved broker environment setting", tried(() => brokerSettings([brokerEnv[0], {
     name: brokerEnv[1].name, valueFrom: { configMapKeyRef: { key: "setting" } },
   }])), "UNKNOWN BROKER_SERVICE_LOGINS does not have one literal value");
@@ -3200,8 +3285,36 @@ async function selfTest() {
   };
   same("a failed roles pod cannot supply a ready lease", tried(() => servingContainer({
     ...rolesStatus, status: { ...rolesStatus.status, phase: "Failed" },
-  }, "roles")), "UNKNOWN the roles container is not currently serving");
+  }, "roles")), "UNKNOWN the required container is not currently serving");
   same("current ready roles container", servingContainer(rolesStatus, "roles").containerID, "containerd://roles");
+  const outcome = async (check: () => Promise<unknown>) => {
+    try {
+      await check();
+      return [0, null];
+    } catch (error) {
+      return [exitFor(error), (error as Error).message];
+    }
+  };
+  const route = new URL("https://broker.test");
+  same("a broker transport error cannot print the command's diagnostic", await outcome(() =>
+    enrollmentEvidence("cannot read the broker replica log", async () => {
+      throw new Error("UNKNOWN private-broker-sentinel");
+    })), [2, "UNKNOWN cannot read the broker replica log"]);
+  same("an unreachable HTTP broker is unknown", await outcome(() => enrollmentRoute(route, async () => {
+    throw new Error("private-http-sentinel");
+  })), [2, "UNKNOWN cannot reach the broker enrollment route"]);
+  same("a broker returning 503 is unknown", await outcome(() => enrollmentRoute(route, async () =>
+    new Response(null, { status: 503 }))), [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  const post = (status: number) => async (url: URL) =>
+    url.pathname === "/v1/harness-enrollments-absent"
+      ? new Response(null, { status: 404 })
+      : Response.json({ code: "ACCOUNT_TOKEN_INVALID" }, { status });
+  same("an absent enrollment endpoint is unknown", await outcome(() => enrollmentRoute(route, post(404))),
+    [2, "UNKNOWN the broker enrollment route is unavailable"]);
+  same("an enrollment endpoint taking unauthenticated requests fails", await outcome(() => enrollmentRoute(route, post(200))),
+    [1, "the enrollment route did not refuse an unauthenticated request as expected"]);
+  same("the enrollment route refuses unauthenticated requests", await outcome(() => enrollmentRoute(route, post(401))),
+    [0, null]);
 
   const modelMarker = "agent-restart-ready-42";
   same(
@@ -4844,6 +4957,10 @@ async function selfTest() {
   process.exit(0);
 }
 
+function exitFor(error: unknown) {
+  return error instanceof EnrollmentRejected ? 1 : error instanceof NothingEnded ? 3 : 2;
+}
+
 const argv = process.argv.slice(2);
 try {
   if (argv[0] === "serve") await serve();
@@ -4854,5 +4971,5 @@ try {
   }
 } catch (error) {
   console.error(`agent-staging: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(error instanceof NothingEnded ? 3 : 2);
+  process.exit(exitFor(error));
 }

@@ -1152,7 +1152,7 @@ self_test_readings() {
   restart_reading "$work" >"$work/run.json"
   says "the agent did nothing" "$(judge_pod_restart pod-ends "$work/run.json")"
   cp "$work/recovered.json" "$work/conversation.json"
-  jq -c '.[3].executor = "wrong-exec"' "$work/recovered.json" >"$work/conversation.json"
+  jq -c 'map(if .kind == "tool_started" and .id == "new" then .executor = "wrong-exec" else . end)' "$work/recovered.json" >"$work/conversation.json"
   restart_reading "$work" >"$work/run.json"
   says "the agent did nothing" "$(judge_pod_restart pod-ends "$work/run.json")"
   cp "$work/recovered.json" "$work/conversation.json"
@@ -1681,6 +1681,9 @@ trap 'finish 129' HUP
 trap 'finish 130' INT
 trap 'finish 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
+if [ "$on_staging" = yes ] && [ "$program" = legion-harness ] && [ "$what" = pod-ends ]; then
+  "$AGENT_STAGING" check-executor-registration >/dev/null || exit "$?"
+fi
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"

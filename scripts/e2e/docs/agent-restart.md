@@ -72,6 +72,7 @@ In `daemon-stops` and `daemon-cut` the message must reach it before the fault en
 In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 For the Go harness, the interruption must belong to the original live executor registration. A successful Bash call in the same session must name the replacement pod and carry its live executor ID and incarnation. The judge uses the registration time to check when recovery began.
+Before creating the issue for a Go `pod-ends` run, the script checks the read-only executor registration query. The harness database must carry the Stop migration from the [executor tunnel revision](https://github.com/cybermonklabs/legion/blob/65ef4c789ea284588656c56f73f0cd5325fc9a19/packages/daemon/internal/agentsession/sessionlog/migrations/20261226213916_stop.up.sql) and grant the configured login access to the registration metadata.
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
 `hung-call` and `daemon-restart` accept `--program omp`, `--program claude-code` or `--program legion-harness`.
