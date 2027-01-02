@@ -71,7 +71,7 @@ var contentRelations = []string{
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
 	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
-	"item_person_mentions", "kept_delivery_expiries",
+	"item_person_mentions", "kept_delivery_expiries", keptDeliveryForwards,
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
@@ -137,7 +137,7 @@ func init() {
 		table.Unkeyed, table.Surface, table.Activated = false, "content", true
 		RowSecurityClasses[name] = table
 	}
-	for _, name := range []string{"message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed"} {
+	for _, name := range []string{"message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", keptDeliveryForwards, "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed"} {
 		table := RowSecurityClasses[name]
 		table.Class, table.EachTarget = RowSecurityLink, true
 		table.giveTargets(name, secondProjectsOf(table.Parents))

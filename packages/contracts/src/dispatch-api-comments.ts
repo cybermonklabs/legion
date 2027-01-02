@@ -2,6 +2,7 @@ import { z } from "zod";
 import { askFields } from "./dispatch-api-asks";
 import {
   ASK_TURNS,
+  DEFERRED_BY,
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
@@ -59,6 +60,7 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   urgency: z.enum(ASK_URGENCIES).nullable().optional(),
   connected_only: z.boolean().optional(),
   command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
+  deferred_by: z.enum(DEFERRED_BY).optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
 }));
@@ -232,6 +234,7 @@ export const CommentDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
         error: z.string().optional(),
         reply_id: z.string().nullable(),
         direct_session_id: z.string().optional(),
+        deferred_by: z.enum(DEFERRED_BY).optional(),
       })
       .readonly()
 );

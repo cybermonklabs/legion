@@ -214,8 +214,8 @@ type mentionAttempts map[string][]intentCopyAttempt
 var mentionAttemptsSQL = `
 			select d.comment_id::text, d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, d.send_key, d.send_event_id,
 			       ` + intentAttemptStateSQL("$2") + `, ` + model.MentionSessionSQL("d") + `, ` + model.MentionAbandonedSQL("d") + `, ` + model.MentionAttemptStandsSQL("d") + `,
-			       $2 and d.target like 'role:%' and coalesce(d.send_last_error = any($3) or ` + attempts.WaitsSQL("d") + ` and d.send_first_tried_at is not null
-			           and d.send_last_error is null and delivery_attempt_wait_key(d.comment_id, d.target, d.attempt) = any($4::text[]), false),
+			       $2 and d.target like 'role:%' and coalesce(` + rolesend.SaysPossiblyDeliveredSQL("d.send_last_error") + ` or ` + attempts.WaitsSQL("d") + ` and d.send_first_tried_at is not null
+			           and d.send_last_error is null and delivery_attempt_wait_key(d.comment_id, d.target, d.attempt) = any($3::text[]), false),
 			       d.send_holder, d.send_holder_epoch
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -231,7 +231,7 @@ func loadMentionAttempts(ctx context.Context, db store.Queryer, atService bool, 
 	if len(comments) == 0 {
 		return found, nil
 	}
-	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, atService, rolesend.PossiblyDeliveredCauses, lostIntents)
+	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, atService, lostIntents)
 	if err != nil {
 		return nil, fmt.Errorf("load the attempts of the comments' mentions: %w", err)
 	}

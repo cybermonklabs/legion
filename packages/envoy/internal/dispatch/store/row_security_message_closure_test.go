@@ -90,7 +90,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
-		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
+		"kept_delivery_expiries", "kept_delivery_forwards", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
 		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
 		"workflow_tuples", "write_suggestions",
 	}
@@ -141,6 +141,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			`where message_id = '` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"kept_delivery_expiries", "kept identity", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('message-closure', 'reviewer', 'message', $1::uuid)`,
 			`where post_id = '` + closureMessage + `'`, alpha, alpha, []any{closureMessage}},
+		{"kept_delivery_forwards", "kept forward", `insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id) values ('message-closure', 'reviewer', 'message', $1::uuid, 'ses_closure')`,
+			`where post_id = '` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"embedding_window_states", "window state", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'closure')`,
 			`where kind = 'message_block' and owner_key = 'message/` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"embeddings", "current window", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'current block', 'closure')`,

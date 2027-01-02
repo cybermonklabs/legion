@@ -2859,7 +2859,7 @@ for (const width of [1440, 390]) {
     await setSessionSendState(THREAD_SESSION.session_id, "stopped");
     await send("Hand it back tonight.");
     await expectWhole(
-      /^Queued: .+ is stopped; it gets the message if it runs again within 72 hours$/
+      /^Queued for .+\. Its agent is not running\. The listener delivers the message if the agent starts within 72 hours\.$/
     );
     await attachShot(page, test.info(), `reply-queued-${width}`);
 

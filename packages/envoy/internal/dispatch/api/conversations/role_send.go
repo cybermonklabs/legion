@@ -56,7 +56,7 @@ func (m ResolvedMention) holderRead() (session *string, epoch *int64) {
 
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
 	role := routeRole(d.route)
-	envelope := rolePostEnvelope(d.resolvedDelivery, role)
+	envelope := rolePostEnvelope(d.ResolvedDelivery, role)
 	sentAt := time.Now()
 	request := rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
@@ -85,7 +85,7 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 	return outcome
 }
 
-func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
+func rolePostEnvelope(d ResolvedDelivery, role string) contracts.Envelope {
 	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false).EnvelopeMessage()
 	envelope := contracts.MessageEnvelope(message, subjectnames.RoleTopic(role), envoybus.PublishDedupePrefix+d.idempotencyKey)
 	envelope.SourceEventID = envoybus.DispatchPostEventID(d.post)
@@ -100,6 +100,16 @@ func (m ResolvedMention) lacksMode() bool {
 // Dispatch read, since that session may have the post and may answer it.
 func (outcome SendOutcome) answerLost() bool {
 	return outcome.answer != nil && outcome.answer.MayBeStored()
+}
+
+func (outcome SendOutcome) deferredBy() *string {
+	switch {
+	case !outcome.queued || outcome.failure != "" || outcome.destination != "role_kept":
+		return nil
+	case outcome.answer != nil:
+		return new(model.DeferredByRoleService)
+	}
+	return new(model.DeferredByListener)
 }
 
 func (outcome SendOutcome) takenByRoleService() bool {

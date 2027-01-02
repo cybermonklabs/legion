@@ -40,10 +40,11 @@ const (
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	ctx = store.WithBackgroundPass(ctx)
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)
 	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed
+	return readFull || forwardFull || endsFull || keepFull || postFull, readFailed || forwardFailed || endsFailed || keepFailed || postFailed
 }
 
 var recordedKeptEndsQuery = `
@@ -96,7 +97,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 	defer cancel()
 	post := listenerwire.DispatchPost{Kind: model.IntentPostComment, ID: end.PostID}
 	var settled int
-	var forward bool
+	var recorded store.KeptDeliveryEnd
 	if err := inHolderTransaction(ctx, deps, instance, "end of kept copy "+end.EnvelopeID, func(ctx context.Context, tx pgx.Tx) (written holderWrite, err error) {
 		delivery, held, err := keptDeliveryOf(ctx, tx, post, end)
 		if err != nil || !held {
@@ -109,16 +110,18 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 			return holderWrite{}, err
 		}
 		var found bool
-		if forward, found, err = attempts.KeptCopyEnd(ctx, tx, end); err != nil || !found {
+		record, err := attempts.ReadKeptCopy(ctx, tx, end)
+		if err != nil || record.End == nil {
 			return holderWrite{}, err
 		}
-		settled, written, err = delivery.fail(ctx, deps, tx, forward)
+		ended = *record.End
+		settled, written, err = delivery.fail(ctx, deps, tx, record, false)
 		return written, err
 	}); err != nil {
 		return err
 	}
 	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
-		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", forward, "settled", settled)
+		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", recorded.ForwardUnconfirmed, "settled", settled)
 	return nil
 }
 

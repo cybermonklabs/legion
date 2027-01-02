@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -16,7 +17,7 @@ func TestAPostsEndAndItsCommentShareOneCommitTime(t *testing.T) {
 	t.Parallel()
 	rig := newPostRig(t)
 	post := rig.Seed(t, listenerwire.DispatchPostComment)
-	rig.endKept(t, post, false)
+	rig.endKept(t, post, store.KeptDeliveryEnd{})
 	delivery := apitest.TickingDelivery()
 	api.ServerDepsForTest(rig.server).Events.TimeDeliveries(delivery)
 	requireRelayed(t, rig.server, post.ID)

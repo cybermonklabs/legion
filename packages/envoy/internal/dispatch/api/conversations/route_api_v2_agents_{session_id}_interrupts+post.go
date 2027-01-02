@@ -34,18 +34,28 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
 			"deadlines.\n\n" +
-			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
-			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
-			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet comment.withdrawn receipt. A retry made after " +
+			"withdrawn lists the messages whose marked attempt has its withdrawal recorded, in the order the " +
+			"session reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and " +
+			"messages with no attempt it may mark. Each new withdrawal marks the message's newest attempt that " +
+			"existed when Stop was pressed and that names that session or, when the message's target is a role " +
+			"that session holds, is queued and names no session, never an attempt to another session, and " +
+			"appends one quiet comment.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +
 			"answer deadline of " +
 			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			", Dispatch answers 500 and records no withdrawal; for a late reply it records nothing and logs " +
-			"record_error. Dispatch commits these writes before it answers " +
-			"200, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
+			"record_error. To mark an attempt queued for a role, Dispatch reads the roles the session holds " +
+			"from the Envoy listener, and reads them again while the listener does not answer, until half the " +
+			"withdrawal write's deadline has passed. When that read fails, Dispatch still records each " +
+			"withdrawal whose newest attempt that existed at the press and names that session is newer than " +
+			"every attempt that existed then, is queued and names no session, when the message's target is a " +
+			"role. Each other withdrawal of a message whose target is a role and which has such a queued " +
+			"attempt stays unresolved, and Dispatch writes nothing for it. When one is unresolved, Dispatch " +
+			"answers 503 ENVOY_UNAVAILABLE, whose error names the unresolved withdrawals and the recorded " +
+			"ones; for a late reply it records the same and logs record_error. Dispatch commits these writes " +
+			"before it answers 200 or that 503, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
 			"send it to Envoy. An attempt marked earlier is still in the answer and gets no new write.\n\n" +
 			"nothing_to_stop changes nothing. 409 AGENT_NO_ANSWER does not cause a keyed retry. Dispatch cannot " +
 			"recall a publish that is already in progress. Dispatch skips late collection if shutdown already " +
@@ -67,6 +77,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.InterruptTurnInvalid, Code: apicode.InterruptInput},
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
+			core.EnvoyUnreachableRefusal,
 		},
 	}
 })

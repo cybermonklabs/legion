@@ -81,7 +81,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					rig.stopDuringASend(t, post)
 
 					keeps.database = rig.database
-					keeps.during = func() { keeps.endKept(t, post, false) }
+					keeps.during = func() { keeps.endKept(t, post, store.KeptDeliveryEnd{}) }
 					requireRelayed(t, rig.atListener(t, keeps.listener), post.ID)
 					comments := apitest.UndeliveredComments(t, rig.database)
 					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the comment") || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
@@ -380,9 +380,11 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 // At listener a try can end before any send. Dispatch stops right before it records such a try, and the row
 // tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue, or,
 // where the holder cannot be read until the post's limit, with one that says that it was not delivered.
+// A Legion role of an issue Dispatch holds is kept for its next holder where nobody holds it (keptForRole),
+// so the row where nobody holds the role names a role that no Legion claim names.
 func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 	t.Parallel()
-	const session = "session:s-unknown"
+	const session, unclaimedRole = "session:s-unknown", "role:legion-test-planner"
 	for _, row := range []struct {
 		name, target string
 		read         http.HandlerFunc
@@ -391,7 +393,7 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 	}{
 		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer", false},
 		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer", false},
-		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role", false},
+		{"nobody holds the role", unclaimedRole, nobodyHolds, "no holder for role", false},
 		{"the holder cannot be read until the limit", "role:" + servedRole, readUnavailable, "the role store is away", true},
 		{"a post for a session, which can still be queued", session, nobodyHolds, "", false},
 	} {

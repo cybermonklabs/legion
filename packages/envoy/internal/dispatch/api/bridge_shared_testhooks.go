@@ -490,8 +490,8 @@ var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
 
-var ServerResolveDeliveryTargetForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Route, arg2 string) conversations.DeliveryTarget {
-	return (&conversations.Server{Server: s.Server}).ResolveDeliveryTarget(arg0, arg1, arg2)
+var ServerResolveDeliveryTargetForTest = func(s *server, arg0 apicontext.Context, arg1 conversations.PostWriter, arg2 apimodel.Route, arg3 string) conversations.DeliveryTarget {
+	return (&conversations.Server{Server: s.Server}).ResolveDeliveryTarget(arg0, arg1, arg2, arg3)
 }
 
 func ServerResultsPrefetchedForTest(v *server) *func() { return &v.Hooks.ResultsPrefetched }

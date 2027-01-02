@@ -252,8 +252,6 @@ const (
 
 // Account is what Dispatch tells of a send that has not arrived, as far as it knows.
 type Account struct {
-	// Failure is the text to keep with the send and to show on its delivery line. One of
-	// PossiblyDeliveredCauses stands there alone, since the page compares the whole text.
 	Failure string
 	Arrival Arrival
 	// Why ends the comment's sentence about the end of the send, as Words does.
@@ -308,10 +306,14 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 
 // KeptEnd is the end of a copy that Envoy kept for the role and then dropped, as an attempt of the post that the
 // copy carried tells it. Sent says that Envoy had sent the post to the role's holder before it kept it, so that
-// session may have read it, though no read was recorded. ForwardUnconfirmed is that of TellExpiry, and changes
-// nothing where Sent is true: its words would hide that a session was sent the post.
+// session may have read it, though no read was recorded. Role, KeptFor, Cause and Mode are those of the copy's
+// recorded end, and By is the component that deferred the post (the attempt's deferred_by), which
+// model.KeptDeliveryFailureBy words for an attempt that no session was sent. ForwardUnconfirmed is that of
+// TellExpiry. They change nothing where Sent is true: their words would hide that a session was sent the post.
 type KeptEnd struct {
 	Sent, ForwardUnconfirmed bool
+	Role, Cause, Mode, By    string
+	KeptFor                  time.Duration
 }
 
 // Failure is the text that the attempt keeps, unless an earlier try left a cause that lasts (LastingCause).
@@ -319,7 +321,7 @@ func (e KeptEnd) Failure() string {
 	if e.Sent {
 		return UnreadCause
 	}
-	return model.KeptDeliveryExpiredError(e.ForwardUnconfirmed)
+	return model.KeptDeliveryFailureBy(e.By, e.Role, e.KeptFor, e.ForwardUnconfirmed, e.Cause, e.Mode)
 }
 
 // Tell is what the comment tells, for the Failure that was kept of the tries before, or none.
@@ -327,7 +329,7 @@ func (e KeptEnd) Tell(kept string) Account {
 	if e.Sent {
 		return Tell(kept, UnreadCause)
 	}
-	return TellExpiry(kept, e.ForwardUnconfirmed)
+	return TellKeptEnd(kept, e.ForwardUnconfirmed, e.Cause)
 }
 
 // EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no
@@ -347,7 +349,7 @@ func EarlierCause(intent model.DeliveryIntent) string {
 // later try that Envoy keeps for the role's next holder does not take it back: the session that may have
 // the message is not the one that Envoy keeps it for.
 func LastingCause(kept string) string {
-	if mayHaveArrived(kept) {
+	if SaysPossiblyDelivered(kept) {
 		return kept
 	}
 	return ""
@@ -381,6 +383,25 @@ func TellCopy(doubt bool, why string) Account {
 
 const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 
+// TellKeptEnd is TellExpiry for a message that Envoy kept for the role and ended for cause, with the
+// Failure kept of the earlier tries (Tell).
+func TellKeptEnd(kept string, forwardUnconfirmed bool, cause string) Account {
+	plain, known := keptEndWords[cause]
+	if forwardUnconfirmed || !known {
+		return TellExpiry(kept, forwardUnconfirmed)
+	}
+	told := Tell(kept, withReason(plain, cause))
+	told.Own = true
+	return told
+}
+
+var keptEndWords = map[string]string{
+	listenerwire.KeptExpiryCauseDeliveryMode: plainWords[ForbiddenMode],
+	listenerwire.KeptExpiryCauseKeyConflict:  plainWords[keyTaken],
+	listenerwire.KeptExpiryCauseTooLarge:     plainWords[TooLarge],
+	listenerwire.ReasonRecipientRefused:      plainWords[recipientRefused],
+}
+
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
@@ -390,7 +411,7 @@ const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 func Tell(kept, last string) Account {
 	why := ownSentence(last)
 	told := Account{Failure: last, Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
-	if mayHaveArrived(kept) {
+	if SaysPossiblyDelivered(kept) {
 		told = told.AfterLostTry(kept)
 	}
 	switch {
@@ -398,7 +419,7 @@ func Tell(kept, last string) Account {
 		told.Arrival, told.Why, told.Own = NoReadRecorded, withReason("no session confirmed it in time", expired), true
 	case last == UnconfirmedCause:
 		told.Failure, told.Arrival, told.Why, told.Own = last, MayHaveArrived, Words(MaybeStored), true
-	case mayHaveArrived(last):
+	case SaysPossiblyDelivered(last):
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
@@ -419,18 +440,37 @@ func ownSentence(failure string) string {
 	return failure
 }
 
-// AfterLostTry is a where an earlier try may have arrived, for the cause that is one of
-// PossiblyDeliveredCauses.
+// AfterLostTry is a where an earlier try may have arrived, for the cause that says so (SaysPossiblyDelivered).
 func (a Account) AfterLostTry(cause string) Account {
 	a.Failure, a.Arrival, a.Why = cause, MayHaveArrived, a.Why+", but an earlier try may have arrived"
 	return a
 }
 
-// PossiblyDeliveredWords stand in every text that Dispatch keeps of an attempt whose session may have the post: each
-// of PossiblyDeliveredCauses, that of an attempt that a Retry took the place of, and that of one whose time ran out
-// before a try was answered.
-const PossiblyDeliveredWords = "may already have been delivered"
+// SaysPossiblyDelivered says whether text, a failure that Dispatch keeps of an attempt or of its intent, says that the
+// attempt's session may have the post: it holds PossiblyDeliveredWords, or it is one of PossiblyDeliveredCauses or ends
+// with one as its last sentence. SaysPossiblyDeliveredSQL asks the same of a text in SQL.
+func SaysPossiblyDelivered(text string) bool {
+	return strings.Contains(text, PossiblyDeliveredWords) || slices.ContainsFunc(PossiblyDeliveredCauses, func(cause string) bool {
+		return text == cause || strings.HasSuffix(text, " "+cause)
+	})
+}
 
-func mayHaveArrived(text string) bool {
-	return slices.Contains(PossiblyDeliveredCauses, text)
+// SaysPossiblyDeliveredSQL is SaysPossiblyDelivered of the SQL text expression text, and false where text is null.
+func SaysPossiblyDeliveredSQL(text string) string {
+	return `coalesce(strpos(` + text + `, ` + sqlText(PossiblyDeliveredWords) + `) > 0 or exists (
+		select 1 from unnest(` + possiblyDeliveredCausesSQL + `) possibly_delivered(cause)
+		where ` + text + ` = possibly_delivered.cause
+		   or right(` + text + `, length(possibly_delivered.cause) + 1) = ' ' || possibly_delivered.cause), false)`
+}
+
+var possiblyDeliveredCausesSQL = func() string {
+	causes := make([]string, len(PossiblyDeliveredCauses))
+	for i, cause := range PossiblyDeliveredCauses {
+		causes[i] = sqlText(cause)
+	}
+	return `array[` + strings.Join(causes, ", ") + `]::text[]`
+}()
+
+func sqlText(text string) string {
+	return `'` + strings.ReplaceAll(text, `'`, `''`) + `'`
 }

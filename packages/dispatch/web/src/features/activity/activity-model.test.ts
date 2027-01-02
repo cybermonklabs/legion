@@ -217,6 +217,7 @@ test("a comment on a document's words names the document and quotes those words"
 
 function commentDelivery(receipt: {
   state: SettledDeliveryState;
+  deferred_by?: "listener" | "role_service";
   duplicate?: boolean;
   session_id?: string | null;
   target?: string;
@@ -245,9 +246,17 @@ function commentDelivery(receipt: {
 
 const PLANNER = { sessionId: "planner", storedTitle: undefined };
 
-const QUEUED = ", which is stopped; it gets the message if it runs again within 72 hours";
+const QUEUED =
+  ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
 
-const KEPT = "; the role's next session gets it if one takes the role within one hour";
+const DEFERRED =
+  ". No live session is its holder. The listener defers the message for its next holder, for one hour.";
+
+const DEFERRED_AT_SERVICE =
+  ". No live session is its holder. The role service defers the message for its next holder, for 72 hours.";
+
+const DEFERRED_UNRECORDED =
+  ". No live session is its holder. The listener defers the message for its next holder.";
 
 test("a mention receipt says whether the mention was sent to its target, and names the target's agent", () => {
   expect(activityDescription(commentDelivery({ state: "sent" }))).toEqual([
@@ -278,13 +287,19 @@ test("a mention receipt says whether the mention was sent to its target, and nam
   ).toEqual(["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }]);
 });
 
-test("a mention receipt kept for a role says the role's next session gets it", () => {
+test("a mention receipt deferred for a role says which component defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
-    "kept a comment mention for ",
-    role,
-    KEPT,
-  ]);
+  for (const [deferred_by, wait] of [
+    ["listener", DEFERRED],
+    ["role_service", DEFERRED_AT_SERVICE],
+    [undefined, DEFERRED_UNRECORDED],
+  ] as const) {
+    expect(
+      activityDescription(
+        commentDelivery({ ...(deferred_by && { deferred_by }), state: "queued", target: role })
+      )
+    ).toEqual(["queued a comment mention for ", role, wait]);
+  }
   expect(
     activityDescription(commentDelivery({ session_id: "planner", state: "queued", target: role }))
   ).toEqual(["queued a comment mention for ", PLANNER, QUEUED]);
@@ -312,7 +327,12 @@ test("a mention receipt the post's delete appended says the delete ended the men
 
 function messageDelivery(
   state: SettledDeliveryState,
-  receipt: { error?: string; session_id?: string; target?: string } = {}
+  receipt: {
+    deferred_by?: "listener" | "role_service";
+    error?: string;
+    session_id?: string;
+    target?: string;
+  } = {}
 ): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },
@@ -335,7 +355,7 @@ function messageDelivery(
   };
 }
 
-test("a message receipt says a sent message was sent, and a queued one waits for the stopped session, naming its agent", () => {
+test("a message receipt says a sent message was sent, and a queued one waits for the session's agent to start, naming its agent", () => {
   const planner = { sessionId: "planner", storedTitle: "planner" };
   expect(activityDescription(messageDelivery("sent"))).toEqual(["sent a message to ", planner]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
@@ -345,13 +365,23 @@ test("a message receipt says a sent message was sent, and a queued one waits for
   ]);
 });
 
-test("a message receipt kept for a role says the role's next session gets it", () => {
+test("a message receipt deferred for a role says which component defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
-    "kept a message for ",
-    role,
-    KEPT,
-  ]);
+  for (const [deferred_by, wait] of [
+    ["listener", DEFERRED],
+    ["role_service", DEFERRED_AT_SERVICE],
+    [undefined, DEFERRED_UNRECORDED],
+  ] as const) {
+    expect(
+      activityDescription(
+        messageDelivery("queued", {
+          ...(deferred_by && { deferred_by }),
+          session_id: "",
+          target: role,
+        })
+      )
+    ).toEqual(["queued a message for ", role, wait]);
+  }
 });
 
 test("a failed message receipt says it was not delivered, or that the post's delete ended it", () => {

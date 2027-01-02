@@ -9,17 +9,20 @@
 // subscribe answer's uncaptured-topic warning, the hand-off the listener publishes for a stopped
 // Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
-// and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
-// (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
-// the listener through listenerclient: Dispatch (internal/dispatch/envoy) and the load-test harness
-// (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
-// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
-// Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
-// listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
-// DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
-// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
-// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
+// and its reader (DecodeDeliveryReady), the causes the listener's expiry notice of a kept copy
+// names, a bus body the listener writes and Dispatch reads (KeptExpiryCauseExpired,
+// KeptExpiryCauseDeliveryMode, KeptExpiryCauseKeyConflict and KeptExpiryCauseTooLarge), and the
+// envelope and the states they carry. The listener (cmd/listener) writes and reads these types, and
+// so does each of its Go clients. Two of them call the listener through listenerclient: Dispatch
+// (internal/dispatch/envoy) and the load-test harness (loadtest). The others make requests of their
+// own: the broker's wake (internal/cipher/wake), the refill rig (internal/testnats/cmd/refillrig),
+// the delivery probe (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe
+// and agent registry writer, which are another module and so need this package public.
+// LegionHandoff and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the
+// bus for a prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake
+// subject of the session's project (ProjectWakeSubject); no daemon acts on either yet. The bodies
+// of the listener's endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they
+// are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
 // standard library alone, so a client links nothing of the server by reading its bodies. No test
@@ -684,6 +687,10 @@ type RoleHolder struct {
 	Title            string       `json:"title"`
 }
 
+func NoRoleHolderError(role string) string {
+	return "no holder for role " + role
+}
+
 type RoleRefusal struct {
 	Code             string       `json:"code,omitempty"`
 	Error            string       `json:"error"`
@@ -773,6 +780,13 @@ type LegionHandoff struct {
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
+
+const (
+	KeptExpiryCauseExpired      = "expired"
+	KeptExpiryCauseDeliveryMode = "delivery_mode"
+	KeptExpiryCauseKeyConflict  = "key_conflict"
+	KeptExpiryCauseTooLarge     = "too_large"
+)
 
 const (
 	// HealthStarting: the pod does not serve yet; the listener answers it with 503.

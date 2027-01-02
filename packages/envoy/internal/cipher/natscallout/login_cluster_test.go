@@ -654,7 +654,7 @@ func TestLoginLevelHubAsksAJudgeToo(t *testing.T) {
 		name  string
 		level int
 		heard bool
-	}{{"8", 8, false}, {"none-queued", noLevel, false}, {"none", noLevel, true}} {
+	}{{"newest", natslevel.Newest(), false}, {"none-queued", noLevel, false}, {"none", noLevel, true}} {
 		t.Run("without the switch/"+hub.name, func(t *testing.T) {
 			t.Parallel()
 			files := newLevelFiles(t)

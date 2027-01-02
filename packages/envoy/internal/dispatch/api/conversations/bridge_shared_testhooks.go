@@ -4,6 +4,7 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -80,8 +81,18 @@ func NewBroadcastTargetForTest(f BroadcastTargetFieldsForTest) *BroadcastTarget 
 
 var NewCommentListCacheForTest = NewCommentListCache
 
+func NewPostWriterForTest(f PostWriterFieldsForTest) *PostWriter {
+	return &PostWriter{Author: f.Author, ArtifactID: f.ArtifactID, IssueKey: f.IssueKey}
+}
+
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
 	return &RelaySettle{attemptState: f.AttemptState, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
+}
+
+type PostWriterFieldsForTest struct {
+	Author     model.Actor
+	ArtifactID *string
+	IssueKey   *string
 }
 
 const ReceiptTimeoutTextForTest = receiptTimeoutText
@@ -111,6 +122,8 @@ type ResolvedMentionFieldsForTest struct {
 	AttemptSessionID string
 	Redirect         *handoffRedirect[ResolvedMention]
 }
+
+var ResolvedMentionForTest = resolvedMention
 
 var RetryableDeliveryFailureForTest = retryableDeliveryFailure
 

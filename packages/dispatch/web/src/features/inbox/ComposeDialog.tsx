@@ -133,7 +133,7 @@ function refusalWords(refusal: Error, kind: keyof typeof SEND_KIND_WORDS): strin
 
 type Outcome =
   | { readonly kind: "sent" }
-  | { readonly kind: "stored" }
+  | { readonly kind: "queued" }
   | { readonly kind: "on its way" }
   | { readonly kind: "failed"; readonly error: string }
   | { readonly kind: "left out"; readonly reason: string };
@@ -142,8 +142,8 @@ function outcomeWords(outcome: Outcome): string {
   switch (outcome.kind) {
     case "sent":
       return "Sent";
-    case "stored":
-      return `Stored for later: the session ${queuedWait}`;
+    case "queued":
+      return `Queued. ${queuedWait}`;
     case "on its way":
       return "On its way";
     case "failed":
@@ -163,7 +163,7 @@ function attemptOutcome(
     case "sent":
       return { kind: "sent" };
     case "queued":
-      return { kind: "stored" };
+      return { kind: "queued" };
     case "failed":
       return {
         error: failedSendWords(attempt.error ?? "no reason was recorded", attempt),

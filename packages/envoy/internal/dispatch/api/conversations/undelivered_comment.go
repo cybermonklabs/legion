@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -75,7 +76,12 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if end.Known.Own {
 		told.Reason = end.Known.Why
 	}
-	otherProject := roleOfAnotherProject(end.Role, sent.project)
+	sight, err := core.RoleSights(ctx, tx, []string{"role:" + end.Role})
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch project of role %s: %w", end.Role, err)
+	}
+	seen := strings.TrimPrefix(sight("role:"+end.Role), "role:")
+	otherProject := roleOfAnotherProject(seen, sent.project)
 	var senders []model.Actor
 	if sent.limited || otherProject {
 		if senders, err = readUndeliveredSenders(ctx, tx, end); err != nil {
@@ -83,7 +89,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		}
 	}
 	if otherProject {
-		hidden, err := roleHiddenFromASender(ctx, tx, end.Role, senders)
+		hidden, err := roleHiddenFromASender(ctx, tx, seen, senders)
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("read what those who sent what was undelivered to role %s see: %w", end.Role, err)

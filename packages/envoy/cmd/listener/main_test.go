@@ -3016,6 +3016,7 @@ func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interest
 		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
 		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
+		publishForwarded:      client.PublishKeptCopyForwarded,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
 		roleKeepDrains:        newRoleKeepGuards(),

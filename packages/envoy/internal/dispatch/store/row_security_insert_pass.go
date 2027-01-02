@@ -37,7 +37,7 @@ func beforeInsertPass(classes RowSecurityList) RowSecurityList {
 	}
 	for _, name := range []string{
 		"check_state_sets", "check_states", "comment_fallback_copies", "document_search", "embedding_window_states", "embeddings",
-		"going_request_posts", "kept_delivery_expiries", "message_send_request_keys", "question_document_revisions",
+		"going_request_posts", "kept_delivery_expiries", keptDeliveryForwards, "message_send_request_keys", "question_document_revisions",
 		"question_owner_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed",
 		"search_text_versions", "user_agent_thread_dismissed",
 	} {
@@ -87,13 +87,13 @@ func insertPassSQL(classes RowSecurityList) (string, error) {
 
 // RowSecurityInsertPassSQL renders the propagations of insertPassTables, whose inserts look for no earlier row.
 func RowSecurityInsertPassSQL() (string, error) {
-	sql, err := insertPassSQL(contentBeforeDirectPosts())
+	sql, err := insertPassSQL(beforeKeptForwards(contentBeforeDirectPosts()))
 	return triggersAtOnce(insertPassHead + sql), err
 }
 
 // RowSecurityInsertPassDownSQL puts back the propagations that stood before.
 func RowSecurityInsertPassDownSQL() (string, error) {
-	classes := contentFinalRegistry()
+	classes := beforeKeptForwards(contentFinalRegistry())
 	sql, err := insertPassSQL(classes)
 	return insertPassDownHead + classes.readsStopped("500ms", insertPassTables,
 		"drop trigger "+insertPassTrigger+" on public.messages;\n"+sql), err

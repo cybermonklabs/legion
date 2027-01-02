@@ -1,5 +1,5 @@
 import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "@legion/contracts";
-import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { type DeferredBy, sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -34,12 +34,12 @@ import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   capabilitiesForTarget,
   type DeliveryOutcome,
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failedSendWords,
   failureGuidance,
-  keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   rowAnsweredWithError,
@@ -256,7 +256,8 @@ interface Delivery extends DeliveryOutcome {
   readonly duplicate: boolean;
   readonly failure: string | null;
   readonly key: string;
-  readonly keptFor: string | undefined;
+  readonly deferredBy: DeferredBy | undefined;
+  readonly deferredFor: string | undefined;
   readonly mode: MessageDeliveryMode;
   readonly offered: boolean;
   readonly reached: string | null;
@@ -271,7 +272,7 @@ function deliveryRecipient({
   stopped_at,
   target,
 }: Pick<CommentDelivery, "session_id" | "stopped_at" | "target">): AgentPart {
-  return stopped_at !== undefined && keptForRole(target, session_id)
+  return stopped_at !== undefined && deferredForRole(target, session_id)
     ? target
     : recipient(session_id, undefined, target);
 }
@@ -351,7 +352,8 @@ function ItemControls({
     duplicate: row.duplicate,
     failure: row.error === null ? null : failedSendWords(row.error, row),
     key: `${row.target}:${row.attempt}`,
-    keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+    deferredBy: row.deferred_by,
+    deferredFor: deferredForRole(row.target, row.session_id) ? row.target : undefined,
     mode: deliveryMode(row.delivery) ?? "steer",
     neverTried: sendNeverTried(row),
     offered:
@@ -483,8 +485,9 @@ function ItemControls({
                   ) : delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
-                        delivery.keptFor ?? delivery.recipient,
-                        delivery.keptFor !== undefined
+                        delivery.deferredFor ?? delivery.recipient,
+                        delivery.deferredFor !== undefined,
+                        delivery.deferredBy
                       )}
                     />
                   ) : delivery.duplicate === true ? (

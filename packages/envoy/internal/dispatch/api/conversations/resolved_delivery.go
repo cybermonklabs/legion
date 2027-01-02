@@ -50,7 +50,7 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 	return SendOutcome{failure: answer.ResolveError, refused: answer}
 }
 
-type resolvedDelivery struct {
+type ResolvedDelivery struct {
 	project        string
 	target         ResolvedMention
 	route          string
@@ -70,7 +70,9 @@ type resolvedDelivery struct {
 	throughRoleService bool
 }
 
-type PreparedDelivery struct{ resolvedDelivery }
+type PreparedDelivery struct {
+	ResolvedDelivery `dispatch:"private"`
+}
 
 func (d PreparedDelivery) sendLimitPassed() bool {
 	if d.deadline == nil {
@@ -80,12 +82,12 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 	return !time.Now().Before(limit)
 }
 
-func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (PreparedDelivery, SendOutcome) {
+func (s *Server) PrepareDeliveryAudience(ctx context.Context, d ResolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
 	if failure := s.loginFailure(ctx, d); failure != "" {
 		return PreparedDelivery{}, SendOutcome{failure: failure}
 	}
-	if target.ResolveError != "" && !d.throughRoleService {
+	if target.ResolveError != "" && (!d.throughRoleService || target.reachHeld) {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -98,7 +100,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 		return PreparedDelivery{}, SendOutcome{failure: audienceUnreadText}
 	}
 	d.frame = frame
-	return PreparedDelivery{resolvedDelivery: d}, SendOutcome{}
+	return PreparedDelivery{ResolvedDelivery: d}, SendOutcome{}
 }
 
 const (
@@ -107,7 +109,7 @@ const (
 		"Write to it in a post of its own."
 )
 
-func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
+func (s *Server) loginFailure(ctx context.Context, d ResolvedDelivery) string {
 	session, toSession := strings.CutPrefix(d.route, "session:")
 	if !toSession {
 		return ""
@@ -212,12 +214,12 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
 	}
-	outcome := sendAnswer(d.resolvedDelivery, send, err)
+	outcome := sendAnswer(d.ResolvedDelivery, send, err)
 	outcome.sendMade, outcome.roundTrip = true, roundTrip
 	return outcome
 }
 
-func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) SendOutcome {
+func sendAnswer(d ResolvedDelivery, send dispatchenvoy.SendResult, err error) SendOutcome {
 	target := d.target
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)

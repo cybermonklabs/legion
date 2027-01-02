@@ -136,6 +136,7 @@ import {
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POSSIBLY_DELIVERED_CAUSES,
+  POSSIBLY_DELIVERED_WORDS,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
@@ -631,7 +632,7 @@ const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
-// and the string the dashboard keys its retry wording on cannot drift apart.
+// and the string rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
 
 // NoLiveSession opens the listener's refusal of a session it will not answer for ("no live
@@ -648,19 +649,18 @@ const DeletedPostDeliveryError = ${JSON.stringify(DELETED_POST_DELIVERY_ERROR)}
 // StoreUnconfirmedCause is what a delivery attempt records when the listener answered its send
 // 503 with the code that says the message may be stored (listenerwire.CodeMaybeStored). Generated
 // from STORE_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the string
-// the dashboard keys its retry wording on cannot drift apart.
+// rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 
-// KeptForwardUnconfirmedCause is what a delivery attempt of a post to a role records when the copy
-// the listener kept for the role ended after a forward of it to the role's holder began and was
-// never confirmed (bus.KeptCopyExpiry.ForwardUnconfirmed). Generated from
-// KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
-// string the dashboard keys its retry wording on cannot drift apart.
+// KeptForwardUnconfirmedCause is the last sentence of the failure a delivery attempt of a post to
+// a role records when the copy the listener deferred for the role ended after a forward of it to
+// the role's holder began and was never confirmed (bus.KeptCopyExpiry.ForwardUnconfirmed).
+// Generated from KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the sentence Dispatch
+// ends that failure with and the sentence rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
 
 // HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
-// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
-// string the dashboard keys its retry wording on cannot drift apart.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts.
 const HiddenDeliveryCause = ${JSON.stringify(HIDDEN_DELIVERY_CAUSE)}
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
@@ -2516,6 +2516,12 @@ const UnconfirmedCause = ${JSON.stringify(ROLE_SEND_UNCONFIRMED_CAUSE)}
 // UnreadCause is what a send to a role records when Envoy's role service ended it because no session
 // confirmed the message in time.
 const UnreadCause = ${JSON.stringify(ROLE_SEND_UNREAD_CAUSE)}
+
+// PossiblyDeliveredWords stand in each text that Dispatch writes of an attempt whose session may have the post, but
+// for the failure of a kept copy whose forward was not confirmed, which ends with contracts.KeptForwardUnconfirmedCause
+// (model.KeptDeliveryFailure): that of an attempt that a Retry took the place of, that of one whose time ran out
+// before a try was answered, and each of PossiblyDeliveredCauses but that one. SaysPossiblyDelivered reads both.
+const PossiblyDeliveredWords = ${JSON.stringify(POSSIBLY_DELIVERED_WORDS)}
 
 // PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
 var PossiblyDeliveredCauses = []string{

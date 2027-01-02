@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func setAfterRetryArmed(_ testing.TB, o *Outbox, hook func(time.Duration)) {
@@ -55,4 +56,10 @@ func setAfterIntentSend(_ testing.TB, deps *Deps, hook func(model.DeliveryIntent
 
 func setSendEndsTime(_ testing.TB, deps *Deps, limit time.Duration) {
 	deps.sendEndsTime = limit
+}
+
+func setStepsStandInLineAtOnce(_ testing.TB, pool *store.Pool) {
+	limits := pool.TurnLimits()
+	limits.GiveWay = -1
+	pool.SetTurnLimitsForTest(limits)
 }

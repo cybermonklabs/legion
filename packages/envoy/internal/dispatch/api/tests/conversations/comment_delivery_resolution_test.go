@@ -241,8 +241,9 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	held := clocktest.Held()
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
 
+	writer := *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}})
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
-		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",
+		context.Background(), writer, model.Route{Kind: "role", ID: "reviewer"}, "steer",
 	)
 	if conversations.DeliveryTargetResolveErrorForTest(&resolved) != "" {
 		t.Fatalf("a role whose holder is unresponsive: refused %q, want it delivered and stored for that holder", conversations.DeliveryTargetResolveErrorForTest(&resolved))
@@ -252,7 +253,7 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	}
 
 	gone := api.ServerResolveDeliveryTargetForTest(served,
-		context.Background(), model.Route{Kind: "session", ID: "s2"}, "steer",
+		context.Background(), writer, model.Route{Kind: "session", ID: "s2"}, "steer",
 	)
 	if conversations.DeliveryTargetSessionIDForTest(&gone) != "s2" || conversations.DeliveryTargetResolveErrorForTest(&gone) != contracts.NoLiveSession+" s2" {
 		t.Fatalf("a session the registry calls gone resolved %q with %q, want it refused as no live session", conversations.DeliveryTargetSessionIDForTest(&gone), conversations.DeliveryTargetResolveErrorForTest(&gone))

@@ -23,6 +23,7 @@ import type {
   AgentStreamTurnFrame,
   CommentWithTrees,
   Message,
+  MessageDelivery,
   MessageDeliveryMode,
   UserAgentState,
   UserAgentStates,
@@ -536,26 +537,51 @@ function taggedTurn(id: string, text: string, at = "2026-09-27T21:16:15Z"): Agen
   };
 }
 
+function acceptedAttempt(id: string, sessionId: string, withdrawn: boolean): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    accepted_as: "user_turn",
+    accepted_at: "2026-09-27T21:16:16Z",
+    attempt: 1,
+    created_at: "2026-09-27T21:16:15Z",
+    delivery: "steer",
+    envelope_id: `envelope-${id}`,
+    error: null,
+    message_id: id,
+    reply_id: null,
+    session_id: sessionId,
+    state: "sent",
+    ...(withdrawn ? { withdrawn_at: "2026-09-27T21:16:17Z" } : {}),
+  };
+}
+
 function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConversationRead {
+  return {
+    message: message(id, body, { deliveries: [acceptedAttempt(id, sessionId, true)] }),
+    replies: [],
+  };
+}
+
+function roleRead(id: string, body: string, marked: "sent" | "queued"): AgentConversationRead {
   return {
     message: message(id, body, {
       deliveries: [
+        acceptedAttempt(id, SESSION, marked === "sent"),
         {
           ...messageDeliveryFields(),
-          accepted_as: "user_turn",
-          accepted_at: "2026-09-27T21:16:16Z",
-          attempt: 1,
-          created_at: "2026-09-27T21:16:15Z",
+          attempt: 2,
+          created_at: "2026-09-27T21:16:18Z",
           delivery: "steer",
-          envelope_id: `envelope-${id}`,
+          envelope_id: null,
           error: null,
           message_id: id,
           reply_id: null,
-          session_id: sessionId,
-          state: "sent",
-          withdrawn_at: "2026-09-27T21:16:17Z",
+          session_id: "",
+          state: "queued",
+          ...(marked === "queued" ? { withdrawn_at: "2026-09-27T21:16:19Z" } : {}),
         },
       ],
+      target: "role:legion-test-tst-1-reviewer",
     }),
     replies: [],
   };
@@ -918,6 +944,20 @@ describe("Stop", () => {
     await screen.findByText("Sent to another session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  test("a role message's attempt that names no session, marked by another session's stop, does not mark this one", async () => {
+    openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "queued")] });
+    await screen.findByText("Sent to the reviewer's role");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  test("this session's withdrawal of a role message still marks it beside a newer unmarked attempt queued for the role", async () => {
+    openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "sent")] });
+    const turn = within(await screen.findByTestId("agent-message-user"));
+    expect(turn.getByText("Not run")).toBeInTheDocument();
+    expect(turn.getByRole("button", { name: "Send again" })).toBeInTheDocument();
   });
 
   test("a later attempt to the same session clears Not run from its streamed turn", async () => {
@@ -3995,7 +4035,7 @@ test("a reload inside a Send's accept window draws the Send at its stored place 
 });
 
 const QUEUED_SEND =
-  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+  "Queued for this session. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
 const UNACCEPTED_SEND = "Sent to this session (Send), not yet accepted";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";

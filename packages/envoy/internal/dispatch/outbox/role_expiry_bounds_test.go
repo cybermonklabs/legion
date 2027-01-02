@@ -4,11 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -99,18 +105,24 @@ func incompressibleRole(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// A notice's rows key its role's name, and a name too long for one of those keys would fail the
-// transaction that moves the notices' cursor, which stops every role's notices behind it. A name of
-// maxNoticedRoleBytes has each of its keeps handled, the last with its comment; a longer one is
-// passed over; and either way the next role's notice is handled.
-func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testing.T) {
+// A notice's rows key its role's name, and PostgreSQL refuses a row whose key is longer than a
+// btree entry holds (SQLSTATE 54000). The outbox writes a notice's rows in a savepoint, so such a
+// refusal passes the notice over and does not fail the transaction that moves the notices' cursor,
+// which would stop every role's notices behind it. A name whose rows PostgreSQL takes has each of
+// its keeps handled, the last with its comment: names of 2,600 and 2,601 bytes of random text,
+// whose key a probe first finds taken. A name of 3,000 bytes is handled the same way where the
+// probe finds its key taken, and passed over where the probe finds it refused: nothing recorded
+// and nothing kept again. A kept delivery's record holds the whole role or its digest, so the
+// notice of a delivery to a name of 2,640 bytes settles its attempt failed. Either way the next
+// role's notice is handled.
+func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		bytes   int
-		handled bool
+		name  string
+		bytes int
+		fits  bool
 	}{
-		{"a name at the bound", maxNoticedRoleBytes, true},
-		{"a name a byte past it", maxNoticedRoleBytes + 1, false},
+		{"a name of 2600 bytes", 2600, true},
+		{"a name of 2601 bytes", 2601, true},
 		{"a name of 3,000 bytes", 3000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,9 +131,13 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 			role := incompressibleRole(t, tc.bytes)
 			rig.claimRegisteredAt(t, role, "ses_long_role_gone", roleresolution.GoneHorizon+time.Minute)
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			refused := roleCopyExpiryKeyRefused(t, rig.database, event.ID, role)
+			if tc.fits && refused {
+				t.Fatalf("control: PostgreSQL refuses the key of an expiry record of a name of %d bytes, want it taken", len(role))
+			}
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			outbox.scan(ctx, unfenced{})
-			if tc.handled {
+			if !refused {
 				expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps)
 				if comments := undeliveredComments(t, rig.database); len(comments) != 1 {
 					t.Errorf("the role's last expiry wrote %d comments, want one", len(comments))
@@ -141,26 +157,50 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 	}
 
 	for _, kind := range keptDeliveryKinds {
-		t.Run("a "+kind.post+" to a longer name", func(t *testing.T) {
+		t.Run("a "+kind.post+" to a name of 2640 bytes", func(t *testing.T) {
 			rig := newRoleRig(t)
 			role := incompressibleRole(t, 2640)
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, kind.post, role)
 			kept := keepDelivery(t, rig, role, post)
 			queued := roleAttempt{
-				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, queued)
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			expire(t, rig.client, role, kept)
 			passExpiries(t, outbox)
-			if attempts := roleAttempts(t, rig.database, post); len(attempts) != 1 || attempts[0].state != model.DeliveryStateQueued {
-				t.Errorf("the attempts read %+v, want the one still queued, its notice passed over", attempts)
+			if got, want := roleAttempts(t, rig.database, post), expiredAttempt(queued, role); !slices.Equal(got, []roleAttempt{want}) {
+				t.Errorf("the attempts read %+v, want %+v, settled failed by the notice", got, want)
+			}
+			if recorded := keptRecordRoles(t, rig.database, false)[queued.envelope]; recorded != role && recorded != roleDigest(role) {
+				t.Errorf("the record of the copy holds the role %.40q, want the whole role or its digest", recorded)
 			}
 			requireNextNoticeHandled(t, rig, outbox)
 		})
 	}
+}
+
+func roleCopyExpiryKeyRefused(t *testing.T, database *store.Store, eventID int64, role string) bool {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the probe of the key of an expiry record: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `
+		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+		values ($1, $2, 1, 1, 'probe', now(), now())
+	`, eventID, role)
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.ProgramLimitExceeded {
+		return true
+	}
+	if err != nil {
+		t.Fatalf("probe the key of an expiry record of a name of %d bytes: %v", len(role), err)
+	}
+	return false
 }
 
 // requireNextNoticeHandled keeps a mention for a role of an ordinary name, expires its copy and
@@ -176,7 +216,7 @@ func requireNextNoticeHandled(t *testing.T, rig *roleRig, outbox *Outbox) {
 		ID: seedComment(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "For the next role.", nil)}
 	kept := keepDelivery(t, rig, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
-		attempt: 1, delivery: "aside", session: keptDeliveryKinds[0].unpinned, envelope: envelopeOf(t, kept).EventID,
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
 	})
 	expire(t, rig.client, role, kept)
