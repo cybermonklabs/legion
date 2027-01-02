@@ -756,7 +756,7 @@ FROM (
             )
         )
         WHERE length(arrayDistinct(arrayMap(x -> x.1, all_pg))) = parts_wanted AND length(arrayDistinct(all_pg)) = parts_wanted
-            AND arrayAll(p -> countEqual(arrayMap(x -> x.1, all_pg), p.1) = p.2, arrayDistinct(all_pg))
+            AND arraySort(all_pg) = arraySort(arrayFlatten(arrayMap(x -> arrayResize([x], x.2, x), arrayDistinct(all_pg))))
     )
 );
 
