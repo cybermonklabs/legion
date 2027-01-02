@@ -442,7 +442,7 @@ func (s *Server) serveGoingWrite(ctx context.Context, caller core.ResolvedCaller
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
 	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
-	if out.code == apicode.OAuthScopeRequired || out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
+	if out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
 		answer.Challenge = new(out.header.Get("WWW-Authenticate"))
 	}
 	return answer, out.code, out.header
