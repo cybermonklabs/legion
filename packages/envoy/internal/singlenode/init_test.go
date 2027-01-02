@@ -162,6 +162,25 @@ func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
 	}
 }
 
+func TestInitGivesAServiceItsDirectory(t *testing.T) {
+	t.Parallel()
+	first, data := newFirstStart(t), t.TempDir()
+	kept := filepath.Join(data, "kept")
+	require.NoError(t, os.WriteFile(kept, nil, 0o600))
+	code, out := first.run("--user=postgres:61104", "--directory=postgres:"+data)
+	if os.Geteuid() != 0 {
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "chown "+data)
+		return
+	}
+	require.Zero(t, code, out)
+	for path, number := range map[string]int{data: 61104, kept: 0} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.EqualValues(t, number, info.Sys().(*syscall.Stat_t).Uid, path)
+	}
+}
+
 func TestTheSeedIsItsOwnersAlone(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
@@ -216,7 +235,8 @@ func TestInitRefusesACommandThatItCannotServe(t *testing.T) {
 		"one-number-for-two": whole("--user=stores:61102", "--user=listener:61102"), "two-numbers-for-one": whole("--user=stores:61102", "--user=stores:61103"),
 		"no-seed-directory": whole("--user=stores:61102", "--stores-seed="), "no-logins-directory": whole("--user=stores:61102", "--hub-logins="),
 		"no-list-of-users": whole("--user=stores:61102", "--passwd="), "no-tag": whole("--user=stores:61102", "--image-tag="),
-		"another-argument": whole("--user=stores:61102", "c"),
+		"another-argument": whole("--user=stores:61102", "c"), "a-directory-of-nobody": whole("--user=stores:61102", "--directory=/data"),
+		"a-directory-of-a-stranger": whole("--user=stores:61102", "--directory=postgres:/data"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,11 +48,13 @@ type service struct {
 type machine struct {
 	services map[string]service
 	volumes  map[string]string
+	files    map[string]string
 }
 
 type composeFile struct {
 	Services map[string]service
 	Volumes  map[string]any
+	Configs  map[string]struct{ Content string }
 }
 
 func readCompose(t *testing.T, path string) (file composeFile) {
@@ -64,9 +68,12 @@ func readCompose(t *testing.T, path string) (file composeFile) {
 func newMachine(t *testing.T) machine {
 	t.Helper()
 	file := readCompose(t, filepath.Join(composeDir, "single-node.compose.yml"))
-	m := machine{services: file.Services, volumes: map[string]string{}}
+	m := machine{services: file.Services, volumes: map[string]string{}, files: map[string]string{}}
 	for name := range file.Volumes {
 		m.volumes[name] = t.TempDir()
+	}
+	for name, config := range file.Configs {
+		m.files[name] = config.Content
 	}
 	return m
 }
@@ -149,11 +156,12 @@ func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *
 func TestInitKnowsTheNumberOfEachService(t *testing.T) {
 	t.Parallel()
 	setup := newMachine(t)
-	numbers := map[string]string{}
+	numbers, used := map[string]string{}, map[string]bool{}
 	for _, arg := range setup.services["init"].Command {
 		if value, found := strings.CutPrefix(arg, "--user="); found {
 			service, number, _ := strings.Cut(value, ":")
 			numbers[service] = number + ":" + number
+			used[numbers[service]] = false
 		}
 	}
 	for name, run := range setup.services {
@@ -163,11 +171,18 @@ func TestInitKnowsTheNumberOfEachService(t *testing.T) {
 		case "nats":
 			require.Empty(t, run.User, "the server owns what an earlier setup's server wrote as root")
 		default:
-			require.NotEmpty(t, run.User, "%s has no number of its own", name)
-			require.Equal(t, numbers[name], run.User, "init does not check the number of %s", name)
+			require.Contains(t, used, run.User, "init does not check the number of %s", name)
+			used[run.User] = true
 		}
 	}
-	require.Len(t, numbers, len(setup.services)-2, "init checks the number of a service that the setup does not have")
+	for line := range strings.Lines(setup.files["postgres-users"]) {
+		fields := strings.Split(line, ":")
+		if number := fields[2] + ":" + fields[3]; number != "0:0" {
+			require.Equal(t, numbers[fields[0]], number, "Postgres takes another number for %s", fields[0])
+			used[number] = true
+		}
+	}
+	require.NotContains(t, slices.Collect(maps.Values(used)), false, "init checks a number that nothing in the setup has: %v", used)
 }
 
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.

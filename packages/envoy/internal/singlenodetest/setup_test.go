@@ -41,6 +41,7 @@ func TestTheOneMachineSetup(t *testing.T) {
 	require.NotEmpty(t, os.Getenv("ENVOY_IMAGE_TAG"), "ENVOY_IMAGE_TAG names the Envoy image of this checkout")
 	current := setup{"testdata/limits.compose.yml"}
 	earlier := setup{"testdata/limits.compose.yml", "testdata/earlier.compose.yml"}
+	signIn := setup{"testdata/limits.compose.yml", "testdata/sign-in.compose.yml"}
 
 	earlier.compose(t, "up", "-d", "--wait")
 	require.False(t, readHub(t).syncsEachWrite, "the earlier setup already forces each message to disk, so the move shows nothing")
@@ -60,6 +61,27 @@ func TestTheOneMachineSetup(t *testing.T) {
 		{"stores", func(t *testing.T) {
 			current.compose(t, "run", "--rm", "--no-deps", "stores", "topology", "check", "--servers="+hubURL,
 				"--seed-file=/run/envoy/stores-seed/stores.seed", "--set=one", "--copies=1", "--max-store-bytes=1073741824")
+		}},
+		{"databases", func(t *testing.T) {
+			const login, listener = "61105", "61103"
+			sql := func(number, user, database, statement string) (string, error) {
+				return try(t, "docker", signIn.arguments([]string{"run", "--rm", "--no-deps", "--user", number + ":" + number, "--entrypoint", "psql", "databases",
+					"--no-psqlrc", "--no-password", "--tuples-only", "--no-align", "--username=" + user, "--dbname=" + database, "--command=" + statement})...)
+			}
+			signIn.compose(t, "run", "--rm", "databases")
+			out, err := sql(login, "login", "login", "CREATE TABLE kept AS SELECT 'before the second run' AS word")
+			require.NoError(t, err, "the number of the login program does not open its database: %s", out)
+			for _, stranger := range []struct{ number, user, database string }{
+				{listener, "login", "login"}, {login, "postgres", "postgres"}, {login, "login", "postgres"},
+			} {
+				out, err := sql(stranger.number, stranger.user, stranger.database, "SELECT 1")
+				require.Error(t, err, "%+v got in", stranger)
+				require.Regexp(t, "Peer authentication failed|no pg_hba.conf entry", out, "%+v", stranger)
+			}
+			signIn.compose(t, "run", "--rm", "databases")
+			out, err = sql(login, "login", "login", "SELECT word FROM kept")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "before the second run")
 		}},
 		{"second-up", func(t *testing.T) {
 			send(t, "before the second up")
@@ -98,18 +120,28 @@ func TestTheOneMachineSetup(t *testing.T) {
 
 func (s setup) compose(t *testing.T, args ...string) string {
 	t.Helper()
+	return command(t, "docker", s.arguments(args)...)
+}
+
+func (s setup) arguments(args []string) []string {
 	all := []string{"compose", "-p", "envoy-single-node", "-f", filepath.Join(composeDir, "single-node.compose.yml")}
 	for _, file := range s {
 		all = append(all, "-f", file)
 	}
-	return command(t, "docker", append(all, args...)...)
+	return append(all, args...)
 }
 
 func command(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	out, err := exec.CommandContext(testwait.Context(t), name, args...).CombinedOutput()
+	out, err := try(t, name, args...)
 	require.NoError(t, err, "%s %s:\n%s", name, strings.Join(args, " "), out)
-	return string(out)
+	return out
+}
+
+func try(t *testing.T, name string, args ...string) (string, error) {
+	t.Helper()
+	out, err := exec.CommandContext(testwait.Context(t), name, args...).CombinedOutput()
+	return string(out), err
 }
 
 func answer(ctx context.Context, method, url string, body any) ([]byte, error) {

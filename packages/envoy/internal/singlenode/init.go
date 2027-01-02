@@ -11,11 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nats-io/nkeys"
 )
 
-const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --hub-logins <dir>
+const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --hub-logins <dir> [--directory <service>:<dir> ...]
   init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
   each start of the setup: a later run keeps that login.
   --user is the number that a service of the setup runs under, its user and its group alike. init
@@ -29,6 +30,8 @@ const usageText = `usage: envoy-infra single-node init --user <service>:<number>
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
     may do everything. init writes the file again where its text differs from that.
+  --directory is a directory that a service keeps its files in. init gives it to the service's
+    number, mode 0755, and changes nothing that it holds.
   Exit codes: 0 done; 1 init refused the machine or the tag, or could not read or write a file; 2
     usage.
 `
@@ -65,6 +68,15 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	tag := flags.String("image-tag", "", "")
 	seedDir := flags.String("stores-seed", "", "")
 	loginsDir := flags.String("hub-logins", "", "")
+	var directories []directory
+	flags.Func("directory", "", func(value string) error {
+		service, path, _ := strings.Cut(value, ":")
+		if service == "" || path == "" {
+			return fmt.Errorf("%q is not <service>:<dir>", value)
+		}
+		directories = append(directories, directory{service, path})
+		return nil
+	})
 	switch err := flags.Parse(args[1:]); {
 	case errors.Is(err, flag.ErrHelp):
 		_, _ = io.WriteString(stdout, usageText)
@@ -78,9 +90,14 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	case services[storesService] == 0:
 		return usage("--user names no number for " + storesService)
 	}
+	for _, kept := range directories {
+		if services[kept.service] == 0 {
+			return usage("--user names no number for " + kept.service)
+		}
+	}
 	err := errors.Join(fixedRelease(*tag), services.free(*passwd))
 	if err == nil {
-		err = start(services, *seedDir, *loginsDir, stdout)
+		err = start(services, *seedDir, *loginsDir, directories, stdout)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
@@ -89,9 +106,17 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-type owner struct{ uid, gid int }
+type (
+	owner     struct{ uid, gid int }
+	directory struct{ service, path string }
+)
 
-func start(services users, seedDir, loginsDir string, log io.Writer) error {
+func start(services users, seedDir, loginsDir string, directories []directory, log io.Writer) error {
+	for _, kept := range directories {
+		if err := own(kept.path, owner{services[kept.service], services[kept.service]}, 0o755); err != nil {
+			return err
+		}
+	}
 	o := owner{services[storesService], services[storesService]}
 	if err := own(seedDir, o, 0o700); err != nil {
 		return err

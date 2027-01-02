@@ -8,6 +8,14 @@ x-envoy-infra: &envoy-infra
   network_mode: host
   restart: "no"
 
+x-postgres: &postgres
+  profiles: [sign-in]
+  image: mirror.gcr.io/library/postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+  user: "61104:61104"
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   init:
     <<: *envoy-infra
@@ -18,10 +26,14 @@ services:
       - --user=buckets:61101
       - --user=stores:61102
       - --user=listener:61103
+      - --user=postgres:61104
+      - --user=login:61105
       - --passwd=/run/machine/passwd
       - --image-tag=${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
       - --stores-seed=/run/envoy/stores-seed
       - --hub-logins=/run/envoy/hub-logins
+      - --directory=postgres:/run/envoy/postgres-data
+      - --directory=postgres:/run/envoy/postgres-socket
     volumes:
       - type: bind
         source: /etc/passwd
@@ -31,6 +43,8 @@ services:
           create_host_path: false
       - stores-seed:/run/envoy/stores-seed
       - hub-logins:/run/envoy/hub-logins
+      - postgres-data:/run/envoy/postgres-data
+      - postgres-socket:/run/envoy/postgres-socket
 
   nats:
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
@@ -132,7 +146,76 @@ services:
       ENVOY_OIDC_GOOGLE_ACCOUNTS: ${ENVOY_OIDC_GOOGLE_ACCOUNTS:-}
       ENVOY_DISPATCH_PRINCIPAL: ${ENVOY_DISPATCH_PRINCIPAL:-}
 
+  postgres:
+    <<: *postgres
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    entrypoint: ["sh", "/etc/envoy/start.sh"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    configs:
+      - source: postgres-start
+        target: /etc/envoy/start.sh
+      - source: postgres-users
+        target: /etc/passwd
+      - source: postgres-access
+        target: /etc/envoy/pg_hba.conf
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+
+  databases:
+    <<: *postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["psql", "--no-psqlrc", "--quiet", "--username=postgres", "--set=ON_ERROR_STOP=1", "--file=/etc/envoy/databases.sql"]
+    restart: "no"
+    configs:
+      - source: postgres-databases
+        target: /etc/envoy/databases.sql
+    volumes:
+      - postgres-socket:/var/run/postgresql
+
 volumes:
   nats-data:
   hub-logins:
   stores-seed:
+  postgres-data:
+  postgres-socket:
+
+configs:
+  postgres-start:
+    content: |
+      set -eu
+      data=/var/lib/postgresql/data
+      if [ ! -d "$$data" ]; then
+        rm -rf "$$data.new"
+        initdb --username=postgres --auth=peer --encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8 "$$data.new"
+        mv "$$data.new" "$$data"
+        sync
+      fi
+      exec postgres -D "$$data" -c listen_addresses= -c hba_file=/etc/envoy/pg_hba.conf
+  postgres-users:
+    content: |
+      root:x:0:0:root:/root:/bin/sh
+      postgres:x:61104:61104:postgres:/var/lib/postgresql:/bin/sh
+      login:x:61105:61105:login:/:/bin/false
+  postgres-access:
+    content: |
+      local  all       postgres  peer
+      local  sameuser  all       peer
+  postgres-databases:
+    content: |
+      SELECT format('CREATE ROLE %I LOGIN', name) FROM (VALUES ('login')) AS programs (name)
+      WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name) \gexec
+      SELECT format('CREATE DATABASE %I OWNER %I', name, name) FROM (VALUES ('login')) AS programs (name)
+      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = name) \gexec
