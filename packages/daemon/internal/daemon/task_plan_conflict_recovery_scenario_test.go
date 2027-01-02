@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -41,6 +42,9 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 	var pull int
 	var provider *pgx.Conn
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
+			return strings.HasPrefix(p.Message, "Work on task ")
+		}
 		base = r.repo.Head(t, "main")
 		head = r.repo.Commit(t, conflictRecoveryBranch, map[string]string{conflictRecoveryFile: "The pull request's wording.\n"}, "Reword the shared line")
 		provider, pull = attestationPull(r, conflictRecoveryBranch, head, base)
@@ -68,40 +72,11 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 		selected.Plan.Tasks[0].PullRequest != pull || len(selected.Plan.Tasks[0].Attests) != 0 {
 		t.Fatalf("the daemon did not keep the running plan of pull request #%d: %+v", pull, selected.Plan)
 	}
-	t.Logf("selected plan %+v tasks %+v plan task %+v opening %+v", selected.Plan, selected.Plan.Tasks, selected.PlanTask, selected.OpeningPullRequest)
 	approveTypedPlan(r)
 	if !testwait.Holds(conflictRecoveryWait, testwait.Poll, func() bool { return typedPlanSlot(t, view(), "acceptance").Attempt != "" }) {
 		late := view()
 		t.Fatalf("the running plan's acceptance did not start on pull request #%d: slot %+v, opening %+v, pulls %+v, status %s",
 			pull, typedPlanSlot(t, late, "acceptance"), late.OpeningPullRequest, late.PullRequests, late.Status)
-	}
-	if !testwait.Holds(conflictRecoveryWait, testwait.Poll, func() bool {
-		late := view()
-		return slices.ContainsFunc(attestationAttempt(t, late, typedPlanSlot(t, late, "acceptance").Attempt).Launches, func(l dispatch.WorkflowLaunch) bool {
-			return l.Placement != nil && l.BindingID == ""
-		})
-	}) {
-		t.Fatalf("DEBUG no confirmed acceptance launch")
-	}
-	time.Sleep(15 * time.Second)
-	{
-		late := view()
-		t.Logf("DEBUG attempt %+v", attestationAttempt(t, late, typedPlanSlot(t, late, "acceptance").Attempt))
-		for _, q := range []string{`select row_to_json(l)::text from task_agent_launches l where issue = $1`,
-			`select row_to_json(l)::text from claims l where issue = $1`,
-			`select row_to_json(p)::text from pending_task_deliveries p join claims c on c.token = p.claim_token where c.issue = $1`,
-			`select row_to_json(o)::text from outbox o where issue = $1`} {
-			rows, err := r.st.Pool().Query(t.Context(), q, r.key)
-			if err != nil {
-				t.Logf("DEBUG %s: %v", q, err)
-				continue
-			}
-			got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			t.Logf("DEBUG %s: %v %v", q, got, err)
-		}
-		for token, c := range r.claims {
-			t.Logf("DEBUG claimant %s issue %s role %s prompts %d", token, c.issue, c.role, len(c.prompts))
-		}
 	}
 	accept := takeAttestationTask(r, client, "acceptance", "acceptance", head, pull)
 	if accept.worker.token != r.token(claim.RoleArchitect) {
