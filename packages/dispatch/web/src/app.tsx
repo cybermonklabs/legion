@@ -120,10 +120,7 @@ import { LiveUpdatesStopped } from "./features/shell/LiveUpdatesStopped";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
-import {
-  reloadForAnotherPerson,
-  SAVE_BOUND_MS,
-  } from "./features/shell/save-before-reload";
+import { reloadForAnotherPerson, SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import {
   type OpenNavigation,
   type ShellNavigation,

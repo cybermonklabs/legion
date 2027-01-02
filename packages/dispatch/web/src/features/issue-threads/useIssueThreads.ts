@@ -8,25 +8,18 @@ import type {
   MyReplyRow,
 } from "@legion/contracts";
 import {
+  hashKey,
   infiniteQueryOptions,
+  notifyManager,
   type QueryKey,
   replaceEqualDeep,
   type UseQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
-  hashKey,
-  notifyManager,
   useQueryClient,
 } from "@tanstack/react-query";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, isMissingOrForbidden } from "../../api/client";
 import {
   readFailed,

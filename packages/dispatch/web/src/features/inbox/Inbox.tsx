@@ -20,12 +20,7 @@ import {
 } from "../../api/credential-pending";
 import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { type PageRead, usePageRead } from "../../api/page-error";
-import {
-  askThreadQuery,
-  inboxKey,
-  inboxThreadsKey,
-  whoAmIQuery,
-} from "../../api/queries";
+import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import {

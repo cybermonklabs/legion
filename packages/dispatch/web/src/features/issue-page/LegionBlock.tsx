@@ -4,12 +4,12 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
+import { usePageRead } from "../../api/page-error";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { useReadFailure } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
@@ -84,7 +84,7 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const read = legionIssueQuery(issueKey);
   const query = useQuery(read);
-  const failure = useReadFailure(read.queryKey, query);
+  const { error } = usePageRead(read.queryKey, query);
   const documents = useQuery({
     enabled: waitReadsDocuments(query.data),
     queryFn: () => api.listArtifacts(issueKey),
@@ -94,7 +94,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const retry = useRetryHandOff(() => heading.current);
   const block =
     query.data === undefined ? null : legionBlockOf(query.data, issueKey, documents.data);
-  if (block === null && failure === undefined) return null;
+  if (block === null && error === undefined) return null;
   return (
     <section
       aria-label={LEGION.heading}
@@ -159,9 +159,9 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           )}
         </>
       )}
-      {failure === undefined ? null : (
+      {error === undefined ? null : (
         <DetailsErrorLine
-          error={failure.error}
+          error={error}
           failure={query.errorUpdateCount}
           message={ANSWER_LINES.legion_unreadable}
           onRetry={retryRead(query)}
