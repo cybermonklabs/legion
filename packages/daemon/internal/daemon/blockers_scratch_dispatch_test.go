@@ -785,6 +785,33 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	closedUnlinked := state.Issues[unlinked].Generation
 
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := pool.Query(ctx, `select json_build_object(
+			'observed_at', clock_timestamp(), 'id', id, 'kind', kind, 'notice_kind', payload->>'kind',
+			'op', payload->>'op', 'created_at', created_at, 'first_attempt_at', first_attempt_at,
+			'next_at', next_at, 'attempts', attempts, 'lease_until', lease_until,
+			'close_freed', payload->'taskFinished'->>'closeFreed', 'last_error', last_error)::text
+			from outbox where issue = $1 and (kind in ('linger_close', 'supervise', 'issue_suspend')
+			or (kind = 'notice' and payload->>'kind' = 'task-finished')) order by id`, free)
+		if err != nil {
+			t.Logf("blocked-close outbox read on %s: %v", free, err)
+			return
+		}
+		facts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Logf("blocked-close outbox scan on %s: %v", free, err)
+			return
+		}
+		t.Logf("blocked-close outbox on %s: %d rows", free, len(facts))
+		for _, fact := range facts {
+			t.Logf("blocked-close row: %s", fact)
+		}
+	})
 	setDispatchStatus(t, baseURL, free, "done")
 	state, body = settled(t, d, "hand "+child+" over as a root of its own once "+free+" closed", func(s api.State) bool {
 		_, named := blockedOn(s, child)
