@@ -288,8 +288,12 @@ const answersOnWriting: readonly (readonly string[])[] = [
   ["editor's text", "no text from the editor", "refused for the editor's text"],
 ];
 
-function faultBefore(kind: string, head: Side, base: Side): string | undefined {
-  const before = judge(base);
+function faultBefore(
+  kind: string,
+  before: readonly string[],
+  head: Side,
+  base: Side
+): string | undefined {
   if (before.includes(kind)) return kind;
   const question = kind.replace("spacing", "text");
   const others = (answers: typeof answersOnReading) =>
@@ -303,9 +307,11 @@ function faultBefore(kind: string, head: Side, base: Side): string | undefined {
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
-  const found = judge(head).map((kind): Verdict => {
+  const faults = judge(head);
+  const before = base?.editor && faults.length > 0 ? judge(base) : [];
+  const found = faults.map((kind): Verdict => {
     if (!base?.editor || missingAnswers.has(kind)) return { state: "FOUND", kind };
-    const was = faultBefore(kind, head, base);
+    const was = faultBefore(kind, before, head, base);
     if (!was) return { state: "NEW", kind };
     return was === kind ? { state: "HELD", kind } : { state: "HELD", kind, before: was };
   });

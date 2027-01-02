@@ -138,6 +138,7 @@ with_tools_test(
     deadline = 60,
     tags = [
         "block-network",
+        "cpu:4",
         "x86_64",
     ],
     test = "//bazel/sh:checkout.sh",
@@ -158,6 +159,7 @@ with_tools_test(
     deadline = 60,
     tags = [
         "block-network",
+        "cpu:4",
         "x86_64",
     ],
     test = "//bazel/sh:checkout.sh",
@@ -189,6 +191,7 @@ with_tools_test(
     },
     tags = [
         "block-network",
+        "cpu:4",
         "x86_64",
     ],
     test = "//bazel/sh:checkout.sh",
