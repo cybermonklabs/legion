@@ -141,6 +141,7 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 	`).Scan(&body, &stored); err != nil {
 		t.Fatalf("read the comment and its event: %v", err)
 	}
+	t.Logf("COMMENT %s: %s", t.Name(), body)
 	if got, want := commentTimes.ReplaceAllString(body, "TIME"), commentTimes.ReplaceAllString(want, "TIME"); got != want {
 		t.Errorf("the comment is\n%s\nwant\n%s", got, want)
 	}
