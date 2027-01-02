@@ -1,6 +1,3 @@
-// Package resource holds what the operations of Dispatch's lists share: how a list names its next page. An
-// input embeds a TokenPage, the handler opens it with the list's Paging, and the answer embeds a
-// dispatchwire.List. The operation is registered with Huma as any other.
 package resource
 
 import (
