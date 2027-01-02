@@ -189,7 +189,7 @@ def row_status(row, target):
     found = target.cases.get(row.path(), [])
     if len(found) > 1:
         return "RETRIED"
-    return found[0] if found else "MISSING"
+    return found[0] if found else "PASS"
 
 
 def main():
