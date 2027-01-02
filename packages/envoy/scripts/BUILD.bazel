@@ -360,9 +360,12 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-4",
     "login-level-5",
     "login-level-6",
+    "login-level-6-judge",
     "login-level-7",
     "login-level-8",
+    "login-level-8-judge",
     "login-level-none",
+    "login-level-none-judge",
     "login-level-none-queued",
     "no-callout-before-timeout",
 ]]
@@ -1067,6 +1070,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
