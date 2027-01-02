@@ -21,3 +21,7 @@ const OwnerAnswersReceivedMessage ownerrule.Rule = "answer a message that the ca
 // issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
 // those issues.
 const OwnerAttributesTaskPulls ownerrule.Rule = "credit a selected plan's pull request and announce its merge"
+
+// OwnerReadsBaseMergeRecords reads the records that the merge of an issue's pull requests rests on. Whoever sees the
+// issue gets each of them, and a task, a report or a pull request can belong to a project that they do not see.
+const OwnerReadsBaseMergeRecords ownerrule.Rule = "read the records that an issue's merges rest on"

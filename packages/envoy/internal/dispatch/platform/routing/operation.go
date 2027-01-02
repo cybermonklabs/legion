@@ -240,15 +240,19 @@ func servedPath(policy Policy, path string, version int) string {
 	if policy.TestHook && version == 2 {
 		return TestHookV2Pattern("/api/v1" + path)
 	}
+	if policy.Versions == OnlyInternal {
+		return InternalRoot + path
+	}
 	return "/api/v" + strconv.Itoa(version) + path
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
 // document gives that path and its own copy of each map and slice, and false where the operation is
 // not served at that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's
-// own path without its _test segment.
+// own path without its _test segment. An operation of Dispatch's own programs (OnlyInternal) has one
+// address, under InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
-	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
+	if version == 1 && (facts.Policy.Versions == OnlyV2 || facts.Policy.Versions == OnlyInternal) {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma
