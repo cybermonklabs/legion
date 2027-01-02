@@ -2844,9 +2844,9 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 }
 
 // TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames reads the file that the applier
-// appends the columns of each untouched test template to. Each line must be one <table>.<column>,
-// quoted as a Go string; any other content, a last line without its newline, or a missing file stops
-// the replay.
+// appends the columns and relations of each untouched test template to. Each line must be one
+// <table>.<column> or <relation>., quoted as a Go string; a quoted name with no '.', any other
+// content, a last line without its newline, or a missing file stops the replay.
 func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -2859,6 +2859,8 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 		{name: "quoted columns", contents: "\"claims.deaths\"\n\"claims.launch failures\"\n\"claims.line\\nbreak\"\n\"claims.deaths\"\n",
 			want: []string{"claims.deaths", "claims.launch failures", "claims.line\nbreak"}},
 		{name: "a column without its newline", contents: "\"claims.deaths\"\n\"claims.tree_left\"", wantError: true},
+		{name: "a relation", contents: "\"claims_tree.\"\n", want: []string{"claims_tree."}},
+		{name: "a quoted name with no dot", contents: "\"claims.deaths\"\n\"claims_tree\"\n", wantError: true},
 		{name: "a column that is not quoted", contents: "\"claims.deaths\"\nclaims.tree_left\n", wantError: true},
 		{name: "a column in back quotes", contents: "`claims.tree_left`\n", wantError: true},
 		{name: "an empty line", contents: "\n", wantError: true},
