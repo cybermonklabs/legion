@@ -7,7 +7,10 @@
 # connections before it reads a byte and takes the third, the pin's GET /session; topic follow
 # records those three connections about 50 ms apart, then the write's own connection, which reads
 # GET /session again before its one POST /subscribe (B02). The first three dials are the wait for
-# the socket, no write attempts. (The socket that never answers is socket/wait.txtar.)
+# the socket, no write attempts. (The socket that never answers is socket/wait.txtar.) The gaps are
+# those of the times at which the program starts each dial, which the testhooks seam
+# ENVOY_TEST_DIAL_LOG logs: a fake stamps a connection only when its accept returns, which load
+# delays; fake-contacts counts the connections the fake saw.
 [socket] env ENVOY_TEST_ANCESTRY=omp
 [!socket] env ENVOY_TEST_ANCESTRY=timer
 env ENVOY_TEST_SOCKET_TIMEOUT=2s
@@ -18,30 +21,33 @@ env ENVOY_MACHINE_ID=machine-1
 
 [socket] fake-route socket POST /subscribe added.route
 [socket] fake-refuse socket 2
+[socket] env ENVOY_TEST_DIAL_LOG=$WORK/socket-dials.log
 [socket] envoy-exit 0 topic follow notifications.team.example
 [socket] stdout '^Added: notifications.team.example$'
 [socket] fake-contacts socket 4 4
-[socket] fake-contact-gaps socket 45 150 3
+[socket] dial-gaps socket-dials.log socket 45 150 3
 [socket] fake-count socket POST /subscribe 1
 
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send sent.route
 env ENVOY_TEST_LISTENER_REFUSED_DIALS=1
+env ENVOY_TEST_DIAL_LOG=$WORK/listener-dials.log
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
 stdout '^Sent e-1 to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(connected\)$'
 fake-contacts listener 2 2
-fake-contact-gaps listener 125 300
+dial-gaps listener-dials.log listener 125 300
 fake-count listener POST /v1/messages/send 1
 
 fake-start listener2 ENVOY_URL
 fake-route listener2 POST /v1/messages/send sent.route
 env ENVOY_TEST_LISTENER_REFUSED_DIALS=2
+env ENVOY_TEST_DIAL_LOG=$WORK/listener2-dials.log
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2 --json
 ! stdout '(?s).'
 stderr '"code":"TRANSPORT"'
 stderr '"applied":"no"'
 fake-contacts listener2 2 2
-fake-contact-gaps listener2 125 300
+dial-gaps listener2-dials.log listener 125 300
 fake-count listener2 POST /v1/messages/send 0
 
 -- added.route --

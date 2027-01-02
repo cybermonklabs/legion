@@ -19,3 +19,5 @@ func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Dete
 }
 
 func listenerTransport() http.RoundTripper { return seam.ListenerTransport(settings.Lookup) }
+
+func socketDialed() func() { return seam.SocketDialed(settings.Lookup) }

@@ -70,6 +70,7 @@ import (
 )
 
 // Config is what the caller gives: its environment, its ancestry and how to reach the listener.
+// SocketDialed, when not nil, is the agent socket client's agentsocket.Options.Dialed.
 type Config struct {
 	Lookup        func(name string) (value string, ok bool)
 	Ancestry      agentsession.Ancestry
@@ -77,6 +78,7 @@ type Config struct {
 	SettingsPath  string
 	UserAgent     string
 	SocketTimeout time.Duration
+	SocketDialed  func()
 	Transport     http.RoundTripper
 	Detect        func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
 }
@@ -113,7 +115,7 @@ func New(config Config) (*Ops, error) {
 		if detection.GoHarness {
 			kind = agentsession.GoHarnessKind
 		}
-		o.socket = agentsocket.New(agentsocket.Options{Path: detection.Socket, Kind: kind, Timeout: config.SocketTimeout, UserAgent: config.UserAgent})
+		o.socket = agentsocket.New(agentsocket.Options{Path: detection.Socket, Kind: kind, Timeout: config.SocketTimeout, UserAgent: config.UserAgent, Dialed: config.SocketDialed})
 	}
 	return o, nil
 }

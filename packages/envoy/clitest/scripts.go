@@ -39,7 +39,9 @@ import (
 // fake-contact-gaps NAME MINMS MAXMS [mean|FIRST] bounds each gap between two accepted
 // connections, their mean, or each gap among the first FIRST of them (at least 2);
 // fake-request-gaps NAME METHOD PATH MINMS MAXMS bounds each gap between two requests
-// to a route; fake-field NAME METHOD PATH POINTER INDEX REGEX matches the JSON Pointer of the
+// to a route; dial-gaps FILE KIND MINMS MAXMS [FIRST] bounds each gap between two dials of KIND
+// that the program under test logged to FILE (lines "KIND UNIXNANO", the times at which the
+// program started each dial), or each gap among the first FIRST of them (at least 2); fake-field NAME METHOD PATH POINTER INDEX REGEX matches the JSON Pointer of the
 // INDEXth request body to a route (from 1) with REGEX, and fake-field NAME METHOD PATH POINTER
 // same|distinct says that every request to the route holds the same value there, or each its own;
 // ! fake-field NAME METHOD PATH POINTER INDEX says that the INDEXth request body holds no value
@@ -109,6 +111,7 @@ func ScriptParams(binary string, params testscript.Params) (testscript.Params, e
 	cmds["fake-contacts"] = fakeContacts
 	cmds["fake-contact-gaps"] = fakeContactGaps
 	cmds["fake-request-gaps"] = fakeRequestGaps
+	cmds["dial-gaps"] = dialGaps
 	cmds["fake-field"] = fakeField
 	cmds["fake-mark"] = fakeMark
 	cmds["fake-fed"] = fakeFed
@@ -569,6 +572,45 @@ func fakeRequestGaps(ts *testscript.TestScript, neg bool, args []string) {
 	}
 	fake.mu.Unlock()
 	checkGaps(ts, "fake-request-gaps "+args[0]+" "+args[1]+" "+args[2], times, args[3], args[4], false)
+}
+
+func dialGaps(ts *testscript.TestScript, neg bool, args []string) {
+	const usage = "use dial-gaps FILE KIND MINMS MAXMS [FIRST]"
+	if neg || len(args) < 4 || len(args) > 5 {
+		ts.Fatalf(usage)
+	}
+	first := 0
+	if len(args) == 5 {
+		n, err := strconv.Atoi(args[4])
+		if err != nil || n < 2 {
+			ts.Fatalf(usage)
+		}
+		first = n
+	}
+	data, err := os.ReadFile(ts.MkAbs(args[0]))
+	ts.Check(err)
+	var times []time.Time
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		kind, value, ok := strings.Cut(line, " ")
+		if !ok {
+			ts.Fatalf("dial-gaps %s: line %q is not KIND UNIXNANO", args[0], line)
+		}
+		if kind != args[1] {
+			continue
+		}
+		nanos, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			ts.Fatalf("dial-gaps %s: line %q is not KIND UNIXNANO", args[0], line)
+		}
+		times = append(times, time.Unix(0, nanos))
+	}
+	if first > 0 {
+		if len(times) < first {
+			ts.Fatalf("dial-gaps %s %s: %d dials, fewer than the first %d to measure: UNKNOWN", args[0], args[1], len(times), first)
+		}
+		times = times[:first]
+	}
+	checkGaps(ts, "dial-gaps "+args[0]+" "+args[1], times, args[2], args[3], false)
 }
 
 func checkGaps(ts *testscript.TestScript, name string, times []time.Time, least, most string, mean bool) {

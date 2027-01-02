@@ -1,6 +1,6 @@
 // Package seam reads the test seams of an envoy command built with the testhooks tag: a fake
-// process ancestry, a fake outcome of the session predicate, a bound on each socket call and
-// refused dials of the listener. Each is named by a variable that the command reads through its
+// process ancestry, a fake outcome of the session predicate, a bound on each socket call,
+// refused dials of the listener and a log of the times at which the command starts each dial. Each is named by a variable that the command reads through its
 // own lookup, so a production build reads none.
 package seam
 
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -35,6 +36,11 @@ const DetectionVar = "ENVOY_TEST_DETECTION"
 // ListenerRefusedDialsVar holds N, a whole number: the first N dials of the listener transport
 // are refused. Empty, unreadable or below 1 means none.
 const ListenerRefusedDialsVar = "ENVOY_TEST_LISTENER_REFUSED_DIALS"
+
+// DialLogVar names a file to which the command appends one line for each dial it starts of the
+// agent socket or of the listener, before the dial: "socket" or "listener", a space, and the
+// time as Unix nanoseconds. Empty means no log.
+const DialLogVar = "ENVOY_TEST_DIAL_LOG"
 
 var ancestries = map[string][]agentsession.Process{
 	"omp":      agentsessiontest.UnderOhMyPi,
@@ -78,23 +84,31 @@ func SocketTimeout(lookup func(string) (string, bool)) time.Duration {
 	return bound
 }
 
-// ListenerTransport is the listener transport that ListenerRefusedDialsVar names through lookup,
-// or nil for http.DefaultTransport. Each of its first N dials connects to the listener, so a fake
-// listener counts the connection and its time, closes it before any byte goes out, and fails as a
-// refused connection (ECONNREFUSED) does; each later dial is a plain one. It is a fault of the
+// ListenerTransport is the listener transport that ListenerRefusedDialsVar and DialLogVar name
+// through lookup, or nil for http.DefaultTransport when neither does. Each of its first N dials
+// connects to the listener, so a fake listener counts the connection and its time, closes it
+// before any byte goes out, and fails as a refused connection (ECONNREFUSED) does; each later dial
+// is a plain one. It is a fault of the
 // client, since a real TCP fake cannot refuse one dial and take the next on one address: the
 // kernel completes each handshake that a listening socket is there for before the fake can refuse
 // it, and with no listening socket it refuses every dial.
 func ListenerTransport(lookup func(string) (string, bool)) http.RoundTripper {
 	value, _ := lookup(ListenerRefusedDialsVar)
 	refused, err := strconv.Atoi(value)
-	if err != nil || refused < 1 {
+	if err != nil {
+		refused = 0
+	}
+	logged := dialLog(lookup, "listener")
+	if refused < 1 && logged == nil {
 		return nil
 	}
 	var dials atomic.Int64
 	var dialer net.Dialer
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if logged != nil {
+			logged()
+		}
 		conn, err := dialer.DialContext(ctx, network, address)
 		if err != nil || dials.Add(1) > int64(refused) {
 			return conn, err
@@ -103,6 +117,28 @@ func ListenerTransport(lookup func(string) (string, bool)) http.RoundTripper {
 		return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
 	}
 	return transport
+}
+
+// SocketDialed is the agent socket's dial hook that DialLogVar names through lookup, or nil: each
+// call appends a "socket" line to the log.
+func SocketDialed(lookup func(string) (string, bool)) func() {
+	return dialLog(lookup, "socket")
+}
+
+func dialLog(lookup func(string) (string, bool), kind string) func() {
+	path, _ := lookup(DialLogVar)
+	if path == "" {
+		return nil
+	}
+	return func() {
+		line := kind + " " + strconv.FormatInt(time.Now().UnixNano(), 10) + "\n"
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			return
+		}
+		_, _ = file.WriteString(line)
+		_ = file.Close()
+	}
 }
 
 // Detect is the session predicate that DetectionVar names through lookup, or nil for

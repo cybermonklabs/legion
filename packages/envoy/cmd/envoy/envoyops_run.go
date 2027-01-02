@@ -27,6 +27,7 @@ func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
 		Ancestry:      processAncestry(),
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
+		SocketDialed:  socketDialed(),
 		Detect:        detect(),
 		Transport:     listenerTransport(),
 	})

@@ -18,21 +18,24 @@ import (
 )
 
 // Options selects the socket, harness policy, the maximum time for one call and the User-Agent of
-// each request; an empty UserAgent leaves Go's default.
+// each request; an empty UserAgent leaves Go's default. Dialed, when not nil, is called each time
+// the client starts a dial of the socket, before the dial, from the call's own goroutine.
 type Options struct {
 	Path      string
 	Kind      string
 	Timeout   time.Duration
 	UserAgent string
+	Dialed    func()
 }
 
 // Client binds one command or tool server to the first valid owner it observes. A GET /session
 // answer whose session is not a UUID, or is not a string, binds nothing, and the call fails with an
 // error that wraps agentsession.ErrInvalidSocketSession and is no *Error. While the socket does not
-// answer GET /session the call dials it again every 50 ms until Options.Timeout ends, and then fails
-// not_connected with nothing written. After a session read, a request whose connection fails before
-// any byte of it went out is made once more, and a second such failure ends the call not_connected
-// with nothing written. A write whose bytes went out and whose answer was lost, a 2xx whose body was
+// answer GET /session the call dials it again 50 ms after it started the last dial until
+// Options.Timeout ends, and then fails not_connected with nothing written. After a session read, a
+// request whose connection fails before any byte of it went out is made once more, and a second
+// such failure ends the call not_connected with nothing written. A write whose bytes went out and
+// whose answer was lost, a 2xx whose body was
 // lost among them, is never sent again: it fails OUTCOME_UNKNOWN, applied unknown, with the answer's
 // status when one came. A refusal, a status outside 2xx, ends the call with that refusal and its
 // status also when its body is cut or stalls. A call whose own context ends first stops at once: it
@@ -259,11 +262,17 @@ func (c *Client) answered(ctx context.Context) (*opened, error) {
 			o.close()
 		}
 	}
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	tick, end := ticker.C, ctx.Done()
+	start := func() {
+		if c.options.Dialed != nil {
+			c.options.Dialed()
+		}
+		go dial()
+	}
 	pending := 1
-	go dial()
+	start()
+	timer := time.NewTimer(50 * time.Millisecond)
+	defer timer.Stop()
+	tick, end := timer.C, ctx.Done()
 	for {
 		select {
 		case o := <-results:
@@ -281,7 +290,8 @@ func (c *Client) answered(ctx context.Context) (*opened, error) {
 			}
 		case <-tick:
 			pending++
-			go dial()
+			start()
+			timer.Reset(50 * time.Millisecond)
 		case <-end:
 			if pending == 0 {
 				return nil, errConnectionLost

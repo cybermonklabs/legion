@@ -16,3 +16,5 @@ func socketTimeout() time.Duration { return 0 }
 func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection { return nil }
 
 func listenerTransport() http.RoundTripper { return nil }
+
+func socketDialed() func() { return nil }

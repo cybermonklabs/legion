@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-var testSeamVariables = []string{"ENVOY_TEST_ANCESTRY", "ENVOY_TEST_SOCKET_TIMEOUT", "ENVOY_TEST_DETECTION", "ENVOY_TEST_LISTENER_REFUSED_DIALS"}
+var testSeamVariables = []string{"ENVOY_TEST_ANCESTRY", "ENVOY_TEST_SOCKET_TIMEOUT", "ENVOY_TEST_DETECTION", "ENVOY_TEST_LISTENER_REFUSED_DIALS", "ENVOY_TEST_DIAL_LOG"}
 
 // The test seams are in the testhooks build alone: the release binary holds no text that starts
 // ENVOY_TEST_, so it can read no seam variable. The control: the testhooks binary holds the name
