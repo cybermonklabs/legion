@@ -26,9 +26,12 @@ type PodIdentity struct {
 	Created        time.Time
 }
 
-// LivePodIdentity reads the PodIdentity of enrollment id while it is live, that is not revoked
-// and within its lease, as Lookup reads liveness. It answers ErrNotLive when no live enrollment
-// has that id and ErrNotAPod when the live one names no verified pod.
+// LivePodIdentity reads the PodIdentity of enrollment id while it is live as Lookup reads
+// liveness: not revoked, within its lease and not of a pod that the operator ended (ofEndedPod).
+// An end counts from when it is stored, before it cuts the lease, so that a route that checks a
+// proof through Lookup and then reads the identity cannot answer for a pod whose end was stored
+// between the two reads. It answers ErrNotLive when no live enrollment has that id and
+// ErrNotAPod when the live one names no verified pod.
 func (s *Service) LivePodIdentity(ctx context.Context, id string) (PodIdentity, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return PodIdentity{}, ErrNotLive
@@ -36,8 +39,8 @@ func (s *Service) LivePodIdentity(ctx context.Context, id string) (PodIdentity, 
 	var kind string
 	var subject, issuer *string
 	var p PodIdentity
-	err := s.Store.Pool.QueryRow(ctx, `select kind, runtime_id, subject, issuer, thumbprint, created_at from enrollments
-		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).
+	err := s.Store.Pool.QueryRow(ctx, `select e.kind, e.runtime_id, e.subject, e.issuer, e.thumbprint, e.created_at from enrollments e
+		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and not `+ofEndedPod, id).
 		Scan(&kind, &p.PodUID, &subject, &issuer, &p.Thumbprint, &p.Created)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PodIdentity{}, ErrNotLive

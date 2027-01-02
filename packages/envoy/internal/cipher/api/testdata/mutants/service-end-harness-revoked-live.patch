@@ -4,12 +4,12 @@
 # must fail: TestAPodThatEnrolsAgainHasALaterEpochAndItsOldEnrollmentIsNotLive
 --- a/packages/envoy/internal/cipher/enroll/pod_identity.go
 +++ b/packages/envoy/internal/cipher/enroll/pod_identity.go
-@@ -37,7 +37,7 @@
+@@ -40,7 +40,7 @@
  	var subject, issuer *string
  	var p PodIdentity
- 	err := s.Store.Pool.QueryRow(ctx, `select kind, runtime_id, subject, issuer, thumbprint, created_at from enrollments
--		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).
-+		where id=$1`, id).
+ 	err := s.Store.Pool.QueryRow(ctx, `select e.kind, e.runtime_id, e.subject, e.issuer, e.thumbprint, e.created_at from enrollments e
+-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and not `+ofEndedPod, id).
++		where e.id=$1`, id).
  		Scan(&kind, &p.PodUID, &subject, &issuer, &p.Thumbprint, &p.Created)
  	if errors.Is(err, pgx.ErrNoRows) {
  		return PodIdentity{}, ErrNotLive

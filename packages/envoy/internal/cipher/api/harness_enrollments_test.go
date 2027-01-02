@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 // harnessAccount is the central harness service's own ServiceAccount, which BROKER_SERVICE_LOGINS
@@ -493,4 +495,70 @@ func TestOnlyAPodsVerifiedEnrollmentIsAHarnessEnrollment(t *testing.T) {
 	}
 	status, body = ts.askHarness(t, daemonAccount, path, launcherProof)
 	harnessRefused(t, "the proof of the launcher login that enrolled the pod", status, body, http.StatusBadRequest, "PROOF_INVALID")
+}
+
+// TestAPodEndedBetweenItsProofAndItsIdentityReadIsNotLive stores the end of a pod after the proof
+// verifier read its enrollment as live and before the route reads the pod's identity. An end is
+// stored before it cuts the enrollment's lease, so only an identity read that checks stored ends
+// refuses the pod.
+func TestAPodEndedBetweenItsProofAndItsIdentityReadIsNotLive(t *testing.T) {
+	t.Parallel()
+	var ts *testServer
+	var endAfterTheProof atomic.Pointer[string]
+	stored := make(chan error, 1)
+	ts = newTestServerWith(t, func(d *api.Deps) {
+		d.Enroll.ServiceLogins[harnessAccount] = enroll.ServiceLogin{Service: "legion-harness"}
+		d.HarnessVerifiers = api.HarnessVerifiers{daemonAccount: {}, harnessAccount: {}}
+		inner := d.Proof
+		d.Proof = &proof.Verifier{
+			Skew:           inner.Skew,
+			Lookup:         inner.Lookup,
+			LookupLauncher: inner.LookupLauncher,
+			// The verifier calls Replay after it read the enrollment as live.
+			Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) {
+				fresh, err := inner.Replay(ctx, jti, expires)
+				if pod := endAfterTheProof.Swap(nil); pod != nil {
+					stored <- pgx.BeginFunc(ctx, ts.Store.Pool, func(tx pgx.Tx) error {
+						_, err := serviceends.StoreEnd(ctx, tx, serviceends.End{Kind: serviceends.KindPod, Record: *pod, Reason: "its token leaked", By: "operator@example.com"})
+						return err
+					})
+				}
+				return fresh, err
+			},
+		}
+	})
+	ending, other := ts.enrolWorkerPod(t), ts.enrolWorkerPod(t)
+
+	path := harnessPath(harnessClaim, newHarnessNonce(t))
+	if got := ts.askVerified(t, "the pod's proof with no end stored", harnessAccount, path, ts.harnessProof(t, ending, path, time.Now())); got.PodUID != ending.uid {
+		t.Fatalf("the pod's proof with no end stored answered pod %s, want %s", got.PodUID, ending.uid)
+	}
+
+	path = harnessPath(harnessClaim, newHarnessNonce(t))
+	p := ts.harnessProof(t, ending, path, time.Now())
+	endAfterTheProof.Store(&ending.uid)
+	status, body := ts.askHarness(t, harnessAccount, path, p)
+	select {
+	case err := <-stored:
+		if err != nil {
+			t.Fatalf("store the pod's end after its proof check: %v", err)
+		}
+	default:
+		t.Fatal("the route made no Replay call, so no end was stored between the proof check and the identity read")
+	}
+	var leased int
+	if err := ts.Store.Pool.QueryRow(context.Background(), `select count(*) from enrollments
+		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, ending.enrollmentID).Scan(&leased); err != nil {
+		t.Fatal(err)
+	}
+	if leased != 1 {
+		t.Fatalf("the stored end cut the pod's lease (%d leased rows), so the test cannot see whether the identity read checks stored ends", leased)
+	}
+	harnessRefused(t, "a proof of a pod whose end was stored after the proof check", status, body, http.StatusGone, "ENROLLMENT_NOT_LIVE")
+
+	path = harnessPath(harnessClaim, newHarnessNonce(t))
+	got := ts.askVerified(t, "another pod's proof after the end", harnessAccount, path, ts.harnessProof(t, other, path, time.Now()))
+	if got.PodUID != other.uid || got.EnrollmentID != other.enrollmentID {
+		t.Fatalf("another pod's proof after the end answered pod %s enrollment %s, want pod %s enrollment %s", got.PodUID, got.EnrollmentID, other.uid, other.enrollmentID)
+	}
 }
