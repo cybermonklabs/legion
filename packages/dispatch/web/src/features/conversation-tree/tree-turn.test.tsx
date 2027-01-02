@@ -80,10 +80,17 @@ const LOOSE = comment("c-loose", READER);
 const COMMENTS = [HEAD, REPLY, PERSON, LOOSE];
 const DAEMONS: MessageRead = { message: message("m-daemon"), replies: [] };
 
+const OPENING_ROW = rowIdOf("comment", "c-opening");
 const HEAD_ROW = rowIdOf("comment", HEAD.id);
 const PERSON_ROW = rowIdOf("comment", PERSON.id);
 
 const NODES = [
+  treeNode({
+    id: "c-opening",
+    kind: "comment",
+    made_at: "2026-12-20T07:00:00Z",
+    text: "The first post, where the tree opens.",
+  }),
   treeNode({
     id: HEAD.id,
     kind: "comment",
@@ -188,9 +195,9 @@ async function landedWithNote(tree: Drawn, id: string, what: string): Promise<vo
 test("a daemon's message the tree does not draw, addressed, lands the tree on its own landing row with the note that the thread is in the history, which leaves when the reader moves to another row", async () => {
   const user = userEvent.setup();
   const tree = drawTree({ id: DAEMONS.message.id, kind: "message" });
-  await landedWithNote(tree, PERSON_ROW, "the daemon's message");
+  await landedWithNote(tree, OPENING_ROW, "the daemon's message");
   expect(tree.row(rowIdOf("comment", DAEMONS.message.id)), "the tree drew the message").toBeNull();
-  await user.keyboard("k");
+  await user.keyboard("j");
   await waitFor(() => expect(selected()).toEqual([HEAD_ROW]));
   expect(notes(), "the note stayed after the reader moved on").toEqual([]);
 });
@@ -207,14 +214,18 @@ test("an agent's reply the tree does not draw, addressed, lands on the row it an
 
 test("a turn followed after the tree opened moves the landing to the row above it with the note", async () => {
   const tree = drawTree(undefined);
-  await waitFor(() => expect(selected()).toEqual([PERSON_ROW]));
+  await waitFor(() => expect(selected()).toEqual([OPENING_ROW]));
   expect(notes()).toEqual([]);
   tree.turnTo({ id: REPLY.id, kind: "comment" });
   await landedWithNote(tree, HEAD_ROW, "the followed reply");
 });
 
 test.each([
-  ["a person's comment the tree does not draw and the history does not hold", LOOSE.id, PERSON_ROW],
+  [
+    "a person's comment the tree does not draw and the history does not hold",
+    LOOSE.id,
+    OPENING_ROW,
+  ],
   ["a history turn the tree draws itself", HEAD.id, HEAD_ROW],
 ] as const)("%s, addressed, lands with no note", async (_, id, row) => {
   const tree = drawTree({ id, kind: "comment" });

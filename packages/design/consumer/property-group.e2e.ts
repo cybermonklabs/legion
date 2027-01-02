@@ -79,7 +79,7 @@ for (const scheme of SCHEMES) {
   });
 
   for (const width of [1024, 390] as const) {
-    test(`at ${width} px in ${scheme} a row is at least ${FACE[width]} px high, with 12 px muted labels, 14 px values and 12 px semibold muted headings`, async ({
+    test(`at ${width} px in ${scheme} a row is at least ${FACE[width]} px high, with 12 px muted labels, 14 px values and 12 px semibold headings in the ink colour`, async ({
       page,
     }) => {
       await openAll(page, width, scheme);
@@ -103,7 +103,7 @@ for (const scheme of SCHEMES) {
         });
         expect(row.value, row.name).toEqual({ size: "14px", line: "20px", colour: roles["text"] });
       }
-      const heading = { size: "12px", weight: "600", colour: roles["text-muted"] };
+      const heading = { size: "12px", weight: "600", colour: roles["text"] };
       expect(await wordsOf(page.getByRole("heading", { name: "About" }))).toEqual(heading);
       expect(await wordsOf(fold(page, "Where it sits").getByText("Where it sits"))).toEqual(
         heading
