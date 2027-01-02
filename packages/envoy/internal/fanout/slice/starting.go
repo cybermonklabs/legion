@@ -61,6 +61,9 @@ func (s *session) movesBy(list StoredList) bool {
 }
 
 func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
+	if s.row.FromListLogSeq == list.Entry.Seq {
+		s.row.SubagentBeforeList = nil
+	}
 	note := s.row.SubagentBeforeList
 	if s.movesBy(list) || note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
 		return

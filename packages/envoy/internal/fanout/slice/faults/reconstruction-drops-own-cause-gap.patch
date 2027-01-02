@@ -13,9 +13,9 @@ diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/inter
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -62,7 +62,7 @@
- 
- func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
+@@ -65,7 +65,7 @@
+ 		s.row.SubagentBeforeList = nil
+ 	}
  	note := s.row.SubagentBeforeList
 -	if s.movesBy(list) || note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
 +	if s.movesBy(list) || note == nil || c.began.LogSeq == 0 || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {

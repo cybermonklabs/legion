@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -41,10 +43,10 @@ func TestAPassCountsOnlyWhereOneStoreGaveAllOfIt(t *testing.T) {
 		{name: "names of a server that is behind", names: recordsState("records-a", 8), list: stored(9), after: recordInfo, want: bus.ErrStreamWentBack},
 		{name: "no record", names: recordsState("records-a", 9), list: []string{missing, recordsState("records-a", 9)}, after: recordInfo},
 		{name: "no record on a server that is behind", names: recordsState("records-a", 9), list: []string{missing, recordsState("records-a", 8)}, after: recordInfo, want: bus.ErrStreamWentBack},
-		{name: "a connection made again", names: recordsState("records-a", 9), list: stored(9), after: recordInfo, reconnected: true, want: errConnectionChanged},
+		{name: "a connection made again", names: recordsState("records-a", 9), list: stored(9), after: recordInfo, reconnected: true, want: ErrConnectionChanged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			answers := append([]string{recordInfo, recordInfo, row.names, row.names}, row.list...)
+			answers := append([]string{recordInfo, row.names, row.names}, row.list...)
 			s := recordStore(t, append(answers, row.after)...)
 			pass, err := s.Begin(t.Context())
 			require.NoError(t, err)
@@ -64,22 +66,44 @@ func TestAPassCountsOnlyWhereOneStoreGaveAllOfIt(t *testing.T) {
 }
 
 func TestAPassTakesNoNamesFromAFormerLeader(t *testing.T) {
-	now, former := recordsState("records-a", 100), recordsState("records-a", 80)
-	s := recordStore(t, now, former, former, former, now)
-	_, err := s.recordsInfo(t.Context())
-	require.NoError(t, err)
-	pass, err := s.Begin(t.Context())
-	if err == nil {
-		_, held, _ := pass.ReadReplaced(t.Context(), "ses_a")
-		t.Fatalf("a former leader's names count: ses_a replaced %v, and the pass ends with %v", held.Sessions, pass.End(t.Context()))
-	}
-	require.ErrorIs(t, err, bus.ErrStreamWentBack)
-	namesReplaced(t, s, now, recordsState("records-a", 100, "replaced.ses_a"), storedReplaced(t, 90), now)
+	synctest.Test(t, func(t *testing.T) {
+		now, former := recordsState("records-a", 100), recordsState("records-a", 80)
+		s := recordStore(t, now)
+		_, err := s.recordsInfo(t.Context())
+		require.NoError(t, err)
+		for _, waited := range []time.Duration{0, 0, formerLeads - time.Second} {
+			time.Sleep(waited)
+			s.api.Requests.(*recordAnswers).answers = []string{former, former, former, now}
+			pass, err := s.Begin(t.Context())
+			if err == nil {
+				_, held, _ := pass.ReadReplaced(t.Context(), "ses_a")
+				t.Fatalf("a former leader's names count: ses_a replaced %v, and the pass ends with %v", held.Sessions, pass.End(t.Context()))
+			}
+			require.ErrorIs(t, err, bus.ErrStreamWentBack)
+		}
+		namesReplaced(t, s, now, recordsState("records-a", 100, "replaced.ses_a"), storedReplaced(t, 90), now)
+	})
+}
+
+func TestAPassTakesAStoreThatStaysBehindItsHighestNumber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lost := recordsState("records-a", 80)
+		s := recordStore(t, recordsState("records-a", 100))
+		_, err := s.recordsInfo(t.Context())
+		require.NoError(t, err)
+		for _, waited := range []time.Duration{0, formerLeads} {
+			time.Sleep(waited)
+			s.api.Requests.(*recordAnswers).answers = []string{lost}
+			_, err = s.Begin(t.Context())
+			require.ErrorIs(t, err, bus.ErrStreamWentBack)
+		}
+		namesReplaced(t, s, lost, recordsState("records-a", 80, "replaced.ses_a"), storedReplaced(t, 70), lost)
+	})
 }
 
 func TestAPassAsksAgainWhereNobodyIsNamed(t *testing.T) {
 	plain := recordsState("records-a", 9)
-	namesReplaced(t, recordStore(t), plain, plain, plain, recordsState("records-a", 9, "replaced.ses_a"), storedReplaced(t, 9), plain)
+	namesReplaced(t, recordStore(t), plain, plain, recordsState("records-a", 9, "replaced.ses_a"), storedReplaced(t, 9), plain)
 }
 
 func storedReplaced(t *testing.T, seq uint64) string {

@@ -29,20 +29,20 @@ type Pass struct {
 }
 
 // Begin asks the leader which sessions have a record of replaced names, so that a Pass reads none that is missing. It
-// takes no state from before the last one that the process knows: for a moment after a broken link a former leader still
-// answers, and where the state and the names both come from there, End finds nothing wrong with them. No names at all
-// look like the answer to a question for the state alone, so they count only when the leader gives none twice.
+// takes no state from before the highest one that the process has seen of the same store: after a broken link a former
+// leader still answers for up to 20 seconds, and where the state and the names both come from there, End finds nothing
+// wrong with them. A store that gives lower numbers for 30 seconds has lost its end, and counts. No names at all look like the answer to a question for the state alone, so they count only when the leader gives none twice.
 func (s *Store) Begin(ctx context.Context) (*Pass, error) {
 	p := &Pass{s: s, connection: s.connection(), replaced: make(map[string]bool)}
-	known, err := s.beforeRecordsInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
+	highest := s.highestInfo(recordsStream)
+	var err error
 	if p.before, err = s.recordsInfo(ctx); err != nil {
 		return nil, err
 	}
-	if err := sameStore(known, p.before); err != nil {
-		return nil, err
+	if highest.ID != "" {
+		if err := sameStore(highest, p.before); err != nil {
+			return nil, err
+		}
 	}
 	prefix := recordsSubject + "replaced."
 	for asked := 0; asked < 2 && len(p.replaced) == 0; asked++ {

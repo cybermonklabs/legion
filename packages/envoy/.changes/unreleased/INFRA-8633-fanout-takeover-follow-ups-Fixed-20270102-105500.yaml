@@ -4,6 +4,7 @@ body: |-
   the old way delivered that mail, or fan-out copies it. A fan-out process that takes all slices at once reads at most 96
   session records at a time, so that a slow store no longer fails the takeover. After a message server dies suddenly, a
   slice asks again each second for the reader of its rows, where it waited up to six seconds for the next leader.
+  It takes the names of replaced agents only from the server that leads now, and not from one that no longer does.
 time: 2027-01-02T10:55:00Z
 custom:
   Issue: INFRA-8633
