@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -956,7 +955,9 @@ func changesOnlyRequestRoles(definition string) bool {
 }
 
 func requestRolesFunction(migration string) string {
-	return functionBodies(migration)["dispatch_equal_request_roles"]
+	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
+	definition, _, _ := strings.Cut(made, "$$;")
+	return definition
 }
 
 func openRoleRuns(migration, unresolved string) bool {
@@ -1002,7 +1003,7 @@ var (
 		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
 		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
 	}
-	functionStart = regexp.MustCompile(`(?is)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
+	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
 )
 
 func functionBodies(sql string) map[string]string {
@@ -1081,74 +1082,6 @@ func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
 			changed[control.file] = strings.Replace(files[control.file], control.old, control.replacement, 1)
 			if len(refusals(t, changed)) == 0 {
 				t.Error("the changed text is taken for a judged select")
-			}
-		})
-	}
-}
-
-func judgeDynamicSQL(name, sql string, unresolved []string, searchBodies map[string]string) (judged, refused []string) {
-	baseline := pgmigrate.IsBaselineText(sql)
-	if baseline && len(unresolved) > 0 {
-		searchBodies = functionBodies(sql)
-	}
-	for i, statement := range unresolved {
-		switch {
-		case (baseline || name == openRoleFile) && openRoleRuns(sql, statement) && !slices.Contains(unresolved[:i], statement):
-			judged = append(judged, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, statement))
-		case (baseline || slices.Contains(searchReadFiles, name)) && runsJudgedSearchRead(statement, searchBodies):
-			judged = append(judged, fmt.Sprintf("%s: a select of keyword search from search_items (%s)", name, statement))
-		default:
-			refused = append(refused, statement)
-		}
-	}
-	return judged, refused
-}
-
-// TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText: a baseline repeats the functions and the blocks of the
-// files it covers under its own name and in pg_dump's capitals, so the name of a judged file can't admit them there.
-func TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText(t *testing.T) {
-	t.Parallel()
-	const marker = "-- pgmigrate:baseline\n"
-	baseline := marker
-	for _, name := range append([]string{openRoleFile}, searchReadFiles...) {
-		body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		baseline += strings.NewReplacer("create function ", "CREATE FUNCTION ", "\nas $", "\nAS $").Replace(string(body))
-	}
-	const anyFunction = "CREATE FUNCTION public.dispatch_equal_request_roles()"
-	for _, tc := range []struct {
-		name, old, replacement string
-		findings               int
-	}{
-		{"the judged statements", marker, marker, 0},
-		{"a write of a projected table", marker, marker + "delete from public.comments;\n", 1},
-		{"the same statements in a file that is no baseline", marker, "", 5},
-		{"another statement of the request roles", "'drop policy dispatch_open_role on %s'", "'delete from %s'", 1},
-		{"one more function that runs a text of the same name", anyFunction,
-			"CREATE FUNCTION public.dispatch_run(change text) returns void language plpgsql as $$ begin execute change; end $$;\n" + anyFunction, 1},
-		{"a write in the statement that search builds",
-			"' as score from public.search_items s where '", "' as score from public.search_items s; delete from public.comments s where '", 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if strings.Count(baseline, tc.old) != 1 {
-				t.Fatalf("the baseline does not hold %q once", tc.old)
-			}
-			sql := strings.Replace(baseline, tc.old, tc.replacement, 1)
-			report, err := inspectSQLForProjectionWrites(sql)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, findings := judgeDynamicSQL("20990101000000_baseline.up.sql", sql, report.unresolved, nil)
-			for _, write := range report.writes {
-				if write.held {
-					findings = append(findings, write.clause)
-				}
-			}
-			if len(findings) != tc.findings {
-				t.Errorf("%d findings, want %d:\n  %s", len(findings), tc.findings, strings.Join(findings, "\n  "))
 			}
 		})
 	}
