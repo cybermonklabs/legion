@@ -596,7 +596,6 @@ exports_files(
         "fixtures/envoy-native/publisher-source.json",
         "fixtures/envoy-native/role-calls.json",
         "fixtures/envoy-native/role-chain.json",
-        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-pass.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/session-list.json",
@@ -644,6 +643,15 @@ exports_files(
 exports_files(
     ["fixtures/envoy-native/source-session.json"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-lease-read.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+        "//packages/envoy/listenerwire/native:__pkg__",
+    ],
 )
 
 # keep
