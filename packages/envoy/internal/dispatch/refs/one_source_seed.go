@@ -360,7 +360,10 @@ func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx
 	if after != nil {
 		statement = statements.after
 	}
-	args := statements.args(limit, after)
+	args := []any{limit}
+	if after != nil {
+		args = append(args, *after)
+	}
 	candidates, last, err := readOneSourceBatch(ctx, tx, statement, args, &batch)
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("read a batch of %s sources the one source seed owes: %w", batch.Kind, err)
