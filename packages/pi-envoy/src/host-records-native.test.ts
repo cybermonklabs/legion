@@ -1726,6 +1726,55 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
+  test(
+    "a new conversation runs a command that was sent before its records opened, once",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const startedAt = Date.now() - 30_000;
+      const activation = earlierRow("custom", { customType: "session_activation" }, startedAt);
+      const journal = new ConfirmedJournal([activation]);
+      const { host, envoy } = await start("sent-before", new StandInEnvoy(), { cwd }, journal);
+      const raw = personMail({ body: "!echo run >> runs", issuedAt: startedAt + 10_000 });
+      host.dispatch.stores(raw);
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+    })
+  );
+
+  test.each([
+    { state: "has not read the first line", since: "nothing", lines: 1 },
+    { state: "has read the first line", since: "an answer", lines: 2 },
+    { state: "no longer sees the first line", since: "a-clear", lines: 2 },
+  ])(
+    "one loss that Envoy tells twice is told $lines times to an agent that $state",
+    async ({ since, lines }) =>
+      await inRow(async () => {
+        const { host, envoy } = await start(`loss-after-${since}`);
+        const at = Date.now() - HOUR;
+        const tell = (gap_id: string) => {
+          const word = Promise.withResolvers<HostWord>();
+          const gap = { gap_id, kind: "lost", session: RECORDED_SESSION, since: at } as const;
+          envoy.library.options.host.give({
+            kind: "gap",
+            gap: { ...gap, mailbox_id: "mailbox-a" },
+            answer: word.resolve,
+          });
+          return word.promise;
+        };
+        expect(await tell("a".repeat(32))).toBe("handled");
+        if (since === "an answer")
+          host.journal().append("message", { message: { role: "assistant", stopReason: "stop" } });
+        if (since === "a-clear") host.journal().append("reset_boundary", {});
+        expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled");
+        expect(host.shown("may be missing")).toHaveLength(lines);
+      })()
+  );
+
   const queuedAtTheMove = async (label: string, body = WORDS) => {
     const envoy = new StandInEnvoy("legacy");
     const { host } = await start(label, envoy);
@@ -2086,6 +2135,99 @@ test(
     expect(envoy.library.options.start.replaced).toEqual([{ session: RECORDED_SESSION }]);
   })
 );
+test.each([
+  { kept: "on the disk", went: "a person has gone back to", hasReturned: true },
+  { kept: "on the disk", went: "nobody has gone back to", hasReturned: false },
+  { kept: "in a database", went: "a person has gone back to", hasReturned: true },
+  { kept: "in a database", went: "nobody has gone back to", hasReturned: false },
+])(
+  "a new conversation that Envoy has not answered, kept $kept and opened again, names the one before it only where nobody went back: $went it",
+  ({ kept, hasReturned }) =>
+    inRow(async () => {
+      const stored = new Map<string, string>();
+      const options = {
+        sessionDirectory: configDirectory,
+        ...(kept === "in a database" ? { database: stored } : {}),
+      };
+      const { host, envoy } = await start("went-back", new StandInEnvoy(), options);
+      let older = host.journal();
+      const keep = (): void => {
+        const text = older.rows.map((row) => JSON.stringify(row)).join("\n");
+        const path = join(configDirectory, `${RECORDED_SESSION}.jsonl`);
+        if (kept === "in a database") stored.set(path, text);
+        else writeFileSync(path, text);
+      };
+      const go = async (journal: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+        const asked = envoy.requests.length + 1;
+        keep();
+        await host.switchTo(journal, reason);
+        await until(
+          "the conversation to ask for its path",
+          rowProbe(() => envoy.requests.length === asked)
+        );
+        await settle();
+      };
+      const next = new ConfirmedJournal([], NEXT_SESSION);
+      await go(next, "new");
+      expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+      expect(JSON.stringify(older.rows)).toContain('"leftId"');
+      if (hasReturned) {
+        older = older.reopened("all");
+        await go(older, "resume");
+        await go(next.reopened("all"), "resume");
+        await until(
+          "the newer conversation to open its mail",
+          rowProbe(() => envoy.libraries.at(-1)?.options.session === NEXT_SESSION)
+        );
+        expect(envoy.library.options.start.replaced).toEqual([]);
+      }
+      keep();
+      const { envoy: later } = await startAgain(
+        "went-back-again",
+        host,
+        undefined,
+        undefined,
+        options
+      );
+      expect(later.library.options.start.replaced).toEqual(
+        hasReturned ? [] : [{ session: RECORDED_SESSION }]
+      );
+    })()
+);
+
+const typed = { message: { role: "user", content: [{ type: "text", text: WORDS }] } };
+test.each([
+  { first: "on the native path", path: "native", isNew: true, topics: [] },
+  { first: "on the relay", path: "legacy", isNew: false, topics: "not-known" },
+] as const)(
+  "a session whose first start, $first, ended before Envoy had stored a list is new at its next start: $isNew",
+  async ({ path, isNew, topics }) =>
+    await inRow(async () => {
+      const { host } = await start(`first-${path}`, new StandInEnvoy(path));
+      if (path === "legacy")
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+      host.journal().append("message", typed);
+      const { envoy } = await startAgain(`first-${path}-again`, host, undefined, "all");
+      const { host: asked, start: given } = envoy.library.options;
+      expect(given.isNew).toBe(isNew);
+      expect(await asked.wholeList()).toEqual(topics);
+    })()
+);
+
+test(
+  "a session with a conversation and without a record has lost its list",
+  inRow(async () => {
+    const journal = new ConfirmedJournal([earlierRow("message", typed)]);
+    const { envoy } = await start("no-record", undefined, {}, journal);
+    const { host: asked, start: given } = envoy.library.options;
+    expect(given.isNew).toBe(false);
+    expect(await asked.wholeList()).toBe("not-known");
+  })
+);
+
 test(
   "a new conversation gets what the one before it left open or unread, and nothing that it handled",
   inRow(async () => {
