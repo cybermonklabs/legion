@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,18 @@ const handoverAttemptPrefix = "handover-"
 
 func HandoverSubject(role, previous, successor string) string {
 	return TakeoverSubject(role, previous, handoverAttemptPrefix+successor)
+}
+
+const handoverNoticeAttemptPrefix = "notice-"
+
+// HandoverNoticeSubject holds the identifiers of the notice that role's handover from previous to
+// successor is pending. Its attempt never reads as a handover's, whatever successor is.
+func HandoverNoticeSubject(role, previous, successor string) string {
+	return TakeoverSubject(role, previous, handoverNoticeAttemptPrefix+successor)
+}
+
+func holdsHandoverNotice(subject string) bool {
+	return strings.HasPrefix(subject[strings.LastIndexByte(subject, '.')+1:], handoverNoticeAttemptPrefix)
 }
 
 func TakeoverSuccessor(subject string) (string, bool) {
@@ -186,16 +199,13 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	if role != "" {
 		filter = TakeoverSubjectPrefix + role + ".>"
 	}
-	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-	})
-	eventline.APIError("Client.TakeoverRecords", "STREAM.INFO", err)
+	info, err := c.subjectsHeld(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}
 	subjects := make([]string, 0, len(info.State.Subjects))
 	for subject, held := range info.State.Subjects {
-		if held > 0 && strings.HasPrefix(subject, TakeoverSubjectPrefix) {
+		if held > 0 && strings.HasPrefix(subject, TakeoverSubjectPrefix) && !holdsHandoverNotice(subject) {
 			subjects = append(subjects, subject)
 		}
 	}
@@ -288,7 +298,8 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 }
 
 // SessionFloor is how far a session has read. Known is false where nothing says it. Consumer says that the session has
-// a consumer. Without one the floor is that of its resume record, which only the delete of its consumer writes.
+// a consumer. Without one the floor is that of its resume record, which only the delete of its consumer writes, or the
+// start of a stay that has had no consumer yet (SetReturns), which is 0 in a stream that the session has never read.
 type SessionFloor struct {
 	Floor    uint64
 	Known    bool
@@ -308,20 +319,33 @@ func (c *Client) SessionReadFloorInTurn(ctx context.Context, sessionID string) (
 }
 
 func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last lastStoredRead) (SessionFloor, error) {
-	consumers := c.sessionReader()
+	reader := c.sessionReader()
+	consumers := cmp.Or(c.sessionConsumers.Load(), reader)
+	back := consumers.returnOf(sessionID)
 	info, err := consumers.Info(ctx, sessionID)
+	if err == nil && !back.IsOf(ConsumerStay(info)) {
+		err = notOfThisStay(sessionID)
+	}
 	if err == nil {
 		return SessionFloor{Floor: ackFloor(info), Known: true, Consumer: true}, nil
 	}
 	if !errors.Is(err, ErrSessionConsumerNotFound) {
 		return SessionFloor{}, err
 	}
-	state, err := consumers.streamState(ctx)
+	state, err := reader.streamState(ctx)
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	floor, known, err := consumers.resumeFloorBy(ctx, sessionID, state.id, last)
-	return SessionFloor{Floor: floor, Known: known}, err
+	record, known, err := reader.resumeRecordBy(ctx, sessionID, state.id, last, back)
+	return SessionFloor{Floor: record.Floor, Known: known || err == nil && back.Stay != 0}, err
+}
+
+// ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, which refuses the
+// call until it has read the cutover marker. In a converted store the consumer's fixed name would answer that the
+// session has none. The resume record stays c's own read, inside its limit on reads by number.
+func (c *Client) ReadSessionConsumersThrough(consumers *SessionConsumers) {
+	c.sessionConsumers.Store(consumers)
+	c.sessionReader().returned = consumers.returnOf
 }
 
 func (c *Client) sessionReader() *SessionConsumers {
@@ -331,12 +355,18 @@ func (c *Client) sessionReader() *SessionConsumers {
 
 // FirstStoredMessageSince reads the first message on subject stored at or after since, by
 // NextStoredMessage's rule: it answers nats.ErrMsgNotFound only where the newest message the
-// stream's leader lists on subject was stored before since, or it lists none.
+// stream's leader lists on subject was stored before since, or it lists none. It passes by each
+// message from before since that it is given: a server can give one request the answer of another,
+// and a new leader whose clock is behind stores a message at an earlier time than the one before it.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "since", since: since}, func() (StoredMessage, error) {
+	stored, err := c.storedPastMiss(ctx, storedRead{subject: subject, read: "since", since: since}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			StartTime time.Time `json:"start_time"`
 			NextFor   string    `json:"next_by_subj"`
 		}{StartTime: since.UTC(), NextFor: subject}, searchReadTry)
 	}, func(end storedEnd) bool { return end.seq != 0 && !end.time.Before(since) })
+	for err == nil && stored.Time.Before(since) {
+		stored, err = c.NextStoredMessage(ctx, subject, stored.Sequence+1)
+	}
+	return stored, err
 }

@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
@@ -23,6 +24,7 @@ export interface TreeKeyboard {
   readonly onEdit: (row: string, node: TreeNode) => void;
   readonly onEditEnd: () => void;
   readonly onFold: (id: string, open: boolean) => void;
+  readonly onMove?: (row: HTMLElement) => void;
   readonly onOpenDeeper: (id: string) => void;
   readonly onPin: (row: string) => void;
   readonly onReport: (line: string) => void;
@@ -164,13 +166,24 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const control = rowElement()?.querySelector<HTMLButtonElement>(rowActionSelector(action));
     return control == null || control.disabled ? null : control;
   };
+  const focusedMargin = () => {
+    const margin = document.activeElement?.closest("[data-text-margin]");
+    return margin != null && tree.container.current?.contains(margin) ? margin : undefined;
+  };
+  const marginReplyButton = (margin: Element) =>
+    margin.querySelector<HTMLButtonElement>("button[data-thread-reply]");
+  const marginReplyField = (margin: Element) =>
+    margin.querySelector<HTMLTextAreaElement>("[data-thread-reply-editor] textarea:not(:disabled)");
   const rowStops = (): HTMLElement[] => {
     const row = focusedItem();
     if (row === null) return [];
     const chips = [...row.querySelectorAll<HTMLElement>("[data-node-chip] a[href]")];
     const rest = [...row.querySelectorAll<HTMLElement>("a[href]")];
     const controls = [...row.querySelectorAll<HTMLElement>("button, summary")].filter(
-      (control) => control.tabIndex < 0 && !control.matches(":disabled") && !pressedByAKey(control)
+      (control) =>
+        control.tabIndex < 0 &&
+        (control === document.activeElement || !control.matches(HELD)) &&
+        !pressedByAKey(control)
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
@@ -181,6 +194,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
     moveToRow(target);
+    tree.onMove?.(target);
   };
   const goTo = (id: string): void => {
     tree.onReport("");
@@ -435,6 +449,13 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "r",
       label: `${CONTROL_LABELS.reply} to the focused row`,
       run: () => {
+        const margin = focusedMargin();
+        if (margin != null) {
+          const button = marginReplyButton(margin);
+          if (button !== null) button.click();
+          else marginReplyField(margin)?.focus();
+          return;
+        }
         const node = focusedRow()?.node;
         const item = node === undefined ? undefined : replyItemOf(node);
         if (item === undefined || tree.writer === undefined) return;
@@ -442,6 +463,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         tree.writer.replyTo(item);
       },
       when: () => {
+        const margin = focusedMargin();
+        if (margin != null) {
+          return marginReplyButton(margin) !== null || marginReplyField(margin) !== null;
+        }
         const node = focusedRow()?.node;
         return tree.writer !== undefined && node !== undefined && replyItemOf(node) !== undefined;
       },

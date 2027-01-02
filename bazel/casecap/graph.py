@@ -174,7 +174,7 @@ def compare(head, before, defaults, problems, *, base_tests=None, unloaded_packa
         if (
             base_tests is not None
             and label in defaults
-            and source[0] not in base_tests
+            and not runs_of(source[0]) & base_tests
             and row.cap > DEFAULT
             and not same_unread_case
         ):
@@ -245,6 +245,11 @@ def route(graph, public):
     return chain
 
 
+def runs_of(label):
+    """The targets that show a test of this name runs: itself, or its first part where it is split."""
+    return {label, f"{label}_shard_1"}
+
+
 def case_owners(graph):
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
@@ -252,7 +257,7 @@ def case_owners(graph):
     return {
         label: match[1]
         for label in capped
-        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and match[1] in capped
+        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and capped & runs_of(match[1])
     }
 
 
@@ -267,16 +272,6 @@ def env_of(graph, label):
             raise ValueError(f"{label}: ambiguous {entry['key']} declaration")
         env[entry["key"]] = entry["value"]
     return env
-
-
-def rig_binaries(graph):
-    return {
-        binary
-        for label, rule in graph.rules.items()
-        if rule.kind == "rig_binaries"
-        for binary in graph.values(label, "binaries")
-        if binary in graph.rules and "manual" in graph.values(binary, "tags")
-    }
 
 
 def runners_of(graph, public, chain):
@@ -369,11 +364,10 @@ def declarations(graph, ceilings, head, root, problems, warnings=None):
     fragments = set()
     defaults = {}
     all_tests = set(graph.tests())
-    fixtures = rig_binaries(graph)
     for label, ceiling in ceilings.items():
         # The wrapper inventory checks that every ci-inner has an owner, including
         # source-only fixtures held through a filegroup rather than direct public data.
-        if label in fixtures or "ci-inner" in graph.values(label, "tags"):
+        if "ci-inner" in graph.values(label, "tags"):
             continue
         owner = owners.get(label, label)
         try:
@@ -450,9 +444,9 @@ def transitive_readers(graph, file):
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
             rule = graph.rules.get(reader)
-            # These providers read source sets, export archives or the Go executable
-            # itself, not the supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "go_export_data", "rig_binaries"):
+            # These providers read source sets or the Go executable itself, not the
+            # supplying rule's default runfiles.
+            if rule and rule.kind in ("go_srcs", "rig_binaries"):
                 continue
             if reader not in reached:
                 reached.add(reader)

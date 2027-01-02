@@ -1,7 +1,7 @@
+import type { DispatchEvent, DisplayTree } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -210,7 +210,8 @@ export function EventBody({
             message ? "message" : "comment",
             event.payload.id,
             event.issue_key,
-            event.question_document
+            event.question_document,
+            event.actor.kind
           )}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}

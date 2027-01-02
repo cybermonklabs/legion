@@ -23,7 +23,7 @@ C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the
 target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
 where rules_go compiles without cgo.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
-on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
+on a binary, such as the daemon's move fixture, are vetted when Bazel builds that binary.
 """
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
@@ -68,7 +68,7 @@ VET_ANALYZERS = [
     "waitgroup",
 ]
 
-_VET_MODULES = ["packages/daemon", "packages/envoy", "packages/envoy/infra"]
+_VET_MODULES = ["dispatch/internal", "packages/daemon", "packages/envoy", "packages/envoy/infra"]
 
 def vet_module(package):
     for module in reversed(_VET_MODULES):
@@ -302,7 +302,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     with_tools_test(
         name = name + "_tag_sets",
         size = "small",
-        args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + sets,
+        args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + [chosen or "''" for chosen in sets],  # Bazel drops an empty argument.
         test = ":%s_tag_sets_command" % name,
         tags = tag_set_test_tags,
         tools = [

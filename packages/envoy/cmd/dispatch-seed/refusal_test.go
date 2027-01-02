@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
-	"maps"
 	"strings"
 	"testing"
 
@@ -138,54 +136,34 @@ func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
 	}
 }
 
-func TestRunPlanRefusesADatabaseURL(t *testing.T) {
-	at := "@"
-	dsn := "postgres://seed:zqsecret0123" + at + "db.invalid/dispatch"
-	for _, value := range []string{dsn, ""} {
+// --stored-questions writes no seed data set, so it refuses an explicit --application-name, also
+// an empty one, by the flag's name alone.
+func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"hidden-identity", ""} {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{"--plan", "--database-url=" + value}, &stdout, &stderr)
+		code := run(t.Context(), []string{"--stored-questions", "--application-name=" + value}, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 ||
-			stderr.String() != "dispatch-seed: --database-url cannot be used with --plan\n" {
+			stderr.String() != "dispatch-seed: --application-name cannot be used with --stored-questions\n" {
 			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
 		}
 	}
 }
 
-func TestRunPlanRefusesNoMigrate(t *testing.T) {
-	for _, arg := range []string{"--no-migrate", "--no-migrate=false"} {
-		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{arg, "--plan"}, &stdout, &stderr)
-		if code != 2 || stdout.Len() != 0 ||
-			stderr.String() != "dispatch-seed: --no-migrate cannot be used with --plan\n" {
-			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
-	t.Setenv("DATABASE_URL", "not a Postgres DSN")
+// The seed writes the events after the issues, the documents and the comments. Without this refusal it filled those tables first.
+func TestRunRefusesASchemaWithoutTheEventDeliveryStateBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, err := database.Pool.Exec(t.Context(), `drop table event_delivery_state cascade`)
+	seedRequire(t, err)
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"--plan", "--scale", "0.001"}, &stdout, &stderr)
-	if code != 0 || stderr.Len() != 0 {
-		t.Fatalf("run = %d, stderr %q; want exit 0 with no stderr", code, stderr.String())
+	if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 1 {
+		t.Errorf("run on a schema without event_delivery_state = %d, want 1; stderr %q", code, stderr.String())
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(stdout.Bytes(), &fields); err != nil || len(fields) != 3 {
-		t.Fatalf("stdout = %q; want exactly one JSON object with three fields: %v", stdout.String(), err)
+	if want := "dispatch-seed: the database has no table event_delivery_state"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
-	var got searchPlan
-	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatalf("decode the plan: %v", err)
-	}
-	if got.Scale != 0.001 {
-		t.Errorf("scale = %v, want 0.001", got.Scale)
-	}
-	want := map[string]int{"issue": 20, "document_block": 567, "comment_block": 370, "message_block": 60, "ask_part": 80}
-	if !maps.Equal(got.Kinds, want) {
-		t.Errorf("kinds = %v, want %v", got.Kinds, want)
-	}
-	if got.Total != 1097 {
-		t.Errorf("total = %d, want 1097", got.Total)
+	if err := refuseFilledDatabase(t.Context(), database); err != nil {
+		t.Errorf("after the refused run: %v", err)
 	}
 }

@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -373,6 +374,58 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 	}
 }
 
+type withoutNestedLoops struct{ explaintest.Beginner }
+
+func (db withoutNestedLoops) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.Beginner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `set local enable_nestloop = off`); err != nil {
+		return nil, errors.Join(err, tx.Rollback(context.WithoutCancel(ctx)))
+	}
+	return tx, nil
+}
+
+const bm25CountsFillScanThatJoins = `
+	select s.kind, s.id, $3 or c.stamp is null
+	  from search_items s
+	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 where (s.kind, s.id) > ($1, $2)
+	 order by s.kind, s.id
+	 limit $4`
+
+// A join lets the planner read the counts from their first row up to the cursor in every batch, which
+// makes the pass quadratic in the number of long items. The planner takes such a plan only on tables
+// far larger than a test's, so the test forbids the nested loop that it would take here instead.
+func TestBM25CountsFillReadsTheCountsOfItsOwnBatchAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsExec(t, db, "comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', lpad(i::text, 4, '0'), now(), 'comment', i::text, 'small', ''::tsvector from generate_series(1, 5000) i`)
+	seedSearchItemsExec(t, db, "counts of each comment", `insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+		select kind, id, '{small}', '{1}', 1, 'a stamp' from search_items`)
+	seedSearchItemsExec(t, db, "statistics", `analyze search_items, search_items_bm25_terms`)
+	check := func(tb testing.TB, statement string) {
+		plan := explaintest.ExplainBuffered(tb, ctx, withoutNestedLoops{db.Pool},
+			explaintest.Statement{SQL: statement, Args: []any{"comment", "4000", false, BM25CountsFillBatch}}, "force_custom_plan", "json")
+		var read float64
+		for _, scan := range explaintest.ScanReads(tb, plan) {
+			if scan.Relation == "search_items_bm25_terms" {
+				read += scan.RowsRead
+			}
+		}
+		if read < 1 || read > BM25CountsFillBatch {
+			tb.Errorf("a batch of %d items read %.0f rows of counts, want one for each item at most:\n%s", BM25CountsFillBatch, read, plan)
+		}
+	}
+	check(t, bm25CountsFillScanQuery)
+	explaintest.RequireControlFails(t, "a batch that joins the counts", "the control",
+		"a batch that looks up its own items from one that reads the counts from the beginning", nil,
+		func(tb testing.TB) { check(tb, bm25CountsFillScanThatJoins) })
+}
+
 func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	t.Parallel()
 	cheap := bm25CountsFillBatchResult{held: time.Millisecond}
@@ -418,8 +471,7 @@ func TestBM25CountsRefuseNullElements(t *testing.T) {
 	}
 	for _, write := range malformed {
 		_, err := db.Pool.Exec(ctx, write.update, id)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "search_items_bm25_terms_elements" {
+		if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "search_items_bm25_terms_elements" {
 			t.Fatalf("%s: error %v; want the check search_items_bm25_terms_elements to refuse it", write.name, err)
 		}
 	}

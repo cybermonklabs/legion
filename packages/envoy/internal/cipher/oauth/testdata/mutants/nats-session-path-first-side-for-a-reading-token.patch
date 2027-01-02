@@ -1,0 +1,15 @@
+# nats-session-path-first-side-for-a-reading-token: a listener's word counts for a token that the hub takes for no session's.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordReachesTheStoreForASessionsTokenAlone/a_token_that_only_reads_and_no_path
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/only-reads/bound-to-nobody/on-legacy
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -166,7 +166,7 @@
+ 	}
+ 	_, notASession := ciphertoken.SessionCaller(answer)
+ 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
+-	if asks == servedPath && notASession == nil {
++	if asks == servedPath {
+ 		now := p.validityNow()
+ 		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil
+ 	}

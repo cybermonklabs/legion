@@ -62,6 +62,10 @@ type Delivery struct {
 	Session string `json:"session"`
 }
 
+func (d Delivery) names(head, session string) bool {
+	return d.Event.Head == head && d.Session == session
+}
+
 type Record struct {
 	PullRequest
 	Base          string              `json:"base,omitempty"`
@@ -151,6 +155,26 @@ func (r Record) Due(now time.Time) bool {
 		return false
 	}
 	return r.Owed || (r.First != nil && t >= r.First.At+ConfirmWait.Milliseconds())
+}
+
+func (r Record) dueAt(now time.Time) (time.Time, bool) {
+	if r.Resolved || r.MovedTo != nil || r.Closed || !r.Owed && r.First == nil {
+		return time.Time{}, false
+	}
+	at := max(ms(now), r.NextReadAt)
+	if r.Claim != nil {
+		at = max(at, r.Claim.Until)
+	}
+	if !r.Owed {
+		at = max(at, r.First.At+ConfirmWait.Milliseconds())
+	}
+	if r.InterestUntil != 0 && at >= r.InterestUntil {
+		return time.Time{}, false
+	}
+	if at == ms(now) {
+		return now, true
+	}
+	return time.UnixMilli(at), true
 }
 
 func (r *Record) Owe(base string) {
@@ -248,14 +272,11 @@ func (r Record) prunable(now time.Time) bool {
 		(r.Claim == nil || r.Claim.Until <= t)
 }
 
-func (r *Record) Published(head string, sessions []string) bool {
+func (r *Record) Published(head string) bool {
 	if r.Pending == nil || r.Pending.Head != head {
 		return false
 	}
 	r.Pending = nil
-	for _, session := range sessions {
-		r.recordDelivery(head, session)
-	}
 	return true
 }
 
@@ -263,13 +284,15 @@ func (r *Record) queue(e Event, session string) bool {
 	if r.MovedTo != nil || slices.Contains(r.Delivered[e.Head], session) {
 		return false
 	}
-	for _, delivery := range r.Queued {
-		if delivery.Event.Head == e.Head && delivery.Session == session {
-			return false
-		}
+	if r.queues(e.Head, session) {
+		return false
 	}
 	r.Queued = append(r.Queued, Delivery{Event: e, Session: session})
 	return true
+}
+
+func (r *Record) queues(head, session string) bool {
+	return slices.ContainsFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r *Record) recordDelivery(head, session string) {
@@ -282,7 +305,7 @@ func (r *Record) recordDelivery(head, session string) {
 	if r.Standing != nil && r.Standing.Head == head && !slices.Contains(r.Reached, session) {
 		r.Reached = append(r.Reached, session)
 	}
-	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.Event.Head == head && d.Session == session })
+	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r Record) CopyOwed(sessions []string) []string {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the Inbox drawer and in the Inbox's list, after the answer to the last question, the keyboard focus goes to a control of the question above that does not send, such as its head, so a second Ctrl+Enter sends nothing. Before, the focus went to a button in that question's answer, and a second Ctrl+Enter sent the option picked there earlier.
+time: 2026-12-31T08:06:40Z
+custom:
+  Issue: INFRA-6758

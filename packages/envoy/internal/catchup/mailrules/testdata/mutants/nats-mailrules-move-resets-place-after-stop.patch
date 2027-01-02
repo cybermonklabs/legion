@@ -1,0 +1,13 @@
+# nats-mailrules-move-resets-place-after-stop: a stopped first list skips mail copied in between.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWhichListIsTheFirstAfterAMove/stopped_before_list
+--- a/packages/envoy/internal/catchup/mailrules/move.go
++++ b/packages/envoy/internal/catchup/mailrules/move.go
+@@ -59,6 +59,7 @@
+ 	}
+ 	if f.RecordMove == f.Move && f.FirstListOpen {
+ 		out.First = true
++		out.SetPlace = true
+ 	} else if f.RecordMove == f.Move || f.CopyMove == f.Move || (saved && f.Saved.LogID == f.LogID) {
+ 		out.Gap = true
+ 		return out

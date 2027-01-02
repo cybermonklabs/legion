@@ -25,13 +25,13 @@ import (
 func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	t.Helper()
 	armed := new(atomic.Bool)
-	deps.holdRead = func() {
+	setAfterHoldRead(t, deps, func() {
 		if armed.CompareAndSwap(true, false) {
 			if err := writePublisherHold(context.Background(), database, uuid.New()); err != nil {
 				t.Errorf("take the publisher hold over: %v", err)
 			}
 		}
-	}
+	})
 	return armed
 }
 
@@ -47,10 +47,10 @@ func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	database := tracedStore(t, rig.database, backendPIDTrace{record, taker})
 	deps := rig.deps()
 	deps.Store = database
-	deps.holdLocked = func() {
+	setAfterHoldLocked(t, &deps, func() {
 		close(locked)
 		<-release
-	}
+	})
 	outbox := holding(t, deps)
 	event := expiredOnce(t, rig, outbox, role)
 	passed := make(chan struct{})
@@ -158,7 +158,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(fake))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(fake), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps := rig.withIssueMessages(t, rig.deps())
 	var finalLock atomic.Bool
-	deps.holdLocked = func() { finalLock.Store(true) }
+	setAfterHoldLocked(t, &deps, func() { finalLock.Store(true) })
 	outbox := New(deps)
 	outbox.holdClock = fake
 	hold, _ := outbox.tryHold(ctx)

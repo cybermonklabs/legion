@@ -1,0 +1,500 @@
+import { beforeAll, expect, jest, spyOn } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
+import { createProofEditor, type ProofEditorHandle } from "@legion/proof-editor";
+import { TextSelection, Y } from "@legion/proof-editor/testing";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { Link, MemoryRouter } from "react-router-dom";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { issueSummary } from "../../__tests__/issue-picks";
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { test } from "../../__tests__/unmounting-test";
+import { userOnFakeClock } from "../../__tests__/user";
+import { api, NetworkError } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { documentIssueQuery } from "../../api/issue-query";
+import { liveSocketFor } from "../../api/live-socket";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { parseIssueListReference } from "../refs/routes";
+import { StandaloneParagraphClassifier } from "../refs/standalone-paragraphs";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { IssueQueryTable } from "./IssueQueryTable";
+
+type Filters = NonNullable<Parameters<typeof api.get<"/api/v2/issues">>[2]>;
+
+interface TestPage {
+  readonly items: readonly (typeof issueSummary & { readonly last_event_id: number })[];
+  readonly limit: number;
+  readonly offset: number;
+  readonly total: number;
+}
+
+function page(title?: string): TestPage {
+  const items = title === undefined ? [] : [{ ...issueSummary, title, last_event_id: 1 }];
+  return { items, limit: 250, offset: 0, total: items.length };
+}
+
+function answerIssues(
+  answer: (filters: Filters, signal: AbortSignal | undefined) => TestPage | Promise<TestPage>
+) {
+  return spyOn(api, "get").mockImplementation(async (path, _, filters, options) => {
+    if (path !== "/api/v2/issues") throw new Error(`Unexpected read ${path}`);
+    return (await answer(filters as Filters, options?.signal)) as never;
+  });
+}
+
+function queryOf(text: string) {
+  const query = parseIssueListReference(`dispatch://issues?${text}`);
+  if (query === undefined) throw new Error(`Invalid issue query fixture ${text}`);
+  return query;
+}
+
+function tracksRows(): () => void {
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return /^list[123]-scroll$/.test(this.dataset.testid ?? "")
+        ? 600
+        : (height?.get?.call(this) ?? 0);
+    },
+  });
+  return () => {
+    if (height === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  };
+}
+
+interface MountedDocument {
+  redraw(): void;
+  stop(): void;
+}
+
+function mountDocument(client: QueryClient, draw: () => ReactNode): MountedDocument {
+  client.setQueryDefaults(["user-state"], { staleTime: "static" });
+  client.setQueryData(["user-state"], {});
+  const view = () => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <Link to="?list1.status=done">Show Done here</Link>
+          {draw()}
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const mounted = render(view());
+  return {
+    redraw() {
+      mounted.rerender(view());
+    },
+    stop() {
+      mounted.unmount();
+    },
+  };
+}
+
+function drawTable(source: string) {
+  return <IssueQueryTable query={queryOf(source)} stateKey="list1" />;
+}
+
+function showMarkdown(markdown: string): ReactNode {
+  return (
+    <StandaloneParagraphClassifier.Provider value={classifyIssueQueryParagraph}>
+      <MarkdownBody
+        markdown={markdown}
+        resolveReferences={false}
+        standaloneParagraphs
+        taskComments={WHOLE_TEXT}
+      />
+    </StandaloneParagraphClassifier.Provider>
+  );
+}
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const original = "dispatch://issues?status=todo";
+const invalid = "dispatch://issues?status=tod";
+const untouched = "dispatch://issues?label=untouched";
+const draft = "dispatch://issues?project=CORE&label=rea";
+const edited = "dispatch://issues?project=CORE&project=OTHER&label=ready&status=todo&priority=P2";
+const added = "dispatch://issues?priority=P0";
+
+function replaceFirstLine(editor: ProofEditorHandle, source: string): void {
+  const { view } = editor;
+  const first = view.state.doc.firstChild;
+  if (first === null) throw new Error("The editor has no first paragraph");
+  view.dispatch(view.state.tr.replaceWith(1, first.nodeSize - 1, view.state.schema.text(source)));
+}
+
+function appendLine(editor: ProofEditorHandle, source: string): void {
+  const { view } = editor;
+  const { doc, schema, tr } = view.state;
+  view.dispatch(tr.insert(doc.content.size, schema.node("paragraph", null, schema.text(source))));
+}
+
+for (const owner of ["editor", "Markdown reader"] as const) {
+  test(`a document query waits for typing to settle and keeps the untouched table in the ${owner}`, async () => {
+    const sent: Filters[] = [];
+    const narrowed = Promise.withResolvers<TestPage>();
+    const get = answerIssues((filters) => {
+      sent.push(filters);
+      if (filters.status?.includes("done")) return narrowed.promise;
+      return page(filters.label?.includes("untouched") ? "Untouched issue" : undefined);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+    const root = document.createElement("div");
+    const ydoc = new Y.Doc();
+    const restoreHeight = tracksRows();
+    let editor: ProofEditorHandle | undefined;
+    let mounted: MountedDocument | undefined;
+    let fakeClock = false;
+    let markdown = `${original}\n\n${untouched}`;
+    try {
+      if (owner === "editor") {
+        document.body.append(root);
+        editor = await createProofEditor(root, {
+          heatMapMode: "hidden",
+          onMarkClick: () => {},
+          onMarkHover: () => {},
+          user: { color: "#0369a1", name: "reader" },
+          undo: "local",
+          ydoc,
+        });
+        editor.setMarkdown(markdown);
+        editor.reveal();
+      }
+      mounted = mountDocument(client, () =>
+        editor === undefined ? (
+          showMarkdown(markdown)
+        ) : (
+          <DocumentParagraphs classifier={classifyIssueQueryParagraph} editor={editor} />
+        )
+      );
+      const table = await screen.findByRole("region", { name: "Issues: Label untouched" });
+      const row = await within(table).findByRole("link", { name: "CORE-1 Untouched issue" });
+      expect(sent).toHaveLength(2);
+      expect(sent).toContainEqual(expect.objectContaining({ status: ["todo"], offset: 0 }));
+      expect(sent).toContainEqual(expect.objectContaining({ label: ["untouched"], offset: 0 }));
+      expect(within(table).getByTestId("list2-scroll")).toBeDefined();
+
+      jest.useFakeTimers();
+      fakeClock = true;
+      const change = async (first: string, extra?: string) => {
+        if (editor === undefined) {
+          markdown = [first, untouched, extra].filter(Boolean).join("\n\n");
+          mounted?.redraw();
+        } else {
+          const handle = editor;
+          await act(async () => {
+            replaceFirstLine(handle, first);
+            if (extra !== undefined) appendLine(handle, extra);
+          });
+        }
+        await tick(0);
+      };
+
+      await change(invalid);
+      expect(screen.getByText(invalid)).toBeDefined();
+      expect(screen.getByRole("region", { name: "Issues: Label untouched" })).toBe(table);
+      expect(within(table).getByTestId("list1-scroll")).toBeDefined();
+      expect(within(table).getByRole("link", { name: "CORE-1 Untouched issue" })).toBe(row);
+      expect(sent).toHaveLength(2);
+
+      await change(draft);
+      await tick(600);
+      await change(edited, added);
+      await tick(900);
+      expect(sent).toHaveLength(2);
+      expect(within(table).getByTestId("list2-scroll")).toBeDefined();
+      expect(within(table).getByRole("link", { name: "CORE-1 Untouched issue" })).toBe(row);
+
+      await tick(150);
+      expect(sent.slice(2)).toHaveLength(2);
+      expect(sent.slice(2)).toContainEqual(expect.objectContaining({ priority: ["0"], offset: 0 }));
+      expect(sent.slice(2)).toContainEqual(
+        expect.objectContaining({
+          project: ["CORE", "OTHER"],
+          label: ["ready"],
+          status: ["todo"],
+          priority: ["2"],
+          offset: 0,
+        })
+      );
+
+      await userOnFakeClock().click(screen.getByRole("link", { name: "Show Done here" }));
+      await tick(0);
+      expect(sent).toHaveLength(5);
+      expect(sent[4]).toEqual(
+        expect.objectContaining({ label: ["ready"], status: ["done"], priority: ["2"], offset: 0 })
+      );
+      const changed = within(
+        screen.getByRole("region", { name: "Issues: Project CORE, OTHER; Label ready" })
+      );
+      expect(changed.getByText("Loading issues…")).toBeDefined();
+      await act(async () => narrowed.resolve(page()));
+      expect(changed.getByText("No issues match these filters.")).toBeDefined();
+
+      if (editor !== undefined) {
+        const { view } = editor;
+        const beforeSplit = view.state.doc;
+        const start = beforeSplit.child(0).nodeSize + 1;
+        const press = (key: string, ctrlKey = false) =>
+          view.someProp("handleKeyDown", (handle) =>
+            handle(view, new KeyboardEvent("keydown", { key, ctrlKey }))
+          );
+        await act(async () => {
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+          expect(press("Enter")).toBe(true);
+        });
+        await tick(0);
+        expect(view.state.doc.childCount).toBe(beforeSplit.childCount + 1);
+        expect(view.state.doc.child(1).textContent).toBe("");
+        expect(view.state.doc.child(2).textContent).toBe(untouched);
+        expect(screen.getByRole("link", { name: "CORE-1 Untouched issue" })).toBeDefined();
+        expect(sent).toHaveLength(5);
+
+        await act(async () => expect(press("z", true)).toBe(true));
+        await tick(0);
+        expect(view.state.doc.childCount).toBe(beforeSplit.childCount);
+        expect(screen.getByRole("link", { name: "CORE-1 Untouched issue" })).toBeDefined();
+        expect(sent).toHaveLength(5);
+      }
+    } finally {
+      mounted?.stop();
+      if (fakeClock) realClock();
+      try {
+        await editor?.destroy();
+      } finally {
+        ydoc.destroy();
+        root.remove();
+        client.clear();
+        get.mockRestore();
+        restoreHeight();
+        narrowed.resolve(page());
+      }
+    }
+  });
+}
+
+function LiveIssueTable(): ReactNode {
+  useEventFeed();
+  return drawTable("project=CORE");
+}
+
+const revoked: DispatchEvent = {
+  actor: { id: "owner", kind: "user" },
+  created_at: issueSummary.created_at,
+  id: 11,
+  issue_key: null,
+  notify: false,
+  seq: 11,
+  type: "project.access_changed",
+  project: "CORE",
+  payload: { change: "person_removed", project: "CORE" },
+};
+
+for (const boundary of ["access revocation", "an event stream gap"] as const) {
+  test(`a document query clears visible rows and rejects an old read at ${boundary}`, async () => {
+    const stale = Promise.withResolvers<TestPage>();
+    const fresh = Promise.withResolvers<TestPage>();
+    const signals: (AbortSignal | undefined)[] = [];
+    const get = answerIssues((_, signal) => {
+      signals.push(signal);
+      if (signals.length === 1) return page("Private before the boundary");
+      if (signals.length === 2) return stale.promise;
+      return fresh.promise;
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+    client.setQueryData(["whoami"], { event_head: "10", kind: "user", login: "reader" });
+    const sockets = installFakeLiveSockets();
+    const restoreHeight = tracksRows();
+    const { queryKey } = documentIssueQuery(queryOf("project=CORE"));
+    let mounted: MountedDocument | undefined;
+    let fakeClock = false;
+    focusManager.setFocused(true);
+    try {
+      mounted = mountDocument(client, () => <LiveIssueTable />);
+      await screen.findByRole("link", { name: "CORE-1 Private before the boundary" });
+      expect(signals).toHaveLength(1);
+      const socket = sockets.latest();
+      await act(async () => socket.open());
+      const { sub } = socket.subscribed("events");
+      expect(socket.subscribed("events").resume).toEqual({ since: "10" });
+      await act(async () =>
+        socket.receive({ type: "events_start", sub, since: "10", replay_complete: true })
+      );
+      jest.useFakeTimers();
+      fakeClock = true;
+
+      const replay = async (replayComplete: boolean) => {
+        await act(async () => {
+          sockets.latest().drop(4001);
+          const resumed = sockets.latest();
+          resumed.open();
+          expect(resumed.subscribed("events").resume).toEqual({ since: "10" });
+          resumed.receive({
+            type: "events_start",
+            sub: resumed.subscribed("events").sub,
+            since: replayComplete ? "10" : "20",
+            replay_complete: replayComplete,
+          });
+        });
+      };
+
+      let read = Promise.resolve();
+      await act(async () => {
+        read = client.refetchQueries({ queryKey, exact: true });
+      });
+      expect(signals).toHaveLength(2);
+      expect(signals[1]?.aborted).toBe(false);
+      if (boundary === "an event stream gap") {
+        await replay(true);
+        expect(
+          screen.getByRole("link", { name: "CORE-1 Private before the boundary" })
+        ).toBeDefined();
+        expect(signals[1]?.aborted).toBe(false);
+      }
+      if (boundary === "access revocation") {
+        await act(async () => socket.receive({ type: "event", sub, id: "11", event: revoked }));
+      } else {
+        await replay(false);
+      }
+      expect(screen.queryByRole("link", { name: "CORE-1 Private before the boundary" })).toBeNull();
+      expect(client.getQueryData(queryKey)).toBeUndefined();
+      expect(signals[1]?.aborted).toBe(true);
+      expect(signals).toHaveLength(2);
+
+      await act(async () => {
+        stale.resolve(page("Late private answer"));
+        await read;
+      });
+      expect(screen.queryByRole("link", { name: "CORE-1 Late private answer" })).toBeNull();
+      expect(client.getQueryData(queryKey)).toBeUndefined();
+      await tick(MIN_REFETCH_INTERVAL_MS);
+      expect(signals).toHaveLength(3);
+      expect(signals[2]?.aborted).toBe(false);
+
+      await act(async () => fresh.resolve(page("Authorized after the boundary")));
+      expect(
+        screen.getByRole("link", { name: "CORE-1 Authorized after the boundary" })
+      ).toBeDefined();
+      await tick(100);
+      expect(screen.queryByRole("link", { name: "CORE-1 Late private answer" })).toBeNull();
+      expect(
+        screen.getByRole("link", { name: "CORE-1 Authorized after the boundary" })
+      ).toBeDefined();
+    } finally {
+      mounted?.stop();
+      liveSocketFor(client).close();
+      client.clear();
+      sockets.restore();
+      get.mockRestore();
+      restoreHeight();
+      focusManager.setFocused(undefined);
+      stale.resolve(page());
+      fresh.resolve(page());
+      if (fakeClock) realClock();
+    }
+  });
+}
+
+for (const [outage, title] of [
+  ["failed", "a document query whose read failed in an outage is read again once the feed is back"],
+  ["hung", "a document query whose read hung in an outage is read again once the feed is back"],
+  ["answered", "a document query answered before the feed is back is not read again"],
+] as const) {
+  test(title, async () => {
+    const hung = Promise.withResolvers<TestPage>();
+    const signals: (AbortSignal | undefined)[] = [];
+    let away = false;
+    const get = answerIssues((_, signal) => {
+      signals.push(signal);
+      if (!away || outage === "answered") return page(`Read ${signals.length}`);
+      if (outage === "hung") return hung.promise;
+      throw new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(["whoami"], { event_head: "10", kind: "user", login: "reader" });
+    const sockets = installFakeLiveSockets();
+    const restoreHeight = tracksRows();
+    let mounted: MountedDocument | undefined;
+    let fakeClock = false;
+    const startFeed = () =>
+      act(async () => {
+        const socket = sockets.latest();
+        socket.open();
+        const { sub } = socket.subscribed("events");
+        socket.receive({ type: "events_start", sub, since: "10", replay_complete: true });
+      });
+    focusManager.setFocused(true);
+    try {
+      mounted = mountDocument(client, () => <LiveIssueTable />);
+      await screen.findByRole("link", { name: "CORE-1 Read 1" });
+      await startFeed();
+      jest.useFakeTimers();
+      fakeClock = true;
+      await tick(MIN_REFETCH_INTERVAL_MS);
+
+      away = true;
+      await act(async () => sockets.latest().restart());
+      await tick(2_000);
+      const sent = { failed: 4, hung: 2, answered: 2 }[outage];
+      expect(signals).toHaveLength(sent);
+      expect(screen.queryByText("Could not load issues.") !== null).toBe(outage === "failed");
+
+      away = false;
+      await startFeed();
+      for (let heartbeat = 0; heartbeat < 8; heartbeat += 1) {
+        await tick(15_000, 5_000);
+        await act(async () => sockets.latest().receive({ type: "heartbeat" }));
+      }
+      const last = outage === "answered" ? sent : sent + 1;
+      expect(signals).toHaveLength(last);
+      expect(screen.getByRole("link", { name: `CORE-1 Read ${last}` })).toBeDefined();
+      expect(screen.queryByText("Could not load issues.")).toBeNull();
+    } finally {
+      mounted?.stop();
+      liveSocketFor(client).close();
+      client.clear();
+      sockets.restore();
+      get.mockRestore();
+      restoreHeight();
+      focusManager.setFocused(undefined);
+      hung.resolve(page());
+      if (fakeClock) realClock();
+    }
+  });
+}
+
+test("a document query displays simple labels and quotes a label containing commas, quotes or backslashes", () => {
+  const get = answerIssues(() => page());
+  const client = new QueryClient();
+  let source = "label=dispatch-ux";
+  let mounted: MountedDocument | undefined;
+  try {
+    mounted = mountDocument(client, () => drawTable(source));
+    expect(screen.getByText("Label: dispatch-ux")).toBeDefined();
+    source = "label=a&label=b";
+    mounted.redraw();
+    expect(screen.getByText("Label: a, b")).toBeDefined();
+    source = "label=a%2C+b";
+    mounted.redraw();
+    expect(screen.getByText('Label: "a, b"')).toBeDefined();
+    source = "label=a%22b&label=c%5Cd";
+    mounted.redraw();
+    expect(screen.getByText(String.raw`Label: "a\"b", "c\\d"`)).toBeDefined();
+  } finally {
+    mounted?.stop();
+    client.clear();
+    get.mockRestore();
+  }
+});

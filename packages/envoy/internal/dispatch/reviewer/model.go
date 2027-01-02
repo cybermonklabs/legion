@@ -21,18 +21,20 @@ const (
 	// DefaultTimeout bounds one call, its wait for the pacer included.
 	DefaultTimeout = 120 * time.Second
 	// DefaultOutputTokens bounds one reply, the model's reasoning included: a model that reasons
-	// spends its reasoning against this bound before it writes a rewrite or its definitions.
+	// spends its reasoning against this bound before it writes a rewrite or its definitions. A
+	// Settle has a bound of its own (SettleReplyBound).
 	DefaultOutputTokens = 32768
-	// callTries is the most tries one call makes: a reply that is not the object its schema
-	// names, or one its caller cannot use, is asked again up to twice more.
-	callTries = 3
+	// aidTries is the most tries a Rewrite or a Define makes: a reply that is not the object its
+	// schema names, or one its caller cannot use, is asked again up to twice more.
+	aidTries = 3
 )
 
-// The purposes of a model call, as Call.Purpose names them: each the name of the call's system
-// prompt (prompts/<purpose>.md).
+// The purposes of a model call, as Call.Purpose names them: each the name of the call's prompt
+// (prompts/<purpose>.md).
 const (
 	PurposeRewrite = "rewrite"
 	PurposeDefine  = "define"
+	PurposeSettle  = "settle"
 )
 
 // Model is the model the component calls and how. The caller chooses it: the server builds it
@@ -112,11 +114,35 @@ func (e *ModelError) Error() string {
 
 func (e *ModelError) Unwrap() error { return e.Err }
 
-// call makes one model call for purpose: p's system prompt, p's user message in the two parts its
-// cut makes (prepared.messages), and a reply that must be one object of schema, decoded as T,
-// which usable may still refuse with a detail ("" for a reply it can use; nil refuses none). A
-// reply that is not such an object, or that usable refuses, is FaultMalformed, and the call asks
-// again, callTries tries in all; so does a try that failed with no error status
+type terms struct {
+	purpose       string
+	tries, output int
+	schema        json.RawMessage
+	cached        bool
+}
+
+func aid(purpose string, schema json.RawMessage) terms {
+	return terms{purpose: purpose, tries: aidTries, output: DefaultOutputTokens, schema: schema, cached: true}
+}
+
+func objectReply[T any](usable func(T) string) func(agentloop.Result) (T, string) {
+	return func(result agentloop.Result) (T, string) {
+		var reply T
+		if err := json.Unmarshal(result.Value, &reply); err != nil {
+			return reply, err.Error()
+		}
+		if usable == nil {
+			return reply, ""
+		}
+		return reply, usable(reply)
+	}
+}
+
+// call makes one model call on t's terms: p's system prompt, p's user message in the two parts its
+// cut makes (prepared.messages), and a reply that is one object of t.schema, or free text where
+// that is nil, which read may still refuse with a detail ("" for a reply it can use). A reply that
+// is not such an object, or that read refuses, is FaultMalformed, and the call asks again, t.tries
+// tries in all; so does a try that failed with no error status
 // (FaultProviderError with Status 0): an Anthropic stream a proxy ended before its message_stop,
 // and also a dial failure, a refused redirect or a token that could not be read. Every try waits
 // for the pacer first, charged with the prompt's estimated tokens and the whole reply's bound, so
@@ -128,19 +154,19 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // as through ctx, since a deadline context on a fake clock reports no deadline. s hands the reply
 // on as the model writes it (drafting). Every failure is a *ModelError, and the Call holds every
 // try made.
-func call[T any](ctx context.Context, m Model, purpose string, p prepared, schema json.RawMessage, usable func(T) string, s streaming) (T, Call, error) {
+func call[T any](ctx context.Context, m Model, t terms, p prepared, read func(agentloop.Result) (T, string), s streaming) (T, Call, error) {
 	var none T
-	c := Call{Purpose: purpose, Deployment: m.deployment()}
+	c := Call{Purpose: t.purpose, Deployment: m.deployment()}
 	clk := m.clock()
 	deadline := clk.Now().Add(cmp.Or(m.Timeout, DefaultTimeout))
 	ctx, cancel := clk.WithDeadline(ctx, deadline)
 	defer cancel()
 	var last error
-	for c.Attempts < callTries {
+	for c.Attempts < t.tries {
 		if last != nil && ctx.Err() != nil {
 			break
 		}
-		value, made, err := m.try(ctx, deadline, &c, p, schema, s)
+		result, made, err := m.try(ctx, deadline, &c, t, p, s)
 		switch {
 		case !made && last != nil:
 			return none, c, last
@@ -153,16 +179,10 @@ func call[T any](ctx context.Context, m Model, purpose string, p prepared, schem
 			last = err
 			continue
 		}
-		var reply T
-		if err := json.Unmarshal(value, &reply); err != nil {
-			last = malformed(&c, err.Error())
+		reply, detail := read(result)
+		if detail != "" {
+			last = malformed(&c, detail)
 			continue
-		}
-		if usable != nil {
-			if detail := usable(reply); detail != "" {
-				last = malformed(&c, detail)
-				continue
-			}
 		}
 		return reply, c, nil
 	}
@@ -202,26 +222,24 @@ func drafting[T, D any](draft func(D), read func(T) (D, bool)) streaming {
 	}
 }
 
-// try makes one try of c, which must end by deadline: it waits for the pacer, runs the model and
-// reads the object its reply must be, handing the reply on as it streams (s), and adds to c what
-// the try used, its wait and its run's time, when the first piece of its reply came where no try
-// before it got one, its served model and its fault. It settles the try's reservation to the
-// usage the provider reported, and keeps the whole charge where the provider reported none, as
-// after a stream that broke, since what the try used is then unknown. made is false where no try
-// was made, because the pacer could not serve it inside the call's bound or the bound was spent;
-// the error then says so, and a reservation the pacer served for a try never sent is settled to
-// nothing.
-func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage, s streaming) (value json.RawMessage, made bool, err error) {
-	output := DefaultOutputTokens
+// try makes one try of c on t's terms, which must end by deadline: it waits for the pacer and runs
+// the model, handing the reply on as it streams (s), and adds to c what the try used, its wait and
+// its run's time, when the first piece of its reply came where no try before it got one, its served
+// model and its fault. It settles the try's reservation to the usage the provider reported, and
+// keeps the whole charge where the provider reported none, as after a stream that broke, since what
+// the try used is then unknown. made is false where no try was made, because the pacer could not
+// serve it inside the call's bound or the bound was spent; the error then says so, and a
+// reservation the pacer served for a try never sent is settled to nothing.
+func (m Model) try(ctx context.Context, deadline time.Time, c *Call, t terms, p prepared, s streaming) (result agentloop.Result, made bool, err error) {
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
-		reservation, err = m.Pace.ReserveBy(ctx, deadline, utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), output)
+		reservation, err = m.Pace.ReserveBy(ctx, deadline, utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), t.output)
 		if err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
 				c.Queued += refused.Waited
 			}
-			return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", err)}
+			return result, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", err)}
 		}
 		c.Queued += reservation.Waited()
 	}
@@ -232,7 +250,7 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 		if reservation != nil {
 			reservation.Settle(0)
 		}
-		return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", context.DeadlineExceeded)}
+		return result, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", context.DeadlineExceeded)}
 	}
 	c.Attempts++
 	started := clk.Now()
@@ -240,33 +258,46 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	if s.begin != nil {
 		s.begin()
 	}
-	// agentloop calls OnPartial on a goroutine of its own and waits for it before Run returns, so
-	// the moment this writes is the one read below.
+	// agentloop calls OnPartial and OnText on a goroutine of its own and waits for it before Run
+	// returns, so the moment this writes is the one read below.
 	var piece time.Time
-	result, err := agentloop.Run(ctx, agentloop.Request{
+	received := func() {
+		if piece.IsZero() {
+			piece = clk.Now()
+		}
+	}
+	request := agentloop.Request{
 		Model:   m.Model,
 		System:  p.system,
 		History: history,
 		Input:   input,
 		// Every call about every record sends the same system prompt, so its mark is read back
 		// on each one, while the record's part is written for the next call about that record.
-		CacheSystem: true,
-		// The gateway keeps a session's calls on one Anthropic organization, whose cache alone
-		// holds what an earlier call about the record wrote.
-		Session: p.session(),
-		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:   schema,
+		CacheSystem: t.cached,
+		NoCache:     !t.cached,
+		Bounds:      agentloop.Bounds{Time: left, Calls: 1, OutputTokens: t.output},
+		Final:       t.schema,
 		OnPartial: func(_ int, snapshot json.RawMessage) error {
-			if piece.IsZero() {
-				piece = clk.Now()
-			}
+			received()
 			if s.snapshot != nil {
 				s.snapshot(snapshot)
 			}
 			return nil
 		},
 		Clock: clk,
-	})
+	}
+	if t.cached {
+		// The gateway keeps a session's calls on one Anthropic organization, whose cache alone
+		// holds what an earlier call about the record wrote.
+		request.Session = p.session()
+	}
+	if t.schema == nil {
+		request.OnText = func(string) error {
+			received()
+			return nil
+		}
+	}
+	result, err = agentloop.Run(ctx, request)
 	// The call's first piece is the first try's that got one, as the run's first words are its
 	// first draft's: a retry after a try that streamed and broke keeps that try's moment, and a
 	// retry after a try that got none gives the call its own.
@@ -284,11 +315,11 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	}
 	switch {
 	case err != nil:
-		return nil, true, &ModelError{Purpose: c.Purpose, Err: err}
+		return result, true, &ModelError{Purpose: c.Purpose, Err: err}
 	case result.Fault != "":
-		return nil, true, &ModelError{Purpose: c.Purpose, Fault: result.Fault, Detail: result.Detail, Status: result.Status}
+		return result, true, &ModelError{Purpose: c.Purpose, Fault: result.Fault, Detail: result.Detail, Status: result.Status}
 	}
-	return result.Value, true, nil
+	return result, true, nil
 }
 
 // messages are p's user message as a call sends it: the part before the cut as the history, whose

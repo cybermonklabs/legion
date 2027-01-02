@@ -96,6 +96,7 @@ mkdir -p "$evidence/logs" "$evidence/answers"
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 
+secrets=
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-session-states.$$.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 
@@ -189,9 +190,11 @@ max_age=2h
 max_age_shown=2h0m0s
 older_bucket_max_age=5m
 older_bucket_max_age_shown=5m0s
-quiet_window=660
-unchanged_per_session=100
+quiet_window=960
+unchanged_per_session=145
 fresh_bound_ms=15000
+trust_least_ms=600000
+trust_most_ms=900000
 reg_full=
 reg_unchanged=
 settled_full=
@@ -261,7 +264,7 @@ cleanup() {
     psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
-  rm -rf "$work"
+  rm -rf "$work" ${secrets:+"$secrets"}
   [ -z "$measured_kill_latency" ] ||
     echo "   measured SIGKILL-to-gone latency: ${measured_kill_latency}s"
   [ "$ran" -eq "$passed" ] || [ "$status" -ne 0 ] || status=1
@@ -413,14 +416,14 @@ role_record() {
   ')
 }
 
-kv_revision() {
+kv_entry() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
     import { Kvm } from "@nats-io/kv";
     import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const kv = await new Kvm(nc).open(process.env.ESS_BUCKET);
     const entry = await kv.get(process.env.ESS_KEY);
-    if (entry !== null && entry.operation === "PUT") process.stdout.write(String(entry.revision));
+    if (entry !== null && entry.operation === "PUT") process.stdout.write([entry.revision, entry.created.getTime()].join(" "));
     await nc.close();
   ') 2>>"$evidence/logs/kv-revision.log"
 }
@@ -505,9 +508,10 @@ PATH=$host_bin:$PATH
 )
 
 if [ -n "$needs_model" ]; then
-  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
-  [ -s "$work/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+  secrets=$(mktemp -d -p /dev/shm envoy-session-states.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the model key"
+  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key")
+  [ -s "$secrets/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
     "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
   note "the model endpoint accepts the key; Oh My Pi runs $model_id, Claude Code $claude_model"
 fi
@@ -517,9 +521,9 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
@@ -641,7 +645,7 @@ if [ -n "$needs_dispatch" ]; then
     DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="http://127.0.0.1:$port_a"
     ENVOY_TOKEN="$(cat "$work/envoy-token")" ENVOY_SESSION_LIVE_WINDOW="$live_window"
-    ENVOY_SESSION_GONE_HORIZON="$gone_horizon" NATS_URLS="$nats_url"
+    ENVOY_SESSION_GONE_HORIZON="$gone_horizon" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${dispatch_settings[@]}"
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- \
@@ -691,12 +695,12 @@ dispatch_cli() {
 make_issue() {
   local session=$1 title=$2
   dispatch_person GET /api/v1/whoami || return 1
-  if ! dispatch_api POST /api/v1/projects \
+  if ! dispatch_api POST /api/v2/projects \
     "$(jq -cn --arg k "$dispatch_project" --arg s "$session" --arg a "$dispatch_person_login" \
       '{key:$k,name:$k,default_assignee:$a,actor:{id:$s,kind:"session"}}')"; then
     { [ "$api_status" = 409 ] && jq -e '.code == "PROJECT_EXISTS"' "$answer" >/dev/null; } || return 1
   fi
-  dispatch_api POST /api/v1/issues \
+  dispatch_api POST /api/v2/issues \
     "$(jq -cn --arg p "$dispatch_project" --arg t "$title" --arg s "$session" \
       '{project:$p,title:$t,force:true,spec:"A session-state proof issue.",actor:{id:$s,kind:"session"}}')" || return 1
   jq -er .key "$answer"
@@ -709,7 +713,7 @@ write_omp_profile() {
   ln -sfT "$natives" "$work/home/.omp/natives"
   url=$model_base_url
   id=${model_id#*/}
-  key="'!cat $work/model-key'"
+  key="'!cat $secrets/model-key'"
   if [ -z "$needs_model" ]; then
     url=http://127.0.0.1:1
     id=rig-unreachable-model
@@ -825,7 +829,7 @@ claude_start() {
   local session=$1 flag=--session-id url=$model_base_url model=$claude_model key
   [ "${2:-}" != --resume ] || flag=--resume
   if [ -n "$needs_model" ]; then
-    key=$(cat "$work/model-key")
+    key=$(cat "$secrets/model-key")
   else
     url=http://127.0.0.1:1
     model=rig-unreachable-model
@@ -1082,7 +1086,7 @@ role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
   psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
-    "select $3 from events where issue_key = '$1' and type = 'comment.created'
+    "select $3 from event_delivery where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
 
@@ -1098,11 +1102,11 @@ check_role_route_reaches_its_holder() {
     refuse "the session could not take the role $role: $(head -c 200 "$answer")" || return 1
   issue=$(make_issue "$omp_session" "A role route reaches its holder") ||
     refuse "could not create the proof's issue" || return 1
-  dispatch_api PATCH "/api/v1/issues/$issue" \
+  dispatch_api PATCH "/api/v2/issues/$issue" \
     "$(jq -cn --arg s "$omp_session" --arg r "$role" '{route:("role:" + $r),actor:{id:$s,kind:"session"}}')" ||
     refuse "routing $issue to role:$role answered $api_status: $(head -c 300 "$answer")" || return 1
   watch_role_forwards "$omp_session" || return 1
-  reached="(published_at is not null)::text || ' ' || ('notifications.role.$role' = any(published_destinations))::text"
+  reached="(published_at is not null)::text || ' ' || (published_destinations && array['notifications.role.$role', 'notifications.role._.$role'])::text"
   marker=ess-roleroute-$RANDOM$RANDOM
   note "$issue is routed to role:$role, whose holder is the live $omp_session"
   dispatch_person POST "/api/v1/issues/$issue/comments" \
@@ -1412,7 +1416,7 @@ unchanged_heartbeats_window() {
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
   local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle other_unseen
-  local failed=()
+  local full_delta=null went_full=0 written put at=() saw='' failed=()
   registrations "$port_a" ||
     refuse "listener A's /metrics answered $api_status before the sessions started: $(head -c 200 "$answer")" || return 1
   before=${reg_full:-0}
@@ -1453,13 +1457,15 @@ unchanged_heartbeats_window() {
   unchanged_start=$(jq -r .registrations.unchanged "$start")
   unchanged_end=$(jq -r .registrations.unchanged "$end")
   want=$((2 * unchanged_per_session))
-  if counted "$full_start" && counted "$full_end" && [ "$full_end" -ne "$full_start" ]; then
-    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, where no registration of the ${quiet_window}s window may take the full path")
+  if counted "$full_start" && counted "$full_end"; then
+    full_delta=$((full_end - full_start))
   fi
-  if counted "$unchanged_start" && counted "$unchanged_end" &&
-    [ "$((unchanged_end - unchanged_start))" -lt "$want" ]; then
-    failed+=("envoy_listener_registrations_total{path=\"unchanged\"} rose by $((unchanged_end - unchanged_start)), from $unchanged_start to $unchanged_end, over the ${quiet_window}s window, under the $want of $unchanged_per_session for each of the two sessions")
+  if counted "$unchanged_start" && counted "$unchanged_end"; then
+    delta=$((unchanged_end - unchanged_start))
+    [ "$delta" -ge "$want" ] ||
+      failed+=("envoy_listener_registrations_total{path=\"unchanged\"} rose by $delta, from $unchanged_start to $unchanged_end, over the ${quiet_window}s window, under the $want of $unchanged_per_session for each of the two sessions")
   fi
+  entry_writes_tally "$writes" "$start" "$end" "$delta" "$tally" || failed+=("$reason")
   for host in omp claude; do
     session=$(observed "$end" "$host" session_id)
     seen=$(observed "$end" "$host" last_seen)
@@ -1472,15 +1478,44 @@ unchanged_heartbeats_window() {
     for record in interest known; do
       was=$(observed "$start" "$host" "${record}_revision")
       now=$(observed "$end" "$host" "${record}_revision")
-      if counted "$was" && counted "$now" && [ "$now" != "$was" ]; then
-        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window")
+      mapfile -t at < <(record_puts "$tally" "$host" "$record")
+      if counted "$was" && counted "$now" && [ "$now" != "$was" ] && [ "${#at[@]}" -eq 0 ]; then
+        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw: a watcher of the session's key in the buckets envoy_sessions, envoy_interests and envoy_known_sessions, started before the window's first read, sees each write that a bucket stored, and none that it refused")
       fi
     done
+    mapfile -t at < <(record_puts "$tally" "$host" known)
+    puts=$(jq -r --arg host "$host" \
+      '.window.asked_ms as $asked | [.sessions[] | select(.host == $host) | .interest_puts_at_ms[]? | select(. <= $asked)] | length' "$tally")
+    if counted "$puts" && [ "$puts" -gt "${#at[@]}" ]; then
+      failed+=("the $host session $session's $(record_name interest) was written $puts times before the end read and its $(record_name known) ${#at[@]} times, where a full registration that writes the first writes the second too")
+    fi
+    if [ "${#at[@]}" -eq 0 ]; then
+      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most: a listener trusts a kept registration for 10 to 15 minutes from the session's last full registration, so that trust ends inside the window for both sessions, and each session must take a full registration in the window, and can take a second one, since its trust can already be some minutes old when the window starts")
+      continue
+    fi
+    went_full=$((went_full + ${#at[@]}))
+    written=$(observed "$start" "$host" known_written_at_ms)
+    counted "$written" || continue
+    for put in "${at[@]}"; do
+      age=$((put - written))
+      if [ "$age" -lt "$trust_least_ms" ] || [ "$age" -gt "$((trust_most_ms + fresh_bound_ms))" ]; then
+        failed+=("the $host session $session took the full path ${age}ms after the write of its known record before, where the listener trusts a kept registration for ${trust_least_ms}ms to ${trust_most_ms}ms and the heartbeat after that, at most ${fresh_bound_ms}ms later, takes the full path")
+      fi
+      saw+="the $host session took a full registration $((age / 1000))s after the write of its known record before; "
+      written=$put
+    done
   done
-  if counted "$unchanged_start" && counted "$unchanged_end"; then
-    delta=$((unchanged_end - unchanged_start))
+  if counted "$full_start" && counted "$full_end" &&
+    { [ "$full_delta" -lt 0 ] || [ "$full_delta" -gt "$went_full" ]; }; then
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then: listener A's counter envoy_listener_registrations_total has no session label, so the check tells a session's full registration by the write of its known record, and the known record's writes count until the watcher stops, a moment after the end read, since the counter rises before a full registration writes that record")
   fi
-  entry_writes_tally "$writes" "$start" "$end" "$delta" "$tally" || failed+=("$reason")
+  for record in interest known; do
+    puts=$(jq -r --arg field "${record}_puts_at_ms" \
+      '.window.asked_ms as $asked | [.sessions[] | .[$field][]? | select(. <= $asked)] | length' "$tally")
+    if counted "$puts" && counted "$full_delta" && [ "$puts" -gt "$full_delta" ]; then
+      failed+=("the two sessions had their $(record_name "$record") written $puts times before the end read, more often than the $full_delta full registrations listener A counted: a write other than a full registration's reached it")
+    fi
+  done
   if [ -n "$watching" ]; then
     straddle=$((2 * 2))
     other_unseen=2
@@ -1493,17 +1528,17 @@ unchanged_heartbeats_window() {
       session=$(observed "$tally" "$host" session_id)
       puts=$(observed "$tally" "$host" entry_puts)
       if counted "$puts" && [ "$((puts - excess))" -lt "$unchanged_per_session" ]; then
-        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session")
+        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session: an unchanged registration is one compare-and-swap of the session's entry, and the writes that may be something else are the two sessions' total less the rise of {path=\"unchanged\"}, plus two, and never fewer than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see inside the window, one at each read")
       fi
     done
-    if counted "$total" && counted "$delta" && counted "$full_start" && counted "$full_end" &&
-      [ "$full_end" -eq "$full_start" ] && [ "$total" -gt "$((delta + straddle))" ]; then
-      failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than an unchanged registration reached them")
+    if counted "$total" && counted "$delta" && counted "$full_delta" &&
+      [ "$total" -gt "$((delta + full_delta + straddle))" ]; then
+      failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged and $full_delta full registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than a registration's reached them")
     fi
   fi
   joined=$(printf '%s; ' "${failed[@]}")
   [ "${#failed[@]}" -eq 0 ] || refuse "${joined%; }" || return 1
-  note "over ${quiet_window}s: no full registration, $delta unchanged ones, the omp session's entry written $(observed "$tally" omp entry_puts) times and the claude session's $(observed "$tally" claude entry_puts), both sessions fresh at the end read, and neither session's interest row nor known record written"
+  note "over ${quiet_window}s: the end of the listener's trust in each session's kept registration, seen live; ${saw}$full_delta full registrations and $delta unchanged ones counted, the omp session's entry written $(observed "$tally" omp entry_puts) times and the claude session's $(observed "$tally" claude entry_puts), and both sessions fresh at the end read"
 }
 
 counted() { [[ $1 =~ ^[0-9]+$ ]]; }
@@ -1525,8 +1560,9 @@ registrations_settled() {
 }
 
 observe_heartbeats() {
-  local label=$1 out=$2 note_text=${3:-} metrics_at row host session seen_at interest interest_at
-  local known known_at sessions joined rows=() missing=()
+  local label=$1 out=$2 note_text=${3:-} asked_at metrics_at row host session seen_at interest interest_at
+  local known known_written known_at sessions joined rows=() missing=()
+  asked_at=$(date +%s%3N)
   if registrations "$port_a"; then
     [ -n "$reg_full" ] || missing+=("the envoy_listener_registrations_total{path=\"full\"} series on listener A's /metrics")
     [ -n "$reg_unchanged" ] || missing+=("the envoy_listener_registrations_total{path=\"unchanged\"} series on listener A's /metrics")
@@ -1540,34 +1576,39 @@ observe_heartbeats() {
     registry_last_seen "$port_a" "$session" ||
       missing+=("the $host session $session's last_seen, which listener A answered $api_status: $(head -c 200 "$answer" 2>/dev/null)")
     seen_at=$(date +%s%3N)
-    interest=$(kv_revision envoy_interests "$session") || interest=
+    read -r interest _ <<<"$(kv_entry envoy_interests "$session")"
     interest_at=$(date +%s%3N)
     [ -n "$interest" ] ||
       missing+=("the $host session $session's interest row in envoy_interests (kv-revision.log has any error)")
-    known=$(kv_revision envoy_known_sessions "$session") || known=
+    read -r known known_written <<<"$(kv_entry envoy_known_sessions "$session")"
     known_at=$(date +%s%3N)
     [ -n "$known" ] ||
       missing+=("the $host session $session's known record in envoy_known_sessions (kv-revision.log has any error)")
     rows+=("$(jq -cn --arg host "$host" --arg session "$session" --argjson seen "${seen_last:-null}" \
       --arg seen_state "$seen_state" --argjson seen_at "$seen_at" --argjson interest "${interest:-null}" \
       --argjson interest_at "$interest_at" --argjson known "${known:-null}" --argjson known_at "$known_at" \
+      --argjson known_written "${known_written:-null}" \
       '{host:$host,session_id:$session,last_seen:$seen,
         last_seen_state:(if $seen_state == "" then null else $seen_state end),last_seen_read_at_ms:$seen_at,
         interest_revision:$interest,interest_read_at_ms:$interest_at,
-        known_revision:$known,known_read_at_ms:$known_at}')")
+        known_revision:$known,known_written_at_ms:$known_written,known_read_at_ms:$known_at}')")
   done
   sessions=$(printf '%s\n' "${rows[@]}" | jq -cs .)
   jq -n --arg label "$label" --arg note "$note_text" --arg listener "http://127.0.0.1:$port_a" \
-    --arg nats "$nats_url" --argjson at "$metrics_at" --argjson full "${reg_full:-null}" \
+    --arg nats "$nats_url" --argjson asked "$asked_at" --argjson at "$metrics_at" --argjson full "${reg_full:-null}" \
     --argjson unchanged "${reg_unchanged:-null}" --argjson sessions "$sessions" \
     '{observation:$label,note:(if $note == "" then null else $note end),listener:$listener,nats:$nats,
-      registrations:{read_at_ms:$at,full:$full,unchanged:$unchanged},sessions:$sessions}' >"$out"
+      registrations:{asked_at_ms:$asked,read_at_ms:$at,full:$full,unchanged:$unchanged},sessions:$sessions}' >"$out"
   note "$label read: full ${reg_full:-none}, unchanged ${reg_unchanged:-none}; $(jq -r '[.sessions[] | "\(.host) last_seen \(.last_seen) (\(.last_seen_state)), interest row revision \(.interest_revision), known record revision \(.known_revision)"] | join("; ")' "$out")"
   joined=$(printf '%s; ' "${missing[@]}")
   [ "${#missing[@]}" -eq 0 ] || refuse "the $label read is missing ${joined%; }; see $out" || return 1
 }
 
 observed() { jq -r --arg host "$2" --arg field "$3" '.sessions[] | select(.host == $host) | .[$field]' "$1"; }
+
+record_puts() {
+  jq -r --arg host "$2" --arg field "$3_puts_at_ms" '.sessions[] | select(.host == $host) | .[$field][]?' "$1"
+}
 
 record_name() {
   case $1 in
@@ -1577,39 +1618,42 @@ record_name() {
 }
 
 watch_entry_writes() {
-  local out=$1 prefix="\$KV.envoy_sessions." key subjects=()
+  local out=$1 prefix="\$KV." key bucket subjects=()
   shift
-  for key in "$@"; do subjects+=("$prefix$key"); done
+  for key in "$@"; do
+    for bucket in envoy_sessions envoy_interests envoy_known_sessions; do subjects+=("$prefix$bucket.$key"); done
+  done
   : >"$out"
   set -m
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
     ESS_OUT=$out exec bun -e '
     import { appendFileSync } from "node:fs";
+    import { Kvm, KvWatchInclude } from "@nats-io/kv";
     import { connect } from "@nats-io/transport-node";
     const prefix = process.env.ESS_PREFIX;
     const subjects = process.env.ESS_SUBJECTS.split(" ");
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    const kvm = new Kvm(nc);
+    const watches = [];
     for (const subject of subjects) {
-      nc.subscribe(subject, {
-        callback: (error, message) => {
-          const received = Date.now();
-          if (error) {
-            console.error(`${subject}: ${error.message}`);
-            return;
-          }
-          const line = {
-            received_at_ms: received,
-            key: message.subject.slice(prefix.length),
-            operation: message.headers?.get("KV-Operation") || "PUT",
-          };
-          appendFileSync(process.env.ESS_OUT, `${JSON.stringify(line)}\n`);
-        },
-      });
+      const [bucket, ...key] = subject.slice(prefix.length).split(".");
+      const kv = await kvm.open(bucket);
+      watches.push({ bucket, entries: await kv.watch({ key: key.join("."), include: KvWatchInclude.UpdatesOnly }) });
     }
-    await nc.flush();
     console.log(`subscribed ${subjects.join(" ")}`);
-    await nc.closed();
+    await Promise.all(watches.map(async ({ bucket, entries }) => {
+      for await (const entry of entries) {
+        const line = {
+          received_at_ms: Date.now(),
+          bucket,
+          key: entry.key,
+          operation: entry.operation,
+          revision: entry.revision,
+        };
+        appendFileSync(process.env.ESS_OUT, `${JSON.stringify(line)}\n`);
+      }
+    }));
   ') </dev/null >>"$evidence/logs/entry-writes.log" 2>&1 &
   entry_writes_pid=$!
   set +m
@@ -1625,31 +1669,37 @@ stop_entry_writes() {
 }
 
 entry_writes_tally() {
-  local writes=$1 start=$2 end=$3 delta=$4 out=$5 from to sessions='' missing_observation=''
+  local writes=$1 start=$2 end=$3 delta=$4 out=$5 from asked to sessions='' missing_observation=''
   from=$(jq -r .registrations.read_at_ms "$start" 2>/dev/null) || from=
+  asked=$(jq -r .registrations.asked_at_ms "$end" 2>/dev/null) || asked=
   to=$(jq -r .registrations.read_at_ms "$end" 2>/dev/null) || to=
   counted "$from" || from=null
+  counted "$asked" || asked=null
   counted "$to" || to=null
-  if [ "$from" = null ] || [ "$to" = null ]; then
-    missing_observation="the window's bounds, the start read's read_at_ms ($from) and the end read's ($to)"
+  if [ "$from" = null ] || [ "$asked" = null ] || [ "$to" = null ]; then
+    missing_observation="the window's bounds, the start read's read_at_ms ($from) and the end read's asked_at_ms ($asked) and read_at_ms ($to)"
   elif [ ! -f "$writes" ]; then
     missing_observation="the watcher's file $writes, which is not there"
   elif ! sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
     --argjson from "$from" --argjson to "$to" '
-      [inputs] as $lines
+      [inputs | select(.operation == "PUT" and .received_at_ms >= $from)] as $lines
       | [{host: "omp", session_id: $omp}, {host: "claude", session_id: $claude}]
-      | map(. as $s | . + {entry_puts: ([$lines[] | select(.key == $s.session_id
-          and .operation == "PUT" and .received_at_ms >= $from and .received_at_ms <= $to)] | length)})' \
+      | map(. as $s
+          | def puts($bucket): [$lines[] | select(.bucket == $bucket and .key == $s.session_id) | .received_at_ms];
+          . + {entry_puts: (puts("envoy_sessions") | map(select(. <= $to)) | length),
+            interest_puts_at_ms: puts("envoy_interests"),
+            known_puts_at_ms: puts("envoy_known_sessions")})' \
     "$writes" 2>&1); then
     missing_observation="a count of the watcher's file $writes, which jq could not read: $(head -c 200 <<<"$sessions")"
     sessions=
   fi
   [ -n "$sessions" ] || sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
-    '[{host: "omp", session_id: $omp, entry_puts: null}, {host: "claude", session_id: $claude, entry_puts: null}]')
-  jq -n --arg file "$writes" --argjson from "$from" --argjson to "$to" --argjson sessions "$sessions" \
+    '[{host: "omp", session_id: $omp}, {host: "claude", session_id: $claude}]
+     | map(. + {entry_puts: null, interest_puts_at_ms: null, known_puts_at_ms: null})')
+  jq -n --arg file "$writes" --argjson from "$from" --argjson asked "$asked" --argjson to "$to" --argjson sessions "$sessions" \
     --argjson delta "$delta" \
     '($sessions | map(.entry_puts)) as $puts
-     | {file:$file,window:{from_ms:$from,to_ms:$to},sessions:$sessions,
+     | {file:$file,window:{from_ms:$from,asked_ms:$asked,to_ms:$to},sessions:$sessions,
         entry_puts_total:(if ($puts | map(select(. == null)) | length) > 0 then null else ($puts | add) end),
         unchanged_delta:$delta}' >"$out"
   [ -z "$missing_observation" ] || refuse "the entry-write tally is missing $missing_observation; see $out" || return 1

@@ -28,8 +28,8 @@ type stackWrites struct {
 	g *landingGitHub
 }
 
-func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	return w.g.PostCheck(ctx, repo, post)
+func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	return w.g.PostCheck(ctx, repo, post, beforeSend)
 }
 
 func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
@@ -104,7 +104,8 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.bodies = append(h.bodies, fields)
 		h.atCall = append(h.atCall, h.g.layerChecks(number))
 		h.mu.Unlock()
-		id, err := h.g.MergeStack(r.Context(), stagingRepo, number, sha, false)
+		message, _ := fields["commit_message"].(string)
+		id, err := h.g.MergeStack(r.Context(), stagingRepo, number, sha, message, false)
 		var refusal *mergebot.MergeRefusal
 		switch {
 		case errors.As(err, &refusal):
@@ -186,9 +187,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 func landStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	t.Helper()
 	g.pending = 1
-	for range 3 {
-		r.step(t)
-	}
+	r.landSteps(t, g, 4)
 }
 
 func oneBody(t *testing.T, h *stackGitHub) map[string]any {
@@ -233,6 +232,20 @@ func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
 	landStack(t, r, g)
 	if sha := oneBody(t, h)["sha"]; sha != "head-3" || !landed(t, r) {
 		t.Fatalf("sha %v, want head-3; staging=%+v failure=%q", sha, r.first(t), landingFailure(t, r))
+	}
+}
+
+func TestMergeBotStackLandsWithBothLayersInItsTrailers(t *testing.T) {
+	r, g, h := newStackLandRig(t)
+	staging := r.first(t)
+	if staging.Tester != mergebot.TesterBuild || len(staging.Pushes) != 1 || staging.Pushes[0].Run != 0 {
+		t.Fatalf("want one build-service push without a GitHub run, got %+v", staging)
+	}
+	want := fmt.Sprintf("Train-Run: build:%s/%d\nTrain-Member: #2 head-2\nTrain-Member: #3 head-3",
+		staging.ID, staging.Pushes[0].N)
+	landStack(t, r, g)
+	if body := oneBody(t, h); body["commit_message"] != want || !landed(t, r) {
+		t.Fatalf("merge-async body = %v, want commit_message %q; failure=%q", body, want, landingFailure(t, r))
 	}
 }
 

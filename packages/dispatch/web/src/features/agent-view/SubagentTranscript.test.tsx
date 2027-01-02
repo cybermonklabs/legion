@@ -1,5 +1,14 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { AgentStreamFrame, AgentStreamSubagent } from "@legion/contracts";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
+import type { Agent, AgentStreamFrame, AgentStreamSubagent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -20,7 +29,6 @@ import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
 import { liveViewsOf } from "./live-views";
@@ -87,6 +95,56 @@ function writer(fields: Partial<AgentStreamSubagent> = {}): AgentStreamSubagent 
 
 function subagents(seq: number, ...rows: AgentStreamSubagent[]): AgentStreamFrame {
   return { kind: "subagents", seq, subagents: rows, v: 1 };
+}
+
+function taskCall(id: string, toolCallId: string, at: number, seq: number): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id,
+      parts: [
+        {
+          argsText: JSON.stringify({ prompt: "Map the relay" }),
+          kind: "subagent",
+          status: "in_progress",
+          toolCallId,
+          toolName: "task",
+          type: "tool-call",
+          view: { kind: "subagent", tasks: [{ title: "Map the relay" }] },
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  };
+}
+
+const TASK_CALL = taskCall("a-task", "call-task", 600, 2);
+
+function taskResult(
+  seq: number,
+  state: AgentStreamSubagent["state"],
+  toolCallId = "call-task",
+  title = "Map the relay"
+): AgentStreamFrame {
+  return {
+    kind: "tool-result",
+    result: {
+      at: 700,
+      endedAt: 700,
+      isError: false,
+      output: "Started Scout",
+      status: "completed",
+      toolCallId,
+      toolName: "task",
+      view: { children: [{ agent: "task", id: "Scout", seq, state, title }], kind: "subagent" },
+    },
+    seq,
+    v: 1,
+  };
 }
 
 function page(frames: AgentStreamFrame[], earlier?: string): PageAnswer {
@@ -159,7 +217,9 @@ function subscription(socket: FakeLiveSocket, session = SESSION): string {
 function openLiveView(
   read: (before: string) => PageAnswer | Promise<PageAnswer>,
   entries: readonly (string | { pathname: string; state: unknown })[] = ENTRIES,
-  sessions: readonly string[] = [SESSION]
+  sessions: readonly string[] = [SESSION],
+  held = 0,
+  earlier: string | null = null
 ) {
   const { listAgentStates, listAgents } = answerRegistry(
     sessions.map((session_id, index) => ({
@@ -186,7 +246,7 @@ function openLiveView(
     history
   );
   const client = new QueryClient({
-    defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
+    defaultOptions: { queries: { gcTime: held, retry: false, staleTime: 0 } },
   });
   clients.push(client);
   render(
@@ -211,7 +271,7 @@ function openLiveView(
         type: "agent",
         sub,
         event: "replay",
-        data: { earlier: null, frames: [PARENT_TURN], session_id: session, v: 1 },
+        data: { earlier, frames: [PARENT_TURN], session_id: session, v: 1 },
       });
     }
   });
@@ -224,8 +284,28 @@ function openLiveView(
         data: next,
       })
     );
+  const frames = (...next: AgentStreamFrame[]) =>
+    act(() => {
+      for (const data of next) {
+        socket.receive({ type: "agent", sub: subscription(socket), event: "frame", data });
+      }
+    });
+  const reconnect = (replayed: AgentStreamFrame[]) => {
+    act(() => socket.receive({ type: "ended", sub: subscription(socket), reason: "dropped" }));
+    act(() => {
+      const sub = subscription(socket);
+      socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+      socket.receive({
+        type: "agent",
+        sub,
+        event: "replay",
+        data: { earlier: null, frames: replayed, session_id: SESSION, v: 1 },
+      });
+    });
+  };
   const reads = () => history.mock.calls.map((call) => call[1]);
-  return { frame, reads };
+  const readSessions = () => history.mock.calls.map((call) => call[0]);
+  return { frame, frames, readSessions, reads, reconnect };
 }
 
 async function openFromPill(
@@ -291,6 +371,149 @@ describe("a subagent's transcript", () => {
     expect(screen.getByTestId("agent-composer-footer").closest("[inert]")).toBeNull();
   });
 
+  test("the line of the call that started a subagent draws its entry from the session's list, and a press on it opens its rows", async () => {
+    const view = openLiveView((before) =>
+      before === CURSOR ? page([CHILD_PROMPT, CHILD_ANSWER]) : page([])
+    );
+    view.frame(TASK_CALL);
+    view.frame(subagents(3, scout({ toolCallId: "call-task" })));
+    const parentThread = await screen.findByTestId("agent-thread");
+    const line = await within(parentThread).findByTestId("agent-subagent-line");
+    expect(line).toHaveTextContent("Map the relay · task · running");
+
+    await userEvent.click(within(line).getByRole("button", { name: /Map the relay/u }));
+    const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
+    await within(child).findByText("The relay passes pages through.");
+    expect(view.reads()).toEqual([CURSOR]);
+  });
+
+  test("a child that ended keeps its end on its call's line after it leaves the list, runs again when it resumes, and a remembered run never wins over an end the result carries", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    const parentThread = await screen.findByTestId("agent-thread");
+    const line = () => within(parentThread).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+
+    view.frame(subagents(5, scout({ state: "completed", toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+    view.frame(subagents(6));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+
+    view.frame(subagents(7, scout({ toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · running");
+
+    view.frame(taskResult(8, "completed"));
+    view.frame(subagents(9));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+  });
+
+  test("an end that comes in one batch with the list that drops its child stays on its call's line", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    const parentThread = await screen.findByTestId("agent-thread");
+    const line = () => within(parentThread).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+
+    view.frames(subagents(5, scout({ state: "completed", toolCallId: "call-task" })), subagents(6));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+  });
+
+  test("a child id that a second call starts again leaves the first call's line with its own title and end", async () => {
+    const view = openLiveView(() => page([]));
+    const again = (seq: number, state: AgentStreamSubagent["state"]) =>
+      subagents(seq, scout({ state, title: "Check the relay", toolCallId: "call-again" }));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    view.frame(subagents(5, scout({ state: "completed", toolCallId: "call-task" })));
+    view.frame(said("a-between", "assistant", "I asked a scout to check it again.", 700));
+    view.frame(taskCall("a-again", "call-again", 800, 6));
+    view.frame(taskResult(7, "running", "call-again", "Check the relay"));
+    view.frame(again(8, "running"));
+    view.frame(again(9, "failed"));
+    view.frame(subagents(10));
+    const parentThread = await screen.findByTestId("agent-thread");
+    await waitFor(() =>
+      expect(
+        within(parentThread)
+          .getAllByTestId("agent-subagent-line")
+          .map((line) => line.textContent)
+      ).toEqual(["Map the relay · task · done", "Check the relay · task · failed"])
+    );
+  });
+
+  test("an end a replay brings after a reconnect wins over an older end the page saw in the list", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    await screen.findByTestId("agent-thread");
+    const line = () =>
+      within(screen.getByTestId("agent-thread")).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+    view.frame(subagents(5, scout({ state: "completed", toolCallId: "call-task" })));
+    view.frame(subagents(6));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+
+    view.reconnect([PARENT_TURN, TASK_CALL, taskResult(10, "failed")]);
+    view.frame(subagents(11));
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · failed"));
+  });
+
+  test("a result newer than the list says its child's state, live and in a replay, until a newer list comes", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    await screen.findByTestId("agent-thread");
+    const line = () =>
+      within(screen.getByTestId("agent-thread")).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+
+    view.frame(taskResult(5, "completed"));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+    view.frame(subagents(6, scout({ toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · running");
+
+    view.reconnect([PARENT_TURN, TASK_CALL, taskResult(7, "failed")]);
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · failed"));
+  });
+
+  test.each([
+    ["completed", 4, "running", 3, "done"],
+    ["completed", 4, "running", 7, "running"],
+    ["running", 4, "completed", 7, "done"],
+    ["failed", 4, "completed", 7, "done"],
+    ["incomplete", 4, "completed", 3, "incomplete"],
+  ] as const)(
+    "a child that the list showed %s at %i, while an earlier page that says it is %s since %i was on its way, reads %s",
+    async (listed, listSeq, paged, pageSeq, shown) => {
+      const older = Promise.withResolvers<PageAnswer>();
+      const view = openLiveView(
+        (before) => (before === "older" ? older.promise : page([])),
+        ENTRIES,
+        [SESSION],
+        0,
+        "older"
+      );
+      await userEvent.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+      expect(view.reads()).toEqual(["older"]);
+      view.frame(subagents(listSeq, scout({ state: listed, toolCallId: "call-task" })));
+      view.frame(subagents(5));
+      await act(async () =>
+        older.resolve(page([taskCall("a-task", "call-task", 400, 1), taskResult(pageSeq, paged)]))
+      );
+      const parentThread = await screen.findByTestId("agent-thread");
+      expect(await within(parentThread).findByTestId("agent-subagent-line")).toHaveTextContent(
+        `Map the relay · task · ${shown}`
+      );
+    }
+  );
+
   test("Escape and the browser's Back each go back to the parent", async () => {
     const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
     view.frame(subagents(1, scout()));
@@ -348,7 +571,11 @@ describe("a subagent's transcript", () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout()));
     const child = await openFromPill(/Map the relay/u);
-    expect(await within(child).findByText(/No transcript is recorded yet/u)).toBeVisible();
+    expect(
+      await within(child).findByText(
+        "No transcript is recorded yet. Its turns show here once it has some."
+      )
+    ).toBeVisible();
     view.frame(subagents(2, scout({ state: "completed" })));
     expect(await within(child).findByText("No transcript is recorded.")).toBeVisible();
   });
@@ -561,5 +788,210 @@ describe("a subagent's transcript", () => {
     expect(within(list).getByTestId("agent-subagent")).not.toHaveTextContent("transcript");
     expect(within(list).queryByRole("button", { name: /Map the relay/u })).toBeNull();
     expect(view.reads()).toEqual([]);
+  });
+});
+
+describe("a picture on a subagent's page", () => {
+  const PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const PNG_BYTES = atob(PNG).length;
+  const SHOWN = `PNG from the conversation, ${PNG_BYTES} B`;
+  const PICTURE = `${CURSOR}.pic-1`;
+  const naturalWidth = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "naturalWidth");
+
+  beforeAll(() => {
+    Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+      configurable: true,
+      get: () => 1,
+    });
+  });
+
+  afterAll(() => {
+    if (naturalWidth !== undefined) {
+      Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", naturalWidth);
+    }
+  });
+
+  function childShot(cursor: string): AgentStreamFrame {
+    return {
+      kind: "message",
+      message: {
+        at: 2_500,
+        id: "a-child-shot",
+        images: [{ bytes: PNG_BYTES, cursor, mimeType: "image/png" }],
+        parts: [
+          { text: "The relay's board:", type: "text" },
+          { text: "[image]", type: "text" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+  }
+
+  const bytes = () =>
+    ({ frames: [], image: { data: PNG }, kind: "history", session_id: SESSION, v: 1 }) as never;
+
+  function childTool(cursor: string): AgentStreamFrame[] {
+    return [
+      {
+        kind: "message",
+        message: {
+          at: 2_400,
+          id: "a-child-tool",
+          parts: [
+            {
+              argsText: '{"path":"board.png"}',
+              toolCallId: "call-1",
+              toolName: "read",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: 2,
+        v: 1,
+      },
+      {
+        kind: "tool-result",
+        result: {
+          at: 2_450,
+          images: [{ bytes: PNG_BYTES, cursor, mimeType: "image/png" }],
+          isError: false,
+          output: "Read image file [image/png]\n[image]",
+          toolCallId: "call-1",
+          toolName: "read",
+        },
+        seq: 3,
+        v: 1,
+      },
+    ] as unknown as AgentStreamFrame[];
+  }
+
+  test("the page says it is loading, then draws it from the parent session's answer, in place of its [image] text", async () => {
+    const held = Promise.withResolvers<void>();
+    const view = openLiveView(async (before) => {
+      if (before !== PICTURE) return page([CHILD_PROMPT, childShot(PICTURE)]);
+      await held.promise;
+      return bytes();
+    });
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText("The relay's board:");
+
+    expect(await within(child).findByText("Loading the image…")).toBeTruthy();
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+
+    const picture = await within(child).findByRole("img", { name: SHOWN });
+    expect(picture.getAttribute("src")).toStartWith("data:image/png;base64,");
+    expect(child).not.toHaveTextContent("[image]");
+    expect(view.reads()).toEqual([CURSOR, PICTURE]);
+    expect(view.readSessions()).toEqual([SESSION, SESSION]);
+  });
+
+  test("a picture of a tool row on the page shows when the row is opened", async () => {
+    const view = openLiveView((before) =>
+      before === PICTURE ? bytes() : page([CHILD_PROMPT, ...childTool(PICTURE)])
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const row = await within(child).findByTestId("agent-tool-call");
+    expect(view.reads()).toEqual([CURSOR]);
+
+    await userEvent.click(within(row).getByRole("button"));
+    expect(await within(row).findByRole("img", { name: SHOWN })).toBeTruthy();
+    expect(within(row).getByTestId("agent-tool-result").textContent?.trim()).toBe(
+      "Read image file [image/png]"
+    );
+    expect(view.reads()).toEqual([CURSOR, PICTURE]);
+  });
+
+  test("a picture the session does not answer says so, and is read once", async () => {
+    const view = openLiveView((before) => {
+      if (before !== PICTURE) return page([CHILD_PROMPT, childShot(PICTURE)]);
+      throw new ApiError(409, {
+        code: "AGENT_HISTORY_NO_ANSWER",
+        error: "The session did not answer.",
+      });
+    });
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+
+    expect(await within(child).findByText("This image cannot be shown.")).toBeTruthy();
+    expect(within(child).queryByRole("img", { name: SHOWN })).toBeNull();
+    expect(view.reads().filter((before) => before === PICTURE)).toEqual([PICTURE]);
+  });
+
+  test("a picture the session did not answer is read again when the subagent is opened again, while its failed read is still held", async () => {
+    let answered = false;
+    const view = openLiveView(
+      (before) => {
+        if (before !== PICTURE) return page([CHILD_PROMPT, childShot(PICTURE)]);
+        if (answered) return bytes();
+        throw new ApiError(409, {
+          code: "AGENT_HISTORY_NO_ANSWER",
+          error: "The session did not answer.",
+        });
+      },
+      ENTRIES,
+      [SESSION],
+      300_000
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText("This image cannot be shown.");
+
+    await userEvent.click(within(child).getByRole("button", { name: /Planner/u }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: /Transcript of Map the relay/u })).toBeNull()
+    );
+    answered = true;
+    const again = await openFromPill(/Map the relay/u);
+
+    expect(await within(again).findByRole("img", { name: SHOWN })).toBeTruthy();
+    expect(view.reads().filter((before) => before === PICTURE)).toEqual([PICTURE, PICTURE]);
+  });
+
+  test("a picture the subagent's page cannot read subscribes to no session, while the covered conversation's picture still subscribes once more", async () => {
+    const PARENT_PICTURE = "pic-parent-1";
+    const parentShot = {
+      kind: "message",
+      message: {
+        at: 2_600,
+        id: "a-parent-shot",
+        images: [{ bytes: PNG_BYTES, cursor: PARENT_PICTURE, mimeType: "image/png" }],
+        parts: [{ text: "The parent's board:", type: "text" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 3,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+    const view = openLiveView((before) => {
+      if (before !== PICTURE && before !== PARENT_PICTURE) {
+        return page([CHILD_PROMPT, childShot(PICTURE)]);
+      }
+      throw new ApiError(409, {
+        code: "AGENT_HISTORY_NO_ANSWER",
+        error: "The session did not answer.",
+      });
+    });
+    view.frame(subagents(1, scout()));
+    const socket = sockets.latest();
+    const subscribed = socket.subscribes().length;
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText("This image cannot be shown.");
+
+    expect(socket.subscribes().length).toBe(subscribed);
+
+    view.frame(parentShot);
+    await waitFor(() => expect(socket.subscribes().length).toBe(subscribed + 1));
+    expect(view.reads().filter((before) => before === PICTURE)).toEqual([PICTURE]);
   });
 });

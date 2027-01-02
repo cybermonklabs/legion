@@ -20,7 +20,7 @@ func (r *podUpdateRig) answerRoundOver(reasons []runtime.DriftReason, answering 
 func (r *podUpdateRig) answerAskedRound(answering ...claim.Role) {
 	r.t.Helper()
 	for _, role := range answering {
-		r.awaitAsked(role, podUpdateRound)
+		r.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range answering {
 		r.signal(role, "a1b2c3d")
@@ -70,7 +70,7 @@ func TestAnOpenRoundKeepsItsOriginalReasonsWhenTheAccountDrifts(t *testing.T) {
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift}, breaking(podUpdateAccountDrift)[0])
 	rig.answerAskedRound(roles...)

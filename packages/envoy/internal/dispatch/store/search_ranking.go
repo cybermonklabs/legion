@@ -25,7 +25,7 @@ const (
 const (
 	textsearchNotOffered = "the server does not offer pg_textsearch"
 	textsearchNotLoaded  = "the server offers pg_textsearch and does not load it. To rank with BM25, add pg_textsearch to shared_preload_libraries (on Cloud SQL, set the database flag cloudsql.enable_pg_textsearch to on). Below version 1.6.0, also set pg_textsearch.compress_segments to off. Restart the server, then restart Dispatch"
-	textsearchNotAllowed = "the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"
+	textsearchNotAllowed = "the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run CREATE EXTENSION pg_textsearch WITH SCHEMA public in this database as an administrator, then restart Dispatch"
 	textsearchRefused    = "the server loads pg_textsearch and refused to create it: "
 	textsearchNotCreated = "the server loads pg_textsearch, and this database does not hold the extension"
 )
@@ -157,7 +157,7 @@ func (s *Store) decideSearchRanking(ctx context.Context, in transaction) error {
 	if err != nil {
 		return err
 	}
-	s.ranking.Store(&ranking)
+	s.decidedRanking().Store(&ranking)
 	return nil
 }
 
@@ -174,7 +174,7 @@ func (s *Store) DecideSearchRanking(ctx context.Context) error {
 // SearchRanking is how keyword search ranks in this process, as its boot decided it. On a Store
 // where nothing decided it reads the database's state on each call, and creates nothing.
 func (s *Store) SearchRanking(ctx context.Context, q Queryer) (SearchRanking, error) {
-	if decided := s.ranking.Load(); decided != nil {
+	if decided := s.decidedRanking().Load(); decided != nil {
 		return *decided, nil
 	}
 	return readSearchRanking(ctx, q, nil)

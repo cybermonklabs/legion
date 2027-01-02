@@ -13,15 +13,15 @@
 # answers every path in dev sign-in mode, unchanged), and TEST_HOOK_TIMEOUT 504 and
 # TEST_HOOK_UNAVAILABLE 503, which only the test hooks' testHookFailure writes.
 #
-# After them, each pair a later merge on main added, named on its line, added at each forward
-# merge as v1-only-routes.txt is. Last, as comments, each pair of c8a44f97, or added after it,
-# that a later merge on main stopped answering, named on its line, taken out of the list at the
-# forward merge that brings it.
+# After them, the pairs merges on main added after c8a44f97 that this list already holds, each
+# named on its line. Last, as comments, each pair of c8a44f97, or added after it, that a later
+# merge on main stopped answering, named on its line, taken out of the list at the forward merge
+# that brings it.
 #
-# A pair a pull request adds goes in a file of its own under v1-codes/ rather than here, and a pair
-# c8a44f97 never answered that /api/v1 may answer in one under v1-code-exceptions/ that says why
-# (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two pull requests that each add a pair
-# share no line.
+# A new pair goes in a file of its own under v1-codes/, never here, whether a merge on main or a
+# pull request adds it, and a pair c8a44f97 never answered that /api/v1 may answer in one under
+# v1-code-exceptions/ that says why (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two
+# changes that each add a pair share no line.
 ACCEPT_ALREADY_ACCEPTED 409
 ACCEPT_FAILED 409
 ACCEPT_FORBIDDEN 403
@@ -76,9 +76,6 @@ ASSIGNEE_NOT_ALLOWED 400
 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400
 AUTHOR_SESSION_OR_PROJECT_REQUIRED 400
 BLOCKED_BY_INPUT 400
-BROADCAST_EMPTY 400
-BROADCAST_INPUT 400
-BROADCAST_NOT_FOUND 404
 BROKER_TOKEN_KEY_MISMATCH 401
 BROKER_TOKEN_NOT_ACTIVE 401
 BROKER_TOKEN_NOT_A_SESSION 401
@@ -96,9 +93,6 @@ COMPONENTS_INPUT 400
 DATABASE_UNAVAILABLE 503
 DECISION_BLOCK_IN_BODY 400
 DECISION_CHANGED 409
-DELIVERY_NOT_CONFIGURED 404
-DELIVERY_SETTINGS_ACCESS 409
-DELIVERY_SETTINGS_INPUT 400
 DEPENDENCY_CYCLE 409
 DOCUMENT_LIVE 409
 DOCUMENT_LOADS 409
@@ -203,7 +197,6 @@ NOT_AUTHOR 403
 NOT_DOCUMENT 400
 NOT_FOUND 404
 NOT_PLAN_DOCUMENT 409
-NOT_REMOVABLE 409
 NOT_SPEC_DOCUMENT 409
 NO_IDENTITY 401
 NO_VERIFICATION_DOCUMENT 409
@@ -222,7 +215,6 @@ PAUSE_POINT_INPUT 400
 PLAN_APPROVED_BY_REVIEW 409
 POSSIBLE_DUPLICATE 409
 PRECONDITION_FAILED 409
-PRIORITY_EXISTS 409
 PRIORITY_INPUT 400
 PRIORITY_NOT_FOUND 404
 PROJECT_EXISTS 409
@@ -259,7 +251,6 @@ SOURCE_INPUT 400
 SOURCE_NOT_FOUND 404
 STATE_STALE 409
 STREAM_UNAVAILABLE 503
-SUBSCRIBER_NOT_FOUND 404
 SUMMARY_INPUT 400
 TABLE_WIDTH 400
 TARGET_AMBIGUOUS 409
@@ -279,7 +270,6 @@ WAIT_INPUT 400
 
 # Added on main after c8a44f97.
 ACCESS_ACCOUNT_REQUIRED 403 # INFRA-7414, only the service accounts DISPATCH_ACCESS_ACCOUNTS names read the access answers
-ACCESS_LIST_FULL 409 # INFRA-7414, owners and admins manage who sees a project
 ADMIN_REQUIRED 403 # INFRA-7414, only an administrator reads and changes the members
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
@@ -313,19 +303,16 @@ CHECK_STATES_UNSETTLED 503 # a test handoff of a release that waits until the ch
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CONSTRAINT_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/constraints
 DECISIONS_ARE_NODES 409 # #4173, decisions and the readings under them are nodes of the spec, and no decisions document is written
-DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Define
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait
-DEFINITION_INPUT 400 # a person's Define names the words and where they are
-DEFINITION_NOT_FOUND 404 # a definition is kept for the person who asked for it alone
 DELEGATION_ONLY_TOKEN 403 # #9341, a token a daemon traded for its registered session reads and writes only the text answers its policy names
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
-DOCUMENT_DELETED_SINCE_READ 409 # #11021, a content write made at a count of deletes other than the document's writes nothing
+DOCUMENT_DELETED_SINCE_READ 409 # #11021, a content write made at a count of deletes below the document's writes nothing
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
-EARLIER_PAGE_REFUSED 409 # #11021, an earlier page writes no text to a document deleted at least once
+EARLIER_PAGE_REFUSED 409 # #11021, an earlier page writes no text at a count of deletes other than the document's: below it the document was deleted since, above it no read printed that count
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -338,19 +325,10 @@ INVALID_CHECK_BRANCHES 400 # #6335, a check names the branches it belongs to
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_POINTER 400 # #4193, a pointer tuple at a node its type rule does not admit
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
-INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each role of an issue
 KEY_NOT_RECEIVING 404 # #10647, a request key's received count is read only while this process reads its body
 LEGION_LABEL_NOT_PERMITTED 403 # #11612
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
-LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
-LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
-MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list waits for no approval the broker has not answered
-MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
-MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
-MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
-NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
-NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
 NODE_GONE 409 # #4193, a gone node takes no further write
@@ -358,7 +336,6 @@ NODE_NOT_PROPOSED 409 # #4193, only a proposed node may be settled
 NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not admit
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
-OWNER_NOT_ALLOWED 400 # INFRA-7414, a project's owner is a full member who has signed in
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
 PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
@@ -368,30 +345,19 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
-PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
-PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
-PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
 PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
-PUSH_ENDPOINT_REFUSED 400 # #11507, a push subscription names an allowed push service
-PUSH_OFF 404 # #11507, push notifications are off on this deployment
-PUSH_SUBSCRIPTION_NOT_FOUND 404 # #11507, a push subscription is the caller's own
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
-READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESTORE_NOT_AVAILABLE 409 # every document restore is refused while the restore is withheld
 RESTRICTED_MEMBER 403 # INFRA-7414, every route declares what a viewer who does not see a row reaches
-RESTRICTED_MEMBER_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a person a restricted member
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
-REWRITE_INSTRUCTIONS_TOO_LONG 400 # #10360, a person's Rewrite takes instructions within a bound
-REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
 RISK_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/risks
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
-ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
 RUN_NOT_THE_PAIRS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent request limit
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
@@ -411,7 +377,6 @@ STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
-TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
 TOKEN_EXPIRED 401 # #6834, a personal token is refused from its expires_at on
 TOKEN_PROJECTS_INPUT 400 # INFRA-7414, a personal agent token lists the projects it reads
 TRANSACTION_OUTCOME_UNKNOWN 503 # #11021, a write whose transaction bound ended while its COMMIT ran may stand
@@ -423,6 +388,12 @@ WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results an
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
+# BROADCAST_EMPTY 400 # INFRA-10465, a broadcast is sent under /api/v2 alone
+# BROADCAST_INPUT 400 # INFRA-10465, a broadcast is sent under /api/v2 alone
+# BROADCAST_NOT_FOUND 404 # INFRA-10465, the two broadcast reads are under /api/v2 alone
+# DELIVERY_SETTINGS_ACCESS 409 # INFRA-10470, the delivery settings are written under /api/v2 alone
+# DELIVERY_SETTINGS_INPUT 400 # INFRA-10470, the delivery settings are written under /api/v2 alone
+# ENVOY_UNSUBSCRIBE_FAILED 502 # #11657, an unsubscribe is a request to the agent's own program, and a listener that refuses the change no longer fails the call
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
@@ -436,5 +407,13 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
-# SEARCH_COVERAGE_NOT_FILLED 503 # #14158 removed the fill of the coverage counts, so the coverage route reads them without waiting
+# DEFINE_NO_MODEL 503 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_INPUT 400 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_NOT_FOUND 404 # #18284, the four definition routes are under /api/v2 alone
+# PUSH_ENDPOINT_REFUSED 400 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_OFF 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_SUBSCRIPTION_NOT_FOUND 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# REWRITE_INSTRUCTIONS_TOO_LONG 400 # #20244, the routes that start a rewrite are under /api/v2 alone
+# REWRITE_NO_MODEL 503 # #20244, the routes that start a rewrite are under /api/v2 alone
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it
+# TEST_MODEL_REFUSED 400 # #20244, the routes that call a test model are under /api/v2 alone

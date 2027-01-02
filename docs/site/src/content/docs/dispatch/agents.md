@@ -55,7 +55,17 @@ stay on the page.
 
 A pin does not take a row out of its group. It orders that group's own rows: pinned first.
 
-Below the four groups, **Replied, no longer connected** holds the sessions that answered you and
+To group the list by machine instead, choose **View**, then **Machine**. Each heading is then a
+machine: its name opens that machine's page, and beside it, or below it on a phone, stand the two
+counts of the whole machine, `3 sessions · 2 in a pane`, and how many of its agents need you. A
+long name is cut with `…`; the machine's page shows it whole. Every machine is closed
+when the page loads, so the list starts short. Choose the counts to open a machine and choose
+them again to close it; its agents stand in the order of the four groups. A search or a filter
+opens each machine with a match, hides the others and says how many of its agents match, while
+the two counts stay those of the whole machine. The page's address keeps this choice, so
+`/agents?by=machine` is a link to it.
+
+Below the list, **Replied, no longer connected** holds the sessions that answered you and
 have since disconnected.
 
 ### Filters
@@ -76,10 +86,10 @@ address.
 
 ## Pinned agents in the sidebar
 
-The sidebar's **Agents** heading folds, and under it are the agents you have pinned, oldest pin
-first. Each row shows the session's running mark and name, how many of its replies you have not
-read, what its [live view](#the-live-view) is doing — `live`, `live 30s` or `asleep` — and a
-control that unpins it. With nothing pinned, the list says where to make a pin.
+Choose **Pinned agents** to fold or expand the list. It shows the oldest pin first. Each row
+shows the session's name, running state and unread reply count. Choose the name to open the
+[live view](#the-live-view) or the pin button to unpin the agent. When the list is empty, it
+explains where to pin an agent. The **Agents** link opens the full list even when the pins are folded.
 
 A pin is yours, not this browser's. Pin an agent on its row on this page, or in its live view,
 and it is in the sidebar of every browser you are signed in on, with no reload. Pins a browser
@@ -232,7 +242,8 @@ Each send gets a row above the broadcast box: `Queued`, `Sending to N…`, `Sent
 draft**, which puts the message and the selection back in the box. Once
 Dispatch has made the broadcast, its row says so at once, and then how its delivery stands:
 `Sent to N agents — delivering to N agents…` while recipients are still being reached, then
-`— delivered`, or `— not delivered to N` when some could not be.
+`Sent to N agents` alone, with `— not delivered to N agents` when some could not be reached. `Sent`
+says that Dispatch handed the message over, not that an agent has read it.
 
 A broadcast is sent the same way as a message to one agent: under one key, tried again until
 Dispatch confirms it, so it is made once however many tries reach Dispatch, and kept through a
@@ -259,11 +270,11 @@ link at the top of the Agents page lists earlier broadcasts.
 
 ## Unread replies
 
-When an agent replies to a message you sent it, the reply counts as unread. The count shows on the
-**Agents** entry in the sidebar, on that agent's row in the sidebar's pinned list, and on its row
-on this page. Opening the row, or the live view you are looking at, marks those replies read, on
-every device you are signed in on. A live view that shows a subagent's transcript marks none until
-you go back to the conversation.
+When an agent replies to a message you sent it, the reply counts as unread. It is part of the
+**Inbox** number in the sidebar, and the count shows on that agent's row in the sidebar's pinned
+list and on its row on this page. Opening the row, or the live view you are looking at, marks those
+replies read, on every device you are signed in on. A live view that shows a subagent's transcript
+marks none until you go back to the conversation.
 
 When an agent with unread replies disconnects, it moves to a **Replied, no longer connected** group
 at the end of the page, so you can still read what it said: its name opens its live view.
@@ -396,18 +407,23 @@ If a different row holds focus, it keeps focus.
   `/effort <level>` to the session as your own message, always as **Send** whatever **Send as**
   says, and it appears in the conversation under your name, which is the record of who switched
   and to what. The row changes only when the session reports the new value. With the keyboard,
-  the arrow keys move a picker's choice without switching anything, and **Enter** switches to the
-  choice reached; leaving the picker without pressing **Enter** puts it back on the current value.
+  **Up**, **Down** or **Enter** opens a picker's list. In the list **Up** and **Down** move without
+  switching anything, a letter goes to the next row that starts with it, and **Enter** switches to
+  the row reached; **Escape** closes the list and keeps the current value.
 - Under that row, a line says what happened to your switch: `The session answered: …` with the
   session's reply as written, such as `Model set to anthropic/claude-opus-5.` or the reason it
   refused (`Failed to set model: No API key for …`). When no answer comes within 30 seconds, or the
   message could not reach the session, it says no answer came, and the row keeps the values the
   session last reported; an answer that arrives later replaces that line. No answer does not mean
   the switch was not applied: if it runs late, the row shows the result.
+- If the session took the switch as a turn and Dispatch stored a failure for it before the send's
+  receipt, the line reads that the message was accepted as a turn and that the attempt failed,
+  with the stored reason where Dispatch holds one, and a later reply of the session replaces that
+  line.
 - While a switch waits for its answer, **Send** is disabled, so your next message from this page
   reaches the session after the switch. The pickers are held and look disabled: they keep focus,
-  and the arrow keys still move their choice, but nothing switches until the answer comes; then
-  **Enter** switches to the choice reached. The session's next turn runs on the picked model. A
+  and their lists still open and take the arrow keys, but nothing switches until the answer comes;
+  then **Enter** switches to the row reached. The session's next turn runs on the picked model. A
   turn already running when the switch lands finishes on the model it started with, and a prompt
   that another person, or the session's terminal, starts between your pick and the answer is
   outside the page's control.
@@ -506,6 +522,30 @@ If a different row holds focus, it keeps focus.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
+
+- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
+  The session's plugin reports the count and the reason.
+  The line goes once the session holds none.
+  It offers no retry, since the session gives the messages to its agent itself when it can save its record again.
+
+- A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
+  The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
+  A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.
+
+- A message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
+  The line also goes once the session's stored reply answers the message.
+  The page that sent it shows this line.
+  Another page shows it only while the conversation is live there and the rows it has loaded reach back to a minute before Dispatch stored the message.
+  Those rows count only for an Oh My Pi conversation that has not switched branches, and after `/clear` only the rows written since the clear count.
+  The same rule holds for the page that sent it after a reload, or after you left the conversation for more than 30 seconds.
+  If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message.
+  On the page that sent it, or on a page whose loaded rows count as above, it adds that sending it again may run it twice, with **Send again**.
+  If the session accepted the message and then answered with an error, the line and the message's card show that answer.
+  If Dispatch stored a failure for the accepted message before it stored the send's receipt, the live view, the Inbox note and the message's card read that the message was accepted as a turn and that the attempt failed, with the stored reason where Dispatch holds one.
+  The delivery record does not name who stored that reason, so these lines do not name the session as its author.
+  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, every page says so, with the same warning and **Send again**.
+  Each of these lines goes while a loaded row of the conversation carries the message, and stays gone in a tab that has shown such a row.
+
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored
@@ -528,8 +568,23 @@ If a different row holds focus, it keeps focus.
   same place without a load button.
   If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
   Messages sent through Dispatch and any unsent text stay in the view.
-  If the session runs an older plugin, the view says it cannot send earlier turns.
+  If the session runs an older plugin, or Legion no longer holds the older turns, the view says it cannot send earlier turns.
   You can still send messages and see new replies.
+- A picture in an Oh My Pi session's own conversation shows in its turn.
+  A picture in a message shows below the message's text.
+  A picture that a tool read shows in the tool call's row when you open the row.
+  A picture in a shell command's output, an `@file` mention or an Envoy card shows in that row.
+  Dispatch reads the picture from the session when it shows it, and does not store it.
+  Dispatch shows a PNG, JPEG, GIF or WebP picture of up to 3,750,000 bytes.
+  For any other picture, it shows the type and the size.
+  If Dispatch cannot read a picture, the turn says so. Choose **Try again** to read it again.
+  If the session does not answer the read, for example because it is busy or Oh My Pi restarted, the view subscribes to the session once more.
+  Such a picture says that it cannot be shown, and has no button.
+  The view reads it again on each replay that follows, so it shows as soon as the session answers.
+  A turn shows up to 16 pictures.
+  If a turn has more, or has a picture the session cannot send, the turn shows how many pictures it does not show.
+  A subagent's page shows its pictures too, read through the session that started the subagent.
+  If that session does not answer, the picture says that it cannot be shown; while the subagent can still be opened, go back and open it again to try once more.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
   left stays live for 30 seconds, in case you come straight back; the rest sleep, holding nothing
   — no connection to the session, and no conversation drawn. Each keeps the text you have not sent
@@ -551,6 +606,37 @@ If a different row holds focus, it keeps focus.
 
 A session whose plugin does not stream its conversation shows none of it here.
 The live view says so, and still shows your messages and their replies.
+
+### An agent that Legion runs over ACP
+
+Legion can run Claude Code, Codex and Oh My Pi over the Agent Client Protocol (ACP).
+The live view of such an agent reads the conversation from Legion's launcher, not from a plugin, and looks like every other one.
+It differs in these points:
+
+- **Who wrote.**
+  A message that you did not write names its writer: a person, another agent with a link to its session, or Legion.
+  If Legion does not know the writer, the name is **Unknown writer**.
+
+- **Stop.**
+  Each person who can send the agent a message can stop its turn, also a turn that another person's message started.
+  The agent's log names the person who stopped it.
+
+- **A message that the agent has not read.**
+  Its row says "The agent reads this at its next turn.", or that a stop came first and the message goes in again with the next turn.
+  If the agent refused the message, the row says "Not sent." with the reason.
+  There is nothing to send again.
+
+- **Model and thinking level.**
+  The view shows both, and cannot change them.
+
+- **After a restart of the program.**
+  The page starts again with the conversation that the program loaded.
+  To-do list, subagents and context use start empty.
+
+- **The agent does not answer.**
+  Legion's launcher still holds the agent, but the agent's program has stopped answering it.
+  The header reads **The agent does not answer** until the program answers again.
+  The rows that came before stay.
 
 ### A Claude Code session in the live view
 
@@ -618,7 +704,7 @@ Ten things it shows differently, or cannot show at all:
   `allowManagedModsOnly` or `allowManagedHooksOnly` in managed settings).
 
 - **An image in the conversation.**
-  It shows as `[image]`, as it does for an Oh My Pi session.
+  It shows as `[image]`.
 
 - **A resumed session.**
   A Claude Code session that restarts with `claude --resume` replays the newest turns from its own transcript.
@@ -648,8 +734,10 @@ shows the same three things:
   also says **Unresponsive** in words beside its name, with the heartbeat it was last seen at,
   because that is the state a reader has to decide about.
 - **A link to its live view**: choose the name. Where the name is itself a button, such as an
-  agent's row on this page or the asker on an Inbox card, which shows the session's ID and title
-  to copy, the link is the **↗** beside it.
+  agent's row on this page or the asker on a card in a document or on the issue page outside its
+  **Threads** tab, which shows the session's ID and title to copy, the link is the **↗** beside it.
+  On a card in the Inbox or the **Threads** tab the asker's name is the link itself, and **More**
+  (⋯) in the card's head copies the session's ID and title.
 
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.

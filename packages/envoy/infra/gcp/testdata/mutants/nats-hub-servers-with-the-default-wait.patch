@@ -1,0 +1,14 @@
+# nats-hub-servers-with-the-default-wait: Pulumi waits its default ten minutes for the servers, and a server may take ninety to load its stores.
+# package: ./infra/gcp/
+# must fail: TestFinalConfigTransformResolvesDataAndPreservesOtherProperties/statefulset-remains-protected
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -381,8 +381,6 @@
+ 	}
+ 	opts := args.Opts
+ 	opts.Protect = true
+-	wait := core.NATSDeploymentWait.String()
+-	opts.CustomTimeouts = &pulumi.CustomTimeouts{Create: wait, Update: wait}
+ 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
+ }
+ 

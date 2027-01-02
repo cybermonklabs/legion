@@ -48,6 +48,27 @@ func boundInterest(key string, value []byte) (Interest, error) {
 	return item, nil
 }
 
+// ReadInterestRow reads a session's whole row from the leader of kv's stream, for a reader that keeps no
+// Registry and so opens no watch. It answers nats.ErrKeyNotFound for a session without a row, and
+// ErrInterestUnbound or a decoding error for what is no row of the session.
+func ReadInterestRow(ctx context.Context, kv bus.KeyValue, sessionID string) (Interest, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return Interest{}, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return Interest{}, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID)
+	}
+	whole, _, _, err := kvchunk.Read(ctx, kv, sessionID, head.Value, head.Revision)
+	if err != nil {
+		return Interest{}, err
+	}
+	return boundInterest(sessionID, whole)
+}
+
 func (r *Registry) Get(ctx context.Context, sessionID string) (Interest, error) {
 	item, _, err := r.getWithRevision(ctx, sessionID, readCache)
 	return item, err
@@ -116,7 +137,11 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			return item, revision, nil
 		}
 	}
+	readKV := r.interestReadKV.Load()
 	kv, epoch := r.watcher.Handle()
+	if readKV != nil {
+		kv = *readKV
+	}
 	var value []byte
 	var revision uint64
 	if read == readLeader || read == readCompensation {
@@ -175,9 +200,11 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 		}
 		return fresh, revision, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
-	r.mu.Unlock()
+	if readKV == nil {
+		r.mu.Lock()
+		r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
+		r.mu.Unlock()
+	}
 	return fresh, revision, nil
 }
 
@@ -236,6 +263,15 @@ func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.L
 		return bus.LatestEntry{}, err
 	}
 	return bus.LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
+}
+
+// InterestUnreadable reports whether the stream's leader lists sessionID's interest record and cannot read it.
+// A registration of such a session finds no row to plan on, and each of its writes is refused as an
+// ErrInterestPlanConflict.
+func (r *Registry) InterestUnreadable(ctx context.Context, sessionID string) bool {
+	kv, _ := r.watcher.Handle()
+	_, err := kv.GetListedFromLeader(ctx, sessionID)
+	return errors.Is(err, bus.ErrUnreadableSubject)
 }
 
 func (r *Registry) Cached(sessionID string) (Interest, bool) {
@@ -305,6 +341,8 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	return out
 }
 
+// CaughtUpInterest answers whether a row of a copy that has caught up follows one of subjects. A row whose
+// record the stream's leader cannot read may follow any of them, so beside one the answer is true.
 func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bool, error) {
 	progress, err := r.watcher.WaitCaughtUp(ctx, time.Second)
 	if err != nil {
@@ -315,6 +353,9 @@ func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bo
 	}
 	if err := r.Servable(); err != nil {
 		return false, err
+	}
+	if len(r.watcher.Unread()) > 0 {
+		return true, nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()

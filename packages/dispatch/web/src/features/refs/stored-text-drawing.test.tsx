@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { snippetSource } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { DisplayTree } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -109,6 +110,165 @@ test("MarkdownPreview draws a stored text's tree and parses no markdown for it",
   expect(view.container.querySelector("strong")?.textContent).toBe("deploy");
   expect(parses).toBe(0);
 });
+
+for (const surface of ["body", "preview"] as const) {
+  const draw = (markdown: string, tree: DisplayTree): ReactNode =>
+    surface === "body" ? (
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} tree={tree} />
+    ) : (
+      <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown={markdown} tree={tree} />
+    );
+
+  test(`a stored ${surface} keeps connected selected text when its tree is replaced by an equal clone`, async () => {
+    const source = stored("one-paragraph");
+    const view = renderWithQueries(draw(source.markdown, source.latest));
+    const selection = document.getSelection();
+    try {
+      if (selection === null) throw new Error("the document has no selection");
+      await afterFrameAndTasks();
+      const body = view.container.querySelector(".dispatch-markdown");
+      if (body === null) throw new Error("the stored text has no Markdown body");
+      const paragraph = body.querySelector("p") ?? body;
+      const text = paragraph.firstChild;
+      if (!(text instanceof Text)) throw new Error("the stored text has no selectable words");
+      const start = text.data.indexOf("deploy");
+      expect(start).toBeGreaterThanOrEqual(0);
+      act(() => selection.setBaseAndExtent(text, start, text, start + "deploy".length));
+      expect(selection.toString()).toBe("deploy");
+      const equal = structuredClone(source.latest);
+      expect(equal).not.toBe(source.latest);
+      expect(equal).toEqual(source.latest);
+
+      view.rerender(draw(source.markdown, equal));
+      await afterFrameAndTasks();
+
+      expect(view.container.querySelector(".dispatch-markdown")).toBe(body);
+      expect(body.isConnected).toBe(true);
+      expect(body.textContent).toBe("Stop the deploy and report back.");
+      expect(paragraph.firstChild).toBe(text);
+      expect(text.isConnected).toBe(true);
+      expect(body.contains(selection.anchorNode)).toBe(true);
+      expect(body.contains(selection.focusNode)).toBe(true);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.anchorOffset).toBe(start);
+      expect(selection.focusOffset).toBe(start + "deploy".length);
+      expect(selection.isCollapsed).toBe(false);
+      expect(selection.toString()).toBe("deploy");
+      expect(parses).toBe(0);
+    } finally {
+      selection?.removeAllRanges();
+      view.unmount();
+    }
+  });
+
+  test(`a ${surface} retains a deep parsed tree's selected text and draws a changed leaf`, async () => {
+    const markdown =
+      ">".repeat(100) +
+      "[^a]: " +
+      ">".repeat(100) +
+      "[^a]: " +
+      ">".repeat(47) +
+      "Nested audit text";
+    const parsed = engine.parse(markdown);
+    if (parsed === undefined) throw new Error("the nested Markdown did not parse");
+    parsed.check();
+    const tree = parsed.toJSON() as DisplayTree;
+    const parseCount = parses;
+    let paints = 0;
+    const onPaint = () => {
+      paints += 1;
+    };
+    const drawCounted = (value: DisplayTree) =>
+      surface === "body" ? (
+        <MarkdownBody
+          markdown={markdown}
+          tree={value}
+          taskComments={WHOLE_TEXT}
+          onRendered={onPaint}
+        />
+      ) : (
+        <MarkdownPreview
+          markdown={markdown}
+          tree={value}
+          taskComments={WHOLE_TEXT}
+          onTextPaint={onPaint}
+          elementTiming="deep-preview"
+          lines={2}
+        />
+      );
+    const view = renderWithQueries(drawCounted(tree));
+    const selection = document.getSelection();
+    try {
+      if (selection === null) throw new Error("the document has no selection");
+      await afterFrameAndTasks();
+      const body = view.container.querySelector(".dispatch-markdown");
+      if (body === null) throw new Error("the nested text has no Markdown body");
+      const paragraph = body.querySelector("p") ?? body;
+      const text = paragraph.firstChild;
+      if (!(text instanceof Text)) throw new Error("the nested text has no selectable words");
+      const start = text.data.indexOf("audit");
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(paints).toBe(1);
+      act(() => selection.setBaseAndExtent(text, start, text, start + "audit".length));
+      const equal = structuredClone(tree);
+
+      view.rerender(drawCounted(equal));
+      await afterFrameAndTasks();
+
+      expect(text.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.anchorOffset).toBe(start);
+      expect(selection.focusOffset).toBe(start + "audit".length);
+      expect(selection.toString()).toBe("audit");
+      expect(body.textContent).toContain("Nested audit text");
+      expect(paints).toBe(1);
+      if (surface === "preview") {
+        expect(body.getAttribute("elementtiming")).toBe("deep-preview");
+      }
+
+      const changed = JSON.parse(
+        JSON.stringify(tree).replace("Nested audit text", "Changed nested text")
+      ) as DisplayTree;
+      view.rerender(drawCounted(changed));
+      await waitFor(() => expect(body.textContent).toContain("Changed nested text"));
+      expect(body.textContent).not.toContain("Nested audit text");
+      expect(paints).toBe(2);
+      expect(parses).toBe(parseCount);
+    } finally {
+      selection?.removeAllRanges();
+      view.unmount();
+    }
+  });
+
+  test(`a stored ${surface} draws a changed tree under unchanged Markdown`, async () => {
+    const source = stored("one-paragraph");
+    const view = renderWithQueries(draw(source.markdown, source.latest));
+    const changed: DisplayTree = {
+      content: [
+        {
+          content: [{ marks: [{ type: "strong" }], text: "Wait for the audit.", type: "text" }],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    };
+    try {
+      await afterFrameAndTasks();
+      expect(view.container.textContent).toBe("Stop the deploy and report back.");
+
+      view.rerender(draw(source.markdown, changed));
+      await waitFor(() =>
+        expect(view.container.querySelector("strong")?.textContent).toBe("Wait for the audit.")
+      );
+      expect(view.container.textContent).toBe("Wait for the audit.");
+      expect(parses).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 function Headline({ max, tree }: { max: number; tree: DisplayTree }): ReactNode {
   return <span data-headline="">{useMarkdownHeadline(tree, max, WHOLE_TEXT)?.text}</span>;

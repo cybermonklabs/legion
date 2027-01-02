@@ -27,8 +27,10 @@ def rendered_user:
 
 def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
-  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*(, \"envoy-login-level-(?<level>0|[1-9][0-9]*)\")?)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
+  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*(, \"envoy-login-level-(?<level>0|[1-9][0-9]*)\")?(, \"envoy-login-judge\")?)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
   | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
+  | "[a-z0-9]([a-z0-9-]*[a-z0-9])?" as $name_part
+  | ", \"envoy-file\": \"(?<file>\($name_part)(\\.\($name_part))*) [0-9a-f]{64}\"\\}$" as $file_entry
   | split("\n") as $lines
   | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, level: null, error: null};
       if .error != null then .
@@ -70,7 +72,7 @@ def auth_conf:
             if $l == "}" then .state = "tail" else .error = $at + {why: "follows its authorization timeout"} end
           else
             if $l == "" or ($l | startswith("#")) or ($l | test($tail_line)) then .
-            elif .level != null and $l == "server_metadata: {\"envoy-login-level\": \"\(.level)\"}" then .level = null
+            elif .level != null and ([$l | capture($file_entry).file | length <= 253] | all) and ($l | sub($file_entry; "}")) == "server_metadata: {\"envoy-login-level\": \"\(.level)\"}" then .level = null
             else .error = $at + {why: "follows its authorization block"} end
           end
       end)

@@ -1,10 +1,13 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
+
+export const DETAILS_IN_VIEW_ROW_QUERY = "(max-width: 479px)";
 
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
@@ -15,6 +18,8 @@ export const FOOT_HEIGHT_PROPERTY = "--issue-composer-height";
 export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
 
 export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
+
+export const KEEPS_FACTS = `${FOOT_BOX}, [${PAGE_FOOT_ATTRIBUTE}]`;
 
 export const FOOT_BOX_TEST_ID = "issue-composer";
 
@@ -32,7 +37,7 @@ function roomOnScreen(): { clear: number; floor: number } {
   };
 }
 
-function inRoom(element: HTMLElement): boolean {
+export function inRoom(element: HTMLElement): boolean {
   const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   return box.bottom > clear && box.top < floor;
@@ -78,11 +83,11 @@ export function bringOnScreen(element: HTMLElement): void {
   const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
+  const spare = floor - clear - box.height;
+  const room = spare >= 0 ? Math.min(CLEARANCE, spare / 2) : CLEARANCE;
   moveTheBox(
     null,
-    box.bottom > floor && box.height <= floor - clear
-      ? box.bottom - floor + CLEARANCE
-      : box.top - clear - CLEARANCE
+    box.bottom > floor && spare >= 0 ? box.bottom - floor + room : box.top - clear - room
   );
 }
 
@@ -144,6 +149,41 @@ export function useIdentityBlock(
   if (restoringTo === undefined) return { condensed: stuck, scrolled };
   const under = window.matchMedia(HEADER_SCROLLS_QUERY).matches ? 0 : restoringTo;
   return { condensed: under > CONDENSED_AFTER, scrolled: under > 0 };
+}
+
+export function useTitleGone(
+  line: RefObject<HTMLElement | null>,
+  title: RefObject<HTMLElement | null>
+): boolean {
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
+    const measure = () => {
+      const lineBox = line.current?.getBoundingClientRect();
+      const titleBox = title.current?.getBoundingClientRect();
+      setGone(
+        !narrow.matches &&
+          lineBox !== undefined &&
+          titleBox !== undefined &&
+          lineBox.height > 0 &&
+          titleBox.height > 0 &&
+          titleBox.bottom <= lineBox.bottom
+      );
+    };
+    const sizes = new ResizeObserver(measure);
+    if (title.current !== null) sizes.observe(title.current);
+    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    narrow.addEventListener("change", measure);
+    measure();
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      narrow.removeEventListener("change", measure);
+    };
+  }, [line, title]);
+  return gone;
 }
 
 function stickyAncestor(element: Element | null): Element | null {

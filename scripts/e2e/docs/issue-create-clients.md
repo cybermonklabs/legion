@@ -25,7 +25,7 @@ bash scripts/e2e/issue-create-clients.sh
 
 It never runs on push or on a pull request and is not a required check.
 
-The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
+The script builds the previous release as the producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
@@ -40,8 +40,8 @@ Bun uses `BUN_INSTALL_CACHE_DIR` and Playwright uses `PLAYWRIGHT_BROWSERS_PATH` 
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or private credential is needed.
 
-`BASE_COMMIT` selects the compatible pre-migration producer, defaulting to `8d2eb38266121b187acf5710b430b5fb2e18a838`.
-That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
+`BASE_COMMIT` selects the producer, defaulting to `PREVIOUS_RELEASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`.
+That binary must support the real consent and personal-token APIs.
 `BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
 `--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
@@ -57,10 +57,10 @@ Candidate Dispatch and broker binaries are unreleased source builds and are reco
 
 `TestIssueCreateClientsLive` uses `storetest.Empty`, `startDispatchProcessWith` and `issueCreateBroker` on one loopback database across three real server boots.
 
-1. The pre-migration producer boots first without migration `20261211035406` and mints all five old writing-token scope sets through `POST /api/v1/me/agent-tokens`, with no manual `agent_tokens` row seeding.
+1. The previous release boots first and mints all five writing-token scope sets without `issue-create` through `POST /api/v2/me/agent-tokens`, with no manual `agent_tokens` row seeding.
 The driver snapshots every `agent_tokens` scope row before the upgrade.
 
-2. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, applies migration `20261211035406` and verifies that every `agent_tokens` scope row matches the pre-migration snapshot.
+2. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, applies the migrations that the previous release lacks and verifies that every `agent_tokens` scope row matches the snapshot.
 The verified released `@sjawhar/pi-envoy@21.115.0` CLI creates one issue per unchanged old token and records the wire status, user agent, issue list, actor metadata and durable counts.
 
 3. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=on` and the built dashboard behind a streaming-capable Go reverse proxy.
@@ -70,18 +70,18 @@ Chromium navigates `/auth/start` through the local OIDC issuer to `/auth/callbac
 The browser opens `/credentials/machine`, types the code, runs Look up, confirms only `Create issues` is offered and selected, approves it and records the exact broker introspection and `whoami` scopes (`["issue-create"]` only, no `person`, `approve` or `p0`).
 That real DPoP-bound broker credential creates once through `/api/v1/issues` and once through `/api/v2/issues`.
 
-5. Through both `/api/v1/me/agent-tokens` and `/api/v2/me/agent-tokens`, the person mints an `issue-create`-only token, verifies stored scopes and creates through both issue APIs.
-The person removes the grant through each token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
-The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
+5. Through `/api/v2/me/agent-tokens`, the person mints an `issue-create`-only token, verifies stored scopes and creates through both issue APIs.
+The person removes the grant through the token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
+The person restores `issue-create` through the token-edit API, verifies stored scopes and requires both issue APIs to create once.
 
 6. In the real Settings editor on `/settings`, the person opens Edit for an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and presses Save.
 The person reopens the dialog to observe the saved scopes, unticks `Act as you`, presses Save and reopens the dialog again.
 The driver captures both real PATCH responses, verifies stored scopes after each Save (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
 
-7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
+7. Through the token API, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
 8. With an `issue-create`-only token, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
-Attempting personal-token minting on both token APIs with that token must return 403 and mint no token.
+Attempting personal-token minting on the token API with that token must return 403 and mint no token.
 Child creation under an ordinary parent succeeds on both issue APIs, child creation without a priority under a P0 parent returns 403 naming `p0`, and creation into a missing project returns 404 `NOT_FOUND` with unchanged state.
 
 9. Minting `["read", "person"]` through the real token API stores a read-only token, and posting issues through both issue APIs must return 403 `READ_ONLY_TOKEN` with unchanged issue, link, event and graph counts.
@@ -96,12 +96,12 @@ This driver alone applies the other patches.
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) in migration `20261222194902`, the newest migration that sets it; a later migration that sets that constraint again puts `issue-create` back on the real migration path, so the patch must move to that migration | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
-| `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v1-restore-stored`, `api-v2-restore-stored`, `api-v1-restored-v1-creates-once`, `api-v1-restored-v2-creates-once`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
-| `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
+| `old-constraint` | Appends a migration, later than every real one, that removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) | `api-v2-mint-issue-create-only` |
+| `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v2-restore-stored`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
+| `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |
-| `mint-authority` | Treats `issue-create` as `person` and `approve` on personal-token minting | `issue-create-only-v1-mint-refuses`, `issue-create-only-v2-mint-refuses` |
-| `read-only` | Removes the read-only write fence in `refuseLimitedToken` | `read-plus-person-v1-write-refuses`, `read-plus-person-v2-write-refuses` |
+| `mint-authority` | Treats `issue-create` as `person` and `approve` on personal-token minting | `issue-create-only-v2-mint-refuses` |
+| `read-only` | Removes the read-only write fence in `limitedTokenRefusal` | `read-plus-person-v1-write-refuses`, `read-plus-person-v2-write-refuses` |
 | `settings-drops` | Drops `issue-create` from the scope list saved by `AgentTokensSection` | `settings-tick-person-real-patch`, `settings-tick-person-stored`, `settings-untick-person-real-patch`, `settings-untick-person-stored`, `settings-final-v1-creates-once`, `settings-final-v2-creates-once` |
 
 ## Evidence, screenshots and credential safety

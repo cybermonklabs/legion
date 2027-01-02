@@ -1,19 +1,24 @@
 import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import {
+  type IssueDetails,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type StatusChangeAnswer,
+  type StatusChangeInput,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
-import { heldNotDisabled, pressHeld } from "../../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../../__tests__/held-press";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { lateEndings } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { stoppedWriteNote } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
@@ -114,6 +119,8 @@ function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch 
 }
 
 const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
+const pendingStatusBehind = () =>
+  screen.getByRole("status", { hidden: true, name: "Pending status" });
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 
@@ -187,14 +194,14 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
         .map((item) => item.textContent)
     ).toEqual(["ACME-5 Child in work (child, Todo)"]);
     expect(question()).toHaveTextContent("A closed issue has no open issue below it.");
-    expect(choice("Move them with it")).toBeDisabled();
-    expect(choice("Unlink them")).toBeDisabled();
+    expect(choice("Move them with it")).toHaveAttribute("aria-disabled", "true");
+    expect(choice("Unlink them")).toHaveAttribute("aria-disabled", "true");
     expect(requests(statusChanges)).toEqual([
       "dry run of done with no option",
       "dry run of done with include_children",
       "dry run of done with unlink_children",
     ]);
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -228,7 +235,8 @@ test("checking: a 409 that names an issue below a closed child lists it as below
       "ACME-5 Child in work (child, Todo)",
       "ACME-6 Open grandchild (below ACME-4, Todo)",
     ]);
-    await waitFor(() => expect(choice("Move them with it")).toBeEnabled());
+    await waitFor(() => expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled"));
+    expect(choice("Move them with it")).toBeEnabled();
     expect(
       within(question()).queryByRole("button", { name: "Unlink them" })
     ).not.toBeInTheDocument();
@@ -463,6 +471,7 @@ test("asking: a choice's dry run answers, and the choice lists its changes and c
       "ACME-5: Done, under ACME-4",
       "ACME-4: Done, no parent",
     ]);
+    expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
     expect(choice("Move them with it")).toBeEnabled();
   } finally {
     surface.unmount();
@@ -480,11 +489,48 @@ test("asking: a choice whose dry run is still out cannot be confirmed yet", asyn
   try {
     await surface.start(closeAcme4());
     const unlink = choice("Unlink them");
-    expect(unlink).toBeDisabled();
+    expect(unlink).toHaveAttribute("aria-disabled", "true");
     expect(within(question()).getByText("Checking what this changes…")).toBeInTheDocument();
+    expect(unlink).toHaveAttribute("aria-busy", "true");
+    expect(unlink).toHaveAccessibleDescription(/ Checking what this changes…$/);
+    act(() => unlink.focus());
+    await user.keyboard("{Enter}");
     await user.click(unlink);
+    expect(unlink).toHaveFocus();
     expect(requests(statusChanges)).not.toContain("write of done with unlink_children");
     expect(question()).toBeInTheDocument();
+    expect(await tabComesBackTo(user, unlink)).toBe(false);
+    expect(await tabComesBackTo(user, choice("Move them with it"))).toBe(true);
+  } finally {
+    surface.unmount();
+  }
+});
+
+test("asking: a choice whose dry run is refused is held and gives that refusal as its reason", async () => {
+  const refusal = fixtureRefusal("stale");
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": refuse(refusal),
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    await surface.start(closeAcme4());
+    const unlink = choice("Unlink them");
+    await waitFor(() => expect(unlink).toHaveAttribute("title", refusal.message));
+    expect(unlink).toHaveAttribute("aria-disabled", "true");
+    expect(unlink).not.toHaveAttribute("aria-busy");
+    expect(unlink.getAttribute("aria-describedby")?.split(" ")).toHaveLength(2);
+    expect(unlink.getAttribute("aria-describedby")?.split(" ")[1]).toBe(
+      screen.getByText(refusal.message).id
+    );
+    act(() => unlink.focus());
+    await user.keyboard("{Enter}");
+    await user.click(unlink);
+    expect(unlink).toHaveFocus();
+    expect(requests(statusChanges)).not.toContain("write of done with unlink_children");
+    expect(await tabComesBackTo(user, unlink)).toBe(false);
   } finally {
     surface.unmount();
   }
@@ -641,7 +687,16 @@ test("asking: a choice confirmed sends the status change with that option", asyn
       )
     );
     expect(heldNotDisabled(choice("Saving…") as HTMLButtonElement, "Saving…")).toBe(true);
-    expect(choice("Cancel")).toBeDisabled();
+    for (const name of ["Keep as it is", "Cancel"]) {
+      const closer = choice(name);
+      expect(heldNotDisabled(closer as HTMLButtonElement, name)).toBe(true);
+      expect(closer).toHaveAttribute("aria-busy", "true");
+      act(() => closer.focus());
+      await user.keyboard("{Enter}");
+      await user.click(closer);
+      expect(closer).toHaveFocus();
+    }
+    expect(question()).toBeInTheDocument();
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -676,13 +731,21 @@ test("a choice keeps the focus while its move runs and after the move is refused
         await settle();
       });
     }
-    expect(await within(question()).findByRole("alert")).toHaveTextContent(refusal.message);
+    const alert = await within(question()).findByRole("alert");
+    expect(alert).toHaveTextContent(refusal.message);
     expect(pressed).toHaveFocus();
     expect(pressed).toHaveAccessibleName(name);
     expect(heldNotDisabled(pressed, name)).toBe(true);
     expect(heldNotDisabled(sibling, "Unlink them")).toBe(true);
+    for (const each of [pressed, sibling]) {
+      expect(each.getAttribute("aria-describedby")?.split(" ")[1]).toBe(alert.id);
+      expect(each).toHaveAttribute("title", refusal.message);
+      expect(each).not.toHaveAttribute("aria-busy");
+    }
     await user.keyboard("{Enter}");
     expect(sent()).toBe(1);
+    expect(await tabComesBackTo(user, pressed)).toBe(true);
+    expect(await tabComesBackTo(user, sibling)).toBe(true);
   } finally {
     surface.unmount();
   }
@@ -742,7 +805,8 @@ test("writing: answered 409 PARENT_STATUS_CONFLICT with what changed, the questi
         .getAllByRole("listitem")
         .map((item) => item.textContent)
     ).toEqual(["ACME-10 Filed between two steps (child, Triage)"]);
-    await waitFor(() => expect(choice("Move them with it")).toBeEnabled());
+    await waitFor(() => expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled"));
+    expect(choice("Move them with it")).toBeEnabled();
     expect(requests(statusChanges)).toEqual([
       "dry run of done with no option",
       "dry run of done with include_children",
@@ -785,6 +849,37 @@ test("writing: answered another refusal, the question shows it, writes nothing m
   }
 });
 
+test.each(lateEndings)(
+  "writing: a status change %s says that it may have been made, and the issues are read again",
+  async (_ending, { stopped }) => {
+    answerBy({
+      "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+      "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+      "dry run of done with unlink_children": never,
+      "write of done with include_children": () => Promise.reject(stopped),
+    });
+    const surface = renderSurface();
+    const invalidated = spyOn(surface.client, "invalidateQueries");
+    try {
+      await surface.start(closeAcme4());
+      await userEvent.setup().click(choice("Move them with it"));
+      expect((await within(question()).findByRole("alert")).textContent).toBe(
+        stoppedWriteNote("this status change", "made", {
+          anew: "The page reads the issues again.",
+          stopped,
+        })
+      );
+      expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+        ["issue"],
+        ["issues"],
+      ]);
+    } finally {
+      invalidated.mockRestore();
+      surface.unmount();
+    }
+  }
+);
+
 test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 409 dry run does", async () => {
   const statusChanges = answerBy({
     "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
@@ -797,8 +892,9 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
       await settle();
     });
     expect(within(question()).getByText("ACME-5")).toBeInTheDocument();
+    expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
     expect(choice("Move them with it")).toBeEnabled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(requests(statusChanges)).toEqual([
       "dry run of done with include_children",
       "dry run of done with unlink_children",
@@ -855,7 +951,7 @@ test("asking: a second move while the question is open does nothing", async () =
       "dry run of done with unlink_children",
     ]);
     expect(second.patch).not.toHaveBeenCalled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
   } finally {
     surface.unmount();
   }

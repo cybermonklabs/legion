@@ -33,6 +33,16 @@ const MODULES = [
     output: "src/dispatch-api-v2.generated.ts",
     split: false,
   },
+  {
+    document: "schemas/dispatch-openapi-internal.json",
+    output: "src/dispatch-api-internal.generated.ts",
+    split: false,
+  },
+  {
+    document: "schemas/dispatch-openapi-test-hooks.json",
+    output: "src/dispatch-api-test-hooks.generated.ts",
+    split: false,
+  },
 ] as const;
 
 function renderAliases(document: OpenAPI3, split: boolean) {

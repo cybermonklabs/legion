@@ -226,7 +226,7 @@ func laterHoldATake(ctx context.Context, t *testing.T, run *laterRaceRun) (map[s
 	ended := make(chan laterQueuedBehind, 1)
 	go func() {
 		var queued laterQueuedBehind
-		holder := int64(take.Conn().PgConn().PID())
+		holder := int64(storetest.ConnOf(take).PgConn().PID())
 		if err := testwait.InHelper("laterHoldATake", "the relay's locked read to queue behind the take, or the relay pass "+
 			"to end", func() bool {
 			seen, err := queued.read(ctx, t, db, take, holder, run.relayReads)
@@ -451,7 +451,7 @@ func TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass(t *t
 		t.Fatalf("the comment's intent is on %s to %s, want the lane of the later release's comment intent, %s to %s",
 			behind.EventOwner, behind.Target, run.read.EventOwner, run.read.Target)
 	}
-	laterExec(t, db, "the comment's event, published", `update events set published_at = now() where id = $1`,
+	laterExec(t, db, "the comment's event, published", `update event_delivery_state set published_at = now() where id = $1`,
 		eventOfPost(t, db, "comment.created", comment))
 
 	run.relayAcross(ctx, t, laterRetryCommits)()
@@ -572,7 +572,7 @@ func laterMessageIntentOfAMirroredRetry(t *testing.T, rig *relayRig) (string, mo
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterRaced)}},
 		}},
 	})
-	laterExec(t, db, "the mirror's comment.created, published", `update events set published_at = now() where id = $1`, created.ID)
+	laterExec(t, db, "the mirror's comment.created, published", `update event_delivery_state set published_at = now() where id = $1`, created.ID)
 	laterCopyAttempts(t, db, post, target)
 	return post, read
 }
@@ -672,7 +672,11 @@ func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
 	})
 	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 		take()
-		return relay(ctx, intent, turn, fence)
+		outcome, err := relay(ctx, intent, turn, fence)
+		if intent.ID == intents[0].ID && (err != nil || !outcome.LeftToLaterRelease || !outcome.Unsent || outcome.Settled || outcome.Retry) {
+			t.Errorf("the relay of the attempt the later release took answered %+v, %v, want it left pending without a send or retry", outcome, err)
+		}
+		return outcome, err
 	}
 	outbox := holding(t, deps)
 	scan := func() {

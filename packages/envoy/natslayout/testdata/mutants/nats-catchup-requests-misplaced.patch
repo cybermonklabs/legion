@@ -1,4 +1,4 @@
-# nats-catchup-requests-misplaced: the containment cut places ENVOY_CATCHUP_REQUESTS in LEGACY in place of STORE.
+# nats-catchup-requests-misplaced: session records move into LEGACY rather than STORE.
 # package: ./natslayout/
 # must fail: TestOnlyStoreAccountsHoldJetStream
 # must fail: TestEachStepDeclaresItsMoves
@@ -13,7 +13,7 @@
  	for _, stream := range catchupStores() {
 -		rows = append(rows, store{stream, StoreAccount, noCalls})
 +		account := StoreAccount
-+		if stream == topology.CatchupRequestsStream {
++		if stream == kvStream + topology.SessionRecordsBucket {
 +			account = LegacyAccount
 +		}
 +		rows = append(rows, store{stream, account, noCalls})

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -772,9 +773,9 @@ func frontProjectListing(t *testing.T, board, project string) string {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/projects" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"key":%q,"name":%q}]`, project, "The live proof's project "+project)
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]string{{"key": project, "name": "The live proof's project " + project}}))
 			return
 		}
 		proxy.ServeHTTP(w, req)

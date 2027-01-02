@@ -25,7 +25,7 @@ func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, st
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{stream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header, nil)
+	return c.publishStoredEnvelopeAs(ctx, item.Topic, item, physicalMessageID(item.SourceEventID), header, nil, 0)
 }
 
 type APIRequester struct{ client *Client }
@@ -39,5 +39,3 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 // StreamsOperatorMade reports whether c started with StreamsOperatorMadeEnvVar set, a start that
 // makes no store.
 func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
-
-func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }

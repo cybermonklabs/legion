@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A launcher with `--session-writer-audience` now also takes an order for Oh My Pi or Codex over the Agent Client Protocol.
+  It refused each such order before.
+  Such an Oh My Pi has no shim, so the launcher finds its process directly under the role's `role-init`, and lets that process alone write the sessions database.
+  An order for Oh My Pi over this protocol must name Oh My Pi's own file as `agent.executable`.
+  The memory guard knows such an Oh My Pi too: it can end a command that Oh My Pi runs, which it spared before.
+  No order asks for Oh My Pi in this way yet.
+time: 2026-12-30T21:11:33Z
+custom:
+    Issue: INFRA-8609

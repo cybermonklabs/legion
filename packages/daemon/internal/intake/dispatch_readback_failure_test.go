@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +47,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"maintenance"}`))
 				return
 			}
-			_, _ = w.Write(stored)
+			_, _ = w.Write(dispatchtest.RawPage(stored))
 		}))
 		t.Cleanup(server.Close)
 		requireRequests := func(want ...string) {
@@ -56,7 +58,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 				t.Errorf("Dispatch was asked %q, want %q", asked, want)
 			}
 		}
-		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
+		read := "GET /api/v2/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
 
@@ -80,6 +82,28 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		requireAsked(t, second, 1, 0, 0)
 		if failure, found := r.openFailure(10); found {
 			t.Errorf("intake_failures holds %+v, want the open failure deleted by the fact that applied", failure)
+		}
+	})
+
+	t.Run("Dispatch's 404 of the issue, which it also gives a caller that may not see it", func(t *testing.T) {
+		t.Parallel()
+		pair := readBackPair(t, "issue-updated")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"type":"about:blank","title":"Not Found","status":404,"detail":"issue not found","code":"ISSUE_NOT_FOUND"}`))
+		}))
+		t.Cleanup(server.Close)
+		r := newReadBack(t)
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
+
+		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
+		requireAsked(t, first, 0, 0, 1)
+		r.requireNothingPrepared(t)
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		if failure, found := r.openFailure(10); !found || failure.GivenUp() || failure.Deliveries != 1 {
+			t.Errorf("intake_failures holds %+v (found %t), want the open failure of the first delivery", failure, found)
 		}
 	})
 
@@ -239,7 +263,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.fail(errFeedUnanswered)
-		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
+		retained := readBackNow.Add(-(subjectforms.NotificationRetention - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))
 		r.requireReads(t, pair.asked())
 		requireAsked(t, first, 0, 1, 0)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -49,13 +48,13 @@ func sessionCreateAsAnswered(t *testing.T, create jetstream.ConsumerConfig) map[
 func TestAnAdoptionRefusesASettingThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	consumers := &SessionConsumers{ackWait: time.Minute}
-	create := consumers.freshConfig("session~A", "ses_a", 3, nil)
+	create := consumers.freshConfig("session~A", "ses_a", 3, nil, 0)
 	held := sessionCreateAsAnswered(t, create)
-	if why, err := adoptionRefusals(held, create, natsgo.InboxPrefix); err != nil || len(why) != 0 {
+	if why, err := adoptionRefusals(held, create); err != nil || len(why) != 0 {
 		t.Fatalf("control: the candidate as its family creates it = %v, %v; want it adopted", why, err)
 	}
 	held["future_setting"] = json.RawMessage(`"on"`)
-	why, err := adoptionRefusals(held, create, natsgo.InboxPrefix)
+	why, err := adoptionRefusals(held, create)
 	if err != nil || len(why) != 1 || !strings.Contains(why[0], `future_setting "on"`) {
 		t.Fatalf("a candidate with a setting this build does not know = %v, %v; want it refused naming the setting", why, err)
 	}
@@ -79,7 +78,7 @@ func TestTheCorrectionKeepsWhatNoUpdateChanges(t *testing.T) {
 		Metadata: map[string]string{"envoy.logical": "ses_a", "elsewhere": "x", "_nats.req.level": "1", "_nats.ver": "2.15.1"},
 	}
 	consumers := &SessionConsumers{ackWait: time.Minute, inactiveThreshold: time.Hour}
-	create := consumers.freshConfig("session~B", "ses_a", 1, []string{"notifications.agent.ses_a"})
+	create := consumers.freshConfig("session~B", "ses_a", 1, []string{"notifications.agent.ses_a"}, 0)
 	next, changed := CorrectedConfig(current, create)
 	if !changed {
 		t.Fatal("the correction of a consumer made elsewhere changes nothing")

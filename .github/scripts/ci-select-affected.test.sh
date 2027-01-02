@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for the step of ci.yaml that selects the affected targets, where the comparison base has a
-# BUILD file that Bazel cannot load and the change repairs it.
-#
-# Each case runs the step of the real workflow in a miniature repository. bazel and bazel-diff are
-# stubs: bazel refuses a BUILD file with a repeated keyword argument, and bazel-diff hashes the
-# text of each BUILD file. bazel/broken_base_test.py holds the stub's answers to the real Bazel's.
-#
-# Run from anywhere: .github/scripts/ci-select-affected.test.sh
-# CI runs it as the Bazel test //:ci_select_affected_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,16 +17,7 @@ bin=$work/bin
 mkdir -p "$trusted/.github/scripts" "$trusted/bazel" "$bin" "$root"/{broken,healthy}
 cp "$script_dir/ci-selection-inputs.py" "$trusted/.github/scripts/"
 cp "$repository/bazel/bazel_patterns.py" "$trusted/bazel/"
-
-python3 -B - "$script_dir/../workflows/ci.yaml" > "$work/step.sh" <<'PY'
-import sys
-
-import yaml
-
-steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ci"]["steps"]
-[step] = [step["run"] for step in steps if step.get("name") == "Select affected targets with bazel-diff"]
-print(step)
-PY
+step=$script_dir/ci-steps/select-affected-targets.sh
 
 cat > "$bin/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -87,6 +69,7 @@ STUB
 
 cat > "$bin/bazel-diff" <<'STUB'
 #!/usr/bin/env python3
+import json
 import re
 import subprocess
 import sys
@@ -98,15 +81,16 @@ if mode == "generate-hashes":
     tree = Path(flags["--workspacePath"])
     if subprocess.run([flags["--bazelPath"], "query", "//..."], cwd=tree).returncode:
         sys.exit("Error: Bazel query failed")
-    Path(args[-1]).write_text("".join(
-        f"//{file.parent.relative_to(tree)}:{rule[1]} {rule[0]!r}\n"
+    Path(args[-1]).write_text(json.dumps({"hashes": {
+        f"//{file.parent.relative_to(tree)}:{rule[1]}": repr(rule[0])
         for file in sorted(tree.glob("*/BUILD.bazel"))
         for rule in re.finditer(r'\w+\(\s*name = "(\w+)"[^)]*\)', file.read_text())
-    ))
+    }}))
 else:
-    base, head = (set(Path(flags[flag]).read_text().splitlines()) for flag in ("--startingHashes", "--finalHashes"))
-    Path(flags["--output"]).write_text("".join(f"{line.split()[0]}\n" for line in sorted(head - base)))
+    base, head = (json.loads(Path(flags[flag]).read_text())["hashes"] for flag in ("--startingHashes", "--finalHashes"))
+    Path(flags["--output"]).write_text("".join(f"{label}\n" for label in sorted(head) if base.get(label) != head[label]))
 STUB
+
 chmod +x "$bin/bazel" "$bin/bazel-diff"
 
 commit() {
@@ -133,7 +117,7 @@ select_affected() {
   status=0
   output=$(cd "$root" && PATH="$bin:$PATH" STUB_FAULT="${2:-}" BAZEL="$bin/bazel" GITHUB_WORKSPACE="$trusted" \
     RUNNER_TEMP="$work/$case" GITHUB_ENV="$work/$case/env" LEGION_BASE_SHA="$base" TESTED_SHA="$repair" \
-    bash -e "$work/step.sh" 2>&1) || status=$?
+    bash -e "$step" 2>&1) || status=$?
   git -C "$root" worktree prune
 }
 

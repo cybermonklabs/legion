@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -16,19 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const PullRequestClosedEventType = "issue.pull_request_closed"
-
-type IssuePullRequestClosedEventPayload struct {
-	Repo       string    `json:"repo"`
-	Number     int       `json:"number"`
-	URL        string    `json:"url"`
-	Rule       string    `json:"rule"`
-	Status     string    `json:"status"`
-	Since      time.Time `json:"since"`
-	CommentID  int64     `json:"comment_id"`
-	CommentURL string    `json:"comment_url"`
-}
 
 type attempt struct {
 	id          int64
@@ -72,7 +60,7 @@ type notSent struct{ error }
 func (e *notSent) Unwrap() error { return e.error }
 
 func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, store.Queryer) error) context.Context {
-	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context) error {
+	fenced := func(ctx context.Context) error {
 		tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 		if err != nil {
 			return &notSent{err}
@@ -82,6 +70,9 @@ func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, 
 			return nil
 		}
 		return allowed(ctx, tx)
+	}
+	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, fenced(ctx)
 	})
 }
 
@@ -307,34 +298,35 @@ func (row candidate) commentBody() string {
 		row.issue, state, since, row.rule, row.issue, row.rule, row.keepByLink(), row.issue, row.marker())
 }
 
-func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(row.issue)); err != nil {
-		return false, err
-	}
-	tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null and dropped_at is null`, row.attempt.id)
-	if err != nil {
-		return false, fmt.Errorf("record the close: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	event, err := c.broker.Append(ctx, tx, model.Event{
-		IssueKey: &row.issue, Type: PullRequestClosedEventType,
-		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
-		Payload: IssuePullRequestClosedEventPayload{
-			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
-			CommentID: *row.attempt.commentID, CommentURL: commentURL,
+func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (recorded bool, err error) {
+	var event model.Event
+	err = c.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "pull-request-close", Subject: row.issue,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			return store.LockOwner(ctx, tx, store.IssueOwner(row.issue))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null and dropped_at is null`, row.attempt.id)
+			if err != nil {
+				return fmt.Errorf("record the close: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return nil
+			}
+			recorded = true
+			event, err = c.broker.Append(ctx, tx, model.IssuePullRequestClosed.New(model.Event{IssueKey: &row.issue},
+				model.Actor{Kind: "system", ID: "pull-request-close"},
+				model.IssuePullRequestClosedEventPayload{
+					Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
+					CommentID: *row.attempt.commentID, CommentURL: commentURL,
+				}))
+			return err
 		},
 	})
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil || !recorded {
 		return false, err
 	}
 	c.broker.Publish(event)

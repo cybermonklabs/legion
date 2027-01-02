@@ -12,12 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch(machineID)
+	grant := natsgrant.Dispatch(machineID, natslayout.StoreAccountWords())
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
 		"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
@@ -43,10 +45,33 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	}
 }
 
+func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachine(t *testing.T) {
+	t.Parallel()
+	granted := testnatscallout.ServiceGrants(t, "example-listener")
+	require.Contains(t, granted, "dispatch", "the app's own entry names a machine")
+	delete(granted, "dispatch")
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run([]string{"-listeners"}, &stdout, &stderr), stderr.String())
+	var documents map[string]map[string]map[string][]string
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &documents), stdout.String())
+	require.ElementsMatch(t, slices.Collect(maps.Keys(granted)), slices.Collect(maps.Keys(documents)))
+	for kind, grant := range granted {
+		for name, want := range map[string]map[string][]string{
+			"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
+			"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
+		} {
+			for key, list := range want {
+				require.ElementsMatch(t, list, documents[kind][name][key], "%s.%s.%s is not what the auth service grants", kind, name, key)
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()
-	want, err := render(natsgrant.Dispatch(machineID))
+	want, err := render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	require.NoError(t, err)
 
 	var stdout, stderr bytes.Buffer
@@ -62,6 +87,6 @@ func TestRunWritesThePathOrStdout(t *testing.T) {
 	require.Empty(t, stdout.String())
 
 	require.Equal(t, 2, run([]string{path, path}, &stdout, &stderr))
-	require.Contains(t, stderr.String(), "usage: dispatch-grant [<path>]")
+	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners] [<path>]")
 	require.Empty(t, stdout.String())
 }

@@ -2,9 +2,11 @@
 
 The Go module `github.com/sjawhar/envoy/infra`, whose Pulumi components deploy Envoy.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the module's boundaries, dependency rules and component contracts.
-Operators read [README.md](README.md), which links the development commands and tests, and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
+Operators read [README.md](README.md), and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
 
 ## Rules
+
+- Always plan a change for both clouds, Google and Amazon.
 
 - Work from the repository root or `packages/envoy/infra` using the root `go.work`.
 
@@ -25,5 +27,3 @@ Operators read [README.md](README.md), which links the development commands and 
 - An object input type needs an `Annotate` that sets its token, or consumers see `WatchdogArgsArgs`.
 
 - Set a component's output fields after `RegisterComponentResource`, which replaces them.
-
-- When changing the calls a `seed` store mode makes, update [The calls each mode makes](docs/nats-seeds.md#the-calls-each-mode-makes) in the same commit.

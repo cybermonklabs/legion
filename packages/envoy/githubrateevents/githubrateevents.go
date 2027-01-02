@@ -179,8 +179,7 @@ type Config struct {
 	// sends may run until on the wall clock, a program's exit deadline. A zero time, or one later
 	// than ShutdownGrace from then, leaves ShutdownGrace as the bound. The stop's read of the set
 	// (Scopes) takes no context, so its own bound is the caller's.
-	StopBy     func() time.Time
-	FirstAfter time.Duration
+	StopBy func() time.Time
 }
 
 // The buffer of messages the stream has not acknowledged is bounded by both message count and
@@ -314,13 +313,9 @@ func (p *Pass) Run(ctx context.Context) {
 	p.RunEvery(ctx, Interval)
 }
 
-// RunEvery publishes on each boundary of a positive period, the first pass FirstAfter after
-// RunEvery begins where that is set, then flushes on shutdown.
+// RunEvery publishes on each boundary of a positive period, then flushes on shutdown.
 func (p *Pass) RunEvery(ctx context.Context, period time.Duration) {
 	next := p.cfg.Clock.Now().Truncate(period).Add(period)
-	if p.cfg.FirstAfter > 0 {
-		next = p.cfg.Clock.Now().Add(p.cfg.FirstAfter)
-	}
 	for {
 		timer := p.cfg.Clock.NewTimerAt(next)
 		select {
@@ -865,6 +860,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 		calls := make([]githubrate.CallCount, len(caller.Calls))
 		for j, call := range caller.Calls {
 			call.Resource, call.StatusClass = clip(call.Resource), clip(call.StatusClass)
+			call.Method = clip(call.Method)
 			calls[j] = call
 		}
 		out[i] = githubrate.CallerCalls{Caller: clip(caller.Caller), Calls: calls}
@@ -874,7 +870,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 
 func overLimit(caller githubrate.CallerCalls) bool {
 	return len(caller.Caller) > githubrate.ErrorLimit || slices.ContainsFunc(caller.Calls, func(call githubrate.CallCount) bool {
-		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit
+		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit || len(call.Method) > githubrate.ErrorLimit
 	})
 }
 

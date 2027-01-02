@@ -11,6 +11,7 @@ import {
   LIVE_SCROLL_FLOOR,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
+  ScrollBeforeRows,
   useLiveFollow,
 } from "./use-live-follow";
 
@@ -32,6 +33,8 @@ interface Geometry {
 interface Props {
   contentIds: string[];
   front: boolean;
+  heights: Readonly<Record<string, number>>;
+  historyPages: number;
   initialPlace: LivePlace | null;
   places: (LivePlace | null)[];
   ownSendCount: number;
@@ -176,6 +179,8 @@ function Harness({
   control,
   front,
   geometry,
+  heights,
+  historyPages,
   initialPlace,
   ownSendCount,
   places,
@@ -198,9 +203,10 @@ function Harness({
     },
     [geometry]
   );
-  control.current = useLiveFollow({
+  const follow = useLiveFollow({
     contentIds,
     front,
+    historyPages,
     initialPlace,
     onPlace: useCallback(
       (place: LivePlace | null) => {
@@ -214,15 +220,22 @@ function Harness({
     storedPending,
     viewport,
   });
+  control.current = follow;
   return (
     <div data-testid={VIEWPORT_TESTID} key={viewportKey} ref={attach}>
       {}
       <div>
-        {(renderedIds ?? contentIds).map((id) => (
-          <div data-message-id={id} key={id} />
-        ))}
+        {(renderedIds ?? contentIds).map((id) => {
+          const height = heights[id];
+          return (
+            <div data-message-id={id} key={id}>
+              {height === undefined ? null : <div data-height={height} />}
+            </div>
+          );
+        })}
       </div>
       <div data-floor-spacer="" ref={spacer} />
+      <ScrollBeforeRows pages={historyPages} replays={replayCount} see={follow.seeScroll} />
     </div>
   );
 }
@@ -232,6 +245,7 @@ interface LiveFollowHarness {
   readonly count: () => number;
   readonly holdLine: () => () => void;
   readonly jumpToEnd: () => void;
+  readonly landOn: (shown: HTMLElement) => void;
   readonly layout: (change: Partial<Geometry>) => void;
   readonly placed: () => boolean;
   readonly position: () => number;
@@ -263,6 +277,8 @@ function startHarness(
   let props: Props = {
     contentIds,
     front: true,
+    heights: {},
+    historyPages: 0,
     initialPlace,
     ownSendCount: 0,
     places,
@@ -301,6 +317,11 @@ function startHarness(
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
+      });
+    },
+    landOn: (shown) => {
+      act(() => {
+        read().landOn(shown);
       });
     },
     layout,
@@ -1406,6 +1427,61 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
+test.each([
+  ["a history page", { historyPages: 1 }],
+  ["a replay", { replayCount: 1 }],
+])(
+  "%s keeps the reader's turn where their last scroll put it, though the browser had not reported that scroll and a row above it changed before the new turns were drawn",
+  async (_, change) => {
+    jest.useFakeTimers();
+    const live = startHarness([...SIX]);
+    const filled = ["a", "b", "x", "y", "c", "d", "e", "f"];
+
+    try {
+      live.scroll({ scrollTop: 100 });
+      live.layout({ scrollTop: 250 });
+      expect(offsetOf(live, "c")).toBe(-50);
+
+      live.update({ contentIds: filled, heights: { b: 24 }, renderedIds: [...SIX], ...change });
+      await live.updateRendered(filled);
+
+      expect(offsetOf(live, "c")).toBe(-50);
+      expect(live.position()).toBe(374);
+    } finally {
+      realClock();
+      live.stop();
+    }
+  }
+);
+
+test.each([
+  ["rows above shrink", { grown: { a: -60, b: -60 } }, 180, ["x", ...SIX]],
+  ["the view grows to the reader's place", { viewportHeight: 350 }, 250, [...SIX, "g"]],
+  ["the view grows past the reader's place", { viewportHeight: 400 }, 200, [...SIX, "g"]],
+])(
+  "a history page or a replay keeps the reader's turn and does not follow the end when %s and so puts a reader who did not scroll at the end",
+  (_cause, geometry, cut, contentIds) => {
+    for (const change of [{ historyPages: 1 }, { replayCount: 1 }]) {
+      const live = startHarness([...SIX]);
+
+      try {
+        live.scroll({ scrollTop: 250 });
+        expect(offsetOf(live, "c")).toBe(-50);
+
+        live.layout(geometry);
+        expect(live.position()).toBe(cut);
+
+        live.update({ contentIds, ...change });
+
+        expect(offsetOf(live, "c")).toBe(-50);
+        expect(live.atEnd()).toBe(false);
+      } finally {
+        live.stop();
+      }
+    }
+  }
+);
+
 test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
@@ -1585,6 +1661,71 @@ test("a following view reserves no range behind the front view and takes the rea
     expect(live.position()).toBe(310);
     live.layout({ extraHeight: -36 });
     expect(live.position()).toBe(310);
+  } finally {
+    live.stop();
+  }
+});
+
+function partOf(live: LiveFollowHarness, id: string): HTMLElement {
+  const part = live
+    .viewport()
+    .querySelector<HTMLElement>(`[data-message-id="${id}"] > [data-height]`);
+  if (part === null) throw new Error(`the harness draws no part in turn ${id}`);
+  return part;
+}
+
+test("a call that a find opens above the screen while the view follows the end is landed on whole, and stays there, unfollowed, as a row arrives", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    expect(live.position()).toBe(300);
+    live.update({ heights: { b: 250 } });
+    const call = partOf(live, "b");
+    live.landOn(call);
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+
+    live.update({ contentIds: [...SIX, "g"] });
+    live.resize();
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(1);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a call taller than the viewport that a find opens is landed on at its top", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.update({ heights: { e: 700 } });
+    const call = partOf(live, "e");
+    live.landOn(call);
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a find that opens the last call lands on it at the live end, and the view does not follow from there when its scroll is heard and a row arrives", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.update({ heights: { f: 150 } });
+    const call = partOf(live, "f");
+    live.landOn(call);
+    expect(live.position()).toBe(350);
+    expect(call.getBoundingClientRect().bottom).toBe(VIEWPORT_TOP + VIEWPORT_HEIGHT);
+    expect(live.atEnd()).toBe(false);
+
+    live.scroll();
+    live.update({ contentIds: [...SIX, "g"] });
+    live.resize();
+    expect(live.position()).toBe(350);
+    expect(call.getBoundingClientRect().bottom).toBe(VIEWPORT_TOP + VIEWPORT_HEIGHT);
+    expect(live.atEnd()).toBe(false);
   } finally {
     live.stop();
   }

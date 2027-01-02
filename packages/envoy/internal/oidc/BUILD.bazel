@@ -69,6 +69,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@org_golang_x_oauth2//:oauth2",
     ],

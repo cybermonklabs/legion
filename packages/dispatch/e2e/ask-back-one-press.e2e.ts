@@ -4,6 +4,7 @@
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
 import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
+import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
@@ -192,10 +193,10 @@ for (const width of WIDTHS) {
       const page = await alice.newPage();
       await page.setViewportSize({ height: 900, width });
       await page.goto(`/?item=${request.ask.id}`);
-      const replies = inboxPane(page).getByRole("region", { name: "Replies" });
-      const send = replies.getByRole("button", { exact: true, name: "Reply" });
+      const foot = inboxPane(page).locator("[data-held-foot]");
+      const send = foot.getByRole("button", { exact: true, name: "Reply" });
       await expect(send).toBeDisabled();
-      await replies.getByRole("textbox", { name: "Reply" }).fill("Which section changed?");
+      await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
       await expect(send).toBeEnabled();
       await send.click();
       await expectAskedBack(request.ask.id, "Which section changed?");
@@ -405,6 +406,42 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
     await expect(ancestor).toBeFocused();
   } finally {
     release.resolve();
+    await alice.close();
+  }
+});
+
+test("a on Ask back instead opens no list of people, and keeps the focus, so Enter asks back and hands the question to no one", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("conversation", { options: [] });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const handedOn: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname.endsWith("/asked-of"))
+        handedOn.push(request.postData() ?? "");
+    });
+    const card = await openCard(page, "conversation", seeded, seeded.askId, 1280);
+    await card.locator("[data-ask-answer]").fill("How does this work?");
+    await card.getByRole("button", { name: "Answer", exact: true }).click();
+    const instead = card
+      .getByRole("group", { name: "Your answer reads as a question" })
+      .locator("button")
+      .first();
+    await expect(instead).toHaveText("Ask back instead");
+    await expect(instead).toBeFocused();
+    await page.keyboard.press("a");
+    await nextFrames(page);
+    await expect(page.getByRole("combobox", { name: "Search people" })).toHaveCount(0);
+    await expect(instead).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(instead).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectAskedBack(seeded.askId, "How does this work?");
+    expect(handedOn).toEqual([]);
+  } finally {
     await alice.close();
   }
 });

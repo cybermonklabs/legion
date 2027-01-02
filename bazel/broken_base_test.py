@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import runpy
 import select
 import signal
 import subprocess
@@ -33,6 +34,7 @@ http_archive(name = "gone", sha256 = "{digest}", url = "http://127.0.0.1:9/gone.
 '''
 LOADS_DEFS = 'load("//:defs.bzl", "fixture_test")\n'
 HEALTHY = LOADS_DEFS + 'fixture_test(name = "steady_test")\n'
+SELECTOR = runpy.run_path(str(Path(__file__).absolute().parents[1] / ".github/scripts/ci-required.py"))
 
 
 def git(*args):
@@ -301,8 +303,7 @@ class BaseGraphTest(BazelRepositoryTest):
         duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", size = "small", tags = ["a"], tags = ["b"])\n'
         self.base_with(duplicate)
         base = commit({
-            **self.required_tools(),
-            # The dependent names a source file in the repaired package.
+            **self.selector_files(),
             "defs.bzl": DEFS.replace("test = True", 'test = True, attrs = {"inputs": attr.label_list(allow_files = True)}'),
             "dependent/BUILD.bazel": LOADS_DEFS
             + 'fixture_test(name = "consumer_test", size = "small", inputs = ["//broken:payload"])\n',
@@ -310,13 +311,14 @@ class BaseGraphTest(BazelRepositoryTest):
         })
         head = commit({"broken/BUILD.bazel": LOADS_DEFS
                        + 'exports_files(["payload"])\nfixture_test(name = "twice_test", size = "small")\n'})
-        self.assert_required_recovery(base, head, ["//broken:twice_test", "//dependent:consumer_test"])
+        self.assert_required_recovery(
+            base, head, [SELECTOR["GAZELLE_TEST"], "//broken:twice_test", "//dependent:consumer_test"])
 
     def test_required_selector_recovers_packages_loading_a_repaired_bzl_file(self):
         self.base_with("")
         module = MODULE.replace('module(name = "fixture")', 'module(name = "fixture", repo_name = "fixture_alias")')
         base = commit({
-            **self.required_tools(),
+            **self.selector_files(),
             "MODULE.bazel": module.format(platforms=self.modules["platforms"], digest="0" * 64),
             "shared.bzl": "invalid syntax )\n",
             "bridge.bzl": 'load("shared.bzl", _fixture_test = "fixture_test")\n'
@@ -326,14 +328,16 @@ class BaseGraphTest(BazelRepositoryTest):
             'fixture_test(name = "restored_test", size = "small")\n',
         })
         head = commit({"shared.bzl": DEFS})
-        self.assert_required_recovery(base, head, ["//loader:restored_test"])
+        self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], "//loader:restored_test"])
 
     @staticmethod
-    def required_tools():
+    def selector_files():
         source = Path(__file__).absolute().parents[1]
         files = (".github/scripts/ci-required.py", ".github/scripts/ci-comparison.sh",
                  "bazel/bazel_patterns.py", "bazel/ratchet_moves.py", "bazel/size_ratchet.py")
-        return {name: (source / name).read_text() for name in files}
+        return {name: (source / name).read_text() for name in files} | {
+            "BUILD.bazel": LOADS_DEFS + f'fixture_test(name = "{SELECTOR["GAZELLE_TEST"][3:]}", size = "small")\n',
+        }
 
     def assert_required_recovery(self, base, head, labels):
         trusted = self.work / "trusted"
@@ -343,7 +347,7 @@ class BaseGraphTest(BazelRepositoryTest):
         result = subprocess.run([sys.executable, "-I", str(trusted / ".github/scripts/ci-required.py"),
                                  base, head, "required"], env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), labels)
+        self.assertEqual(result.stdout.splitlines(), sorted({*labels, *SELECTOR["ALWAYS_REQUIRED"]}))
         self.assertEqual(marker.read_text(), f"{base} {head}\n")
         self.assertEqual(git("-C", str(trusted), "status", "--porcelain"), "")
 

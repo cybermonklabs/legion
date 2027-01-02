@@ -11,8 +11,9 @@ import {
   putProjectAccessPerson,
   putProjectDefaultRepository,
 } from "./api";
-import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
+import { filterPicker, listOf, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { watchLiveGap } from "./inbox-pane-scroll";
 import { pendingWrites } from "./keyed-writes";
 import {
   detailRead,
@@ -31,6 +32,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
+import { pickIssueFlag } from "./table-controls";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -128,9 +130,7 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await expect(page.getByText("Backlog work", { exact: true })).toBeVisible();
     await expect(page.getByText("Child work", { exact: true })).toHaveCount(0);
     await search.clear();
-    const flags = await openFilterPanel(page);
-    await flags.getByRole("button", { name: "Needs you", exact: true }).click();
-    await page.keyboard.press("Escape");
+    await pickIssueFlag(page, "Needs you");
     await expect(page.getByText("Needs attention", { exact: true })).toBeVisible();
     await expect(page.getByText("Backlog work", { exact: true })).toHaveCount(0);
 
@@ -562,4 +562,113 @@ test("on a phone an issue and its question that wait on a long address keep to t
   }));
   expect(whole, "nothing makes the page scroll sideways").toBe(screen);
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
+});
+
+// SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
+test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "NAMED", name: "Named project" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.clock.install();
+    const gap = await watchLiveGap(page);
+    let held: Promise<void> | undefined;
+    let withProject = true;
+    await page.route(
+      (url) => url.pathname === "/api/v1/projects",
+      async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.fallback();
+          return;
+        }
+        await held;
+        const response = await route.fetch();
+        const projects = (await response.json()) as readonly { readonly key: string }[];
+        await route.fulfill({
+          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
+          response,
+        });
+      }
+    );
+    const hold = () => {
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        held = undefined;
+        release();
+      };
+    };
+    const heading = page.getByRole("heading", { level: 1, name: /^(NAMED|Named project)$/u });
+    const doneTab = page.getByRole("tab", { name: /^Done/u });
+    const place = () =>
+      heading.evaluate((one) => {
+        const { height, top } = one.getBoundingClientRect();
+        return { height, top };
+      });
+    const asTimePasses = (shown: (timeout: number) => Promise<void>, otherwise: string) =>
+      expect(async () => {
+        await page.clock.fastForward(5_000);
+        await shown(2_000);
+      }, otherwise).toPass({ timeout: 15_000 });
+    for (const [where, size, hidden] of [
+      ["with the sidebar shown", { height: 800, width: 1280 }, false],
+      ["with the sidebar hidden", { height: 800, width: 1280 }, true],
+      ["on a phone", { height: 844, width: 390 }, false],
+    ] as const) {
+      withProject = true;
+      await page.setViewportSize(size);
+      await page.goto("/projects/NAMED/issues?view=done");
+      await expect(page.getByText("This project has no done issues.")).toBeVisible();
+      if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
+      await asTimePasses(
+        (timeout) => expect(heading).toHaveText("Named project", { timeout }),
+        `${where} the heading does not name the project`
+      );
+      await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+      await doneTab.focus();
+      const before = await place();
+      for (const answer of ["with", "without"] as const) {
+        const release = hold();
+        await page.clock.fastForward(5_000);
+        const starts = gap.starts().length;
+        await gap.open();
+        await expect(
+          heading,
+          `${where} the heading does not show the key while the list of projects is read again`
+        ).toHaveText("NAMED");
+        await expect(page).toHaveTitle("NAMED · Dispatch");
+        await expect(doneTab, `${where} the tab Done lost the focus`).toBeFocused();
+        expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
+        await expect
+          .poll(() => gap.starts().length, `${where} the page does not connect again`)
+          .toBeGreaterThan(starts);
+        withProject = answer === "with";
+        release();
+        if (answer === "with") {
+          await asTimePasses(
+            (timeout) => expect(heading).toHaveText("Named project", { timeout }),
+            `${where} the name does not come back when the list answers with the project`
+          );
+          await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+          await expect(doneTab).toBeFocused();
+          expect(await place()).toEqual(before);
+        } else {
+          await asTimePasses(
+            (timeout) =>
+              expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible({
+                timeout,
+              }),
+            `${where} the page is not found when the list answers without the project`
+          );
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });

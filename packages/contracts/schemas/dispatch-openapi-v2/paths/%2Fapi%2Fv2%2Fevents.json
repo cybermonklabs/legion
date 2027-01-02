@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the log's safe horizon. Position: id, each event's id. after=\u003cid\u003e keeps the events above it and before=\u003cid\u003e those below it; sort=id (the default, oldest first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads (GET /api/v2/me/threads?state=dismissed): counting the log costs about ten times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the credential of the write it records proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it or the event was written before Dispatch recorded the mark. A credential that names a person and lacks the person scope - a personal token without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached it. A credential with the person scope, the shared token and a service-account token read every such event.",
+    "description": "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names an issue of it as its second issue (a child event, result.recorded and result.retracted), each event of a direct conversation whose message the caller may not read, and each mark on an agent that the caller may not see, unless the caller made it and reads at their own sign-in. An event it keeps names no issue, document or check result of that project. An agent of the project stays named by its session id as an event's author and in a delivery; as a follower, a holder of a role or the session of a step its id is blank or gone. An answer in a direct conversation leaves out the words of the message that it answers where the caller may not read that message. Position: id, each event's id. after=\u003cid\u003e keeps the events above it and before=\u003cid\u003e those below it; sort=id (the default, oldest first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads (GET /api/v2/me/threads?state=dismissed): counting the log costs about ten times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the credential of the write it records proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it or the event was written before Dispatch recorded the mark. A credential that names a person and lacks the person scope - a personal token without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a direct conversation (a message event on no issue) with a session that now acts for another person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached it. A credential with the person scope, the shared token and a service-account token read every such event. The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project.",
     "operationId": "getApiV2Events",
     "parameters": [
       {
@@ -59,17 +59,35 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -79,19 +97,37 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -132,11 +168,14 @@
       "POSITION_INVALID": 400,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

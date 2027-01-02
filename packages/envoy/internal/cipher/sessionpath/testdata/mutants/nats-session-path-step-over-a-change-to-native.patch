@@ -9,6 +9,6 @@
  		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
 -		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
 +		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') <> ''`+
- 		overARowThatCountsAsNone, session, newLink())
+ 		overARowThatCountsAsNone, session, logindb.NewID())
  	if err != nil {
  		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)

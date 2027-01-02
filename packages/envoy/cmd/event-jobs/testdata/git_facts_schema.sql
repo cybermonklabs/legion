@@ -1,6 +1,5 @@
--- The deployment owns these git facts tables, their views and the job's grants; this copy holds
--- only the objects `event-jobs git-facts` reads or writes, and events.git_merges_current, the view
--- a reader counts forward merges with, so the container test reads the job's rows as readers do.
+-- The deployment owns these Git facts and merge proof tables, their views and grants.
+-- The standalone fixture lets container tests read the same row shapes as their readers.
 -- testdata/schema.sql is loaded first: github_pull_items reads its repository names.
 
 CREATE TABLE IF NOT EXISTS events.git_base_commits (
@@ -28,8 +27,15 @@ CREATE TABLE IF NOT EXISTS events.git_merge_proofs (
         status LowCardinality(String),
         before_count Nullable(UInt32),
         after_count Nullable(UInt32),
-        complete UInt8)),
-    run_at DateTime64(3, 'UTC')
+        complete UInt8,
+        declarations Array(Tuple(
+            side LowCardinality(String),
+            kind LowCardinality(String),
+            name Nullable(String),
+            count UInt32)),
+        reason LowCardinality(String))),
+    run_at DateTime64(3, 'UTC'),
+    CONSTRAINT git_merge_proofs_v5_evidence CHECK evidence IN ('declarations_complete', 'declarations_incomplete', 'no_lean_or_rocq_file')
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, sha);
 
@@ -187,7 +193,7 @@ GRANT SELECT ON events.code_repository_list TO events_git;
 GRANT SELECT ON events.github_pull_items TO events_git;
 GRANT SELECT ON events.review_app_list TO events_git;
 GRANT INSERT ON events.git_base_commits TO events_git;
-GRANT SELECT, INSERT ON events.git_merge_proofs TO events_git;
+GRANT SELECT ON events.git_merge_proofs TO events_git;
 GRANT SELECT, INSERT ON events.git_merges TO events_git;
 GRANT INSERT ON events.git_pair_conflicts TO events_git;
 GRANT SELECT, INSERT ON events.git_pr_runs TO events_git;
@@ -195,3 +201,10 @@ GRANT SELECT, INSERT ON events.git_runs TO events_git;
 GRANT SELECT, INSERT ON events.git_conflicts TO events_git;
 GRANT SELECT, INSERT ON events.git_return_fixes TO events_git;
 GRANT SELECT, INSERT ON events.git_approvals TO events_git;
+
+CREATE USER IF NOT EXISTS events_merge_proofs IDENTIFIED WITH sha256_password BY 'merge-proofs-test';
+GRANT SELECT ON system.columns TO events_merge_proofs;
+GRANT SELECT ON events.code_repository_list TO events_merge_proofs;
+GRANT SELECT ON events.github_pull_items TO events_merge_proofs;
+GRANT SELECT ON events.git_runs TO events_merge_proofs;
+GRANT SELECT, INSERT ON events.git_merge_proofs TO events_merge_proofs;

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The request line of a document edit says why the edit loaded or copied its document, or rendered the
+  whole of it, a second time while it held the lock of the document's issue: `edit_again_under_lock`
+  names one of six cases, and `edit_loaded_twice` marks an edit that loaded two times there. `edit_runs`
+  says how many times an edit ran whose transaction PostgreSQL ended for another write.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-7364

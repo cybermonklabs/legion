@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AgentStateRow,
+  AnswerAskInput,
+  Ask,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import {
   onlineManager,
   QueryClient,
@@ -9,7 +18,6 @@ import {
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -28,28 +36,26 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  AgentStateRow,
-  AnswerAskInput,
-  Ask,
-  Comment,
-  CreateCommentInput,
-  InboxRow,
-  MyRepliesResponse,
-} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import {
+  type OwnSendHold as ListOwnSendHold,
+  useInboxOwnSend,
+} from "../../components/list-pane/own-send-landing";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { useListSendHold } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -59,15 +65,17 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
-import type { PlacedRow } from "./selection-place";
+import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadDraftParties();
 });
 
 installAskCardApiMocks();
+
+type ListOwnSend = ListOwnSendHold<InboxListRow>;
 
 function OwnSendHold({
   children,
@@ -83,14 +91,17 @@ function OwnSendHold({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
     renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
     viewStop: () => viewStop?.() ?? null,
@@ -206,7 +217,7 @@ test("the answer's Send comes back enabled with its error", async () => {
     expect(send).toHaveFocus();
 
     refused.reject(new ApiError(400, { code: "ANSWER_INPUT", error: "The answer was refused" }));
-    expect(await view.findByRole("alert")).toHaveTextContent("Could not save your answer.");
+    expect(await view.findByRole("alert")).toHaveTextContent("The answer was refused");
     expect(heldNotDisabled(send, "Answer")).toBe(false);
     expect(send).toHaveTextContent("Answer");
     expect(send).toHaveFocus();
@@ -677,10 +688,10 @@ function renderInboxReply(
       },
     });
     useQuery({
-      ...myRepliesCountQuery(),
+      ...myInboxCountQuery(),
       queryFn: async () => {
         countReads += 1;
-        return 0;
+        return { asks_waiting: 0, by_type: {}, needs_you: 0, threads_unread: 0 };
       },
     });
     return null;
@@ -1181,14 +1192,17 @@ function KeptHostInbox({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
     renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: [],
     viewStop: () => null,
