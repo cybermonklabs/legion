@@ -22,6 +22,8 @@ for (package, test), how in sorted(ended.items()):
     if how != 'fail': continue
     lines = [l.rstrip() for l in out[(package, test)] if not re.match(r'\s*(=== |--- |FAIL|PASS|ok\s)', l) and l.strip() and not re.match(r'\s*(time=20|storetest:|testdb:|\S+_test\.go:\d+: storetest:)', l) and not re.search(r'DECIDED|DELIVERY_WRITE_COST|^\s*WALKED', l)]
     text = '\n'.join(re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', l)[:700] for l in lines[:14])
+    if not test and not any(h == 'fail' and t and p == package for (p, t), h in ended.items()):
+        text = 'NO TEST OF IT FAILED. Its last lines: ' + '\n'.join(l[:700] for l in ''.join(out[(package, test)]).splitlines()[-80:])
     if text or test: said.setdefault(re.sub(r'^\s*\S+_test\.go:\d+: ', '', text), []).append(package.rsplit('/', 1)[-1] + ' ' + (test or '(package)') )
 switch = [text for text in said if 'cases and dry runs, and the table of the callers has one row' in text or 'built them first and failed' in text or 'TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase' in text]
 print('LEFT OUT by the message of the switch: %d tests' % sum(len(said.pop(text)) for text in switch))

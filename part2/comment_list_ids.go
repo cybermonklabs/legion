@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // commentListing is which comments a list has: a condition on the rows that its statements name listed.
@@ -45,10 +46,11 @@ func commentsOnTheTextOf(issue, document string, firstAlone bool) commentListing
 	}
 }
 
-func commentsByID(viewer model.Viewer, ids []string, firstAlone bool) commentListing {
+func commentsByID(who model.Actor, viewer model.Viewer, ids []string, firstAlone bool) commentListing {
+	person, session := refs.DirectPostReader(who)
 	return commentListing{
-		where:     `listed.id = any($1::uuid[]) and (` + access.EveryRowSeen("$2") + ` or ` + access.ItemClause("listed", "$2") + `)`,
-		arguments: []any{ids, access.VisibilityArgument(viewer)},
+		where:     `listed.id = any($1::uuid[]) and (` + access.EveryRowSeen("$2") + ` or ` + access.PostClause("listed", "$2") + `) and ` + refs.DirectPostPartySQL("listed", "$3", "$4"),
+		arguments: []any{ids, access.VisibilityArgument(viewer), person, session},
 	}.keeping(firstAlone)
 }
 

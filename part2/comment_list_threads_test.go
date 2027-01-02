@@ -127,7 +127,8 @@ func TestTheCommentListGivesTheNewestFirst(t *testing.T) {
 }
 
 // TestTheCommentListOfADocumentHoldsItsComments: of a document of a project each comment, as GET /api/v1/artifacts/{id}/comments gives
-// them, and of a document of an issue the threads that begin at its text with their replies, and no other comment of the issue.
+// them, also once it is deleted, and of a document of an issue the threads that begin at its text with their replies, and no other comment
+// of the issue.
 func TestTheCommentListOfADocumentHoldsItsComments(t *testing.T) {
 	t.Parallel()
 	f := newListedComments(t)
@@ -145,8 +146,8 @@ func TestTheCommentListOfADocumentHoldsItsComments(t *testing.T) {
 	f.requireThreads(t, "the threads of an issue's document", f.page(t, onTheText+"&reply_to=none&include=replies,deliveries").Items, rows, []string{"on the text", "the reply"})
 
 	handler := f.rig.Handler
-	document := testserver.CreatedID(t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/RLST/artifacts",
-		map[string]any{"name": "Colours of the quay", "body": "# Colours\n\nGreen.\n"}, "ana"))
+	document := apitest.DecodeBody[apitest.Uploaded](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/RLST/artifacts",
+		map[string]any{"name": "colours.md", "content": "# Colours\n\nGreen.\n"}, "ana")).Artifact.ID
 	written := []string{}
 	for _, body := range []map[string]any{{"body": "Dark green?"}, {"body": "Yes."}} {
 		if len(written) > 0 {
@@ -167,8 +168,17 @@ func TestTheCommentListOfADocumentHoldsItsComments(t *testing.T) {
 		t.Errorf("the threads of a project's document: %+v, want the one of %s", page, written[0])
 	}
 	older := apitest.DecodeBody[[]map[string]any](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/comments", nil, "ana"))
-	if len(older) != 2 || older[0]["id"] != written[0] || older[1]["id"] != written[1] {
-		t.Errorf("the older address of the document gives %v, want %v", older, written)
+	if len(older) != len(written) || older[0]["id"] != written[0] || older[1]["id"] != written[1] {
+		t.Errorf("the older address gives %v for a project's document, want %v as the list", older, written)
+	}
+
+	sketch := apitest.DecodeBody[apitest.Uploaded](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts",
+		map[string]any{"name": "sketch.md", "content": "# Sketch\n\nA red door.\n"}, "ana")).Artifact.ID
+	f.write(t, "on the sketch", "ana", map[string]any{"body": "Why red?", "anchor": map[string]any{"artifact": sketch, "quote": "red"}})
+	testserver.AwaitBackgroundWrites(t, f.rig.Served)
+	apitest.MarkDeleted(t, f.rig.Database, sketch, 1)
+	if got := f.named(f.page(t, "/api/v2/comments?artifact="+sketch).Items); !slices.Equal(got, []string{"on the sketch"}) {
+		t.Errorf("the comments of a deleted document are %q, want the one on its text", got)
 	}
 }
 

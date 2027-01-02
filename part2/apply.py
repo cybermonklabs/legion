@@ -11,15 +11,12 @@ edit('dispatchops/comments/list.go',
 var ListPaging = resource.PagedBy(keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
 	{SQL: "listed.created_at", Type: keyset.Time}, {SQL: "listed.id", Type: keyset.UUID},
 }})
-''','''// The orders of the list. The statement that reads a page names its rows listed.
-var (
-	oldestFirst = resource.PagedBy(keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
-		{SQL: "listed.created_at", Type: keyset.Time}, {SQL: "listed.id", Type: keyset.UUID},
-	}})
-	newestFirst = resource.PagedBy(keyset.Order{Name: "-created_at", Fixed: true, Columns: []keyset.Column{
-		{SQL: "listed.created_at", Type: keyset.Time, Descending: true}, {SQL: "listed.id", Type: keyset.UUID, Descending: true},
-	}})
-)
+''','''// created is the order of the list, which sort reads forwards or backwards. The statement that reads a page names its rows listed.
+var created = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "listed.created_at", Type: keyset.Time}, {SQL: "listed.id", Type: keyset.UUID},
+}}
+
+var oldestFirst, newestFirst = resource.PagedBy(created), resource.PagedBy(created.Reversed())
 
 // Paging is the paging of the list in the order that the query names.
 func (in *ListInput) Paging() resource.Paging {
@@ -29,7 +26,7 @@ func (in *ListInput) Paging() resource.Paging {
 	return oldestFirst
 }
 '''),
-('''"List the comments of an issue, oldest first: its own, those in its documents, those under its questions, and the replies. " +
+('''"List the comments of an issue, oldest first: its own, its messages, those in its documents, those under its questions, and the replies. " +
 ''','''"List comments, oldest first. Send exactly one of issue, artifact and ids: with none or with two the answer is 400 INVALID_INPUT. " +
 			"With reply_to=none a row is the first comment of a thread, and include=replies gives each row the whole thread below it. " +
 '''),
@@ -38,7 +35,8 @@ func (in *ListInput) Paging() resource.Paging {
 			"/items/*/reply_block/text", "/items/*/reply_block/removed", "/items/*/anchor/orphaned", "/items/*/anchor/block_id"),
 ''','''		AbsentFields: slices.Concat(absentFieldsOf("/items/*"), absentFieldsOf("/items/*/replies/*")),
 '''),
-('		Orders: ListPaging.Orders(),\n','		Orders: slices.Concat(oldestFirst.Orders(), newestFirst.Orders()),\n'),
+('		List:   routing.ListBounds{','		List:         routing.ListBounds{'),
+('		Orders: ListPaging.Orders(),\n','		Orders:       oldestFirst.Orders(),\n'),
 ('slices.Concat(resource.ListRefusals, ListPaging.Refusals(), ','slices.Concat(resource.ListRefusals, oldestFirst.Refusals(), '),
 ('''			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 ''','''			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
@@ -55,7 +53,7 @@ type ListInput struct {
 '''),
 ('''	Issue     string   `query:"issue" required:"true" doc:"The key of the issue."`
 	Include   []string `query:"include" enum:"deliveries" doc:"The parts that each row has only where the query asks for them: deliveries."`
-''','''	Issue     string   `query:"issue" doc:"The key of an issue: its own comments, those in its documents, those under its questions, and the replies."`
+''','''	Issue     string   `query:"issue" doc:"The key of an issue: its own comments and messages, those in its documents, those under its questions, and the replies."`
 	Artifact  string   `query:"artifact" doc:"The id of a document: each comment on a document of a project, and for a document of an issue the threads that begin at its text, with their replies."`
 	IDs       []string `query:"ids" maxItems:"256" doc:"The ids of comments. One that no comment has, or that the caller may not read, is left out."`
 	ReplyTo   string   `query:"reply_to" enum:"none" doc:"none keeps the first comment of each thread alone."`
@@ -99,3 +97,58 @@ edit(T+'comment_list_test.go',
 		"ids at a past time":              "ids=" + f.ids["on the text"] + "&as_of=" + url.QueryEscape(f.rig.Cut(t).String()),
 '''))
 print('tests edited')
+edit('internal/dispatch/api/tests/access/posts_of_direct_conversations_test.go',
+('	"slices"\n	"testing"\n','	"slices"\n	"strings"\n	"testing"\n'),
+('''// requirePostsAsAlone gives the ids of ids that the caller of get reads together, which have to be those that it reads alone, each
+// with the same words, replies and tries.
+''','''// requirePostsAsAlone gives the ids of ids that the caller of get reads together, which have to be those that it reads alone, each
+// with the same words, replies and tries. The list of comments by their ids has the same ones, and counts no other.
+'''),
+('''		t.Errorf("%s gets %v together, want %v, which it reads alone", who, got, want)
+	}
+''','''		t.Errorf("%s gets %v together, want %v, which it reads alone", who, got, want)
+	}
+	answer := get("/api/v2/comments?ids=" + strings.Join(ids, ","))
+	apitest.RequireTaken(t, who+" lists the posts by their ids", answer, http.StatusOK)
+	list := apitest.DecodeBody[struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}](t, answer)
+	listed := []string{}
+	for _, item := range list.Items {
+		listed = append(listed, item.ID)
+	}
+	slices.Sort(listed)
+	if want := slices.Sorted(slices.Values(got)); !slices.Equal(listed, want) || list.Total != len(want) {
+		t.Errorf("%s lists %v by their ids, %d in all, want %v", who, listed, list.Total, want)
+	}
+'''))
+print('guard edited')
+R='internal/dispatch/api/tests/rest/'
+open(E+R+'paged_comments_test.go','w').write(open(H+'paged_comments_test.go').read())
+edit(R+'paged_lists_test.go',
+('	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"\n','	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"\n	"github.com/sjawhar/envoy/internal/dispatch/apptest"\n'),
+('requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}))','requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false))'),
+('''	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
+	if err != nil {
+		t.Fatalf("GET %s without a query: %v", route.Pattern, err)
+	}
+	decoded, _ := core.DecodedV2(request)
+	order, named := routing.OrderNamed(route.Orders, reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort))
+''','''	asked := sort.Fallback.Interface().(core.QuerySort)
+	if !route.HumaReads {
+		request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
+		if err != nil {
+			t.Fatalf("GET %s without a query: %v", route.Pattern, err)
+		}
+		decoded, _ := core.DecodedV2(request)
+		asked = reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort)
+	}
+	order, named := routing.OrderNamed(route.Orders, asked)
+'''),
+('var pagedLists = map[string]func(t *testing.T) pagedList{\n','var pagedLists = map[string]func(t *testing.T) pagedList{\n	"/api/v2/comments": pagedComments,\n'))
+print('walk edited')
+edit('internal/dispatch/api/tests/routes/openapi_closed_sets_test.go',('		"CommentItem.state":    true,\n','		"CommentItem.state":    true,\n		"CommentRow.state":     true,\n'))
+print('closed sets edited')

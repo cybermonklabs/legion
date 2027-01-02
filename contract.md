@@ -72,7 +72,7 @@ type CommentItem = {
 ```
 `Actor`, `Anchor`, `SuggestionRead`, `ReplyBlockRead`, `DisplayTree`: the types of today's comment, unchanged. #11493 can add members to a comment (`moved`, `note`, `addressed_to`, `mentions[].added_at`); whether they come into this type is not settled.
 
-Refusals: `404 ISSUE_NOT_FOUND` for a missing, a hidden and a malformed key, all in the same words; `400 PAGE_TOKEN_INVALID`; `400 PAGE_TOKEN_FILTERS`. There is no `ETag` in part 1.
+Refusals: `404 ISSUE_NOT_FOUND` for a missing, a hidden and a malformed key, all in the same words; `400 PAGE_TOKEN_INVALID`; `400 PAGE_TOKEN_FILTERS`. Each answer carries an `ETag`, and `If-None-Match` with it is answered `304` without a body, from part 1 on: the shared layer of the v2 reads makes the tag from the bytes of the answer. So a `304` saves the sending and not the reading. Part 3 can only make it cheaper for the server.
 
 **At a past time** (`as_of`, or a token that carries its own time):
 - The list has the comments that existed then, each with its `body`, `edited_at` and `state` of then. A comment written later is not in it, and `total` does not count it. An issue made later is `404 ISSUE_NOT_FOUND`.
@@ -93,8 +93,9 @@ Refusals: `404 ISSUE_NOT_FOUND` for a missing, a hidden and a malformed key, all
 | no date | | `ask=<id>`, `participant=<login or session id>`, `state=open` or `state=resolved`, `unread=true` (with `agent=`), `include=blocks`, `include=edits` |
 
 - Exactly one owner: `issue`, `artifact`, `ask`, `agent` or `ids`. `issue` or `artifact` may stand beside `agent`; `ask=none` stands beside `issue`.
-- `artifact=` on an issue's document: the threads that begin at its text, with their replies. On a project's document: all its comments.
+- `artifact=` on an issue's document: the threads that begin at its text, with their replies. On a project's document: all its comments. The comments of a deleted document are listed too, as today: there is no `410`.
 - `participant`, `among`, `state` and `sort=-last_activity_at` need `reply_to=none`; `participant` and `among` also need `issue=`. `include=replies` needs `reply_to=none` or `ids=`.
+- `agent=` (part 3, written, not tested yet): the threads that begin with a comment sent to the agent, naming it or delivered to it, as `GET /agents/{session_id}/comments` has them today. It needs the person scope: without it `403 OAUTH_SCOPE_REQUIRED`, as at today's address. An agent that does not exist or is hidden gives an empty list. With a past time it is `400 AS_OF_NOT_SERVED`. Without `reply_to=none` each comment of these threads is a row. A row has `unread` (with `reply_to=none`), and `send_request_key` on the row and on each reply, to the person alone who sent the text at a browser. `unread=true` needs `agent=` and `reply_to=none`.
 - `ids=` opens only after a test on #11493's tables shows that it gives no text of an agent's conversation to a reader outside it.
 
 **Activity threads**, what `GET /issues/{key}/comment-threads` and the thread order give today:

@@ -1,0 +1,39 @@
+**`GET /api/v2/comments`: how far it is, and how to go on (second checkpoint).** From INFRA-10465's worker for this address. The published form is the comment 19c6fa34 on this issue; it wins over this note.
+
+**State.** Part 1 is complete on main `db968c52787e`, which holds #11493, so the list has the messages of an issue too. Parts 2 and 3 are steps on top of it, in the scratch tree: `part2/`, `part3/`, `agent/`, and `all/apply.py`, which makes one after the other.
+
+**How to get the trees**
+- Part 1, newest: `387e9218d3334b737c842170ff58eb85e5c3ade8` (`refs/tmp/comment-list-checkpoint-5-tree`, parent main `ec8be6753451`, which holds #22583; without that one the access suite hangs). The same files on `db968c52787e` are `18dffaada105`; `move.sh` put them on the newer main without a conflict. Its full run is `comment-list-full-2.full.sh` in $TMPDIR/remote.
+- InPlaceHuma's small pull request states `question_document` with null first. When main has it: merge, generate the documents again, and take `NullStaysLast` and `leaveOutMarks` out of `platform/routing/registry.go` and `app/humadoc/humadoc.go`.
+- Part 2: part 1, then `python3 -I part2/apply.py <worktree>`, then the generated files (`go run -tags testhooks ./cmd/dispatch openapi`, and `TestTheAbsentFieldsFixtureIsTheDeclarations` with `-update`).
+- Part 3: the same with `part3/apply.py` on top.
+
+**What each run proved**
+- *comment-list-27* (part 1 before its last two mends): platform/routing 200, app/humadoc 22, app 35, access 7, sight 21 passed, none failed. conversations 29 passed and 1 failed, tests/routes 2,743 passed and 1 failed. The recorded callers' answers came out unchanged.
+  The two reds: the new messages test sent a message to nobody, which GET /messages leaves out; and `TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut` read a document without Huma's operations. Both are mended, the second with #22047's own line in `api/apitest/testserver/openapi.go`.
+- *comment-list-p2-4* (part 2): app 35 and access 4 passed, none failed. conversations 36 passed, 2 failed: the messages test, and a wrong read of a document's id in my own test. tests/routes 2,712 passed, 1 failed: the same document test.
+- *comment-list-28* (part 1 as it stands), run `20270102T074908Z-db968c52787e-61ac`: build, three vets and the generated document pass. app 35, conversations 28, rest 4, issues 88 passed, none failed. tests/routes 14,120 passed, 3 failed: `TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes` (two members to register), `TestInvocationDeclarationChangesOnlyTheServedDocument` (#22047's own lines mend it), and `TestEachRefusalOfAV2RouteFollowsTheCases` (the list kit paired the condition of a limit with a second code).
+- *comment-list-p2-5* (part 2), run `20270102T074948Z-db968c52787e-7186`: app 35 and routes 2,705 passed, none failed, the document test among them. conversations 36 passed, 1 failed; rest 3 passed, 1 failed. Both reds were in my tests, and the steps here have them mended: a project's document cannot be deleted, and the walk asked the old decoder for the default order of a list on Huma.
+- *comment-list-p3-1* (parts 2 and 3, before the mends), run `20270102T075749Z-db968c52787e-dd7f`: build and three vets pass. app 35, platform/resource 12, access 4 passed, none failed. conversations 17 passed, 3 failed; rest 1 passed, 1 failed. Two of the four are the reds of comment-list-p2-5. The past list's test panicked on a thread without replies, in my test, and that ended the package early. In the views' test each thread stood in the view where it belongs, but the old address gave an empty list and the test did not look at its status, so THE COMPARISON WITH /comment-threads HAS NOT BEEN MADE. part3/ here looks at the status and asks for 50 rows; that form has not been compiled.
+- *comment-list-p2-6* (part 2), run `20270102T081302Z-db968c52787e-c6ba`: rest 8 passed. conversations 36 passed, 1 failed (my test deleted a document that is not empty). tests/routes 14,120 passed, 3 failed: the three reds of part 1, below.
+- *comment-list-29* (part 1 with the three mends, tree `2c3837b5a77f` on `db968c52787e`): build, three vets and the generated document pass. app 35, conversations 24, **tests/routes whole 14,123 passed, none failed**. platform/resource 4 passed, 1 failed: the kit's own test named the old condition as a key. Mended in `18dffaada105` by that one name, not run yet.
+- *comment-list-p2-7* (part 2 with its mends): conversations 37, rest 8 and tests/routes whole 14,123 passed, none failed. Part 2 is green on `db968c52787e`.
+- *comment-list-p3-3* (parts 2 and 3) stopped at the vet: an import that my test no longer used. *comment-list-p4-2* runs parts 2 and 3 with `agent=`.
+- A run's whole log is `gs://theorem-build-io/out/legion/<run id>/pod.log`.
+
+**Lines of others that part 1 carries**
+- From #22047: `platform/routing`, `app/humadoc`, `api/openapi.go`, and the line in `testserver/openapi.go`. They go when the base has them. Of these only the repair of a type that states its own schema is mine (`StatesInPlace`, `NullStaysLast`).
+- From CommentRead's tree `refs/tmp/comment-read-posts-on-main`: `ReadPosts`, `displaymodel/comment_item.go`, `delivery_item.go` and its tests. They land with this pull request. Its `rows-on-main` follows as a change of its own.
+
+**Decided, and why**
+- Access and rows are read in one snapshot on the request's own pool. Who may read is judged by the rights of now, also at a past time.
+- The `ETag` needs no code: the shared layer of the v2 reads tags each answer with the hash of its bytes and answers 304. It saves the sending, not the reading. `ReadCommentListBasis` can make a 304 cheaper later.
+- `sort=last_activity_at` stands beside `-last_activity_at`, since the kit takes an order in both directions. The kit refused an order in which rows move: part 3 adds `resource.PagedByMoving` beside `PagedBy`.
+- The two views of `among=` use main's own condition, taken out of its statement as `conversationkit.ThreadInView`.
+- Main's walk over the paged lists (`api/tests/rest/paged_lists_test.go`) built a server without the operations of packages, so it saw no list on Huma. Part 2 gives it those operations and a fixture of comments.
+
+**Next steps, in this order**
+1. The full run of part 1 with its nine controls (`today-full.sh`, `today-full-body.sh`), then the pull request.
+2. Part 2 behind it, then part 3.
+3. `agent=` and `unread=true` are the step `agent/apply.py` on top of part 3 (`all/apply.py` makes the three). They follow today's address. Today's address needs the person scope (`GET /api/v2/agents/{session_id}/comments`); its rows, `unread` and `send_request_key` are in `direct_posts.go` (`agentCommentRootsCTE`), and who may read is `core.AgentConversationRootClause`.
+4. The full run's script does not run the labels `caller_reads_*` of `//packages/envoy/internal/dispatch/api/tests`, which send each caller's request. The brief asks for the right ones of them before the pull request.

@@ -50,7 +50,11 @@ func commentListingOf(ctx context.Context, q core.Queryer, viewer model.Viewer, 
 				ids = append(ids, whole)
 			}
 		}
-		return commentsByID(viewer, ids, firstAlone), nil
+		who, _, admitted := core.AdmittedCallerIn(ctx)
+		if !admitted {
+			return commentListing{}, core.ErrNoAdmittedCaller
+		}
+		return commentsByID(who, viewer, ids, firstAlone), nil
 	}
 	held := false
 	if project, _ := contracts.IssueProject(in.Issue); viewer.Reads(project) {
