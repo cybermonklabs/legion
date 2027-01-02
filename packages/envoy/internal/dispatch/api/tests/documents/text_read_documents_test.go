@@ -773,7 +773,6 @@ const (
 
 var scopedPlacesWithoutText = map[string]string{
 	"GET /api/v1/agents/{session_id}/messages [].message.reply_block":                  scopedFirstMessage,
-	"GET /api/v1/broadcasts/{id} recipients[].message.reply_block":                     scopedFirstMessage,
 	"GET /api/v1/issues/{key}/messages [].message.reply_block":                         scopedFirstMessage,
 	"GET /api/v1/issues/{key}/messages threads[].message.reply_block":                  scopedFirstMessage,
 	"GET /api/v1/issues/{key}/comments threads[].comment.reply_block":                  scopedFirstComment,

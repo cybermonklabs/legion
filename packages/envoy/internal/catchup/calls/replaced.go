@@ -86,22 +86,7 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	for _, each := range out {
 		links[each.Session] = lists.LinkOf(each.At.State)
 	}
-	for next := beyond(links); len(next) != 0; next = beyond(links) {
-		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
-			at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
-				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
-				return lists.Reading{State: at}, err
-			})
-			return lists.LinkOf(at.State), err
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, each := range found {
-			links[each.Session] = each
-		}
-	}
-	if err := c.settings.Keeper.StoodTogether(ctx, store, links); err != nil {
+	if err := c.readLinks(ctx, store, own, links, beyond(links), by); err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -110,6 +95,25 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 		}
 	}
 	return out, nil
+}
+
+func (c *Calls) readLinks(ctx context.Context, store *stores.Store, own lists.State, links map[string]lists.Link, next []string, by howToRead) error {
+	for ; len(next) != 0; next = beyond(links) {
+		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
+			at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
+				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
+				return lists.Reading{State: at}, err
+			})
+			return lists.LinkOf(at.State), err
+		})
+		if err != nil {
+			return err
+		}
+		for _, each := range found {
+			links[each.Session] = each
+		}
+	}
+	return c.settings.Keeper.StoodTogether(ctx, store, links)
 }
 
 func (c *Calls) asItStands(ctx context.Context, _ *stores.Store, _ string, read readsOne) (lists.Reading, error) {

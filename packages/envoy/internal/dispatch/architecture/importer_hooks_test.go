@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,7 +134,7 @@ func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
 	}
 }
 
-func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
+func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	files := map[string]string{}
@@ -156,7 +157,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	projectionB := storetest.NewRunningStatements(`from architecture_sources where project_key = $1 order by id for update`)
+	projectionB := storetest.NewRunningStatements(store.OwnerLockStatement)
 	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, projectionB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
@@ -177,17 +178,17 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	}
 
 	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
+	holder := testwait.Receive(t, "process A's projection to hold the project's lock", held)
 	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
+	met := testwait.Until(t, "process B's projection to queue behind A's lock of the project (what was last read)", func() (string, bool) {
 		select {
 		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
+			t.Fatalf("process B's sync answered %+v (err %v) while A held the project's lock; want it queued behind that lock",
 				answer.source, answer.err)
 		default:
 		}
 		if locks.Load() >= 2 {
-			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
+			t.Fatalf("process B's projection passed the project's lock while A held it: the projection takes no lock")
 		}
 		pid, queued, err := storetest.RunningQueuedBehind(ctx, holder, projectionB)
 		if err != nil {
@@ -196,9 +197,9 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		if queued {
 			return fmt.Sprintf("B's projection's backend %d queued behind A's lock", pid), true
 		}
-		return fmt.Sprintf("B's projection runs its lock of the source rows on backends %v, none queued behind A's lock", projectionB.Backends()), false
+		return fmt.Sprintf("B's projection runs its lock of the project on backends %v, none queued behind A's lock", projectionB.Backends()), false
 	})
-	t.Logf("as A held the lock of the source rows: %s", met)
+	t.Logf("as A held the project's lock: %s", met)
 	letGo()
 	answerA := waitForSync(t, answeredA, "process A's sync")
 	answerB := waitForSync(t, answeredB, "process B's sync")
@@ -227,7 +228,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
 	}
 	if got := dropped.Load(); got != 0 {
-		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
+		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the project's lock is there to prevent; want none", got)
 	}
 }
 

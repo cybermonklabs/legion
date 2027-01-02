@@ -400,7 +400,12 @@ func ownBlock(kindExpr, idExpr string) string {
 }
 
 func nodeIDRange(prefix string) string {
-	return prefix + ` || '#', ` + prefix + ` || '$'`
+	low, high := nodeIDBounds(prefix)
+	return low + `, ` + high
+}
+
+func nodeIDBounds(prefix string) (low, high string) {
+	return prefix + ` || '#'`, prefix + ` || '$'`
 }
 
 const ClosureTag = "/* refs.Closure */\n"

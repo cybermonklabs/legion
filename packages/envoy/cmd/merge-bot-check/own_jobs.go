@@ -42,6 +42,23 @@ func ownJobsCommand() subcommand {
 		}
 		return requireBuildManager("own-jobs", o)
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"foreign-job", strings.TrimSpace(o.foreignJob) != "", "name the foreign Job"},
+			replayArgument{"own-job", strings.TrimSpace(o.ownJob) != "", "name Dispatch's deleted Job"},
+			replayArgument{"own-job-to-cancel", strings.TrimSpace(o.ownJobToCancel) != "", "name Dispatch's cancelled Job"},
+		); err != nil {
+			return err
+		}
+		return validateBuildManagerReplay(o, fs)
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*ownJobsRecord)
+		return prepareBuildReplay(o, fs, map[string]*string{
+			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
+			"foreign-job": &r.ForeignJob, "own-job": &r.OwnJob, "own-job-to-cancel": &r.OwnJobToCancel,
+		})
+	}
 	return command
 }
 
@@ -50,6 +67,15 @@ func buildManagerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.project, "project", "", "the cloud project that holds the manager's audit log")
 	fs.StringVar(&o.namespace, "namespace", "", "the Kubernetes namespace of the build Jobs")
 	fs.StringVar(&o.principal, "principal", "", "Dispatch's identity in the manager's audit log")
+}
+
+func validateBuildManagerReplay(o *options, fs *flag.FlagSet) error {
+	return validateReplayArguments(fs,
+		replayArgument{"cluster", strings.TrimSpace(o.cluster) != "", "name the build manager cluster"},
+		replayArgument{"project", strings.TrimSpace(o.project) != "", "name the cloud project"},
+		replayArgument{"namespace", strings.TrimSpace(o.namespace) != "", "name the Kubernetes namespace"},
+		replayArgument{"principal", strings.TrimSpace(o.principal) != "", "name Dispatch's identity in the manager audit log"},
+	)
 }
 
 func requireBuildManager(command string, o *options) error {
@@ -95,11 +121,11 @@ func jobResource(namespace, job string) string {
 	return "batch/v1/namespaces/" + namespace + "/jobs/" + job
 }
 
-func collectAuditEntries(ctx context.Context, project, filter string, extra ...string) ([]json.RawMessage, error) {
+func collectAuditEntries(ctx context.Context, project, filter string) ([]json.RawMessage, error) {
 	limit := 5 * requestTimeout
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	args := append([]string{"logging", "read", filter, "--project=" + project, "--format=json"}, extra...)
+	args := []string{"logging", "read", filter, "--project=" + project, "--format=json"}
 	out, err := runCommand(ctx, "gcloud", args...)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, fmt.Errorf("gcloud logging read in project %s: no answer within %s", project, limit)
@@ -139,17 +165,21 @@ type ownJobsRecord struct {
 	Entries        []json.RawMessage `json:"entries"`
 }
 
-func collectOwnJobs(ctx context.Context, _ *apiClient, o options, r *ownJobsRecord) error {
+func collectOwnJobs(ctx context.Context, c *apiClient, o options, r *ownJobsRecord) error {
 	r.Cluster, r.Project, r.Namespace, r.Principal = o.cluster, o.project, o.namespace, o.principal
 	r.ForeignJob, r.OwnJob, r.OwnJobToCancel = o.foreignJob, o.ownJob, o.ownJobToCancel
 	resources := []string{jobResource(r.Namespace, r.ForeignJob), jobResource(r.Namespace, r.OwnJob), jobResource(r.Namespace, r.OwnJobToCancel)}
+	until := c.clock.Now().UTC()
+	since := until.Add(-24 * time.Hour)
 	r.Filter = strings.Join([]string{
 		`resource.type="k8s_cluster"`,
 		"resource.labels.cluster_name=" + strconv.Quote(r.Cluster),
 		"protoPayload.methodName=(" + quoteAll([]string{auditJobCreate, auditJobDelete}) + ")",
 		"(protoPayload.resourceName=(" + quoteAll(resources) + ") OR " + truncatedCreates(r.Namespace, r.Principal) + ")",
+		"timestamp>=" + strconv.Quote(since.Format(time.RFC3339Nano)),
+		"timestamp<=" + strconv.Quote(until.Format(time.RFC3339Nano)),
 	}, "\n")
-	entries, err := collectAuditEntries(ctx, r.Project, r.Filter, "--freshness=1d")
+	entries, err := collectAuditEntries(ctx, r.Project, r.Filter)
 	if err != nil {
 		return err
 	}

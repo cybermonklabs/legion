@@ -63,9 +63,15 @@ type statedFact struct {
 
 func factOf(tuple Tuple) statedFact {
 	return statedFact{
-		FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID,
+		FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Name(), ToKind: tuple.ToKind, ToID: tuple.ToID,
 		SourceEvent: tuple.SourceEvent, Asserted: tuple.Asserted,
 	}
+}
+
+func (f statedFact) tuple(stated Tuple) Tuple {
+	stated.FromKind, stated.FromID, stated.ToKind, stated.ToID = f.FromKind, f.FromID, f.ToKind, f.ToID
+	stated.SourceEvent, stated.Asserted = f.SourceEvent, f.Asserted
+	return named(f.Kind, stated)
 }
 
 func factsOf(tuples []Tuple, times int) map[statedFact]int {
@@ -125,7 +131,7 @@ func factWriters() []factWriter {
 		name:   "QueueFrameTuple",
 		stated: FrameTuple("cd", "ij", at),
 		states: func(fact Tuple) bool {
-			return fact.FromKind == KindInteraction && fact.Kind == AttributeFrame && fact.ToKind == KindValue
+			return fact.FromKind == KindInteraction && fact.Name() == AttributeFrame && fact.ToKind == KindValue
 		},
 		write: func(ctx context.Context, conn *pgxpool.Conn, facts []Tuple) error {
 			var batch pgx.Batch
@@ -140,10 +146,10 @@ func factWriters() []factWriter {
 	for _, writer := range storeWriters {
 		writers = append(writers, factWriter{
 			name: writer.name,
-			stated: Tuple{
-				FromKind: "ab", FromID: "cd", Kind: "ef", ToKind: "gh", ToID: "ij",
+			stated: named("ef", Tuple{
+				FromKind: "ab", FromID: "cd", ToKind: "gh", ToID: "ij",
 				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, Asserted: true,
-			},
+			}),
 			states: func(Tuple) bool { return true },
 			write: func(ctx context.Context, conn *pgxpool.Conn, facts []Tuple) error {
 				return writer.write(ctx, conn, nil, facts)
@@ -164,22 +170,22 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 				stated := writer.stated
 				stated.SourceEvent = event
 				facts := []Tuple{stated}
-				for _, change := range []func(*Tuple){
-					func(fact *Tuple) { fact.FromKind = "xy" },
-					func(fact *Tuple) { fact.FromID = "xy" },
-					func(fact *Tuple) { fact.Kind = "xy" },
-					func(fact *Tuple) { fact.ToKind = "xy" },
-					func(fact *Tuple) { fact.ToID = "xy" },
-					func(fact *Tuple) { fact.SourceEvent = event + 1 },
-					func(fact *Tuple) { fact.Asserted = false },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, "a value" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = "gh", "a value" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, long+"a" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, long+"b" },
+				for _, change := range []func(*statedFact){
+					func(fact *statedFact) { fact.FromKind = "xy" },
+					func(fact *statedFact) { fact.FromID = "xy" },
+					func(fact *statedFact) { fact.Kind = "xy" },
+					func(fact *statedFact) { fact.ToKind = "xy" },
+					func(fact *statedFact) { fact.ToID = "xy" },
+					func(fact *statedFact) { fact.SourceEvent = event + 1 },
+					func(fact *statedFact) { fact.Asserted = false },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = "gh", "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"a" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"b" },
 				} {
-					fact := stated
+					fact := factOf(stated)
 					change(&fact)
-					facts = append(facts, fact)
+					facts = append(facts, fact.tuple(stated))
 				}
 				facts = append(facts, factsApartInOneBoundary(stated)...)
 				facts = slices.DeleteFunc(facts, func(fact Tuple) bool { return !writer.states(fact) })
@@ -198,17 +204,17 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 
 func factsApartInOneBoundary(stated Tuple) []Tuple {
 	var facts []Tuple
-	for _, columns := range []func(*Tuple) (*string, *string){
-		func(fact *Tuple) (*string, *string) { return &fact.FromKind, &fact.FromID },
-		func(fact *Tuple) (*string, *string) { return &fact.FromID, &fact.Kind },
-		func(fact *Tuple) (*string, *string) { return &fact.Kind, &fact.ToKind },
-		func(fact *Tuple) (*string, *string) { return &fact.ToKind, &fact.ToID },
+	for _, columns := range []func(*statedFact) (*string, *string){
+		func(fact *statedFact) (*string, *string) { return &fact.FromKind, &fact.FromID },
+		func(fact *statedFact) (*string, *string) { return &fact.FromID, &fact.Kind },
+		func(fact *statedFact) (*string, *string) { return &fact.Kind, &fact.ToKind },
+		func(fact *statedFact) (*string, *string) { return &fact.ToKind, &fact.ToID },
 	} {
 		apart := func(before, after string) {
-			fact := stated
+			fact := factOf(stated)
 			first, second := columns(&fact)
 			*first, *second = before, after
-			facts = append(facts, fact)
+			facts = append(facts, fact.tuple(stated))
 		}
 		for _, separator := range []string{"", " ", "|", "/", "\n", "\x1f"} {
 			apart("a"+separator+"bc", "d")
@@ -231,6 +237,7 @@ func TestAFactOfNoEventIsStoredEachTimeItIsStated(t *testing.T) {
 				relation.SourceEvent, relation.FromID = NoEvent, writer.name
 				value := relation
 				value.ToKind, value.ToID = KindValue, "a value"
+				value = named(relation.Name(), value)
 				facts := slices.DeleteFunc([]Tuple{relation, value}, func(fact Tuple) bool { return !writer.states(fact) })
 				for range 2 {
 					if err := onOneConnection(ctx, database, func(conn *pgxpool.Conn) error {
@@ -257,7 +264,7 @@ func onOneConnection(ctx context.Context, database *store.Store, run func(*pgxpo
 
 func heldBy(role, session string, event int64) Claim {
 	return Claim{
-		FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: session,
+		FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: session,
 		At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Who: model.Actor{Kind: "system", ID: "dispatch-outbox"}, SourceEvent: event,
 	}
 }
@@ -267,7 +274,7 @@ func TestAClaimWithOneRepeatedStepWritesNoneOfItsSteps(t *testing.T) {
 	const role = "repeat-role"
 	const first, second, third, last = int64(9500001), int64(9500002), int64(9500003), int64(9500004)
 	step := func(session string, event int64, asserted bool) Tuple {
-		return Tuple{FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: session, SourceEvent: event, Asserted: asserted}
+		return Tuple{FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: session, SourceEvent: event, Asserted: asserted}
 	}
 	for _, guard := range repeatGuards {
 		t.Run(guard.name, func(t *testing.T) {
@@ -349,13 +356,13 @@ func racedClaim(event int64) Claim { return heldBy(racedRole(event), "after", ev
 
 func racedTuples(event int64) (relation, conditional, value Tuple) {
 	claim := racedClaim(event)
-	relation = Tuple{
-		FromKind: "ab", FromID: claim.FromID, Kind: "ef", ToKind: "gh", ToID: "ij",
+	relation = named("ef", Tuple{
+		FromKind: "ab", FromID: claim.FromID, ToKind: "gh", ToID: "ij",
 		At: claim.At, Who: claim.Who, SourceEvent: event, Asserted: true,
-	}
-	conditional, value = relation, relation
-	conditional.Kind, value.ToKind = "conditional", KindValue
-	return relation, conditional, value
+	})
+	value = relation
+	value.ToKind = KindValue
+	return relation, named("conditional", relation), named("ef", value)
 }
 
 func racedTuplesAndClaim(event int64) []Tuple {
@@ -372,7 +379,7 @@ func racedTuplesAndClaim(event int64) []Tuple {
 
 func racedNode(event int64) Node {
 	return Node{
-		Kind: KindIssue, ID: fmt.Sprintf("RACE-%d", event), Supertag: KindIssue, Visibility: VisibilityProject, State: StateLive, Project: "RACE",
+		Type: TypeIssue, ID: fmt.Sprintf("RACE-%d", event), Visibility: VisibilityProject, State: StateLive, Project: "RACE",
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: event,
 	}
 }
@@ -382,7 +389,7 @@ func racedAttributes(event int64) []Tuple {
 	var tuples []Tuple
 	for _, attribute := range [][2]string{{AttributeProject, node.Project}, {AttributeState, node.State}, {AttributeVisibility, node.Visibility}} {
 		tuples = append(tuples, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: attribute[0], ToKind: KindValue, ToID: attribute[1],
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: attribute[0], ToKind: KindValue, ToID: attribute[1],
 			At: node.MadeAt, Who: node.MadeBy, SourceEvent: event, Asserted: true,
 		})
 	}

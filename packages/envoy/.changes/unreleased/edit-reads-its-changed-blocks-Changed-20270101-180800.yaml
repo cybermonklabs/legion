@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An agent's edit of a long document works through the blocks that it changed. It used to go through
+  every block several times while it held the document's lock: to find the text that an operation
+  names, to read the document back after the write, and to say which blocks changed. A batch that
+  brings a text back does not read it again. Each answer, each refusal and each stored text stay the
+  same.
+time: 2027-01-01T18:08:00Z
+custom:
+    Issue: edit-reads-its-changed-blocks

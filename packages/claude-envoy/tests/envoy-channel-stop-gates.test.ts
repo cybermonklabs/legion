@@ -601,7 +601,7 @@ async function heldFrameSession() {
   }
 }
 
-test("a notice queued before the stop behind a frame still being written is shown to nobody once the stop has begun", async () => {
+test("a refused registration behind a frame still being written with the stop begun produces the frame and no notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -619,7 +619,7 @@ test("a notice queued before the stop behind a frame still being written is show
   }
 })
 
-test("control: a notice queued behind a frame still being written with no stop begun is shown after it", async () => {
+test("control: a refused registration behind a frame still being written produces the frame and stderr but no model-visible notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -628,7 +628,8 @@ test("control: a notice queued behind a frame still being written with no stop b
     expect(await delivered).toBe(true)
     await settled()
 
-    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42", "notice"])
+    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42"])
+    expect(stderr.written.some((line) => line.includes("this session receives nothing"))).toBe(true)
   } finally {
     stderr.restore()
     session.release()

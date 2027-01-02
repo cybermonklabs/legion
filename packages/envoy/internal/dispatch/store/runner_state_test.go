@@ -2,13 +2,20 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var thingsBase = fstest.MapFS{
@@ -214,4 +221,154 @@ func holdLock(t *testing.T, store *Store, table, mode string) uint32 {
 		t.Fatal(err)
 	}
 	return holder.PgConn().PID()
+}
+
+func migrationBefore(t *testing.T, version int) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if number < version && number > before {
+			before = number
+		}
+	}
+	if before == 0 {
+		t.Fatalf("no embedded migration sorts before %d", version)
+	}
+	return before
+}
+
+func readMigrationText(t *testing.T, name string) string {
+	t.Helper()
+	text, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(text)
+}
+
+func waitForQueuedLock(t *testing.T, store *Store, key int64, relation, mode string) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	return testwait.Until(t, fmt.Sprintf("the runner's backend to queue for %s's %s", relation, mode), func() (uint32, bool) {
+		var pid int32
+		if err := store.Pool.QueryRow(ctx, `
+			select coalesce((select pid from pg_locks where relation = $2::regclass and mode = $3 and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+runnerBackend+`) limit 1), 0)
+		`, key, relation, mode).Scan(&pid); err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		return uint32(pid), pid != 0
+	})
+}
+
+func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, through int) chan []migrationAttempt {
+	t.Helper()
+	migrations := shippedMigrations(t)
+	migrated := make(chan []migrationAttempt, 1)
+	go func() {
+		var attempts []migrationAttempt
+		for _, migration := range migrations {
+			if migration.Version < from || migration.Version > through {
+				continue
+			}
+			_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil, true)
+			attempts = append(attempts, migrationAttempt{migration.Name, err})
+			if err != nil {
+				break
+			}
+		}
+		migrated <- attempts
+	}()
+	return migrated
+}
+
+func openWriteTx(t *testing.T, ctx context.Context, db *Store, name string) (*pgx.Conn, pgx.Tx) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the %s: %v", name, err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the %s: %v", name, err)
+	}
+	return conn, tx
+}
+
+func requireMigrationsApplied(t *testing.T, attempts []migrationAttempt, want int, kind string) {
+	t.Helper()
+	applied := 0
+	for _, a := range attempts {
+		switch state := ReadSQLState(a.err); {
+		case a.err == nil:
+			applied++
+			t.Logf("%s applied beside both writes", a.name)
+		case state.Is(pgerrcode.LockNotAvailable):
+			t.Errorf("%s gave up on its lock wait (%s) beside the two writes: %v", a.name, pgerrcode.LockNotAvailable, a.err)
+		case state.Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the two writes: %v", a.name, pgerrcode.DeadlockDetected, a.err)
+		default:
+			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
+		}
+	}
+	if applied != want {
+		t.Errorf("%d of the %d %s applied", applied, want, kind)
+	}
+}
+
+func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
+	var pause time.Duration
+	fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		for attempt := 1; attempt < threeAttemptCount; attempt++ {
+			if due := now.Add(retryPause(attempt)); slices.ContainsFunc(armed, due.Equal) {
+				pause = retryPause(attempt)
+				return due, move
+			}
+		}
+		return now, false
+	})
+	return pause
+}
+
+type migrationAttempt struct {
+	name string
+	err  error
+}
+
+func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	files := baselineRunnerOrdinarySet(false)
+	if err := store.migrateThrough(ctx, files, 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into schema_migrations (version) values (25)`); err != nil {
+		t.Fatalf("record version 25 by hand: %v", err)
+	}
+	recordedAt := readVersionRows(t, store)[2].At
+	if err := store.migrate(ctx, files); err != nil {
+		t.Fatalf("migrate past a hand-recorded version: %v", err)
+	}
+	if created := existingTables(t, store, baselineRunnerTable(25)); len(created) != 0 {
+		t.Errorf("the run applied hand-recorded version 25: it created %v", created)
+	}
+	rows := readVersionRows(t, store)
+	if got, want := versionsOfRows(rows), []int64{10, 20, 25, 30, 50, 60, 80}; !slices.Equal(got, want) {
+		t.Fatalf("recorded versions = %v, want %v", got, want)
+	}
+	if !rows[2].At.Equal(recordedAt) {
+		t.Errorf("version 25 applied_at changed from %s to %s; the runner re-recorded it", recordedAt, rows[2].At)
+	}
 }

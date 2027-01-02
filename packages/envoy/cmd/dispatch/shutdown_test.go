@@ -345,7 +345,7 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	if answer := process.send(t, http.MethodPost, "/api/v1/broadcasts",
+	if answer := process.send(t, http.MethodPost, "/api/v2/broadcasts",
 		`{"body":"Status before the deploy?","delivery":"btw","session_ids":["s1","s2","s3"]}`,
 		asKeyed(dispatchTestLogin, "press-1")); answer.status != http.StatusCreated {
 		t.Fatalf("broadcast: status %d, want 201", answer.status)
@@ -1124,7 +1124,44 @@ func TestAStopPastItsExitDeadlineStillDeletesItsRegistryRow(t *testing.T) {
 	}
 }
 
-func TestTheLastCommitTimesAndTheDeregistrationTakeOneBound(t *testing.T) {
+func TestABootThatFailsSendsItsLastCommitTimes(t *testing.T) {
+	t.Parallel()
+	for _, sending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its sends each 100 ms begun %t", sending), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			listener, err := database.Pool.Dedicated(t.Context(), "failed-boot-test")
+			if err != nil {
+				t.Fatalf("connect the listener: %v", err)
+			}
+			t.Cleanup(func() { _ = listener.Close(context.Background()) })
+			if _, err := listener.Exec(t.Context(), "listen "+events.CommitStampsChannel); err != nil {
+				t.Fatalf("listen for commit times: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fake := clocktest.New(time.Now())
+			delivery, broker := events.NewLiveDelivery(metrics.New(), fake), events.NewBroker()
+			broker.TimeDeliveries(delivery)
+			state := &startupState{ctx: ctx, broker: broker, database: database}
+			if sending {
+				state.sendLastStamps = startCommitStamps(ctx, fake, &jobRunner{roles: roles.All}, delivery, database.Pool)
+			}
+			broker.Committed(model.Event{ID: 1, Type: "issue.created"})
+			cancel()
+			state.endBootWrites(time.Now().Add(deregisterTimeout))
+			heard, err := listener.WaitForNotification(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("the failed boot sent no commit time: %v", err)
+			}
+			if !strings.Contains(heard.Payload, ",1,") {
+				t.Errorf("the failed boot sent the commit times %s, want the one of event 1", heard.Payload)
+			}
+		})
+	}
+}
+
+func TestTheLastCommitTimesAreSentBesideTheDeregistration(t *testing.T) {
 	t.Parallel()
 	sending, deregistering := make(chan struct{}), make(chan struct{})
 	testwait.Returns(t, "the last send and the deregistration, each held until the other began", func() {
@@ -1355,7 +1392,7 @@ func closePoolOnALateTaker(t *testing.T, start, exitDeadline time.Time, bounds s
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		closePool(fake, pool, exitDeadline, bounds)
+		closePool(pool, exitDeadline, bounds)
 	}()
 	untilReturned(fake, returned)
 	select {
@@ -1413,9 +1450,6 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	})
 }
 
-// TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs holds both waits of a stop on a database that does not answer: each
-// goes on at its next look once what it waits for is there, ends the probe that still runs, and logs no silent database.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 	type stop struct {
@@ -1534,7 +1568,7 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 			}
 
 			exitDeadline := s.at.Add(stopGrace)
-			returned = begin(func() { closePool(s.fake, pool, exitDeadline, s.bounds) })
+			returned = begin(func() { closePool(pool, exitDeadline, s.bounds) })
 			closesAllButHealth(t, s)
 			step(t, s, returned, "closePool's first pause", s.bounds.pause)
 			requireWentOn(t, s, returned, "closePool")
@@ -1568,7 +1602,7 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 		held := takeConnection(t, pool)
 		s := freeze(t, pool, relay)
 		exitDeadline := s.at.Add(stopGrace)
-		returned := begin(func() { closePool(s.fake, pool, exitDeadline, s.bounds) })
+		returned := begin(func() { closePool(pool, exitDeadline, s.bounds) })
 		step(t, s, returned, "the pause before the first probe", s.bounds.pause)
 		comesBackBetweenLooks(t, s, returned, held.Release)
 		closesAllButHealth(t, s)

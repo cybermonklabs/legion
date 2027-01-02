@@ -72,7 +72,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -115,7 +115,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { seedUnread } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { duplicateText, retryGuidance } from "./delivery";
@@ -1616,7 +1616,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
 
     stub.lists.handoffs = [];
     await act(async () => {
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       refreshQueries(client);
     });
     expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
@@ -1666,7 +1666,7 @@ test("a reopened Conversation draws its comments while a discarded handoff list 
     await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
     await screen.findByText("implement handoff, version 1");
     view.unmount();
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(client.getQueryData(handoffsKey)).toBeUndefined();
     expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
 
@@ -1697,7 +1697,7 @@ test("a Conversation with only a handoff waits for its new list before saying it
     const handoffName = "implement handoff, version 1";
     await screen.findByText(handoffName);
     setPageHidden(true);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
     expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
     stub.lists.handoffs = [];
@@ -1786,7 +1786,7 @@ test("a handoff card opened after the connection was lost shows the fields read 
     await screen.findByText("Read before");
 
     stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
     await user.click(await screen.findByRole("button", { name: "Show fields" }));
     expect(await screen.findByText("Read again")).toBeInTheDocument();
@@ -5732,7 +5732,7 @@ test("while the handoffs are read again, and after that read failed, an older co
     await screen.findByText("implement handoff, version 1");
     const again = Promise.withResolvers<Handoff[]>();
     listHandoffs.mockImplementation(() => again.promise);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
     await dwellOnFakeClock(viewport, card("comment:comment-1"));
     expect(putIssueState).not.toHaveBeenCalled();

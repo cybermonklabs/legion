@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,7 +42,7 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 
 func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
 	ctx = core.WithRequestViewer(ctx, who)
-	return s.inClosureRead(ctx, legionkit.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
+	return s.inClosureRead(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, q store.Queryer) error {
 		ctx, err := access.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
 		if err != nil {
 			return err

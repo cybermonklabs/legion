@@ -21,7 +21,7 @@ func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
 		supertag = graphstore.SupertagDocument
 	}
 	node := graphstore.Node{
-		Kind: kind, ID: id, Supertag: supertag, Visibility: visibility, State: graphstore.StateLive,
+		Type: graphseedtest.Type(kind, supertag), ID: id, Visibility: visibility, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
 	}
 	write := func() error { return graphstore.Write(context.Background(), tx, []graphstore.Node{node}, nil) }

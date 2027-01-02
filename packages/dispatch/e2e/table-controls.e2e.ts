@@ -628,7 +628,9 @@ test("the three parameters this change adds ride in the address and survive a re
   expect(new URL(page.url()).search, "the Agents page's narrowing is gone after a reload").toBe(
     agentsAddress
   );
-  await expect(control(controlRow(agents), CONTROL.chip)).not.toHaveCount(0);
+  await expect(control(controlRow(agents), CONTROL.panelTrigger)).toHaveAccessibleName(
+    "Filter · 2"
+  );
 
   await page.goto(`/issues/${scene.issue}/artifacts`);
   await expect(page).not.toHaveURL(/[?&]q=/);
@@ -710,7 +712,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply"],
+  type: ["question", "decision", "approval", "reply", "check-in"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -728,13 +730,21 @@ async function expectInboxFacetCounts(
     const label = field[0]?.toUpperCase() + field.slice(1);
     const options = page.getByRole("listbox", { name: `${label} options` }).getByRole("option");
     const counts = countsOf(narrowed, field);
-    for (const value of INBOX_FIELD_OPTIONS[field]) {
-      const name = value === "unassigned" ? "Unassigned" : valueLabel(field, value);
+    for (const [index, value] of INBOX_FIELD_OPTIONS[field].entries()) {
+      const name =
+        value === "unassigned"
+          ? "Unassigned"
+          : value === "check-in"
+            ? "Check-ins"
+            : valueLabel(field, value);
       const detail = field === "assignee" && value === "alice" ? "you, " : "";
+      const choice = field === "type" ? options.nth(index) : options;
       await expect(
-        options.filter({ has: page.getByText(name, { exact: true }) }),
-        `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
-      ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
+        choice.filter({ has: page.getByText(name, { exact: true }) }),
+        `with ${applied} narrowed: ${label} option ${name}`
+      ).toHaveAccessibleName(
+        value === "check-in" ? name : `${name}, ${detail}${counts.get(value) ?? 0} rows`
+      );
     }
     if (field === "assignee") {
       await expect(
@@ -1497,7 +1507,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await search.fill("");
   await expect(titles).toHaveText(everyRow);
 
-  const chips = control(controlRow(main), CONTROL.chip);
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
   for (const [field, option, shown, headings] of [
     ["group", "Quiet", ["Sleeper"], ["Needs you (0)", "Active (0)", "Idle (0)", "Quiet (1)"]],
     [
@@ -1513,13 +1523,10 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
     await pickAgentFilter(page, field, option);
     await expect(titles, `the ${field} narrowing`).toHaveText(shown);
     await expectAgentGroups(page, headings, `the ${field} narrowing`);
-    const chip = phone
-      ? (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP })
-      : chips;
-    await expect(chip, `the ${field} narrowing's chip`).toHaveCount(1);
-    await chip.click();
-    await expect(titles, `the ${field} narrowing's chip taken off`).toHaveText(everyRow);
-    if (phone) await closeControlPanel(main);
+    await expect(filter, `the ${field} narrowing's count`).toHaveAccessibleName("Filter · 1");
+    await pickAgentFilter(page, field, option);
+    await expect(titles, `the ${field} narrowing taken off in its row`).toHaveText(everyRow);
+    await expect(filter).toHaveAccessibleName("Filter");
   }
 
   await unread.click();
@@ -1615,12 +1622,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await expect(composer, "select-all drew no broadcast composer").toBeVisible();
   await main.getByRole("button", { exact: true, name: "Clear selection" }).click();
   await expect(composer, "Clear selection").toHaveCount(0);
-  if (phone) {
-    await (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP }).click();
-    await closeControlPanel(main);
-  } else {
-    await chips.click();
-  }
+  await pickAgentFilter(page, "role", "tester");
   await expect(titles).toHaveText(pinned);
   await reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" }).check();
   await tester.getByRole("checkbox", { name: "Select Tester for broadcast" }).check();
@@ -1649,7 +1651,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
 
 // SLOW(>=2s): three seeded live sessions, the page reloaded once and opened twice more.
 // If this test fails because it is brittle, delete it.
-test("the Agents page's group, machine and role round-trip through the address, a reload, a chip and Back", async ({
+test("the Agents page's group, machine and role round-trip through the address, a reload, an untick and Back", async ({
   page,
 }) => {
   await setLiveSessions([
@@ -1664,9 +1666,14 @@ test("the Agents page's group, machine and role round-trip through the address, 
   const titles = shownAgentRows(page).locator("h2");
   await expect(titles).toHaveText(["Alpha", "Bravo", "Charlie"]);
   const params = () => new URL(page.url()).searchParams;
-  const chips = page
-    .getByRole("dialog", { exact: true, name: "Filter" })
-    .getByRole("button", { name: REMOVE_CHIP });
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
+  const rows = async (group: string, machine: string, role: string, what: string) => {
+    await openFilterPanel(page, main);
+    await expect(agentFilter(page, "group"), what).toHaveText(`Group${group}`);
+    await expect(agentFilter(page, "machine"), what).toHaveText(`Machine${machine}`);
+    await expect(agentFilter(page, "role"), what).toHaveText(`Role${role}`);
+    await closeControlPanel(main);
+  };
 
   await pickAgentFilter(page, "group", "Quiet");
   await expect(titles, "group Quiet").toHaveText(["Charlie"]);
@@ -1676,20 +1683,16 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await pickAgentFilter(page, "machine", "box-2");
   expect(params().get("machine"), "?machine=").toBe("box-2");
   await expect(titles).toHaveText(["Charlie"]);
-  await openFilterPanel(page, main);
-  await expect(chips).toHaveCount(3);
+  await expect(filter).toHaveAccessibleName("Filter · 3");
 
   await page.reload();
   await expect(titles, "the narrowing after a reload").toHaveText(["Charlie"]);
-  await openFilterPanel(page, main);
-  await expect(chips, "the chips after a reload").toHaveCount(3);
-  await expect(chips.nth(0)).toContainText("Group: Quiet");
-  await expect(chips.nth(1)).toContainText("Machine: box-2");
-  await expect(chips.nth(2)).toContainText("Role: tester");
+  await expect(filter, "the count after a reload").toHaveAccessibleName("Filter · 3");
+  await rows("Quiet", "box-2", "tester", "the rows after a reload");
 
-  await chips.nth(0).click();
-  await expect(titles, "the group chip taken off").toHaveText(["Bravo", "Charlie"]);
-  expect(params().get("group"), "the group chip leaves the address").toBeNull();
+  await pickAgentFilter(page, "group", "Quiet");
+  await expect(titles, "the group unticked").toHaveText(["Bravo", "Charlie"]);
+  expect(params().get("group"), "the group untick leaves the address").toBeNull();
   expect(params().get("role")).toBe("tester");
   expect(params().get("machine")).toBe("box-2");
 
@@ -1697,10 +1700,8 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await expect(page, "Back after the picks leaves the page").toHaveURL(/\/$/);
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
-  await openFilterPanel(page, main);
-  await expect(chips, "an unknown group is dropped").toHaveCount(2);
-  await expect(chips.nth(0), "the groups in the page's order").toContainText("Group: Needs you");
-  await expect(chips.nth(1)).toContainText("Group: Quiet");
+  await expect(filter, "an unknown group is dropped").toHaveAccessibleName("Filter · 2");
+  await rows("Needs you, Quiet", "Any", "Any", "the groups in the page's order");
   await expect(titles).toHaveText(["Charlie"]);
 });
 
@@ -3533,7 +3534,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(4);
+    await expect(options).toHaveCount(5);
     const names = await options.evaluateAll((elements) =>
       elements.map(
         (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
@@ -3543,7 +3544,6 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
       const asksRead = page.waitForResponse(
@@ -3560,25 +3560,38 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
-      await navigateInApp(page, "/");
-      await expect(rows).toHaveCount(2);
-      const names = await typeOptions();
-      wrong.push(
-        ...names
-          .filter((name) => /, \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+      const threadRead = page.waitForRequest(
+        (request) => request.method() === "GET" && inboxRead(new URL(request.url()))
       );
+      await navigateInApp(page, "/");
+      await threadRead;
+      if (how === "refused") {
+        await expect(
+          main.getByRole("alert").filter({ hasText: "Could not load your replies." })
+        ).toBeVisible();
+      }
+      await expect(rows).toHaveCount(2);
+      expect(await typeOptions(), `thread read ${how}`).toEqual([
+        "Question",
+        "Decision",
+        "Approval",
+        "Threads",
+        "Check-ins",
+      ]);
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
-    );
+    expect(await typeOptions()).toEqual([
+      "Question, 2 rows",
+      "Decision, 0 rows",
+      "Approval, 0 rows",
+      "Threads, 2 rows",
+      "Check-ins",
+    ]);
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
 // SLOW(>=2s): twenty labelled issues seeded, and the Labels filter opened at each of two widths.
@@ -3852,7 +3865,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => /^\/api\/v1\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
+    (url) => /^\/api\/v2\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       if (holding) {
@@ -4782,9 +4795,9 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         shown: listed.filter(seen).map((row) => row.getAttribute("data-issue-row") ?? ""),
       };
     });
-  const landingOn = (key: string, edge: "bottom" | "header") =>
+  const landingOn = (key: string, edge: "bottom" | "header", stood: number) =>
     page.evaluate(
-      ([key, edge]) => {
+      ([key, edge, stood]) => {
         const round = (value: number) => Math.round(value * 10) / 10;
         const focused = document.activeElement;
         const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
@@ -4804,15 +4817,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         const name = focused.getAttribute("aria-label") || focused.tagName.toLowerCase();
         const whole = own.top >= top - 0.5 && own.bottom <= bottom + 0.5;
         const gap = edge === "bottom" ? bottom - own.bottom : own.top - top;
+        const leastScroll = gap <= 2 || scroller.scrollTop === stood;
         return {
-          ok: name === `Select ${key}` && whole && gap <= 2,
+          ok: name === `Select ${key}` && whole && leastScroll,
           text:
             `the focus is on "${name}" at top ${round(own.top)} to bottom ${round(own.bottom)}, ` +
             `in a visible part from ${round(top)} (the head's bottom ${round(head)}, the box's ` +
-            `padding edge ${round(padded)}) to ${round(bottom)}`,
+            `padding edge ${round(padded)}) to ${round(bottom)}, with the box scrolled from ` +
+            `${round(stood)} to ${round(scroller.scrollTop)}`,
         };
       },
-      [key, edge] as const
+      [key, edge, stood] as const
     );
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
@@ -4865,17 +4880,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         },
         [edge, part] as const
       );
-      await settledScrollTop(box, WHEEL_STILL_FRAMES);
+      const stood = await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
       await expect(markOf(upper)).toHaveCount(0);
       await nextFrames(page);
       await settledScrollTop(box);
-      const landing = await landingOn(after, edge);
+      const landing = await landingOn(after, edge, stood);
       landings.push({
         ok: landing.ok,
-        text: `${where}: ${landing.text}, want "Select ${after}" whole at that edge`,
+        text: `${where}: ${landing.text}, want "Select ${after}" whole, at that edge or with no scroll`,
       });
     }
   }

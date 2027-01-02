@@ -179,11 +179,6 @@ type releaseOneDeletedMessage struct {
 	id, stem, session string
 }
 
-type releaseOneDeletedPair struct {
-	deleted, own releaseOneDeletedMessage
-	resume       func()
-}
-
 var releaseOneTimestamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)`)
 
 var releaseOneDeleteOwn = regexp.MustCompile(`"id":\d+|"indexed":(?:true|false)`)
@@ -202,71 +197,95 @@ var releaseOneDeleteOwn = regexp.MustCompile(`"id":\d+|"indexed":(?:true|false)`
 // If this test fails because it is brittle, delete it.
 func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 	t.Parallel()
+	testAReleaseOneDeleteReadsOnTheBase(t, false)
+}
+
+// TestAReleaseOneDeleteReadsOnTheBaseAsItsOwnAfterARollback: release 1 stops once the two messages are
+// deleted, and the base alone answers and sends as in TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn.
+//
+// If this test fails because it is brittle, delete it.
+func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwnAfterARollback(t *testing.T) {
+	t.Parallel()
+	testAReleaseOneDeleteReadsOnTheBase(t, true)
+}
+
+func testAReleaseOneDeleteReadsOnTheBase(t *testing.T, rollback bool) {
+	t.Helper()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
-	releaseOneRollAndRollback(t, roll, func(base, head *dispatchProcess, when string) releaseOneDeletedPair {
-		issue := roll.makeIssue(t, base, "RDO")
-		stem := "harebell" + strings.ToLower(uniqueProjectKey(t, "W"))
-		pair := releaseOneDeletedPair{resume: roll.listener.failSends(func(string, string) bool { return true })}
-		write := func(stem string) releaseOneDeletedMessage {
-			session := releaseOneSessionID()
-			post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+session, nil)
-			roll.listener.awaitArrival(t, releaseOneRelayWait, "the send of "+post, func(a releaseOneArrival) bool { return strings.HasPrefix(a.key, post) })
-			requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
-				map[string]any{"body": "An edited message of " + stem + ".\n\nIts second paragraph."}, asReleaseOnePerson()), http.StatusOK)
-			return releaseOneDeletedMessage{id: post, stem: stem, session: session}
-		}
-		pair.deleted, pair.own = write(stem+"x"), write(stem+"y")
-		requireReleaseOneStatus(t, "release 1's delete "+when, releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+pair.deleted.id, nil, asReleaseOnePerson()), http.StatusOK)
-		requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+pair.own.id, nil, asReleaseOnePerson()), http.StatusOK)
-		for _, post := range []string{pair.deleted.id, pair.own.id} {
-			releaseOneEndBackOff(t, roll.database, post)
-		}
-		testwait.Until(t, "the end of the deleted messages' intents "+when, func() (string, bool) {
-			left := releaseOneStrings(t, roll.database, "read the pending intents "+when, `select post_id::text from delivery_intents where post_id::text = any($1::text[]) and state = 'pending'`, []string{pair.deleted.id, pair.own.id})
-			return fmt.Sprintf("pending: %v", left), len(left) == 0
-		})
-		return pair
-	}, func(base, _ *dispatchProcess, when string, pair releaseOneDeletedPair) {
-		read := func(path string, post releaseOneDeletedMessage) string {
-			answer := releaseOneCall(t, base, http.MethodGet, strings.ReplaceAll(path, "{id}", post.id), nil, asReleaseOnePerson())
-			body := strings.NewReplacer(post.id, "{id}", post.stem, "{stem}", post.session, "{session}").Replace(string(answer.body))
-			body = releaseOneDeleteOwn.ReplaceAllString(releaseOneTimestamp.ReplaceAllString(body, "{time}"), "{own}")
-			return fmt.Sprintf("%d %s", answer.status, body)
-		}
-		for _, path := range []string{
-			"/api/v1/messages/{id}", "/api/v1/messages/{id}/history", "/api/v1/messages/{id}/blocks", "/api/v2/messages/{id}", "/api/v2/messages/{id}/corrections",
-		} {
-			got, want := read(path, pair.deleted), read(path, pair.own)
-			if got != want {
-				t.Errorf("%s: the base answers GET %s of a message release 1 deleted\n%s\nand of one it deleted itself\n%s", when, path, got, want)
-			}
-			if strings.Contains(got, "{stem}") {
-				t.Errorf("%s: the base's GET %s gives the text of a message release 1 deleted: %s", when, path, got)
-			}
-		}
-		for _, stem := range []string{pair.deleted.stem, pair.own.stem} {
-			if hits := releaseOneSearch(t, base, stem, releaseOnePersonReader()); len(hits) > 0 {
-				t.Errorf("%s: the base's search for a deleted message's word %s finds %+v", when, stem, hits)
-			}
-		}
-		events := string(requireReleaseOneStatus(t, "the base's events of the issue "+when, releaseOneCall(t, base, http.MethodGet,
-			"/api/v1/issues/"+roll.issue+"/events", nil, asReleaseOnePerson()), http.StatusOK).body)
-		if got, want := strings.Contains(events, pair.deleted.stem), strings.Contains(events, pair.own.stem); got != want {
-			t.Errorf("%s: the base's events hold the word of the message release 1 deleted: %t, and of the one it deleted itself: %t", when, got, want)
-		}
-
-		pair.resume()
-		for _, post := range []string{pair.deleted.id, pair.own.id} {
-			releaseOneEndBackOff(t, roll.database, post)
-		}
-		releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the deletes "+when)
-		for _, post := range []string{pair.deleted.id, pair.own.id} {
-			if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
-				t.Errorf("%s: the attempt of the deleted message %s was sent: %+v", when, post, sends)
-			}
-		}
+	dispatchSlots.reserve(t, 2)
+	head := roll.startHead(t)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	base := roll.startBase(t)
+	when := "beside release 1"
+	if rollback {
+		when = "after the rollback"
+	}
+	issue := roll.makeIssue(t, base, "RDO")
+	stem := "harebell" + strings.ToLower(uniqueProjectKey(t, "W"))
+	resume := roll.listener.failSends(func(string, string) bool { return true })
+	write := func(stem string) releaseOneDeletedMessage {
+		session := releaseOneSessionID()
+		post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+session, nil)
+		roll.listener.awaitArrival(t, releaseOneRelayWait, "the send of "+post, func(a releaseOneArrival) bool { return strings.HasPrefix(a.key, post) })
+		requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
+			map[string]any{"body": "An edited message of " + stem + ".\n\nIts second paragraph."}, asReleaseOnePerson()), http.StatusOK)
+		return releaseOneDeletedMessage{id: post, stem: stem, session: session}
+	}
+	deleted, own := write(stem+"x"), write(stem+"y")
+	requireReleaseOneStatus(t, "release 1's delete "+when, releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+deleted.id, nil, asReleaseOnePerson()), http.StatusOK)
+	requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+own.id, nil, asReleaseOnePerson()), http.StatusOK)
+	for _, post := range []string{deleted.id, own.id} {
+		releaseOneEndBackOff(t, roll.database, post)
+	}
+	testwait.Until(t, "the end of the deleted messages' intents "+when, func() (string, bool) {
+		left := releaseOneStrings(t, roll.database, "read the pending intents "+when, `select post_id::text from delivery_intents where post_id::text = any($1::text[]) and state = 'pending'`, []string{deleted.id, own.id})
+		return fmt.Sprintf("pending: %v", left), len(left) == 0
 	})
+	if rollback {
+		stop(t, head)
+		awaitReleaseOnePublisher(t, base, "the base after the rollback")
+	}
+
+	read := func(path string, post releaseOneDeletedMessage) string {
+		answer := releaseOneCall(t, base, http.MethodGet, strings.ReplaceAll(path, "{id}", post.id), nil, asReleaseOnePerson())
+		body := strings.NewReplacer(post.id, "{id}", post.stem, "{stem}", post.session, "{session}").Replace(string(answer.body))
+		body = releaseOneDeleteOwn.ReplaceAllString(releaseOneTimestamp.ReplaceAllString(body, "{time}"), "{own}")
+		return fmt.Sprintf("%d %s", answer.status, body)
+	}
+	for _, path := range []string{
+		"/api/v1/messages/{id}", "/api/v1/messages/{id}/history", "/api/v1/messages/{id}/blocks", "/api/v2/messages/{id}", "/api/v2/messages/{id}/corrections",
+	} {
+		got, want := read(path, deleted), read(path, own)
+		if got != want {
+			t.Errorf("%s: the base answers GET %s of a message release 1 deleted\n%s\nand of one it deleted itself\n%s", when, path, got, want)
+		}
+		if strings.Contains(got, "{stem}") {
+			t.Errorf("%s: the base's GET %s gives the text of a message release 1 deleted: %s", when, path, got)
+		}
+	}
+	for _, stem := range []string{deleted.stem, own.stem} {
+		if hits := releaseOneSearch(t, base, stem, releaseOnePersonReader()); len(hits) > 0 {
+			t.Errorf("%s: the base's search for a deleted message's word %s finds %+v", when, stem, hits)
+		}
+	}
+	events := string(requireReleaseOneStatus(t, "the base's events of the issue "+when, releaseOneCall(t, base, http.MethodGet,
+		"/api/v1/issues/"+roll.issue+"/events", nil, asReleaseOnePerson()), http.StatusOK).body)
+	if got, want := strings.Contains(events, deleted.stem), strings.Contains(events, own.stem); got != want {
+		t.Errorf("%s: the base's events hold the word of the message release 1 deleted: %t, and of the one it deleted itself: %t", when, got, want)
+	}
+
+	resume()
+	for _, post := range []string{deleted.id, own.id} {
+		releaseOneEndBackOff(t, roll.database, post)
+	}
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the deletes "+when)
+	for _, post := range []string{deleted.id, own.id} {
+		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
+			t.Errorf("%s: the attempt of the deleted message %s was sent: %+v", when, post, sends)
+		}
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 func releaseOneNumbers(t *testing.T, database *store.Store, side, post string) []string {

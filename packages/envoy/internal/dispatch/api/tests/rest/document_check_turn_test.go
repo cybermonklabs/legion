@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -35,12 +36,23 @@ func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 
 func (p *turnProcess) sendWhileReadsHang(t *testing.T, document string, write turnRequest, stored string) (check *turnCall, release func()) {
 	t.Helper()
+	if err := p.documents.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause after the commit of %s: %v", write.name, err)
+	}
+	resume := func() (bool, error) { return p.documents.ReleaseLiveWritePause(document, docs.PauseAfterCommit) }
+	testcleanup.Add(t, func() { _, _ = resume() })
+	check = p.send(t, write)
+	if err := p.documents.AwaitLiveWriteParked(testwait.Context(t), document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("%s never committed: %v", write.name, err)
+	}
 	release, err := p.documents.HoldRoomReadForTest(testwait.Context(t), document)
 	if err != nil {
 		t.Fatalf("hold the room as another read does: %v", err)
 	}
 	testcleanup.Add(t, release)
-	check = p.send(t, write)
+	if _, err := resume(); err != nil {
+		t.Fatalf("let %s check its text: %v", write.name, err)
+	}
 	testwait.Until(t, write.name+" to be stored", func() (string, bool) {
 		markdown := testserver.DocumentMarkdown(t, p.handler, document)
 		return markdown, strings.Contains(markdown, stored)
@@ -167,9 +179,10 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")
 	waiting := process.sendAll(t, writes)
-	if places := process.awaitPlaces(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
-		t.Errorf("while the documents' texts are checked, of %d writes that change one %s; want all in memory", len(waiting), places)
-	}
+	testwait.Until(t, "each write of the document to wait in memory", func() (turnCount, bool) {
+		places := process.count(t, waiting)
+		return places, places.InMemory == len(waiting)
+	})
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},

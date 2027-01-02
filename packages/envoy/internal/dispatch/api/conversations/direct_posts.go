@@ -61,11 +61,12 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
@@ -115,7 +116,7 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.SeesAgent(ctx, w, session)
+	ctx, seen, err := s.SeesAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -380,11 +381,13 @@ func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return requestkit.LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
 	}
-	writer, err := core.WriterOf(ctx, q, caller, answer.Actor, core.SessionActorOf)
-	if err != nil {
-		return requestkit.LayerJudgement{Refusal: err}, nil
+	writer := caller.Actor
+	if !caller.Human {
+		if writer, err = core.SessionActorOf(ctx, q, caller.Actor, answer.Actor); err != nil {
+			return requestkit.LayerJudgement{Refusal: err}, nil
+		}
 	}
-	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.Actor.ID,
+	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.ID,
 		id, answer.namedAttempt(*step.Route, step.Path.PathValue("attempt")), caller.Viewer)
 	if err != nil {
 		return requestkit.LayerJudgement{}, err

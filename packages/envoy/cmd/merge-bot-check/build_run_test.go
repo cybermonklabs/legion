@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func replayRecord(t *testing.T, sub string, r map[string]any) (int, string) {
+func replayRecord(t *testing.T, sub string, r map[string]any, flags ...string) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -21,8 +21,205 @@ func replayRecord(t *testing.T, sub string, r map[string]any) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), append([]string{sub, "--from-file", path}, flags...), &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
+}
+
+func TestBuildReaderReplaySelectors(t *testing.T) {
+	t.Parallel()
+	const runID = "01a2a77e-4500-7000-8000-000000000001/1"
+	const otherRun = "01a2a77e-4500-7000-8000-000000000001/2"
+	const auditPrincipal = "dispatch@example-project.iam.gserviceaccount.com"
+	for _, tc := range []struct {
+		command, fixture, flag, recorded, supplied string
+	}{
+		{"build-run", "pass", "--repo", "acme/widgets", "other/repo"},
+		{"build-run", "pass", "--run", runID, otherRun},
+		{"build-run", "pass", "--cluster", "build-cluster", "other-cluster"},
+		{"build-run", "pass", "--project", "build-project", "other-project"},
+		{"build-run", "pass", "--namespace", "builds-ns", "other-ns"},
+		{"build-run", "pass", "--principal", "dispatch@build-project.iam.gserviceaccount.com", "other@example.com"},
+		{"build-run", "pass", "--ref-prefix", "checks/staged-build/", "other/"},
+		{"build-run", "pass", "--cache-target", "//planted:fresh_test", "//other:test"},
+		{"group-targets", "pass", "--repo", "acme/widgets", "other/repo"},
+		{"group-targets", "pass", "--build-run", runID, otherRun},
+		{"build-time", "week", "--repo", "acme/widgets", "other/repo"},
+		{"build-time", "week", "--from", "2026-12-09T05:00:00Z", "2026-12-09T06:00:00Z"},
+		{"build-time", "week", "--days", "7", "8"},
+		{"build-time", "week", "--cluster", "build-cluster", "other-cluster"},
+		{"build-time", "week", "--project", "build-project", "other-project"},
+		{"build-time", "week", "--namespace", "builds-ns", "other-ns"},
+		{"build-time", "week", "--principal", auditPrincipal, "other@example.com"},
+		{"build-time", "week", "--ref-prefix", "checks/staged-build/", "other/"},
+		{"own-jobs", "pass", "--cluster", "build-cluster", "other-cluster"},
+		{"own-jobs", "pass", "--project", "build-project", "other-project"},
+		{"own-jobs", "pass", "--namespace", "builds-ns", "other-ns"},
+		{"own-jobs", "pass", "--principal", auditPrincipal, "other@example.com"},
+		{"own-jobs", "pass", "--foreign-job", "probe-foreign-k3j9x2", "other-job"},
+		{"own-jobs", "pass", "--own-job", "mbb-1a2b3c4d-1-q8w7e6-plan", "other-job"},
+		{"own-jobs", "pass", "--own-job-to-cancel", "mbb-1a2b3c4d-1-q8w7e6-p1", "other-job"},
+	} {
+		t.Run(tc.command+"/"+strings.TrimPrefix(tc.flag, "--"), func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, tc.command, tc.fixture)
+			if tc.command == "build-time" {
+				r["principal"] = auditPrincipal
+			}
+			if code, text := replayRecord(t, tc.command, r, tc.flag, tc.recorded); code != 0 {
+				t.Fatalf("matching %s produced exit %d: %s", tc.flag, code, text)
+			}
+			code, text := replayRecord(t, tc.command, r, tc.flag, tc.supplied)
+			if code != 3 || !strings.Contains(text, "UNKNOWN: "+tc.flag) ||
+				!strings.Contains(text, tc.supplied) || !strings.Contains(text, tc.recorded) {
+				t.Errorf("%s %q vs. recorded %q produced exit %d: %s", tc.flag, tc.supplied, tc.recorded, code, text)
+			}
+		})
+	}
+}
+
+func TestBuildReaderReplayWithUnrecordedRun(t *testing.T) {
+	t.Parallel()
+	for command, flag := range map[string]string{"build-run": "--run", "group-targets": "--build-run"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, command, "pass")
+			delete(r, "run")
+			code, text := replayRecord(t, command, r, flag, "01a2a77e-4500-7000-8000-000000000001/1")
+			if code != 0 {
+				t.Errorf("replay of the run named by %s produced exit %d: %s", flag, code, text)
+			}
+		})
+	}
+}
+
+func TestBuildRunReplayRejectsEvidenceFiles(t *testing.T) {
+	t.Parallel()
+	checkReplayRejectsEvidenceFiles(t, "build-run", "--query-file", "--query-run", "--cache-first", "--cache-second")
+}
+
+func checkReplayRejectsEvidenceFiles(t *testing.T, command string, flags ...string) {
+	t.Helper()
+	record := readFixture[map[string]any](t, command, "pass")
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	for _, flag := range flags {
+		for _, value := range []string{missing, ""} {
+			name := strings.TrimPrefix(flag, "--")
+			if value == "" {
+				name += "/empty"
+			}
+			t.Run(name, func(t *testing.T) {
+				code, text := replayRecord(t, command, record, flag+"="+value)
+				want := flag + " applies to a live run, not to --from-file"
+				if code != 2 || !strings.HasPrefix(text, want) {
+					t.Errorf("exit %d with %q, want exit 2 with %q", code, text, want)
+				}
+			})
+		}
+	}
+}
+
+func TestBuildRunReplayCacheTargetWithoutPair(t *testing.T) {
+	t.Parallel()
+	record := readFixture[map[string]any](t, "build-run", "pass")
+	delete(record, "cache")
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"omitted", nil, 3, "UNKNOWN: the cache arm has no planted pair"},
+		{"supplied", []string{"--cache-target=//planted:fresh_test"}, 3, `UNKNOWN: --cache-target "//planted:fresh_test" cannot be checked because the record has no cache pair`},
+		{"empty", []string{"--cache-target="}, 2, "--cache-target must name the planted test target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, text := replayRecord(t, "build-run", record, tc.args...)
+			if code != tc.code || !strings.Contains(text, tc.want) {
+				t.Errorf("exit %d with %q, want exit %d with %q", code, text, tc.code, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildRunReplayEmptyClusterWithLegacyRecord(t *testing.T) {
+	t.Parallel()
+	record := readFixture[map[string]any](t, "build-run", "pass")
+	delete(record, "cluster")
+	if code, text := replayRecord(t, "build-run", record); code != 0 {
+		t.Fatalf("omitted --cluster: exit %d with %q, want exit 0", code, text)
+	}
+	code, text := replayRecord(t, "build-run", record, "--cluster=")
+	const want = "--cluster must name the build manager cluster"
+	if code != 2 || !strings.Contains(text, want) {
+		t.Errorf("exit %d with %q, want exit 2 with %q", code, text, want)
+	}
+}
+
+func TestBuildRunReplayRejectsInvalidSettings(t *testing.T) {
+	t.Parallel()
+	record := readFixture[map[string]any](t, "build-run", "pass")
+	for _, tc := range []struct{ arg, want string }{
+		{"--cluster=", "--cluster must name the build manager cluster"},
+		{"--project=", "--project must name the cloud project"},
+		{"--namespace=", "--namespace must name the Kubernetes namespace"},
+		{"--principal=", "--principal must name"},
+		{"--ref-prefix=", "--ref-prefix must name the build tester branch prefix"},
+		{"--ref-prefix=refs/heads/build/", "--ref-prefix must name the build tester branch prefix"},
+		{"--cache-target=", "--cache-target must name the planted test target"},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			code, text := replayRecord(t, "build-run", record, tc.arg)
+			if code != 2 || !strings.HasPrefix(text, tc.want) {
+				t.Errorf("exit %d with %q, want exit 2 with %q", code, text, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildReaderReplayRejectsInvalidRunIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ command, flag string }{
+		{"build-run", "--run"},
+		{"group-targets", "--build-run"},
+	} {
+		record := readFixture[map[string]any](t, tc.command, "pass")
+		for _, id := range []string{"", "0", "01a2a77e-4500-7000-8000-000000000001/0"} {
+			t.Run(tc.command+"/"+tc.flag+"="+id, func(t *testing.T) {
+				code, text := replayRecord(t, tc.command, record, tc.flag+"="+id)
+				want := tc.flag + " must be a staging UUIDv7 followed by / and a positive push number"
+				if code != 2 || !strings.HasPrefix(text, want) {
+					t.Errorf("exit %d with %q, want exit 2 with %q", code, text, want)
+				}
+			})
+		}
+	}
+}
+
+func TestBuildReaderReplayLegacyObjects(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"build-run", "group-targets"} {
+		t.Run(command, func(t *testing.T) {
+			record := readFixture[map[string]any](t, command, "pass")
+			if _, ok := record["objects"]; ok {
+				t.Fatal("fixture must predate the recorded objects source")
+			}
+			if code, text := replayRecord(t, command, record); code != 0 || !strings.Contains(text, "PASS: "+command) {
+				t.Errorf("omitted --objects: exit %d with %q, want exit 0 and PASS", code, text)
+			}
+			for _, tc := range []struct {
+				objects, want string
+				code          int
+			}{
+				{"gs://build-objects/out/legion", `UNKNOWN: --objects "gs://build-objects/out/legion" cannot be checked because the record names no objects source`, 3},
+				{"", "--objects must be the gs:// prefix of the Jobs' objects", 2},
+			} {
+				code, text := replayRecord(t, command, record, "--objects="+tc.objects)
+				if code != tc.code || !strings.Contains(text, tc.want) {
+					t.Errorf("exit %d with %q, want exit %d with %q", code, text, tc.code, tc.want)
+				}
+			}
+		})
+	}
 }
 
 func recordDelete(r map[string]any, key string, path ...any) {
@@ -144,7 +341,7 @@ func TestBuildRunFromFile(t *testing.T) {
 	}{
 		{"pass", nil, 0, "run 01a2a77e-4500-7000-8000-000000000001/1: staging commit"},
 		// The planner leaves out each test_suite rule and asks for the tests that it names, the
-		// manual ones included; it drops a target as incompatible in its plan (review 6584002954, 4).
+		// manual ones included; it drops a target as incompatible in its plan.
 		{"test-suite-rule-left-out", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//a:a_test")) }, 0, "PASS: build-run"},
 		{"suite-names-an-untested-manual-test", func(r map[string]any) {
 			listed(r, suite("//x:suite", []any{}, "//x:manual_test"), manualTest("//x:manual_test"))
@@ -189,7 +386,7 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"suite-names-a-label-outside-the-list", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//y:gone_test")) }, 3,
 			"test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
 		// Without bazel/stage-change-base.py the planner names the base as build metadata and stages
-		// no base file (review 6584002954, 5).
+		// no base file.
 		{"base-as-metadata-with-no-base-files", func(r map[string]any) { noBaseFiles(r, true) }, 0, "PASS: build-run"},
 		{"no-base-files-with-a-repo-env-base", func(r map[string]any) { noBaseFiles(r, false) }, 3, "records no staged base file"},
 		{"bep-names-other-commit", func(r map[string]any) { stackSet(r, other, "group", "parts", 0, "bep", "commit") }, 1,

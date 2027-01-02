@@ -23,6 +23,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -351,6 +352,12 @@ export interface PersonOptions {
   readonly issuedAt?: number
 }
 
+export interface TokenRequest {
+  readonly session: string | null
+  readonly paths: string | null
+  readonly token: string
+}
+
 export interface RecordedAttempt {
   readonly attempt: number
   readonly kind: string
@@ -406,6 +413,7 @@ export function codexConversations() {
       readonly managed?: boolean
       readonly podSession?: string
       readonly signsIn?: boolean
+      readonly brokerSays?: "legacy" | "native"
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -428,7 +436,7 @@ export function codexConversations() {
     const signsIn = options.managed === true || options.signsIn === true
     const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
     const native = new NativeLink()
-    const tokenRequests: { readonly body: string; readonly token: string }[] = []
+    const tokenRequests: TokenRequest[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
@@ -436,6 +444,11 @@ export function codexConversations() {
     const interests = new Set(options.follows)
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
+    const heldReports: {
+      readonly at: number
+      readonly count: unknown
+      readonly reason: unknown
+    }[] = []
     const releases: string[] = []
     const removals: CodexFixtureRemoval[] = []
     const listed = new Map<string, Set<string>>()
@@ -450,6 +463,7 @@ export function codexConversations() {
     let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
+    let refusedCount = 0
     let refusesReleases = false
     const services = Bun.serve({
       port: 0,
@@ -460,7 +474,12 @@ export function codexConversations() {
         const { pathname } = url
         if (pathname === TOKEN_PATH) {
           const token = fixtureSecret("envoy")
-          tokenRequests.push({ body: await request.text(), token })
+          const form = new URLSearchParams(await request.text())
+          const paths = form.get("envoy_paths")
+          tokenRequests.push({ session: form.get("session"), paths, token })
+          if (paths !== null && options.brokerSays !== undefined) {
+            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+          }
           return Response.json({
             access_token: token,
             issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -522,6 +541,7 @@ export function codexConversations() {
         }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {
+            refusedCount += 1
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
           }
           const asking = read.body["session_id"] as string
@@ -556,6 +576,14 @@ export function codexConversations() {
         }
         if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (request.method === "PATCH" && pathname === `/api/v2/agents/${session()}`) {
+          const { held_messages: held } = (await request.json()) as {
+            readonly held_messages?: { readonly count?: unknown; readonly reason?: unknown }
+          }
+          heldReports.push({ at: Date.now(), count: held?.count, reason: held?.reason })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
         }
         if (pathname.includes("/unsubscribe-requests")) {
           const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
@@ -741,6 +769,7 @@ exit "$(cat "$call/exit")"
         readonly env?: Readonly<Record<string, string>>
         readonly preload?: string
         readonly native?: NativeSettings
+        readonly entry?: string
       } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
@@ -764,7 +793,9 @@ exit "$(cat "$call/exit")"
             : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          ...(launch.native === undefined ? [channelEntry, "--host", "codex"] : [nativeEntry]),
+          ...(launch.native === undefined
+            ? [launch.entry ?? channelEntry, "--host", "codex"]
+            : [nativeEntry]),
         ],
         {
           cwd: root,
@@ -801,9 +832,7 @@ exit "$(cat "$call/exit")"
           throw new Error("the Codex Envoy server exited while starting")
         }
         if (launch.env?.["ENVOY_NATS_URL"] === "") return true
-        if (launch.native?.path === "native" && launch.env?.["ENVOY_NATIVE_NATS_URL"] === "") {
-          return true
-        }
+        if (options.brokerSays === "native") return true
         return (
           (subscribed() && registrations.length > before) ||
           takesNoMail() ||
@@ -851,6 +880,42 @@ exit "$(cat "$call/exit")"
         return result == null ? undefined : { result }
       })
       return answered.result
+    }
+    const startBeside = async (transcript: Rollout) => {
+      const before = registrations.length
+      const codex = Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'exec 3<&0; "$@" <&3 & wait "$!"',
+          "codex-beside",
+          process.execPath,
+          channelEntry,
+          "--host",
+          "codex",
+        ],
+        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
+      )
+      stops.push(async () => {
+        await codex.stdin.end()
+        await codex.exited
+      })
+      const said = collected(codex.stdout)
+      const own = codexPid
+      codexPid = codex.pid
+      try {
+        await record(transcript)
+      } finally {
+        codexPid = own
+      }
+      await waitUntil("the second Codex to register", () =>
+        registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
+      )
+      return (name: string, args: Readonly<Record<string, unknown>>) =>
+        waitUntil(`a result of ${name} in the second Codex`, async () => {
+          const { result } = await callOnce(codex, said, name, args)
+          return result ?? undefined
+        })
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
@@ -1288,6 +1353,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       },
       unsubscribes,
       unsubscribeReports,
+      heldReports,
       removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
@@ -1332,6 +1398,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       prompt,
       askServer,
       callTool,
+      startBeside,
       startWaiting,
       sends,
       dropConnections: () => hub.dropClients(),
@@ -1342,11 +1409,18 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       recorded,
       dispatch,
       outage: async (): Promise<void> => {
-        const before = waiting()
+        const beforeRefused = refusedCount
+        const beforeAccepted = registrations.length
         refusesRegistrations = true
-        await waitUntil("the outage to wait for the hook", () => waiting() === before + 1)
+        await waitUntil(
+          "the outage to refuse at least one registration",
+          () => refusedCount > beforeRefused,
+        )
         refusesRegistrations = false
-        await waitUntil("the end of the outage to wait as well", () => waiting() === before + 2)
+        await waitUntil(
+          "the recovery to accept a registration",
+          () => registrations.length > beforeAccepted,
+        )
       },
       unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,

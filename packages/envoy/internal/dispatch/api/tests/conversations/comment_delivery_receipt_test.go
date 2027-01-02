@@ -387,6 +387,11 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 		}
 		receipt := settleReceipt(t, database, message.ID)
 		requireSessionStatedUnder(t, database, targeted, receipt)
+		var named, own string
+		if err := database.Pool.QueryRow(t.Context(), `select e.payload ->> 'target', d.target from events e join comment_deliveries d on d.comment_id::text = e.payload ->> 'comment_id' where e.id = $1`,
+			receipt).Scan(&named, &own); err != nil || named != own {
+			t.Errorf("the receipt names the target %q (%v), want its attempt's own %q: the key fill finds the author of an error by it", named, err, own)
+		}
 	})
 }
 

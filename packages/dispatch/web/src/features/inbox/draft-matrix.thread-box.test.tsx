@@ -1,4 +1,13 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  Message,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,15 +29,6 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type {
-  Agent,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  Message,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { SentRequest } from "../conversation/send-request";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
@@ -266,14 +266,15 @@ for (const held of HELD) {
   test(`${HOST} · the column moves to another row, then back · an Agent row's box · ${held}`, async () => {
     const column = await openColumn(plannerAgentRow(), stoppedAgent(held));
     try {
-      await holdInInboxBox(column.user, held, "Comment");
+      await holdInInboxBox(column.user, held);
       column.move(firstRow);
       const other = (
         await within(inboxPane()).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" })
       ).value;
       column.move(plannerAgentRow());
+      expect(inboxPane().querySelector('[data-inbox-thread="message-1"]')).not.toBeNull();
       const field = await within(inboxPane()).findByRole<HTMLTextAreaElement>("textbox", {
-        name: "Comment",
+        name: "Reply",
       });
       expect({ back: { note: inboxNote(), text: field.value }, other }).toEqual({
         back: { note: held === "typed" ? "none" : held, text: BODY },
@@ -298,12 +299,12 @@ for (const held of ["refused", "stopped"] as const) {
       held === "stopped" ? { key: threadSendKey("message-1"), request: agentReply } : undefined
     );
     try {
-      await holdInInboxBox(column.user, held, "Comment");
+      await holdInInboxBox(column.user, held);
       await newerAnswer(column);
       expect({
         note: inboxNote(),
         retry: within(inboxPane()).queryAllByRole("button", { name: "Retry" }).length,
-        text: inboxBoxField("Comment").value,
+        text: inboxBoxField("Reply").value,
       }).toEqual({ note: held, retry: 0, text: BODY });
     } finally {
       column.restore();
@@ -315,15 +316,16 @@ test(`${HOST} · typed while a refusal is held elsewhere, then the composer unmo
   const column = await openColumn(plannerAgentRow());
   const typed = "Reply meant for the newer answer";
   try {
-    await holdInInboxBox(column.user, "refused", "Comment");
+    await holdInInboxBox(column.user, "refused");
     await newerAnswer(column);
-    await column.user.click(inboxBoxField("Comment"));
+    await column.user.click(inboxBoxField("Reply"));
     await column.user.keyboard("{Control>}a{/Control}");
     await column.user.paste(typed);
     column.move(firstRow);
     await within(inboxPane()).findByRole("textbox", { name: "Reply" });
     column.move(plannerAgentRow());
-    await within(inboxPane()).findByRole("textbox", { name: "Comment" });
+    expect(inboxPane().querySelector('[data-inbox-thread="message-1"]')).not.toBeNull();
+    await within(inboxPane()).findByRole("textbox", { name: "Reply" });
     const back = screen
       .getAllByRole<HTMLTextAreaElement>("textbox")
       .some((box) => box.value.includes(typed));
@@ -363,7 +365,7 @@ test(`${HOST} · Close, then Discard draft? · cannot make: the box draws no Clo
 test(`${HOST} · Agents pick · cannot make: an Agent row's box draws no issue picker`, async () => {
   const column = await openColumn(plannerAgentRow());
   try {
-    await holdInInboxBox(column.user, "typed", "Comment");
+    await holdInInboxBox(column.user, "typed");
     expect(within(inboxPane()).queryAllByRole("button", { name: "Choose issue" }).length).toBe(0);
   } finally {
     column.restore();
@@ -393,11 +395,11 @@ for (const held of HELD) {
   test(`${HOST} · the page reloaded, then back · an Agent row's box · ${held}`, async () => {
     const column = await openColumn(plannerAgentRow(), stoppedAgent(held));
     try {
-      await holdInInboxBox(column.user, held, "Comment");
+      await holdInInboxBox(column.user, held);
       column.reload(plannerAgentRow());
       const field = await within(
         await screen.findByTestId("inbox-pane")
-      ).findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      ).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
       expect({ note: inboxNote(), text: field.value }).toEqual({
         note: held === "typed" ? "none" : held,
         text: BODY,
