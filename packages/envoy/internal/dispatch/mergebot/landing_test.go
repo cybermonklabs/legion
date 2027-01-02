@@ -666,8 +666,8 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	}
 }
 
-// A legacy GitHub staging names the Actions run of its last tested push.
-// A last push without an Actions run supplies no legacy trailer.
+// A legacy GitHub staging names the Actions run of its last tested push. A last push without an
+// Actions run names no run, and still names the member at its tested head.
 func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	head := strings.Repeat("ab", 20)
 	member := mergebot.Member{Number: 12319, Head: head}
@@ -680,8 +680,8 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 		t.Fatalf("message = %q, want %q", got, want)
 	}
 	s.Pushes = append(s.Pushes, mergebot.StagingPush{N: 3, Reason: mergebot.PushRunsAgain})
-	if got := mergebot.LandMessageForTest(s, member, false); got != "" {
-		t.Fatalf("a last push with no run found gave %q, want no message", got)
+	if got, want := mergebot.LandMessageForTest(s, member, false), "Train-Member: #12319 "+head; got != want {
+		t.Fatalf("a last push with no run found gave %q, want %q", got, want)
 	}
 }
 
@@ -716,8 +716,8 @@ func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
 // An urgent member's message ends with the release lane line, which release.yaml reads only as the
 // last line of the squash commit's message, to run the push beside the build under way. The bot
 // writes the whole body, so no pull request text follows that line, and git still reads all three
-// lines as trailers. A last push without a run supplies no Train trailers, so the release lane line
-// is the whole message.
+// lines as trailers. A last push without a run supplies no Train-Run line, so the member's line and
+// the release lane line are the whole message.
 func TestMergeBotLandMessageOfAnUrgentReleaseEndsWithTheReleaseLane(t *testing.T) {
 	head := strings.Repeat("0b", 20)
 	member := mergebot.Member{Number: 7, Head: head}
@@ -740,7 +740,7 @@ func TestMergeBotLandMessageOfAnUrgentReleaseEndsWithTheReleaseLane(t *testing.T
 		t.Fatalf("git reads the trailers %q, want %q", out, want)
 	}
 	s.Pushes = append(s.Pushes, mergebot.StagingPush{N: 2, Reason: mergebot.PushRunsAgain})
-	if got, want := mergebot.LandMessageForTest(s, member, true), "Release-Lane: urgent"; got != want {
+	if got, want := mergebot.LandMessageForTest(s, member, true), "Train-Member: #7 "+head+"\nRelease-Lane: urgent"; got != want {
 		t.Fatalf("an urgent member whose last push has no run gave %q, want %q", got, want)
 	}
 }

@@ -12,8 +12,9 @@ body: |-
   not merge. A failed group keeps the Actions run and attempt behind each failed check, matched by
   the job's `check_run_url`, and reads its failed tests there. A list that cannot be read, or an
   empty one, starts no GitHub-tested group. Where the bot cannot see the push's Actions run, the
-  checks decide on any push once they all ended, and the landing squashes with no Train trailer and
-  confirms its own squash without one. A push whose run stays unbound has no result, and the commit
+  checks decide on any push once they all ended, and the landing squashes with Train-Member
+  trailers and no Train-Run trailer, and takes no squash without them, such as a person's at the
+  tested head, for its own. A push whose run stays unbound has no result, and the commit
   is tested again: once the start grace ends where GitHub lists no run of the push's ref and no
   listed check runs, else once the start grace and both check waits end. The staging stalls only
   40 minutes after the send, 30 minutes past the start grace.

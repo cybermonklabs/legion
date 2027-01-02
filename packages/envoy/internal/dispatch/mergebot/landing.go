@@ -698,7 +698,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
 	if landRun(l.s) == "" {
-		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
+		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run trailer, only its Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
 	if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
@@ -766,17 +766,22 @@ func landMessage(s Staging, urgent bool, members ...Member) string {
 	return message + "\n" + releaseLaneTrailer
 }
 
+// landTrailers is the Train trailers of the squash that lands members: a Train-Run line that names
+// run, where the staging's last push has one, and a Train-Member line for each member at its
+// tested head. A push with no run still names its members, so that a squash with no Train trailer,
+// such as a person's at the tested head, is none of the bot's (hasLandTrailers).
 func landTrailers(run string, members []Member) string {
-	if run == "" || len(members) == 0 {
+	if len(members) == 0 {
 		return ""
 	}
-	var message strings.Builder
-	message.WriteString("Train-Run: ")
-	message.WriteString(run)
-	for _, m := range members {
-		fmt.Fprintf(&message, "\nTrain-Member: #%d %s", m.Number, m.Head)
+	lines := make([]string, 0, len(members)+1)
+	if run != "" {
+		lines = append(lines, "Train-Run: "+run)
 	}
-	return message.String()
+	for _, m := range members {
+		lines = append(lines, fmt.Sprintf("Train-Member: #%d %s", m.Number, m.Head))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool, members ...Member) (bool, error) {
@@ -803,10 +808,7 @@ func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool
 		}
 	}
 	if len(train) == 0 {
-		// A staging whose last push has no run, such as a GitHub-tested one that passed on its
-		// checks where the bot never saw the push's run, lands with no Train trailer (landMessage):
-		// its squash has none to carry.
-		return allowMissing || run == "", nil
+		return allowMissing, nil
 	}
 	return strings.Join(train, "\n") == landTrailers(run, members), nil
 }

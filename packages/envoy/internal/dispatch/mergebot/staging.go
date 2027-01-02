@@ -587,28 +587,34 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	// result here: both waits after the run's completion. Before the run's completion, the read
 	// fails the pass, and at the test limit the run is lost (loseUnendedTest).
 	readLost := func() bool { return !push.CompletedAt.IsZero() && ended() }
+	// unseenEnded is where the bot cannot see the push's run after the start grace and both waits
+	// for a check (CheckWait) from the send: the run has no result, as a check that never ended. A
+	// bound run whose listing fails is not unseen so: its reads fail, and it waits for its test
+	// limit.
+	unseen := completionErr != nil || pushRun.ID == 0
+	unseenEnded := unseen && !(push.Run != 0 && completionErr != nil) && push.CompletedAt.IsZero() &&
+		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace+b.checkWaits()
 	// judge judges the checks with what the bot read of the run, and gives the push no result
-	// where its wait ended after the run's completion on a read of the failure's evidence that still
-	// fails. Any other end with no verdict keeps the push and its run: a judgment of the window that
-	// has not come, a peer read that is pending, or a store write that failed waits for the next
-	// step, and the stall bounds and the test limit still apply.
+	// where its wait ended on a read of the failure's evidence that still fails: both waits after
+	// the run's completion, or, where the bot cannot see the push's run, the start grace and both
+	// waits (unseenEnded). A failed status, or a failed check run of another App, fails the group
+	// there without that evidence, and at the test limit. Any other end with no verdict keeps the
+	// push and its run: a judgment of the window that has not come, a peer read that is pending, or
+	// a store write that failed waits for the next step, and the stall bounds and the test limit
+	// still apply.
 	judge := func(jobs []RunJob, failedJobs []FailedJob) (bool, error) {
-		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, ended(), dbNow, cache)
-		if moved || !readLost() || !unreadEvidence(err) {
+		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, ended() || unseenEnded, dbNow, cache)
+		if moved || !readLost() && !unseenEnded || !unreadEvidence(err) {
 			return moved, err
 		}
 		return lostWork(lostChecks()...)
 	}
-	// unseenEnded is where the bot cannot see the push's run after the start grace and both waits
-	// for a check (CheckWait) from the send: the run has no result, as a check that never ended. A
-	// bound run whose listing fails is not unseen so: its reads fail, and it waits for its test
-	// limit. lostStart is where a listing names no run of the push past the start grace while no
-	// listed check runs: the run never started.
-	unseen := completionErr != nil || pushRun.ID == 0
-	unseenEnded := unseen && !(push.Run != 0 && completionErr != nil) && push.CompletedAt.IsZero() &&
-		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace+b.checkWaits()
+	// lostStart is where a listing names no run of the push past the start grace while no listed
+	// check runs: the run never started. A failed status, or a failed check run of another App, is
+	// no start lost: it fails the group without the push's run, once the evidence of the other
+	// failed checks is read or the start grace and both waits end.
 	lostStart := completionErr == nil && pushRun.ID == 0 && push.CompletedAt.IsZero() && !storedTimeout &&
-		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace && !(readable && checks.Running)
+		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace && !(readable && (checks.Running || checks.Foreign))
 	var judgeErr error
 	if unseen && readable && !wait {
 		// The checks decide without the push's run once they all ended, on a later push too: its

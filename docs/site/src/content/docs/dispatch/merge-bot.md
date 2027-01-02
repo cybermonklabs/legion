@@ -499,14 +499,15 @@ minutes** after the send (below). A job that timed out does not fail a listed ch
 that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
 read, and a list it cannot derive, also give no result, except that a failed status or a failed
 check run of another App still fails the group when the failed-test files cannot be read. Before
-the run completes, such a read fails the pass, and the test limit loses the run (below). A run
-that the bot bound and whose listing then fails is such a run: it waits for its test limit, not
-for the start grace and both waits. Then the bot tests the same commit again,
+the run completes, where the bot sees the run, such a read fails the pass, and the test limit loses
+the run (below). A run that the bot bound and whose listing then fails is such a run: it waits for
+its test limit, not for the start grace and both waits. Then the bot tests the same commit again,
 at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
 as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
 completion. For each failed check, the bot reads the failed-test file of the Actions run and
-attempt that made it. With no matching run after **10 database-time minutes** from the send, and
-no listed check running, the reader takes the `start` restart below; a completed run that leaves
+attempt that made it. With no matching run after **10 database-time minutes** from the send, no
+listed check running and no failed status or failed check run of another App, the reader takes
+the `start` restart below; a completed run that leaves
 the listing is judged by its checks. Before accepting a verdict, it records the run's completion
 using database time and rereads readiness for the exact built heads.
 
@@ -1017,18 +1018,17 @@ each unit not merged yet it:
    `Train-Run: build:<staging UUID>/<push number>` followed by
    `Train-Member: #<number> <tested head>`. The run identifies the accepted build-service result
    for that staging push; for a GitHub-tested staging, `Train-Run` is the decimal ID of the
-   push's Actions run.
+   push's Actions run. A push with no run, such as a GitHub-tested push that passed on its checks
+   while the bot never saw its Actions run, has no `Train-Run` line and keeps the `Train-Member`
+   lines, and the bot logs that it sent the squash with no run.
    A pull request with the label `urgent-release`, in any capitals, gets a last line
    `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the message, in
    any capitals and with LF, CR or CRLF after it or nothing, so the title, a line with more words,
-   or a marker line that other lines follow does not count. When the staging's last push has a
-   run, the bot sends its own `commit_message`, so pull request text never reaches the message
-   body, and the pull request title, the first line, never counts. Such a push runs its release
+   or a marker line that other lines follow does not count. The bot sends its own
+   `commit_message`, so pull request text never reaches the message body, and the pull request
+   title, the first line, never counts. Such a push runs its release
    in `release.yaml`'s second group, beside the release build under way. Planning, and each
    package's publication, Legion's included, still run one release at a time across both groups.
-   A push with no run gets no trailers: unless the pull request is urgent, the bot sends no
-   `commit_message`, logs that, and GitHub writes the message from the repository's squash
-   setting.
    The title follows the repository's squash setting. GitHub squashes onto the branch as it
    stands at the call, so the bot reads its squash commit's parent. Where it differs from the
    commit the bot read and the squash carries the unit's trailers (below), the merge is still the
@@ -1036,18 +1036,18 @@ each unit not merged yet it:
    after it lost the lease, so no later pass merges the next unit on that commit. A GitHub
    stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
    top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
-   carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
-   `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
+   carries one `Train-Run` line, where the push has a run, and one `Train-Member` line for each
+   layer in stack order, and no `Release-Lane` line: every layer's squash takes that message, so a
+   stack layer never takes the
    urgent release lane. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
    bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
-   `Train-Member` trailers for the unit. Where the staging's last push has no run, such as a
-   GitHub-tested push that passed on its checks while the bot never saw its Actions run, the bot
-   sent no trailers, so a squash with none is the bot's own, also after a lost reply and for a
-   stack; a squash that carries Train trailers is not. Other Git trailers, such as `Signed-off-by` or
+   `Train-Member` trailers for the unit, with no `Train-Run` line where the staging's last push has
+   no run. A squash with no Train trailers, such as a person's at the tested head, is none of the
+   bot's unless the merge is found done (below). Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
    tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
@@ -1106,8 +1106,9 @@ request that is merged already, and the bot then applies the same rule. The jour
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
 A squash can count without Train trailers when the journal names the tested heads, records the
 parent before the success post, and holds no unresolved direct attempt or recorded direct reply
-for that head in this staging. It also counts without them where the staging's push passed with no
-Actions run: that push lands with no Train trailers, so its squash has none to carry. A refusal of
+for that head in this staging. Outside that case, a squash without them, such as a person's before
+the bot's intent, is not the bot's, also where the push passed with no Actions run: that push
+lands with its `Train-Member` trailers and no `Train-Run` line. A refusal of
 a squash returned by the direct merge call stays in the journal through recovery.
 If a squash found done carries any `Train-*` trailer, it must carry exactly the expected Train
 run and ordered members. The same rule applies when the bot settles the journal after a restart.

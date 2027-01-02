@@ -137,10 +137,9 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 }
 
 // A group that the GitHub tester passed on its checks where the bot never saw the push's run (the
-// listing named none) has no run to name: each squash goes with no Train trailer, and the bot
-// confirms each squash it sent without one, also where GitHub's reply to the first merge was lost,
-// and for a stack's one merge of its layers. Before, the bot refused its own squash as a merge
-// outside the landing, since it wanted trailers that it had not sent.
+// listing named none) has no run to name: each squash goes with a Train-Member trailer for each
+// member it lands and no Train-Run trailer, and the bot confirms each squash it sent so, also where
+// GitHub's reply to the first merge was lost, and for a stack's one merge of its layers.
 func TestMergeBotLandsAGroupTheGitHubTesterPassedWithNoRun(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -175,8 +174,10 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassedWithNoRun(t *testing.T) {
 			if !landed(t, r) || len(g.applied) != 4 || g.commits[g.main].Tree != "tree" {
 				t.Fatalf("staging = %+v, merges %v, applied %v, landing failure %q; want the four members landed on the tested tree", s, g.merges(), g.applied, landingFailure(t, r))
 			}
-			if slices.ContainsFunc(g.messages, func(message string) bool { return strings.Contains(message, "Train-") }) {
-				t.Fatalf("squash messages = %q; want no Train trailer for a push with no run", g.messages)
+			if len(g.messages) == 0 || slices.ContainsFunc(g.messages, func(message string) bool {
+				return strings.Contains(message, "Train-Run") || !strings.Contains(message, "Train-Member: #")
+			}) {
+				t.Fatalf("squash messages = %q; want Train-Member trailers and no Train-Run trailer for a push with no run", g.messages)
 			}
 		})
 	}
