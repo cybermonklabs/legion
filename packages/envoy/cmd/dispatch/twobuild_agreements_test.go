@@ -695,7 +695,26 @@ func TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce(t *testing.T) {
 	agreeOverHTTPAtOnce(t, openRollbackFloorBuild(t))
 }
 
-const agreementDeadlocks = `select deadlocks from pg_stat_database where datname = current_database()`
+// watchDeadlocks counts the deadlocks of the database from a moment before its servers start. What it answers reports any,
+// once the servers have stopped.
+func watchDeadlocks(t *testing.T, database *store.Store) func(what string) {
+	t.Helper()
+	const deadlocks = `select deadlocks from pg_stat_database where datname = current_database()`
+	own := append(migrateRead[[]string](t, database, `select coalesce(array_agg(distinct application_name), '{}') from pg_stat_activity
+		where datname = current_database() and backend_type = 'client backend'`), database.Pool.Config().ConnConfig.RuntimeParams["application_name"])
+	before := migrateRead[int64](t, database, deadlocks)
+	return func(what string) {
+		t.Helper()
+		testwait.Until(t, "the connections of both servers to end, which then have reported their deadlocks", func() (string, bool) {
+			left := migrateRead[string](t, database, `select coalesce(string_agg(application_name || ' ' || pid, ', '), '') from pg_stat_activity
+				where datname = current_database() and backend_type = 'client backend' and application_name <> all($1::text[])`, own)
+			return left, left == ""
+		})
+		if now := migrateRead[int64](t, database, deadlocks); now != before {
+			t.Errorf("%s ended in %d deadlocks, want none", what, now-before)
+		}
+	}
+}
 
 const decisionsApartFromTheirAgreements = `
 	select coalesce(string_agg(format('%s: the old row is %s, and the newest agreement with its words is %s',
@@ -712,10 +731,8 @@ func agreeOverHTTPAtOnce(t *testing.T, build previousBuild) {
 	t.Helper()
 	const clients = 8
 	b := newTwoBuildsOf(t, build)
-	own := append(migrateRead[[]string](t, b.database, `select coalesce(array_agg(distinct application_name), '{}') from pg_stat_activity
-		where datname = current_database() and backend_type = 'client backend'`), b.database.Pool.Config().ConnConfig.RuntimeParams["application_name"])
 	dispatchSlots.reserve(t, 2)
-	deadlocks := migrateRead[int64](t, b.database, agreementDeadlocks)
+	requireNoDeadlocks := watchDeadlocks(t, b.database)
 	older := b.startPrevious(t, map[string]string{"PGAPPNAME": "twobuild agreements older"})
 	newer := b.startCurrent(t, map[string]string{"PGAPPNAME": "twobuild agreements newer"})
 	servers := []*dispatchProcess{older, newer}
@@ -768,14 +785,7 @@ func agreeOverHTTPAtOnce(t *testing.T, build previousBuild) {
 		t.Errorf("after the writes of both builds at once, decisions stand apart from their agreements:\n%s", apart)
 	}
 	stop(t, servers...)
-	testwait.Until(t, "the connections of both servers to end, which then have reported their deadlocks", func() (string, bool) {
-		left := migrateRead[string](t, b.database, `select coalesce(string_agg(application_name || ' ' || pid, ', '), '') from pg_stat_activity
-			where datname = current_database() and backend_type = 'client backend' and application_name <> all($1::text[])`, own)
-		return left, left == ""
-	})
-	if now := migrateRead[int64](t, b.database, agreementDeadlocks); now != deadlocks {
-		t.Errorf("the writes of both builds at once ended in %d deadlocks, want none", now-deadlocks)
-	}
+	requireNoDeadlocks("the writes of both builds at once")
 }
 
 func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {

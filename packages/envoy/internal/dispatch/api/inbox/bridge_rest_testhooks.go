@@ -13,8 +13,6 @@ import (
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
-var LockInboxAgentThreadsForTest = lockInboxAgentThreads
-
 func LockInboxThreadsForTest(ctx context.Context, tx pgx.Tx, login, thread, project string) error {
 	read := newInboxReadThreads()
 	read.threads, read.projects[thread] = []string{thread}, project

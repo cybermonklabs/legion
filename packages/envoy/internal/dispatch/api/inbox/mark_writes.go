@@ -75,6 +75,7 @@ func markEvents(event *model.Event) (int, []model.Event) {
 type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
+	readReplies      []string
 	issues, asks     []string
 	cutoffs          []*string
 }
@@ -218,7 +219,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
 			return err
 		}
-		if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
+		if err := core.LockPersonMarks(ctx, tx, login); err != nil {
 			return err
 		}
 		if found == nil {
@@ -274,8 +275,9 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 
 type markTargets struct {
 	threads          inboxReadThreads
-	projects         []string
+	places           markPlaces
 	dismiss, restore markPass
+	conversations    []string
 	ownersAlone      bool
 }
 
@@ -296,13 +298,20 @@ func readMarkTargets(
 	if err := readInboxNamedRoots(ctx, tx, actor, restore.plan, dismissals.restore, &restore.read, credential); err != nil {
 		return markTargets{}, err
 	}
-	projects, err := readMarkProjects(ctx, tx, dismissals.issues, dismissals.asks)
+	places, err := readMarkPlaces(ctx, tx, dismissals.issues, dismissals.asks)
+	if err != nil {
+		return markTargets{}, err
+	}
+	places.projects = append(places.projects, threads.threadProjects()...)
+	places.documents = append(places.documents, threads.documents...)
+	places.issues = append(places.issues, threads.issues...)
+	answered, err := conversationsOfReplies(ctx, tx, login, dismissals.readReplies)
 	if err != nil {
 		return markTargets{}, err
 	}
 	return markTargets{
-		threads: threads, projects: append(projects, threads.threadProjects()...),
-		dismiss: dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
+		threads: threads, places: places, dismiss: dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
+		conversations: slices.Concat(dismiss.read.agentRoots, restore.read.agentRoots, answered),
 	}, nil
 }
 
@@ -311,41 +320,49 @@ func lockMarkTargets(ctx context.Context, tx pgx.Tx, login string, found markTar
 	if found.ownersAlone {
 		owners = store.LockOwners
 	}
-	if err := lockInboxReadOwners(ctx, tx, found.threads, owners); err != nil {
+	if err := lockInboxReadOwners(ctx, tx, found.places.documents, found.places.issues, owners); err != nil {
 		return err
 	}
-	if err := lockInboxProjects(ctx, tx, found.projects); err != nil {
+	if err := lockInboxProjects(ctx, tx, found.places.projects); err != nil {
 		return err
 	}
-	if err := lockInboxAgentRoots(ctx, tx, found.dismiss.read.agentRoots); err != nil {
+	if err := lockInboxAgentRoots(ctx, tx, found.conversations); err != nil {
 		return err
 	}
-	if err := lockInboxThreads(ctx, tx, login, found.threads); err != nil {
-		return err
-	}
-	return lockInboxAgentThreads(ctx, tx, login, slices.Concat(found.dismiss.read.agentRoots, found.restore.read.agentRoots))
+	return lockInboxThreads(ctx, tx, login, found.threads)
 }
 
-var markProjects = `
-	select project_key from (
-		select project_key from issues where key = any($1::text[])
-		union
-		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
-		where a.id = any($2::uuid[])
-	) named
-	where project_key is not null`
+type markPlaces struct{ projects, documents, issues []string }
 
-func readMarkProjects(ctx context.Context, tx pgx.Tx, issues, asks []string) ([]string, error) {
+var markPlacesQuery = `
+	select project_key, null, null from issues where key = any($1::text[])
+	union
+	select a.project_key, a.issue_key, case when a.issue_key is null then a.artifact_id::text end
+	from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey, askrows.IssueKey, askrows.ArtifactID) + ` a
+	where a.id = any($2::uuid[]) and a.project_key is not null`
+
+func readMarkPlaces(ctx context.Context, tx pgx.Tx, issues, asks []string) (markPlaces, error) {
 	if len(issues) == 0 && len(asks) == 0 {
-		return nil, nil
+		return markPlaces{}, nil
 	}
-	rows, err := tx.Query(ctx, markProjects, issues, asks)
+	rows, err := tx.Query(ctx, markPlacesQuery, issues, asks)
 	if err != nil {
-		return nil, fmt.Errorf("read the marks' projects: %w", err)
+		return markPlaces{}, fmt.Errorf("read where the marks stand: %w", err)
 	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the marks' projects: %w", err)
+	var places markPlaces
+	var project string
+	var issue, document *string
+	if _, err := pgx.ForEachRow(rows, []any{&project, &issue, &document}, func() error {
+		places.projects = append(places.projects, project)
+		if issue != nil {
+			places.issues = append(places.issues, *issue)
+		}
+		if document != nil {
+			places.documents = append(places.documents, *document)
+		}
+		return nil
+	}); err != nil {
+		return markPlaces{}, fmt.Errorf("read where the marks stand: %w", err)
 	}
-	return projects, nil
+	return places, nil
 }

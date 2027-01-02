@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -100,40 +101,33 @@ const (
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
 	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
-const inboxReadLockThreads = `
-	select 1 from user_threads t
-	join unnest($2::uuid[], $3::text[]) as found(thread_id, project_key)
-	  on t.thread_id = found.thread_id and t.project_key = found.project_key
-	where t.login = $1
-	order by t.thread_id
-	for no key update of t`
-
 func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads) error {
-	if _, err := store.LockRows(ctx, tx, inboxReadLockThreads, login, read.threads, read.threadProjects()); err != nil {
-		return fmt.Errorf("lock the caller's threads: %w", err)
-	}
-	return nil
+	return marks.LockThreads(ctx, tx, login, read.found())
 }
 
-const inboxReadMarkThreads = `
-	update user_threads t set read_through = least($2::text::timestamptz, now())
-	from unnest($3::uuid[], $4::text[]) as found(thread_id, project_key)
-	where t.login = $1 and t.thread_id = found.thread_id and t.project_key = found.project_key
-	  and t.read_through < least($2::text::timestamptz, now())
-	returning t.project_key`
+var inboxReadConversations = marks.ReadConversationsSQL(inboxsql.ConversationReads(
+	`array(select shown.reply_to from comments shown where shown.id = any($3::uuid[]))`, `reply.id = any($3::uuid[])`, access.ResolveArgumentSQL("$4")))
 
-const inboxReadMarkAgentReplies = `
-	insert into user_agent_reply_read (login, session_id, reply_id)
-	select $1, wanted.session_id, wanted.reply_id
-	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
-	where not exists (
-		select 1 from comments
-		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where comments.id = wanted.reply_id and comments.created_at <= user_agent_read.read_through
-	)
-	order by wanted.position
-	on conflict do nothing
-	returning session_id, reply_id::text`
+// readConversations marks the replies, which the request showed the person, as read, and answers the agent of each
+// conversation whose time moved, once for each. The caller holds the first posts of their conversations (lockInboxAgentRoots).
+func readConversations(ctx context.Context, tx pgx.Tx, actor model.Actor, replies []string, credential []byte) ([]string, error) {
+	if len(replies) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, inboxReadConversations, model.CanonicalLogin(actor.ID), actor.ID, replies, credential)
+	if err != nil {
+		return nil, fmt.Errorf("mark the replies of agents as read: %w", err)
+	}
+	var sessions []string
+	var root, session string
+	if _, err := pgx.ForEachRow(rows, []any{&root, &session}, func() error {
+		sessions = append(sessions, session)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("mark the replies of agents as read: %w", err)
+	}
+	return sessions, nil
+}
 
 const inboxReadStatementTimeout = 10 * time.Second
 
@@ -160,7 +154,6 @@ type inboxReadThreads struct {
 	projects      map[string]string
 	documents     []string
 	issues        []string
-	sessions      []string
 	replies       []string
 	roots         map[string]string
 	agentRoots    []string
@@ -176,6 +169,14 @@ func newInboxReadThreads() inboxReadThreads {
 		roots:    map[string]string{}, rootSessions: map[string]string{},
 		replyVersions: map[string]int64{}, rootVersions: map[string]string{},
 	}
+}
+
+func (read inboxReadThreads) found() []marks.Thread {
+	found := make([]marks.Thread, 0, len(read.threads))
+	for _, thread := range read.threads {
+		found = append(found, marks.Thread{ID: thread, Project: read.projects[thread]})
+	}
+	return found
 }
 
 func (read inboxReadThreads) threadProjects() []string {
@@ -252,7 +253,7 @@ func (s *Server) markInboxReadUnder(
 // markInboxReadThreads is the one transaction: it reads the threads, takes their owners and
 // their projects, writes the three marks and appends one event per project and per session it
 // touched. It answers how many threads it marked and the events to publish once it has
-// committed. Its opening takes every lock up to step 5 and runs again after each wait, but it
+// committed. Its opening takes every lock up to step 4 and runs again after each wait, but it
 // reads the threads only once: a thread that comes while the press waits stays as it is.
 //
 // This comment is where the lock order of the Inbox's marks is written down. Every route that
@@ -262,33 +263,32 @@ func (s *Server) markInboxReadUnder(
 // it that is given below the list.
 //
 // The order is the person's marks lock, then the owners of the threads, documents before issues,
-// then the threads' projects, then the root of every Agent thread a dismissal writes a mark for,
-// then the caller's rows, then the agent rows it writes.
-// Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
+// then the threads' projects, then the root of every Agent thread it writes a mark on, then the
+// caller's rows.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
+// moves the time up to which the person read the thread and writes no dismissal (conversationkit's
+// WriteComment, api/core/sightkit/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
-//  0. the advisory lock of the caller's marks
-//     (core.LockPersonMarks, core.MarksBesideTheInbox);
+//  0. the advisory lock of the caller's marks, exclusively (core.LockPersonMarks);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
 //  2. the project of every thread it marks, exclusively, in one call that takes each once in
 //     ascending lock-key order, and then the rows of these projects, which its events number, in
 //     ascending key order (lockInboxProjects);
-//  3. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
-//     ascending id order (inboxDismissLockAgentRoots, inbox_dismiss.go), which the version
-//     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
-//     writes any mark;
+//  3. the root comment of every Agent thread it writes a mark on, `for update`, in ascending id
+//     order (inboxDismissLockAgentRoots, inbox_dismiss.go). The version check of a dismissal
+//     (inboxDismissCheckAgentRoots) and the statement that says how far a read goes
+//     (inboxsql.ConversationReads) read each thread under it, so a reply that is stored at the
+//     same time is unread;
 //  4. the caller's user_threads rows, `for no key update`, in ascending thread_id order
-//     (inboxReadLockThreads), which the update that follows re-locks;
-//  5. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
-//     comment_id order (inboxDismissLockAgentThreads, inbox_dismiss.go), which the insert
-//     or the delete that follows re-locks;
-//  6. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
-//     order, which the delete that follows re-locks (pruneAgentReplies, state.go); the other
-//     writer of that table, putUserAgentState, takes them in that order too.
+//     (marks.LockThreads), which the update that follows re-locks. The row of an Agent thread
+//     is not among them: whoever writes one holds step 0 or, as the trigger of a reply does, step 3.
+//
+// A server of the release before this one takes step 0 too, in shared mode for a dismissal, and
+// then its own rows of the older table of dismissals, whose trigger writes user_threads. The
+// trigger of user_threads writes that table in the other order, so the two meet at step 0 alone.
 //
 // Steps 1 and 2 come before every row, so this transaction holds no transaction id while it
 // waits for another writer of an owner. The projects are the ones the read found the threads in,
@@ -309,13 +309,14 @@ func (s *Server) markInboxReadUnder(
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
-// /api/v2/me/marks/{kind}/{id} take steps 0 to 5 once for all the marks the request names
-// (writeMarksIn and lockMarkTargets, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
-// exclusively where the request moves a thread's read mark, and step 2 with the projects of the
-// issues and the asks it marks as well.
+// /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
+// (writeMarksIn and lockMarkTargets, mark_writes.go): step 1 exclusively where the request moves a
+// thread's read mark and with the owners of the asks it puts aside as well, since a snooze writes the
+// person's user_threads row of the ask, and step 2 with the projects of the issues and the asks it
+// marks as well. PUT /api/v1/me/agents/{session_id}/state takes steps 0 and 3.
 //
 // Two presses of this button by one person - two tabs, two devices, a narrowed press against an
-// unfiltered one - take turns at step 2, since a row they share gives them a project they share.
+// unfiltered one - take turns at step 0. Two presses of an earlier build take turns at step 2.
 // A press served by an earlier build takes its projects after its rows, so it meets a press of
 // this build at the rows. Step 4 is for that meeting a pass of its own rather than the update's
 // own row locks: an update locks what its plan reaches in the order it reaches it, and the plans
@@ -444,7 +445,7 @@ func (s *Server) markInboxReadThreads(
 	}
 	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
-	read, tx, err := s.beginInboxMarks(ctx, login, &readThrough, nil, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
+	read, tx, err := s.beginInboxMarks(ctx, login, &readThrough, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
 		return readInboxReadThreads(ctx, tx, actor, login,
 			inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	})
@@ -456,24 +457,25 @@ func (s *Server) markInboxReadThreads(
 	events := []model.Event{}
 	marked := 0
 	if len(read.threads) > 0 {
-		projects, err := writeInboxThreadMarks(ctx, tx, login, read, inboxReadMarkThreads, []any{readThrough})
+		moved, err := marks.ReadThreads(ctx, tx, login, readThrough, read.found())
 		if err != nil {
 			return 0, nil, time.Time{}, fmt.Errorf("mark the inbox's threads read: %w", err)
 		}
-		marked += projects.marked
-		for _, project := range projects.keys {
+		marked += len(moved)
+		for _, project := range distinctProjects(moved) {
 			events = append(events, model.UserThreadStateUpdated.New(
 				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}
 	if len(read.replies) > 0 {
-		sessions, roots, err := s.markInboxReadAgentReplies(ctx, tx, login, read)
+		sessions, err := readConversations(ctx, tx, actor, read.replies, scope.credential)
 		if err != nil {
 			return 0, nil, time.Time{}, err
 		}
-		marked += roots
-		for _, session := range sessions {
+		marked += len(sessions)
+		slices.Sort(sessions)
+		for _, session := range slices.Compact(sessions) {
 			events = append(events, userAgentStateEvent(actor, session))
 		}
 	}
@@ -481,7 +483,7 @@ func (s *Server) markInboxReadThreads(
 }
 
 func (s *Server) beginInboxMarks(
-	ctx context.Context, login string, through *string, dismissal *inboxDismissPlan,
+	ctx context.Context, login string, through *string,
 	find func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error),
 ) (inboxReadThreads, pgx.Tx, error) {
 	var found *inboxReadThreads
@@ -492,7 +494,7 @@ func (s *Server) beginInboxMarks(
 		if err := capCutoffs(ctx, tx, through); err != nil {
 			return err
 		}
-		if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
+		if err := core.LockPersonMarks(ctx, tx, login); err != nil {
 			return err
 		}
 		if found == nil {
@@ -502,21 +504,16 @@ func (s *Server) beginInboxMarks(
 			}
 			found = &read
 		}
-		if err := lockInboxReadOwners(ctx, tx, *found, store.LockOwnersShared); err != nil {
+		if err := lockInboxReadOwners(ctx, tx, found.documents, found.issues, store.LockOwnersShared); err != nil {
 			return err
 		}
 		if err := lockInboxProjects(ctx, tx, found.threadProjects()); err != nil {
 			return err
 		}
-		if dismissal != nil && !dismissal.restore {
-			if err := lockInboxAgentRoots(ctx, tx, found.agentRoots); err != nil {
-				return err
-			}
-		}
-		if err := lockInboxThreads(ctx, tx, login, *found); err != nil || dismissal == nil {
+		if err := lockInboxAgentRoots(ctx, tx, found.agentRoots); err != nil {
 			return err
 		}
-		return lockInboxAgentThreads(ctx, tx, login, found.agentRoots)
+		return lockInboxThreads(ctx, tx, login, *found)
 	})
 	if err != nil {
 		return inboxReadThreads{}, nil, err
@@ -607,7 +604,6 @@ func readInboxAgentRows(
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
 	}
 	defer rows.Close()
-	sessions := map[string]string{}
 	var root, session, newest string
 	var replies []string
 	for rows.Next() {
@@ -620,7 +616,6 @@ func readInboxAgentRows(
 		for _, reply := range replies {
 			read.replies = append(read.replies, reply)
 			read.roots[reply] = root
-			sessions[reply] = session
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -628,36 +623,31 @@ func readInboxAgentRows(
 	}
 	slices.Sort(read.agentRoots)
 	slices.Sort(read.replies)
-	read.sessions = make([]string, 0, len(read.replies))
-	for _, reply := range read.replies {
-		read.sessions = append(read.sessions, sessions[reply])
-	}
 	return nil
 }
 
 func lockInboxReadOwners(
-	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
-	lock func(context.Context, pgx.Tx, ...store.Owner) error,
+	ctx context.Context, tx pgx.Tx, documents, issues []string, lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
-	documents := make([]store.Owner, 0, len(read.documents))
-	for _, document := range read.documents {
-		documents = append(documents, store.ArtifactOwner(document))
+	owners := make([]store.Owner, 0, len(documents))
+	for _, document := range documents {
+		owners = append(owners, store.ArtifactOwner(document))
 	}
-	if err := lock(ctx, tx, documents...); err != nil {
+	if err := lock(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock the marked threads' documents: %w", err)
 	}
-	issues := make([]store.Owner, 0, len(read.issues))
-	for _, issue := range read.issues {
-		issues = append(issues, store.IssueOwner(issue))
+	owners = make([]store.Owner, 0, len(issues))
+	for _, issue := range issues {
+		owners = append(owners, store.IssueOwner(issue))
 	}
-	if err := lock(ctx, tx, issues...); err != nil {
+	if err := lock(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock the marked threads' issues: %w", err)
 	}
 	return nil
 }
 
 func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error {
-	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
+	projects = distinctProjects(projects)
 	owners := make([]store.Owner, 0, len(projects))
 	for _, project := range projects {
 		owners = append(owners, store.ProjectOwner(project))
@@ -668,66 +658,6 @@ func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error 
 	return events.LockProjectRows(ctx, tx, projects...)
 }
 
-type inboxReadMarked struct {
-	marked int
-	keys   []string
-}
-
-func writeInboxThreadMarks(
-	ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads, query string, mark []any, seen ...any,
-) (inboxReadMarked, error) {
-	moved := inboxReadMarked{}
-	args := append(inboxMarkArgs(login, mark, read.threads), read.threadProjects())
-	rows, err := tx.Query(ctx, query, append(args, seen...)...)
-	if err != nil {
-		return moved, err
-	}
-	defer rows.Close()
-	projects := map[string]struct{}{}
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			return moved, err
-		}
-		moved.marked++
-		projects[project] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return moved, err
-	}
-	moved.keys = slices.Sorted(maps.Keys(projects))
-	return moved, nil
-}
-
-func inboxMarkArgs(login string, mark []any, rows []string) []any {
-	return append(append([]any{login}, mark...), rows)
-}
-
-func (s *Server) markInboxReadAgentReplies(
-	ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads,
-) ([]string, int, error) {
-	rows, err := tx.Query(ctx, inboxReadMarkAgentReplies, login, read.sessions, read.replies)
-	if err != nil {
-		return nil, 0, fmt.Errorf("mark the inbox's agent replies read: %w", err)
-	}
-	defer rows.Close()
-	sessions, roots := map[string]struct{}{}, map[string]struct{}{}
-	for rows.Next() {
-		var session, reply string
-		if err := rows.Scan(&session, &reply); err != nil {
-			return nil, 0, fmt.Errorf("scan a marked agent reply: %w", err)
-		}
-		sessions[session] = struct{}{}
-		roots[read.roots[reply]] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("mark the inbox's agent replies read: %w", err)
-	}
-	touched := slices.Sorted(maps.Keys(sessions))
-	if len(touched) > 0 {
-		if err := pruneAgentReplies(ctx, tx, login, touched); err != nil {
-			return nil, 0, err
-		}
-	}
-	return touched, len(roots), nil
+func distinctProjects(projects []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(projects)))
 }

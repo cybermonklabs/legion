@@ -8,6 +8,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
+        "agent_marks.go",
         "base_message_index.go",
         "beside.go",
         "causes.go",
@@ -15,6 +16,7 @@ go_library(
         "clock.go",
         "clones.go",
         "commit_times.go",
+        "conversations.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",
@@ -75,6 +77,7 @@ go_library(
         "server_template.go",
         "set_viewer_nohooks.go",
         "set_viewer_testhooks.go",
+        "snoozes.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",

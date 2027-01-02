@@ -303,6 +303,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
+		userAgentsRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
@@ -315,6 +316,10 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 	} {
 		text, err := render()
 		if err != nil {

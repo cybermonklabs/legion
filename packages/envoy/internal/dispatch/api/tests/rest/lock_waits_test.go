@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -56,12 +57,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		insert into user_threads (login, thread_id, kind, project_key, read_through) values ($1, $2::uuid, 'message', 'WAIT', now())
 	`, login, post); err != nil {
-		t.Fatalf("write the caller's Inbox row of the post's conversation: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($2::uuid, $1, now())
-	`, login, post); err != nil {
-		t.Fatalf("write the caller's dismissal of the post's conversation: %v", err)
+		t.Fatalf("write the caller's row of a thread: %v", err)
 	}
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
@@ -100,9 +96,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	requestKey := func(ctx context.Context, tx pgx.Tx) error {
 		return core.RecoveryHandle[core.BroadcastRecovery]{}.HoldUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
-	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
-	}
+	marks := func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login) }
 	agentArtifacts := func(ctx context.Context, tx pgx.Tx) error {
 		return documentkit.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
 	}
@@ -120,9 +114,6 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error {
 		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{post})
-	}
-	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{post})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
 		return inbox.LockInboxThreadsForTest(ctx, tx, login, post, "WAIT")
@@ -153,8 +144,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: issuekit.LockDeploymentIssueDependenciesForTest, Wait: issuekit.LockDeploymentIssueDependenciesForTest},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
-		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksAloneForTest)},
-		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksBesideTheInboxForTest)},
+		{Name: "a person's marks (lockPersonMarks)", Hold: marks, Wait: marks},
 		{Name: "a direct post's row, which its take and a reply to its block lock (lockDirectPost)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn posts (lockWithdrawnPosts)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
@@ -163,7 +153,6 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a request's key (HoldUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
-		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
 		{Name: "a command run's plan writes (lockGoingWrites)", Hold: goingWrites, Wait: goingWrites},
@@ -310,7 +299,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		holder := apitest.HoldGateThread(t, database)
 		answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read",
 			map[string]any{"read_through": through}, "alice")
-		storetest.WaitForStatementBehind(t, database, holder.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
+		storetest.WaitForStatementBehind(t, database, holder.Tx, marks.LockThreadsForTest+" nowait")
 		holder.Release()
 		if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK || apitest.MarkedBy(t, response) != 1 {
 			t.Fatalf("mark-all once the table holder let go: status=%d body=%s, want 200 marking one thread",

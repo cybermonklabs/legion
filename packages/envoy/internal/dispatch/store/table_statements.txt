@@ -454,17 +454,18 @@ task_run_starts_fill_unreadable duty | the versions in which no reading found wh
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
-user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | replaces user_agent_thread_dismissed
-user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until no running build reads it beside user_threads, then INFRA-10505 deletes it | into user_threads | replaces user_agent_thread_dismissed
+user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
+user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
+user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agents holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
 user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
-user_ask_snooze mark | until when a person put a question aside | until user_threads holds its rows, then INFRA-10505 deletes it | into user_threads
+user_agents mark | what a person marked on a session: read, cleared and pinned | replaces user_agent_read
+user_ask_snooze mark | until when a person put a question aside | until no release reads or writes it, then INFRA-10505 deletes it | into user_threads
 user_document_reads mark | the version of a document that a person last read
-user_issue_state mark | what a person marked on an issue: pinned, dismissed, and how far they read
+user_issue_state mark | what a person marked on an issue: pinned, the items that they pinned in it, and how far they read
 user_sessions actor | a number for each person that, raised by one, ends all of that person's browser sign-ins
-user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, and whether the person dismissed it
+user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, whether the person dismissed it, and until when they put a question aside; of a conversation with a session, how far they read it and whether they dismissed it
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported

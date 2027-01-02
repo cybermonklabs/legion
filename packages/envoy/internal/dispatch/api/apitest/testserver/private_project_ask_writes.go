@@ -124,7 +124,6 @@ func (rig *PrivateProjectRig) AskWritten(t *testing.T, issue, ask string) string
 		       || '; project events ' || (select count(*) from events e join issues i on i.project_key = e.project_key where i.key = $1)
 		       || '; comments ' || (select count(*) from comments where issue_key = $1)
 		       || '; followers ' || coalesce((select string_agg(session_id, ',' order by session_id) from ask_followers where ask_id = $2::uuid), '')
-		       || '; snoozes ' || coalesce((select string_agg(login || ' ' || snoozed_until::text, ',' order by login) from user_ask_snooze where ask_id = $2::uuid), '')
 		       || '; agreements ' || coalesce((select string_agg(login || ' ' || agreed_at::text, ',' order by login) from agreements where ask_id = $2::uuid), '')
 		       || '; definitions ' || (select count(*) from definitions where ask_id = $2::uuid)
 		       || '; rewrite ' || coalesce((select state from ask_rewrites where ask_id = $2::uuid), 'none')

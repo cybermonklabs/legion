@@ -398,7 +398,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 		var pinned bool
 		if err := rig.database.Pool.QueryRow(context.Background(),
-			`select exists (select from user_agent_pin where login = 'alice' and session_id = 'closed-session')`).Scan(&pinned); err != nil {
+			`select exists (select from user_agents where login = 'alice' and session_id = 'closed-session')`).Scan(&pinned); err != nil {
 			t.Fatalf("read the pin: %v", err)
 		}
 		if pinned {

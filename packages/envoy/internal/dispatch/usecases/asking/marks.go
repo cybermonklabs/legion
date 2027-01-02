@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,7 +25,7 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 		return nil, apicode.Refuse(apicode.SnoozeInput, "snoozed_until must be in the future")
 	case until != nil && target.Project == nil:
 		return nil, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
-	case target.Project == nil:
+	case target.Project == nil || target.Stands == nil:
 		return nil, nil
 	}
 	project, login := *target.Project, model.CanonicalLogin(who.ID)
@@ -34,11 +35,11 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	}
 	var changed bool
 	if until == nil {
-		changed, err = asks.Unsnooze(ctx, tx, lock, project, login, askID)
+		changed, err = marks.Unsnooze(ctx, tx, lock, project, login, askID)
 	} else {
 		var stored time.Time
 		var previous *time.Time
-		stored, previous, err = asks.Snooze(ctx, tx, lock, project, login, askID, *until)
+		stored, previous, err = marks.Snooze(ctx, tx, lock, project, login, askID, *target.Stands, *until)
 		changed = previous == nil || !previous.Equal(stored)
 	}
 	if errors.Is(err, asks.ErrNone) {

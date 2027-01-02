@@ -77,7 +77,7 @@ type pagedMarks struct {
 
 var pagedMarksOf = map[string]pagedMarks{
 	"issue": {
-		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, dismissed, seq",
+		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, pinned_items, seq",
 		from: `from user_issue_state where login = $1`,
 		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
 	},
@@ -172,10 +172,10 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
-		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.comment_id`,
+		rows: `select r.thread_id::text, r.dismissed_at from user_threads r
+		where r.login = $1 and r.agent_session_id is not null and r.dismissed_at is not null and ($2::text is null or r.thread_id::text = $2)`,
+		seen:  `exists (select 1 from comments marked where marked.id = r.thread_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.thread_id`,
 	},
 }
 

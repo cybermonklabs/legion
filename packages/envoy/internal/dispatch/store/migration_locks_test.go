@@ -124,6 +124,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		userAgentsMigration: {
+			"key_fills":        {"RowExclusiveLock"},
+			"user_agent_pin":   {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_read":  {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_state": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},

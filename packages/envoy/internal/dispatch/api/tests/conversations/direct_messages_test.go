@@ -352,11 +352,10 @@ func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T)
 	}
 }
 
-// The Clear is the other half of that state. user_agent_state (migration 0033) is keyed on the
-// actor id as written, and every identity now names a person by their lowercase email (the
-// trusted header lowercases, the sign-in pool's username is lowercased, migrate-people rewrites
-// the rows older images wrote under a login's display casing), so a viewer's Clear is one row
-// whatever casing reaches the header.
+// The Clear is the other half of that state. user_agents is keyed on the person's canonical login,
+// and every identity names a person by their lowercase email (the trusted header lowercases, the
+// sign-in pool's username is lowercased), so a viewer's Clear is one row whatever casing reaches
+// the header.
 func TestClearIsKeyedOnTheCanonicalPerson(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
@@ -967,21 +966,6 @@ func TestRepliesReadByIDAgainRecordNoEvent(t *testing.T) {
 	}
 }
 
-func readByIDRows(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	read, err := database.Pool.Query(context.Background(), `
-		select login || '/' || reply_id::text from user_agent_reply_read order by 1
-	`)
-	if err != nil {
-		t.Fatalf("read user_agent_reply_read: %v", err)
-	}
-	rows, err := pgx.CollectRows(read, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read user_agent_reply_read: %v", err)
-	}
-	return rows
-}
-
 func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID string) string {
 	t.Helper()
 	var answer string
@@ -1000,13 +984,11 @@ func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID stri
 	return answer
 }
 
-// A reply at or before the session's read mark is read whatever user_agent_reply_read holds, so
-// the write that moves the mark deletes the rows of that viewer's replies from that session it
-// passes, and only those: a reply read by id that the mark has not reached keeps its row and stays
-// read, and so do the viewer's rows for another session and another viewer's rows for this one,
-// though their replies are older than the mark. The login is mixed-case so a delete keyed on
-// another spelling would leave rows.
-func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
+// A reply at or before the session's read mark is read, and one that the person read by its id stays
+// read while the mark has not reached it and after the mark passed it. The mark of one session says
+// nothing of another session, and one person's mark nothing of another person's. The login is
+// mixed-case, so a mark keyed on another spelling would leave a reply unread.
+func TestAReadMarkLeavesNothingUnreadThatItPasses(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
 	otherSession := seedDirectAnswer(t, database, "alice", "s2")
@@ -1034,9 +1016,9 @@ func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
 	}
 }
 
-// Reading by id a reply the session's read mark has already passed changes nothing: no row comes
-// back for the mark to delete again, and no event goes out. A broadcast page revisited while the
-// session has an unread reply elsewhere sends such replies again.
+// Reading by id a reply the session's read mark has already passed changes nothing, and no event
+// goes out. A broadcast page revisited while the session has an unread reply elsewhere sends such
+// replies again.
 func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := testserver.DirectConversationFrom(t, "alice")
@@ -1054,14 +1036,8 @@ func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_replies": []string{answer.ID}})
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_through": answer.CreatedAt})
-	if got := readByIDRows(t, database); len(got) != 0 {
-		t.Fatalf("after a read mark through the answer: rows %v, want none", got)
-	}
 	before := announced()
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_replies": []string{answer.ID}})
-	if got := readByIDRows(t, database); len(got) != 0 {
-		t.Fatalf("after reading by id an answer the mark passed: rows %v, want none", got)
-	}
 	if got := announced(); got != before {
 		t.Fatalf("after reading by id an answer the mark passed: %d events, want still %d", got, before)
 	}

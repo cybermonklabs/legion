@@ -29,7 +29,7 @@ func lockOwnAgentReplyMarks(ctx context.Context, tx pgx.Tx, direct *DirectPost, 
 	if model.CanonicalLogin(opener) != login {
 		return "", nil
 	}
-	return login, core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox)
+	return login, core.LockPersonMarks(ctx, tx, login)
 }
 
 const ownAgentReplyOpener = `

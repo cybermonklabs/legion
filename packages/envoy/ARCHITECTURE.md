@@ -975,13 +975,40 @@ The six share one module, which pins their dependency versions, and one image; t
   Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
+- `internal/dispatch/marks` alone writes the tables `user_threads`, `user_agents`, `user_issue_state` and `user_document_reads`, which hold what each person read, dismissed, cleared, put aside and pinned.
+  Beside it, the database's own triggers write the rows of a thread when somebody posts there.
+  `checks/marks` refuses a statement elsewhere that writes one of the four, and a read of `user_threads` that asks for no part in the thread and gives no reason in the list there.
+
+- The table `user_agents` holds what a person marked on an agent: up to when they read the conversation with it, up to when they cleared it, and when they pinned it.
+  A person has one row for an agent, under their canonical login, and only while they have a mark on it.
+  The time of a read moves only forward, and a new clear takes the place of the one before, also at an earlier time.
+  The caller holds the lock of the person's marks (`core.LockPersonMarks`) and appends the event `user_agent_state.updated`.
+  Each other package reads the table itself.
+
+- For a build that does not know `user_agents`, the database keeps the tables `user_agent_read`, `user_agent_state` and `user_agent_pin`.
+  The trigger `user_agents_to_old_tables` carries each mark to them, and `user_agents_from_old_table` carries what such a build writes there back, both in the transaction of the write.
+  Both name the columns they carry, so a write of the row-security keys alone fires neither.
+  No program of this release reads or writes the three tables, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
+- For a build that does not know `user_threads.snoozed_until` and `user_issue_state.pinned_items`, the database keeps what such a build reads and writes: the table `user_ask_snooze` and the column `user_issue_state.dismissed`.
+  Triggers carry each snooze and each list of pinned items over with the statement that writes it, in both directions.
+  Each names the columns that it carries, so the key fill, which writes only keys, does not run it.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
+- Each write of a conversation's marks takes the lock of the person alone, and then locks the first posts.
+  A reply locks its first post too, so a write reads either none of it or the whole of it.
+  A build that does not know these rows takes the lock of the person shared and then a row of `user_agent_comment_thread_dismissed`, so the two builds never wait for each other in a circle.
+  For such a build, triggers keep that table equal to `user_threads` in both directions, and put each reply up to `read_through` into `user_agent_reply_read`.
+  No program of this release reads or writes that table, so it can go once production cannot return to such a build.
+  `user_agent_reply_read` stays: no program writes it, and each read of what is unread asks it.
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
-  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_comment_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
@@ -2545,14 +2572,25 @@ The six share one module, which pins their dependency versions, and one image; t
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
-- A row of `user_threads` without `read_through` gives its person no part in the thread, and a row without `project_key` is a conversation with an agent.
-  Both columns are `not null`, so the schema refuses both kinds of row, and the rules below let a later schema permit them.
+- A row of `user_threads` without `read_through` holds a person's snooze of a question alone, which the constraint `user_threads_snooze_alone` asks for, and gives the person no part in the thread.
+  A row without `project_key` is a conversation with an agent, which `agent_session_id` names: a constraint permits exactly one of the two columns in a row.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
-  A mention that an edit adds gives no part.
+  A mention that an edit adds gives no part, and neither does one in an agent's reply to a delivered comment or message.
+  The end of a snooze deletes a row that gives no part, and leaves in any other what the person read and dismissed, and its `version`.
+
+- A conversation with an agent has a row in `user_threads` only from the first mark of its person on.
+  So each list of conversations starts from their first posts, and reads the marks as one set (`inboxsql.ConversationMarks`).
+  The row holds the dismissal, and in `read_through` the time up to which the person read the replies.
+  A reply is unread while it is later than that time and than the person's time on the agent, and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  A read moves the time forward, to the last reply that the person saw before the first one that they missed (`inboxsql.ConversationReads`).
+  They missed an unread reply of the conversation's own agent that the request did not show, and a reply of any agent that they may read and the credential of the request may not.
+  So a credential that sees less than its person marks no reply as read that it hid.
+  A reply that is stored with an earlier time moves the time back to just before it, by a trigger, and is unread.
+  Each later reply that the person had read stays read, because `user_agent_reply_read` names it.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
