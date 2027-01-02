@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In Oh My Pi, an unsubscribe of an issue's topic before the session has read its list no longer takes a topic
+  of the session's role off the listener's list at the next start. An issue's topic has two spellings, and only
+  the one that the role was given was spared.
+time: 2027-01-02T06:20:00Z
+custom:
+  Issue: INFRA-9352

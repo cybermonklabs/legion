@@ -26,6 +26,7 @@ export interface SessionWay {
   readonly held: HeldMessages;
   readonly transport: SessionTransport;
   readonly unnamedStops: Set<string>;
+  readonly followsBack: PromiseWithResolvers<void>;
   readonly started: Promise<void>;
   readonly relay: RelayStart | undefined;
   readonly hasLeft: boolean;
@@ -46,6 +47,7 @@ export function openSessionWay({
 }: SessionWaySetup): SessionWay {
   let relay: RelayStart | undefined;
   let lastView: Promise<RecordView> | undefined;
+  const followsBack = Promise.withResolvers<void>();
   const savedView = async (): Promise<RecordView> => {
     const saved = await recordOf(setup.sessionId);
     const read = await saved?.records.read(saved.binding);
@@ -54,6 +56,9 @@ export function openSessionWay({
   };
   const transport = openSessionTransport({
     ...setup,
+    ...(setup.removals === undefined
+      ? {}
+      : { removals: { ...setup.removals, followsBack: followsBack.promise } }),
     view: () => lastView ?? records.view(),
     save: (payload) => records.save("native-session", payload),
     mail: async () => ({
@@ -83,6 +88,7 @@ export function openSessionWay({
     held,
     transport,
     unnamedStops: new Set(),
+    followsBack,
     started: transport.start(),
     get relay() {
       return relay;
