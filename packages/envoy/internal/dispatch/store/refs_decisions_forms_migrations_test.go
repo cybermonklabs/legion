@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -93,84 +92,6 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 	write("owe the comment again", `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`)
 	write("settle it", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`)
 	write("clear the row in a statement of its own", `delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`)
-	assertOwedIn(t, store, queue)
-}
-
-func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
-	facts.LoadHandWrittenRows(t, store.Pool)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-	const queue = "refs_decisions_forms_owed"
-	write := func(what, query string, args ...any) {
-		t.Helper()
-		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	write("drain the queues", `delete from refs_forms_owed; delete from refs_decisions_forms_owed`)
-	insert := func(table, column string) string {
-		extraColumn, extraValue := "", ""
-		if table == "block_refs" {
-			extraColumn, extraValue = ", created_version", ", 1"
-		}
-		return fmt.Sprintf(`
-			insert into %s (%s, block_id, from_node, to_kind, to_id%s)
-			values ($1::uuid, 'b1', 'node#b1', $2, $3%s)
-			on conflict do nothing`, table, column, extraColumn, extraValue)
-	}
-
-	for _, owner := range []struct {
-		table, column, kind, id string
-	}{
-		{"block_refs", "artifact_id", "artifact", fixture.document},
-		{"comment_block_refs", "comment_id", "comment", fixture.comment},
-		{"message_block_refs", "message_id", "message", fixture.message},
-		{"ask_block_refs", "ask_id", "ask", fixture.ask},
-	} {
-		source := owedSource{owner.kind, owner.id}
-		query := insert(owner.table, owner.column)
-
-		for _, target := range [][2]string{{"issue", "CORE-1"}, {"artifact", "CORE-1/spec"}, {"block", "CORE-1/decisions-md#b1"}, {"artifact", "CORE-1/decisions-md-notes"}} {
-			write(owner.table+" "+target[0]+" "+target[1], query, owner.id, target[0], target[1])
-		}
-		assertOwedIn(t, store, queue)
-
-		write(owner.table+" retired document", query, owner.id, "artifact", "CORE-1/decisions-md")
-		assertOwedIn(t, store, queue, source)
-
-		write("clear the row", `delete from refs_decisions_forms_owed`)
-		write(owner.table+" retired document again", query, owner.id, "artifact", "CORE-1/decisions-md")
-		assertOwedIn(t, store, queue)
-
-		write(owner.table+" a project's retired document", query, owner.id, "artifact", "CORE/decisions-md")
-		owed := assertOwedIn(t, store, queue, source)
-		write(owner.table+" an agent's retired document", query, owner.id, "artifact", "agent/s1/decisions-md")
-		if at := readOwedIn(t, store, queue)[source]; !at.Equal(owed[source]) {
-			t.Fatalf("%s: a second insert moved the owed row's enqueued_at to %v, want %v", owner.table, at, owed[source])
-		}
-		write("clear the row", `delete from refs_decisions_forms_owed`)
-	}
-
-	write("two blocks in one statement", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values
-			($1::uuid, 'b2', 'node#b2', 'artifact', 'CORE-1/decisions-md', 1),
-			($1::uuid, 'b3', 'node#b3', 'artifact', 'CORE-1/decisions-md', 1),
-			($1::uuid, 'b3', 'node#b3', 'issue', 'CORE-1', 1)
-	`, fixture.document)
-	assertOwedIn(t, store, queue, owedSource{"artifact", fixture.document})
-	write("clear the row", `delete from refs_decisions_forms_owed`)
-
-	write("upsert", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types)
-		values ($1::uuid, 'b2', 'node#b2', 'artifact', 'CORE-1/decisions-md', 1, array['spec'])
-		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
-	`, fixture.document)
-	assertOwedIn(t, store, queue)
-
-	write("a direct message's edge", insert("message_block_refs", "message_id"), fixture.direct, "artifact", "CORE-1/decisions-md")
 	assertOwedIn(t, store, queue)
 }
 

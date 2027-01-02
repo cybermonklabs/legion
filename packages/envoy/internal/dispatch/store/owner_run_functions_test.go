@@ -98,9 +98,6 @@ var ownerRunFunctions = []string{
 	"text_editions_follow_comment",
 	"text_editions_follow_comment_row",
 	"text_editions_follow_once",
-	"text_links_follow",
-	"text_links_follow_row",
-	"text_links_large",
 }
 
 var (

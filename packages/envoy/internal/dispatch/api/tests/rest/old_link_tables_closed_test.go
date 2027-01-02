@@ -55,7 +55,7 @@ func TestNoSaveOfATextWritesAnOldPlaceOfALink(t *testing.T) {
 	nothing("after a question")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+link+".")
 	nothing("after a comment")
-	current := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+	current := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"/body", nil, "alice")
 	edited := apitest.PutCommentBody(t, handler, comment.ID, []string{current.Header().Get("ETag")}, map[string]any{"body": "See " + requirement + "."})
 	apitest.WantStatus(t, "edit the comment", edited, http.StatusOK)
 	nothing("after an edit of the comment")
