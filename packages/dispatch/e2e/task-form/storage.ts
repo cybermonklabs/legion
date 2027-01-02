@@ -116,14 +116,18 @@ export async function awaitAskReconciliation(
     .poll(async () => {
       const live = await getArtifactText(id, trees);
       const rows = await storedRows(id);
+      const durable = await durableReading(id);
+      const typedStates: unknown[] = [];
+      walk(durable.tree, (node) => {
+        if (node.type === "ask") typedStates.push(node.attrs?.state ?? null);
+      });
       reconciliation.live = live;
       reconciliation.version_rows = rows;
-      return { ...rows, asks: live.asks };
-    })
-    .toEqual({ ...expectedRows, asks: expectedRegistry });
-  const durable = await durableReading(id);
-  reconciliation.reconciled_durable = durable;
-  expectFormReading(durable.tree, entry);
+      reconciliation.reconciled_durable = durable;
+      return { ...rows, asks: live.asks, typedStates };
+    }, "the settlement takes the typed state off the live text and saves no version for it")
+    .toEqual({ ...expectedRows, asks: expectedRegistry, typedStates: [null] });
+  expectFormReading((await durableReading(id)).tree, entry);
 }
 
 interface TaskBoxQuote {
@@ -350,13 +354,9 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
     expect(durable.tree).toEqual(changed(beforeDurable.tree));
     if (entry.name === askControlName) {
       const markdown = entry.markdown.replace(' state="open"', "").replace(first, word);
-      expect(rows).toEqual({
-        count: 3,
-        markdown: entry.markdown.replace(' state="open"', ""),
-        number: 3,
-      });
-      expect(stored).toEqual({ count: 4, markdown, number: 4 });
-      expect(answer.version?.number).toBe(4);
+      expect(rows).toEqual({ count: 2, markdown: entry.markdown, number: 2 });
+      expect(stored).toEqual({ count: 3, markdown, number: 3 });
+      expect(answer.version?.number).toBe(3);
       expect(version.markdown).toBe(markdown);
       expect(after.markdown).toBe(markdown);
     }
