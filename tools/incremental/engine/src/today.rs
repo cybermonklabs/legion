@@ -734,6 +734,18 @@ impl Today {
         let Some(file) = self.asks_layers.clone().filter(|_| from.plugin.is_some() && !held.is_empty()) else {
             return Ok(());
         };
+        // The answers of before it asks: to keep what comes, each thing that it rests on can be looked at anew. Compared with
+        // them later is a look by the exact clock: the file system's stands still for some milliseconds, and a look from before
+        // the question would serve again.
+        let mut was: Map<QuestionNo, Answer> = Map::default();
+        for key in &held {
+            self.layered_grounds(&from.store.facts, asker).have(key.1, |rest| {
+                if World::answers(from.store.facts.questions.get(rest)) {
+                    was.entry(rest).or_insert_with(|| self.answer(asker, rest).clone());
+                }
+                false
+            });
+        }
         let (found, layers) = (self.found.clone(), self.layers.clone());
         let (unlayered, dropped) = (self.unlayered.clone(), self.dropped.clone());
         let (partly, late) = (self.partly.clone(), self.late.clone());
@@ -755,9 +767,9 @@ impl Today {
             let of = asker.map_or(String::new(), |asker| format!(", for {}", self.name(asker)));
             let is_same = now.is_some_and(|now| now.is_as(&kept.found));
             let is_moved = |rest: QuestionNo| {
-                let (rest, was) = (from.store.facts.questions.get(rest), self.answer(asker, rest));
-                World::answers(rest)
-                    && from.world.anew_since(Some(from.world.now()), || from.world.answer(rest)).as_ref() != Some(was)
+                let Some(was) = was.get(&rest) else { return false };
+                let rest = from.store.facts.questions.get(rest);
+                from.world.anew_since(Some(SystemTime::now()), || from.world.answer_now(rest)).as_ref() != Some(was)
             };
             let is_moved = !is_same && self.layered_grounds(&from.store.facts, asker).have(key.1, is_moved);
             let how = if is_same {

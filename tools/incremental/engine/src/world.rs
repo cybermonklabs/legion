@@ -1903,7 +1903,8 @@ impl World {
         self.held.borrow().keys().cloned().collect()
     }
 
-    fn answer_now(&self, question: &Question) -> Option<Answer> {
+    /// Today's answer, whatever [`World::answer`] keeps of it.
+    pub(crate) fn answer_now(&self, question: &Question) -> Option<Answer> {
         self.answer_through(question, LINKS)
     }
 
