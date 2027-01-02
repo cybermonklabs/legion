@@ -203,7 +203,7 @@ func (tries *rowTries) again(err error) bool {
 		return tries.held <= keyFillHeldTries
 	}
 	tries.ranOut++
-	return tries.ranOut < keyFillRowTries
+	return tries.ranOut < keyFillRowTries-1
 }
 
 func (s *Store) fillBriefly(ctx context.Context, guard *keyFillGuard, fill func(pgx.Tx) error) error {
