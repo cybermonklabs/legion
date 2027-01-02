@@ -8,28 +8,28 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func ReadEntries(t *testing.T, handler http.Handler, key string) []issues.DecisionEntryForTest {
+func ReadEntries(t *testing.T, handler http.Handler, key string) []nodes.DecisionEntryForTest {
 	t.Helper()
 	return ReadIssueDecisions(t, handler, key).Entries
 }
 
-func EntryKey(entry issues.DecisionEntryForTest) string { return entry.Node.Kind + ":" + entry.Node.ID }
+func EntryKey(entry nodes.DecisionEntryForTest) string { return entry.Node.Kind + ":" + entry.Node.ID }
 
-func EntriesByNode(entries []issues.DecisionEntryForTest) map[string]issues.DecisionEntryForTest {
-	byNode := make(map[string]issues.DecisionEntryForTest, len(entries))
+func EntriesByNode(entries []nodes.DecisionEntryForTest) map[string]nodes.DecisionEntryForTest {
+	byNode := make(map[string]nodes.DecisionEntryForTest, len(entries))
 	for _, entry := range entries {
 		byNode[EntryKey(entry)] = entry
 	}
 	return byNode
 }
 
-func RequireEntry(t *testing.T, entries []issues.DecisionEntryForTest, what, node string) issues.DecisionEntryForTest {
+func RequireEntry(t *testing.T, entries []nodes.DecisionEntryForTest, what, node string) nodes.DecisionEntryForTest {
 	t.Helper()
 	entry, found := EntriesByNode(entries)[node]
 	if !found {
@@ -38,7 +38,7 @@ func RequireEntry(t *testing.T, entries []issues.DecisionEntryForTest, what, nod
 	return entry
 }
 
-func ShapedTargets(entry issues.DecisionEntryForTest) []string {
+func ShapedTargets(entry nodes.DecisionEntryForTest) []string {
 	targets := make([]string, 0, len(entry.Shaped))
 	for _, link := range entry.Shaped {
 		targets = append(targets, link.To.ID)
@@ -47,7 +47,7 @@ func ShapedTargets(entry issues.DecisionEntryForTest) []string {
 	return targets
 }
 
-func ShapedLink(t *testing.T, entry issues.DecisionEntryForTest, target string) displaymodel.DecisionLink {
+func ShapedLink(t *testing.T, entry nodes.DecisionEntryForTest, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {

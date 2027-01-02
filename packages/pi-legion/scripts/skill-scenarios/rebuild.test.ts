@@ -4262,7 +4262,7 @@ test("rebuild answers a planning case's document edit and approval request", asy
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
     ["POST", "/api/v2/artifacts/art-21/edits", true],
-    ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
+    ["POST", "/api/v2/artifacts/art-21/approval-requests", true],
   ]);
 });
 

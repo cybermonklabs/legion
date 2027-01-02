@@ -155,8 +155,13 @@ func timelineFoldedSpans(runs []timelineRun, limit int) ([]timelineAgentSpan, in
 		alone       int
 	}
 	groups := map[spanGroup][]timelineAgentSpan{}
+	unended := 0
 	for i, run := range runs {
 		if run.StartedAt == nil {
+			continue
+		}
+		if run.Result != nil && run.EndedAt == nil {
+			unended++
 			continue
 		}
 		key := spanGroup{agent: cmp.Or(run.SessionID, run.Agent), role: run.Role}
@@ -184,7 +189,7 @@ func timelineFoldedSpans(runs []timelineRun, limit int) ([]timelineAgentSpan, in
 	slices.SortFunc(spans, compareTimelineAgentSpans)
 	omitted := max(len(spans)-limit, 0)
 	spans = spans[omitted:]
-	return spans, omitted
+	return spans, omitted + unended
 }
 
 func compareTimelineAgentSpans(a, b timelineAgentSpan) int {

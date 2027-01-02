@@ -27,21 +27,21 @@ import {
 import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { ViewportAnchor } from "../../components/ViewportAnchor";
 import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { nearestScroll } from "../../lib/readers-place";
+import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { compareTimestamps } from "../../lib/timestamps";
+import { overlaps } from "../../lib/viewport-watch";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
 import { useReadAgainFocus } from "../doc/read-again-focus";
-import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
-import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { overlaps } from "../shell/viewport-watch";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
@@ -284,6 +284,7 @@ export function IssueHistory({
         : undefined;
   if (pageFailure !== heldFailure) setHeldFailure(pageFailure);
   const nextPageFailed = pageFailure !== undefined;
+  const moreReads = pressReads && !nextPageFailed;
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
@@ -647,15 +648,14 @@ export function IssueHistory({
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {
                 pressed.start(
-                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  { before: heldParts(), control, kind: "more", reads: moreReads },
                   (node) => control.contains(node)
                 );
               }
               keepEntryBeside("under");
-              if (pressReads) {
-                setAsked(true);
-                readOlderPage();
-              } else {
+              setAsked(moreReads);
+              if (moreReads) readOlderPage();
+              else {
                 setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
               }
             }}

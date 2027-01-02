@@ -833,8 +833,10 @@ func (s *Server) readCheckDefectChecks(ctx context.Context, issue string, tasks 
 		return nil, nil
 	}
 	var failed bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from check_results
-		where check_issue_key = $1 and verdict = 'fail' and id = any($2::uuid[]))`, issue, named).Scan(&failed); err != nil || !failed {
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (select 1 from check_results
+			where check_issue_key = $1 and verdict = 'fail' and id = any($2::uuid[]))`, issue, named).Scan(&failed)
+	}); err != nil || !failed {
 		return nil, err
 	}
 	return issuekit.Of(s.Server).CheckDefectChecks(ctx, issue)
