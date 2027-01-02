@@ -3088,9 +3088,9 @@ case $verb in
         insights='{"queryInsightsEnabled": false, "queryPlansPerMinute": null, "recordClientAddress": null}'
         [ ! -e "$FAKE_DIR/insights.$inst" ] || insights='{"queryInsightsEnabled": true, "queryPlansPerMinute": 0, "recordClientAddress": false}'
         insights=$(jq -cn --argjson i "$insights" --argjson f "${FAKE_INSIGHTS:-null}" '$i + $f')
-        # prepare's 1x clone (PART ending in -m1) answers an address of its own.
+        # prepare's 1x clone (PART ending in -m1), made or started, answers an address of its own.
         addr=${FAKE_SCRATCH_ADDRESS:-10.9.8.7}
-        [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
+        [[ "${sq[0]} ${sq[2]:-}" != "clone "*-m1 && "${sq[0]} ${sq[1]}" != "start "*-m1-* ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
           --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --argjson insights "$insights" --arg gone "$gone" --argjson held "$held" --arg av "$available" '{name: $n,
