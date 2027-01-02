@@ -40,7 +40,7 @@ def validate_owned_args(name, args):
             if not separator or len(pieces) != 2 or pieces[0] not in singular_locations or not pieces[1]:
                 fail("%s: Go test argument %r must expand to one word; use a singular location expansion" % (name, arg))
             literal += pieces[1] + rest
-        if not literal or any([char in literal for char in " \t\r\n\v\f\"'".elems()]):
+        if not literal or any([not char.strip() or char in "\"'" for char in literal.elems()]):
             fail("%s: Go test argument %r must expand to one word; pass each flag and value separately" % (name, arg))
 
 def _part_name(name, number):

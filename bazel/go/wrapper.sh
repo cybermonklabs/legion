@@ -223,11 +223,11 @@ else
     echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
   fi
   "$helper" plan "$target" "$selection" "$declared" "$partition" "$tagged_run" "$own_run" "$caller_run" \
-    "$own_skip" "$caller_skip" "$bazel_filter" > "$selection/plan" || exit "$?"
+    "$own_skip" "$caller_skip" "$bazel_filter" "$extra_tests" > "$selection/plan" || exit "$?"
   IFS= read -r disjoint < "$selection/plan"
-  effective_run=$(cat "$selection/run"; printf .)
+  effective_run=$(cat "$selection/run" && printf .)
   effective_run=${effective_run%.}
-  effective_skip=$(cat "$selection/skip"; printf .)
+  effective_skip=$(cat "$selection/skip" && printf .)
   effective_skip=${effective_skip%.}
   if [ "$disjoint" = true ]; then
     echo "wrapper.sh: $target: the target's selection and the caller's filter have no tests in common on this target" >&2

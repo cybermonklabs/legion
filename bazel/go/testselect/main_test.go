@@ -17,6 +17,7 @@ func TestSelection(t *testing.T) {
 		shard, selected                                       []string
 		run, skip, errorText                                   string
 		disjoint                                               bool
+		extraTests                                             bool
 	}{
 		{
 			name: "separate parent alternatives", owned: `^TestFirst$/^first|^TestOther$/^second$`, caller: `^Test`,
@@ -44,6 +45,9 @@ func TestSelection(t *testing.T) {
 			name: "known name on another shard", caller: `^TestFirst$`, shard: []string{"TestOther"}, run: noMatch, disjoint: true,
 		},
 		{
+			name: "benchmark-only run", caller: `^$`, extraTests: true, run: noMatch, disjoint: true,
+		},
+		{
 			name: "unknown name on any shard", caller: `^TestGhost$`, shard: []string{"TestOther"}, errorText: "no tests matched filter ^TestGhost$",
 		},
 		{
@@ -51,7 +55,7 @@ func TestSelection(t *testing.T) {
 		},
 		{
 			name: "skip leaves a parent in its own first branch", ownSkip: `^TestFirst$/^left$|^TestFirst$`, callerSkip: `^TestOther$`,
-			selected: []string{"TestFirst", "TestWith_Space"}, skip: `^(TestOther)$|^TestFirst$/^left$`,
+			selected: []string{"TestFirst", "TestWith_Space"}, skip: `^(TestOther)$|^TestFirst$/^left$|^TestFirst$/`,
 		},
 		{
 			name: "single skip keeps its original text", ownSkip: "^TestFirst$/^has\u00a0space$|^TestFirst$",
@@ -60,6 +64,10 @@ func TestSelection(t *testing.T) {
 		{
 			name: "partial skip sorted behind a full skip", ownSkip: `^TestFirst$/^child$/^grandchild$`, callerSkip: `^TestFirst$/^child$`,
 			selected: declared, skip: `^TestFirst$/^child$|^TestFirst$/^child$/^grandchild$`,
+		},
+		{
+			name: "mixed depths with partially overlapping paths are refused", ownSkip: `^TestFirst$/^left$/^deep$|^TestFirst$/left`, callerSkip: `^TestOther$`,
+			errorText: "cannot combine exclusions for TestFirst at level 2",
 		},
 		{
 			name: "malformed skips cannot cancel", ownSkip: `[`, callerSkip: `]`, errorText: "invalid regexp for element 0 of -test.skip",
@@ -71,7 +79,7 @@ func TestSelection(t *testing.T) {
 			if shard == nil {
 				shard = declared
 			}
-			plan, err := selectTests(declared, shard, []string{row.tagged, row.owned, row.caller, row.ownSkip, row.callerSkip, row.bazel})
+			plan, err := selectTests(declared, shard, []string{row.tagged, row.owned, row.caller, row.ownSkip, row.callerSkip, row.bazel}, row.extraTests)
 			if row.errorText != "" {
 				if err == nil || !strings.Contains(err.Error(), row.errorText) {
 					t.Fatalf("error = %v, want %q", err, row.errorText)

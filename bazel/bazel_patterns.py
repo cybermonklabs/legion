@@ -188,8 +188,7 @@ def bazel_args(args) -> list:
 
 def flag_value(args, flag):
     """The last scalar flag value, as two words or `flag=value`, or None when absent.
-    Go test and packages/envoy/scripts/database-skips-check.sh, which reads a target's
-    -test.run and -test.skip, both replace earlier assignments; keep empty values too.
+    A Go binary replaces earlier assignments with the last value, even an empty one.
     Bazel's `$$` is read as `$`."""
     value = None
     for i, arg in enumerate(args):

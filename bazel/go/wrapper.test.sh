@@ -554,7 +554,7 @@ selection_row literal-child-within-owned-prefix observe_children left \
 selection_row per-parent-child-alternatives observe_run 'TestMine TestOther' \
   2 "$work/select-inner" -test.run '^TestMine$/^left$|^TestOther$/^right$' -test.run '^Test(Mine|Other)$'
 merged_skips_keep_parent() {
-  observe_children right 2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$' &&
+  observe_children '' 2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$' &&
     grep -qxF 'ran=TestMine TestOther' "$work/select.out"
 }
 selection_row merged-skips-keep-parent merged_skips_keep_parent

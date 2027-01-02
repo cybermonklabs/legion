@@ -46,7 +46,7 @@ func command(args []string) error {
 		return writeNames(args[4], slices.DeleteFunc(listed, func(line string) bool {
 			return !topLevel.MatchString(line) || printedByTestMain(line)
 		}))
-	case len(args) == 11 && args[0] == "plan":
+	case len(args) == 12 && args[0] == "plan":
 		dir := args[2]
 		declared, err := readNames(args[3])
 		if err != nil {
@@ -56,7 +56,7 @@ func command(args []string) error {
 		if err != nil {
 			return err
 		}
-		plan, err := selectTests(declared, shard, args[5:])
+		plan, err := selectTests(declared, shard, args[5:11], args[11] != "")
 		if err != nil {
 			return err
 		}
@@ -169,7 +169,7 @@ type selection struct {
 	disjoint           bool
 }
 
-func selectTests(declared, shard []string, args []string) (selection, error) {
+func selectTests(declared, shard []string, args []string, extraTests bool) (selection, error) {
 	compiled := make(map[string]*regexp.Regexp)
 	match := func(pattern, name string) (bool, error) {
 		re := compiled[pattern]
@@ -203,6 +203,9 @@ func selectTests(declared, shard []string, args []string) (selection, error) {
 		skips = append(skips, skip)
 	}
 	for _, run := range runs {
+		if extraTests && (run.text == "^$" || run.text == noMatch) {
+			continue
+		}
 		if run.text != "" && !slices.ContainsFunc(declared, func(name string) bool {
 			return run.includes([]string{name}, match)
 		}) {
@@ -222,7 +225,10 @@ func selectTests(declared, shard []string, args []string) (selection, error) {
 			presentSkips = append(presentSkips, skip)
 		}
 	}
-	plan.skip = mergeSkips(declared, presentSkips, match)
+	plan.skip, err = mergeSkips(declared, presentSkips, match)
+	if err != nil {
+		return selection{}, err
+	}
 	inShard := nameSet(shard)
 	var branches []simpleMatch
 	positiveOnTarget := false
@@ -312,39 +318,87 @@ func serialize(branches []simpleMatch) string {
 	return strings.Join(parts, "|")
 }
 
-func mergeSkips(declared []string, skips []selector, match func(string, string) (bool, error)) string {
+func mergeSkips(declared []string, skips []selector, match func(string, string) (bool, error)) (string, error) {
 	switch len(skips) {
 	case 0:
-		return ""
+		return "", nil
 	case 1:
-		return skips[0].text
+		return skips[0].text, nil
 	}
 	var whole []string
+	var nested []simpleMatch
 	for _, name := range declared {
-		if slices.ContainsFunc(skips, func(s selector) bool { return s.excludes([]string{name}, match) }) {
+		path := []string{name}
+		if slices.ContainsFunc(skips, func(s selector) bool { return s.excludes(path, match) }) {
 			whole = append(whole, name)
+			continue
+		}
+		for _, skip := range skips {
+			var preceding []simpleMatch
+			for _, branch := range alternatives(skip.filterMatch) {
+				if ok, _ := branch.matches(path, match); !ok {
+					continue
+				}
+				projected := append(simpleMatch{anchor(name)}, branch[1:]...)
+				resolved, err := preserveSkipOrder(name, projected, preceding, match)
+				if err != nil {
+					return "", err
+				}
+				nested = append(nested, resolved)
+				preceding = append(preceding, projected)
+			}
 		}
 	}
-	var merged []simpleMatch
+	slices.SortStableFunc(nested, func(a, b simpleMatch) int { return len(a) - len(b) })
 	if len(whole) != 0 {
-		merged = append(merged, simpleMatch{anchoredList(whole)})
+		nested = append([]simpleMatch{{anchoredList(whole)}}, nested...)
 	}
-	for _, skip := range skips {
-		branches := alternatives(skip.filterMatch)
-		for i, branch := range branches {
-			if len(branch) < 2 {
+	return serialize(nested), nil
+}
+
+func preserveSkipOrder(parent string, branch simpleMatch, preceding []simpleMatch, match func(string, string) (bool, error)) (simpleMatch, error) {
+	for {
+		shadowed, overlaps := false, false
+		for _, earlier := range preceding {
+			if len(earlier) <= len(branch) {
 				continue
 			}
-			if slices.ContainsFunc(branches[:i], func(earlier simpleMatch) bool {
-				return len(earlier) > len(branch) && slices.Equal(earlier[:len(branch)], branch)
-			}) {
-				continue
-			}
-			merged = append(merged, branch)
+			contained, possible := pathOverlap(earlier, branch, match)
+			shadowed = shadowed || contained
+			overlaps = overlaps || possible
 		}
+		if shadowed {
+			branch = append(slices.Clone(branch), "")
+			continue
+		}
+		if overlaps {
+			return nil, fmt.Errorf("cannot combine exclusions for %s at level %d without changing their order", parent, len(branch))
+		}
+		return branch, nil
 	}
-	slices.SortStableFunc(merged, func(a, b simpleMatch) int { return len(a) - len(b) })
-	return serialize(merged)
+}
+
+func pathOverlap(earlier, branch simpleMatch, match func(string, string) (bool, error)) (contained, possible bool) {
+	contained = true
+	for level, narrow := range branch {
+		wide := earlier[level]
+		if wide == "" || wide == narrow {
+			continue
+		}
+		if name, ok := literal(narrow); ok {
+			if selects, _ := match(wide, name); !selects {
+				return false, false
+			}
+			continue
+		}
+		if name, ok := literal(wide); ok {
+			if selects, _ := match(narrow, name); !selects {
+				return false, false
+			}
+		}
+		contained = false
+	}
+	return contained, true
 }
 
 type intersectionError struct {
