@@ -1002,7 +1002,7 @@ describe("a start on a conversation with messages from before", () => {
     sessionId,
     source: "dispatch",
     person: {
-      resource: "message" as const,
+      resource: "comment" as const,
       id: "message-a",
       target: `session:${sessionId}`,
       mode: "steer" as const,
@@ -1024,7 +1024,7 @@ describe("a start on a conversation with messages from before", () => {
     shown: false,
     answer: {
       kind: "dispatch-answer",
-      resource: "message",
+      resource: "comment",
       id: "message-a",
       attempt: 1,
       confirmedAt: 1,

@@ -38,12 +38,11 @@ const CORRECTED = "Where is the new dashboard?";
 const LATER_ATTEMPTS = [
   ["a Retry in another mode", { mode: "aside" }],
   ["a corrected Retry", { body: CORRECTED, editedAt: "2027-01-01T00:00:00.000Z" }],
-  ["a post's Retry in another mode", { mode: "aside", post: true }],
 ] as const satisfies readonly (readonly [string, PersonMail])[];
 
 const mailsOf = (change: PersonMail) =>
   ({
-    1: personMail({ post: change.post === true }),
+    1: personMail(),
     2: personMail({ ...change, attempt: 2 }),
   }) as const;
 
@@ -182,15 +181,15 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
     dispatch.refusesReads = { status, code };
   };
   const NEVER_SAID = [
-    ["says that the message is gone", refusesReads(404, "MESSAGE_NOT_FOUND")],
+    ["says that the message is gone", refusesReads(404, "COMMENT_NOT_FOUND")],
     ["refuses the read", refusesReads(403, "FORBIDDEN")],
     [
       "shows no attempt of this session",
       (dispatch: RecordedDispatch) => {
         const answer = dispatch.answer.bind(dispatch);
         const withoutAttempts = async (answered: Response | Promise<Response>) => {
-          const { message } = (await (await answered).json()) as { readonly message: object };
-          return Response.json({ message: { ...message, deliveries: [] }, replies: [] });
+          const { comment } = (await (await answered).json()) as { readonly comment: object };
+          return Response.json({ comment: { ...comment, deliveries: [] }, replies: [] });
         };
         dispatch.answer = (url, init) => {
           const answered = answer(url, init);

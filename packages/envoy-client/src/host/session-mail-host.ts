@@ -40,6 +40,7 @@ import {
   isSameAttempt,
   isSameMessage,
   MAY_BE_A_REPEAT,
+  postOf,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
@@ -1270,12 +1271,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     admit: () => void
   ): Promise<HostWord> => {
     const { identity, owed, person, rendered, signal } = entry;
+    const answered = person ?? rendered.lateDelivery;
     const isRejected = rendered.rejectedDelivery !== undefined;
     if (owed !== undefined) {
-      if (owed.debt.delivery !== undefined || person === undefined)
+      if (owed.debt.delivery !== undefined || answered === undefined)
         return isRejected ? "never" : known(entry);
-      const { mode = person.mode } = owed.identity.person ?? {};
-      const delivery = { ...person, mode };
+      const { mode = answered.mode } = owed.identity.person ?? {};
+      const delivery = { ...answered, mode };
       const adopted = { ...owed, debt: { ...owed.debt, delivery }, ...factsOf(entry) };
       await counted(entry, append({ kind: "owed", payload: adopted }));
       payAgain(adopted, delivery);
@@ -1297,11 +1299,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
               },
             }
           : {}),
-        ...(person === undefined
+        ...(answered === undefined
           ? {}
           : {
               recoverCommand: () =>
-                entry.running === undefined ? recover(entry, person) : atOnce(entry.running),
+                entry.running === undefined ? recover(entry, answered) : atOnce(entry.running),
+            }),
+        ...(person === undefined
+          ? {}
+          : {
               tellHidden: () => saveAndSend(entry, person, { error: SHOWN_BEFORE_UPDATE_REFUSAL }),
             }),
         ...(person !== undefined && entry.mail.elsewhere === "yes" && isCommand(entry)
@@ -1477,7 +1483,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           mail.isMarkedRepeat ||
           (harness.knowsHandOver?.(identity) !== true &&
             handOvers.some((begun) =>
-              identity.person === undefined
+              postOf(identity) === undefined
                 ? isSameMessage(begun, identity)
                 : isSameAttempt(begun, identity)
             )) ||
@@ -1495,7 +1501,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
-    if (person !== undefined && mail.givenAt === undefined)
+    if ((person ?? rendered.lateDelivery) !== undefined && mail.givenAt === undefined)
       entry.running = harness.stillHandling(identity);
     if (entry.running !== undefined) {
       entry.mayHaveBeenSeen = true;

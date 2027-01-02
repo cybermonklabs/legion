@@ -52,6 +52,7 @@ import { type ModSession, modSession } from "../src/mod-session"
 import { writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
+import { personPost } from "./dispatch-frames"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { comesWithinAMinute, heldClock, holdsRequest, losesOnePost, startMod } from "./started-mod"
@@ -1417,7 +1418,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
     state: userTurnState(join(dir, "turns.json"), { handled: [], commands: [], rows: [] }),
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => ({ message_id: messageId, body, delivery: mode }),
+        acceptCommentDelivery: async () => ({ comment_id: messageId, body, delivery: mode }),
       }) as unknown as DispatchClient,
     reply: async (_delivery, result, sessionId) => {
       replies.push({ result, sessionId })
@@ -1435,24 +1436,14 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
       dedupe_key: `agent.${acceptingSessionId}.${messageId}:${mode}`,
       issued_at: 1_760_000_000_000,
       payload_summary: body,
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body,
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            id: messageId,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${acceptingSessionId}`,
-          },
-        },
-        delivery: { attempt: 1, mode },
-      }),
+      payload: JSON.stringify(
+        personPost({
+          session: acceptingSessionId,
+          postId: messageId,
+          body,
+          mode,
+        }),
+      ),
       trace_id: "trace-command",
     }),
     acceptingSessionId,

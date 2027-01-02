@@ -152,7 +152,7 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 	r.restart()
 	session, _ := r.agentSession()
 	before := len(r.endpoint.requestBodies())
-	r.receive(messageHandoff(session, "m-1", 1, "When do plums ripen?"))
+	r.receive(postHandoff(session, "m-1", 1, "When do plums ripen?"))
 	r.drain()
 	q := r.only()
 	posts := r.dispatch.posts()
@@ -183,7 +183,7 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 		}
 		return answered(req, "Plum."), nil
 	}
-	plain.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	plain.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	plain.drain()
 	if q := plain.only(); q.State != store.QuestionPosted {
 		t.Fatalf("question = %s; want posted with no web_search tool", q.State)
@@ -193,7 +193,7 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 func TestARestartRecordsAnUnknownSearchAndLooksNothingUp(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "When do plums ripen?"))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "When do plums ripen?"))
 	q := r.only()
 	q.State, q.UpdatedAt = store.QuestionGenerating, testNow
 	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {

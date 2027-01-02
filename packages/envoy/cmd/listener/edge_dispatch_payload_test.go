@@ -180,7 +180,7 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 		row{"an event of the token's project whose payload is no object, which the plugin reads as no event",
 			ownWith(strings.Replace(privEvent, `"payload":{`, `"payload":"PUB","x":{`, 1)), unread},
 		row{"a targeted message of the token's project carrying a comment's delivery line",
-			dispatchFrame(t, "a targeted message of the token's project carrying a comment's delivery line"), unread},
+			dispatchFrame(t, "a targeted message of the token's project carrying a comment's delivery line"), framePasses()},
 		row{"a mention of the token's project whose comment lacks its mentions",
 			withPayload(t, privMention, strings.Replace(payloadOf(t, privMention), `"mentions":[],`, ``, 1)), unread},
 		row{"control: a session's own message whose payload names another project", []byte(payloadJSON(t, contracts.Envelope{
@@ -738,9 +738,32 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 	for _, kind := range []string{"ask.follower_added", "ask.follower_removed"} {
 		t.Run(kind, func(t *testing.T) {
 			targeted := dispatchFrame(t, kind+" on PUB-1, sent to one session")
-			verdict := edgeFrameVerdict(nil, []string{"PUB", "PRIV"}, storedScope(payloadSession, own, targeted))
-			if verdict.action != frameDrop || verdict.reason != withheldDispatchProjectUnread {
-				t.Fatalf("targeted follower frame was admitted: %+v", verdict)
+			var written struct {
+				Event json.RawMessage `json:"event"`
+			}
+			if err := json.Unmarshal([]byte(payloadOf(t, targeted)), &written); err != nil {
+				t.Fatal(err)
+			}
+			routed := withPayload(t, targeted, string(written.Event))
+			for _, projects := range [][]string{{"PUB"}, {"PUB", "PRIV"}} {
+				shown := func(data []byte) (contracts.Envelope, map[string]json.RawMessage) {
+					verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, own, data))
+					if verdict.action != framePass {
+						t.Fatalf("a readable follower frame was withheld from a reader of %v: %+v", projects, verdict)
+					}
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(verdict.data(data), &envelope); err != nil {
+						t.Fatal(err)
+					}
+					envelope.Payload = ""
+					return envelope, frameprojects.Read(verdict.data(data)).Event
+				}
+				envelope, event := shown(targeted)
+				wantEnvelope, wantEvent := shown(routed)
+				if !reflect.DeepEqual(envelope, wantEnvelope) || payloadJSON(t, event) != payloadJSON(t, wantEvent) {
+					t.Errorf("a reader of %v gets %+v %s from the targeted follower frame, want what the routed one shows: %+v %s",
+						projects, envelope, payloadJSON(t, event), wantEnvelope, payloadJSON(t, wantEvent))
+				}
 			}
 			for _, shape := range []string{"retained", "question", "approval", "fresh"} {
 				t.Run(shape, func(t *testing.T) {

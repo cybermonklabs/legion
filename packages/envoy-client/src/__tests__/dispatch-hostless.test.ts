@@ -114,17 +114,20 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
     Response.json(
       routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
     ),
-  [`GET /api/v1/messages/${PICTURED}`]: () =>
+  [`GET /api/v1/comments/${PICTURED}`]: () =>
     Response.json({
-      message: {
+      comment: {
         id: PICTURED,
         issue_key: null,
+        artifact_id: null,
         author: { kind: "human", id: "h" },
         body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
-        target: null,
-        in_reply_to: null,
-        deliveries: [],
+        anchor: null,
+        resolved: false,
+        mentions: [],
+        reply_to: null,
         created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
       },
       replies: [],
     }),
@@ -458,7 +461,7 @@ describe("with no host, on a device sign-in", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch read says a picture it shows is written to no file, and prints the rest as under a host", async () => {
-    const argv = ["read", "--message", PICTURED];
+    const argv = ["read", "--comment", PICTURED];
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
     expect(hosted.code, hosted.stdout).toBe(0);
     const pictureLine = /^- picture: \S+ \(image\/png, 16 bytes\)$/;

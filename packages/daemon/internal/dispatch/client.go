@@ -736,13 +736,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			var whole func(ctx context.Context, key, id string) (noticePost, error)
-			switch event.Type {
-			case "comment.created":
-				whole = c.commentBody
-			case "message.created":
-				whole = c.messageBody
-			default:
+			if event.Type != "comment.created" && event.Type != "message.created" {
 				continue
 			}
 			var post struct {
@@ -765,7 +759,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			byWriter := author.Actor == Actor(writer) && (author.Proven || c.session == "" && author.Owner == nil)
 			body := post.Body
 			if post.BodyTruncated {
-				read, err := whole(ctx, key, post.ID)
+				read, err := c.commentBody(ctx, key, post.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -805,30 +799,6 @@ func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (noticePos
 		return noticePost{}, fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
 	}
 	return post, nil
-}
-
-func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePost, error) {
-	var thread struct {
-		noticePost
-		Replies []noticePost `json:"replies"`
-	}
-	err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread)
-	if routeEnded(err) {
-		return c.commentBody(ctx, key, id)
-	}
-	if err != nil {
-		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
-	}
-	for _, post := range append([]noticePost{thread.noticePost}, thread.Replies...) {
-		if post.ID != id {
-			continue
-		}
-		if post.Body == "" {
-			return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
-		}
-		return post, nil
-	}
-	return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: its conversation does not hold it", id, key)
 }
 
 func ArtifactPath(id string) string {

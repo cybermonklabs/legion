@@ -205,7 +205,7 @@ export async function acceptUserTurn(
   if (!handled) await options.handle(key, delivery);
   try {
     options.checkRecipient();
-    const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS[delivery.resource]);
+    const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.comment);
     if (dispatch === undefined) {
       if (request !== undefined)
         throw new RetainedTakeError("The retained Dispatch acceptance has no session credential");
@@ -223,22 +223,15 @@ export async function acceptUserTurn(
       actor: { id: options.actorId, kind: "session" as const },
       ...(firstHandling === undefined ? {} : { firstHandling }),
     };
-    const args = [
+    const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(
       delivery.id,
       delivery.attempt,
       take,
       options.checkRecipient,
       timing,
-      request?.key,
-    ] as const;
-    let accepted: unknown;
-    if (delivery.resource === "comment") {
-      const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
-      accepted = { id, ...answer };
-    } else {
-      const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
-      accepted = { id, ...answer };
-    }
+      request?.key
+    );
+    const accepted: unknown = { id, ...answer };
     if (request !== undefined) {
       const owner = RetainedAccept.safeParse(accepted);
       if (

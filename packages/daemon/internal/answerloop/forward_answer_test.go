@@ -66,7 +66,7 @@ func newForwardRig(t *testing.T, reply rolestandin.Reply) *forwardRig {
 	r.restart()
 	r.conversation("ses_tester", testerToken, 0)
 	r.gate.set(r.gate.running, "ses_tester", true)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.scheduleOnce()
 	return r
 }
@@ -281,7 +281,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				r.busDown = true
 				r.conversation("ses_tester", testerToken, 0)
 				r.gate.set(r.gate.running, "ses_tester", true)
-				r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+				r.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 				r.scheduleOnce()
 				r.service = rolestandin.New(t, project, delivered)
 				r.cfg.Envoy = throughService{r.cfg.Envoy, r.service}

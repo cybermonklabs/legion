@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Actor, Ask, Comment, Message } from "@legion/contracts";
+import type { Actor, Ask, Comment } from "@legion/contracts";
 import { editedMark, withEditedMark } from "@legion/envoy-client/actor-text";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -56,7 +56,7 @@ export interface SourceAsk {
 export interface AgentText {
   readonly issue: string;
   readonly id: string;
-  readonly kind: "message" | "comment" | "ask";
+  readonly kind: "comment" | "ask";
   readonly body: string;
   readonly origin_session_title: string | null;
   readonly created_at: string;
@@ -71,7 +71,7 @@ function parseReference(text: string): Reference | undefined {
   return undefined;
 }
 
-function postWords(post: Pick<Comment | Message, "body" | "edited_at">): string | undefined {
+function postWords(post: Pick<Comment, "body" | "edited_at">): string | undefined {
   const body: string | undefined = post.body;
   if (body === undefined) return undefined;
   if (post.edited_at == null) return body;
@@ -83,7 +83,7 @@ function leftOutByDispatch(count: number, what: string): string {
   return count === 0 ? "" : `, ${count} ${what} whose words Dispatch left out`;
 }
 
-function standing(post: Pick<Comment | Message, "deleted_at">): boolean {
+function standing(post: Pick<Comment, "deleted_at">): boolean {
   return post.deleted_at == null;
 }
 
@@ -162,13 +162,6 @@ function sourceAsk(ask: Ask): SourceAsk | undefined {
   };
 }
 
-async function issueMessages(dispatch: ProductionDispatch, key: string): Promise<Message[]> {
-  return (await dispatch.messages(key)).flatMap(({ message, replies }) => [
-    message,
-    ...(replies ?? []),
-  ]);
-}
-
 function writeSource(out: string, name: string, files: Record<string, string>): string {
   const target = path.join(out, name);
   rmSync(target, { recursive: true, force: true });
@@ -178,34 +171,23 @@ function writeSource(out: string, name: string, files: Record<string, string>): 
 }
 
 async function fetchIssue(dispatch: ProductionDispatch, out: string, key: string): Promise<string> {
-  const [issue, messages, comments, asks] = await Promise.all([
+  const [issue, comments, asks] = await Promise.all([
     dispatch.issue(key),
-    issueMessages(dispatch, key),
     dispatch.comments(key),
     dispatch.asks(key),
   ]);
   const spec = await dispatch.artifactText(issue.primary_artifact_id);
-  const byPeople = {
-    messages: messages.filter(({ author }) => author.kind === "user"),
-    comments: comments.filter(({ author }) => author.kind === "user"),
-  };
-  const standingPosts = [
-    ...byPeople.messages.filter(standing).map((message) => ({
-      kind: "message" as const,
-      created_at: message.created_at,
-      text: postWords(message)?.trimEnd(),
-    })),
-    ...byPeople.comments.filter(standing).map((comment) => ({
-      kind: "comment" as const,
-      created_at: comment.created_at,
-      text: commentText(comment),
-      anchored: anchored(comment),
-    })),
-  ];
+  const byPeople = comments.filter(({ author }) => author.kind === "user");
+  const standingPosts = byPeople.filter(standing).map((comment) => ({
+    kind: "comment" as const,
+    created_at: comment.created_at,
+    text: commentText(comment),
+    anchored: anchored(comment),
+  }));
   const entries: Entry[] = standingPosts.flatMap(({ text, ...entry }) =>
     text === undefined ? [] : [{ ...entry, text }]
   );
-  const deleted = byPeople.messages.length + byPeople.comments.length - standingPosts.length;
+  const deleted = byPeople.length - standingPosts.length;
   const sourceAsks = asks.toSorted(byCreatedAt).flatMap((ask) => sourceAsk(ask) ?? []);
   const target = writeSource(out, key.toLowerCase(), {
     "title.txt": `${issue.title}\n`,
@@ -264,19 +246,8 @@ async function agentTexts(
 ): Promise<{ texts: AgentText[]; deleted: number; leftOut: number; issues: number }> {
   const issues = await dispatch.issues();
   const perIssue = await mapLimit(issues, CONCURRENCY, async ({ key }) => {
-    const [messages, comments, asks] = await Promise.all([
-      issueMessages(dispatch, key),
-      dispatch.comments(key),
-      dispatch.asks(key),
-    ]);
+    const [comments, asks] = await Promise.all([dispatch.comments(key), dispatch.asks(key)]);
     const bySessions = [
-      ...messages.map((message) => ({
-        kind: "message" as const,
-        author: message.author,
-        row: message,
-        stands: standing(message),
-        body: postWords(message),
-      })),
       ...comments.map((comment) => ({
         kind: "comment" as const,
         author: comment.author,
@@ -401,7 +372,7 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
       writeFileSync(file, `${JSON.stringify(texts, null, 2)}\n`);
       const count = (kind: AgentText["kind"]) => texts.filter((text) => text.kind === kind).length;
       io.out(
-        `${file}: ${texts.length} texts by sessions (${count("message")} messages, ${count("comment")} comments, ${count("ask")} asks) read from ${issues} issues, ${deleted} deleted posts left out${leftOutByDispatch(leftOut, "texts")}`
+        `${file}: ${texts.length} texts by sessions (${count("comment")} comments, ${count("ask")} asks) read from ${issues} issues, ${deleted} deleted posts left out${leftOutByDispatch(leftOut, "texts")}`
       );
       return 0;
     }

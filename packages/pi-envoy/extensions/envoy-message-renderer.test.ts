@@ -65,8 +65,10 @@ function card(fields: Record<string, unknown>): string {
   ).content;
 }
 
-function dispatchMessage(body: string): string {
+function directPost(body: string): string {
   const actor = { id: "alice", kind: "user" };
+  const id = "9d4bfad6-0000-4000-8000-000000000000";
+  const target = `session:${SESSION}`;
   return card({
     source: "dispatch",
     dedupe_key: "send-1",
@@ -79,14 +81,18 @@ function dispatchMessage(body: string): string {
           body,
           created_at: "2026-11-22T13:30:50Z",
           deliveries: [],
-          id: "9d4bfad6-0000-4000-8000-000000000000",
-          in_reply_to: null,
+          id,
+          artifact_id: null,
+          artifact_name: "",
+          ask_id: null,
+          direct_session_id: SESSION,
           issue_key: null,
-          target: `session:${SESSION}`,
+          mentions: [{ target, delivery: "steer", session_id: SESSION }],
+          reply_to: null,
         },
-        type: "message.created",
+        type: "comment.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt: 1, mode: "steer", comment_id: id, target },
     }),
     payload_summary: body,
   });
@@ -101,9 +107,9 @@ function roleHolderMessage(payload: string): string {
 }
 
 describe("a collapsed envoy-message card", () => {
-  test("shows the text of a message sent through Dispatch's message route", () => {
+  test("shows the text of a direct post", () => {
     const body = "Reply with the single word fromweb and nothing else.";
-    const lines = dispatchMessage(body).split("\n");
+    const lines = directPost(body).split("\n");
     const at = lines.indexOf(`      body: ${body}`);
     expect(at).toBeGreaterThan(12);
 
@@ -182,7 +188,7 @@ describe("a collapsed envoy-message card", () => {
   });
 
   test("shows a long expanded card whole", () => {
-    const long = dispatchMessage("Ship it?");
+    const long = directPost("Ship it?");
     expect(long.split("\n").length).toBeGreaterThan(12);
     expect(textRows(long, true)).toEqual(trimmed(long.split("\n")));
   });

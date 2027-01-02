@@ -11,7 +11,7 @@ import { createUserTurnRouter } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { conversationFrames, running, SESSION, settle, watchRequest } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 const temp = temporaryDirectories("claude-send-rows-")
@@ -71,10 +71,10 @@ async function terminalView() {
     tell: () => undefined,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (id: string) => ({
+        acceptCommentDelivery: async (id: string) => ({
           body: WORDS,
           delivery: "steer",
-          message_id: id,
+          comment_id: id,
         }),
       }) as unknown as DispatchClient,
     effortPicked: () => undefined,
@@ -100,7 +100,12 @@ async function terminalView() {
     state,
     send: async (messageId: string) => {
       const rendered = renderInbound(
-        personSendFrame({ body: WORDS, eventId: `evt-${messageId}`, messageId, session: SESSION }),
+        personPostFrame({
+          body: WORDS,
+          eventId: `evt-${messageId}`,
+          postId: messageId,
+          session: SESSION,
+        }),
         SESSION,
         legacyAgentSubject(SESSION),
       )

@@ -59,6 +59,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
+import { personPost } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { readSessionNoticeSync } from "./read-session-notice"
@@ -373,24 +374,15 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
     topic: DIRECT,
     issued_at: 1_760_000_000_000,
     payload_summary: "the untrusted envelope text",
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: null,
-        type: "message.created",
-        payload: {
-          id: messageId,
-          author: actor,
-          body: "the untrusted envelope text",
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-      },
-      delivery: { attempt: 1, mode: "steer" },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: SESSION,
+        postId: messageId,
+        body: "the untrusted envelope text",
+        mode: "steer",
+        author: actor,
+      }),
+    ),
   })
   const accepted: string[] = []
   const session = await startChannelSession(
@@ -410,9 +402,9 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
           sessionId: () => SESSION,
           dispatch: async () =>
             ({
-              acceptMessageDelivery: async (id: string) => {
+              acceptCommentDelivery: async (id: string) => {
                 accepted.push(id)
-                return { message_id: id, body: "Dispatch's stored body", delivery: "steer" }
+                return { comment_id: id, body: "Dispatch's stored body", delivery: "steer" }
               },
             }) as unknown as DispatchClient,
           session: modSession({
@@ -482,24 +474,15 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
     topic: DIRECT,
     issued_at: 1_760_000_000_000,
     payload_summary: "the untrusted envelope text",
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: null,
-        type: "message.created",
-        payload: {
-          id: messageId,
-          author: actor,
-          body: "the untrusted envelope text",
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-      },
-      delivery: { attempt: 1, mode: "steer" },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: SESSION,
+        postId: messageId,
+        body: "the untrusted envelope text",
+        mode: "steer",
+        author: actor,
+      }),
+    ),
   })
   const takes: string[] = []
   const modCalls: string[] = []
@@ -526,7 +509,7 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
           sessionId: () => SESSION,
           dispatch: async () =>
             ({
-              acceptMessageDelivery: async (id: string) => {
+              acceptCommentDelivery: async (id: string) => {
                 takes.push(id)
                 throw new DispatchServiceError(
                   "ACCEPT_WITHDRAWN",
@@ -583,24 +566,15 @@ const waitingSend = (id: string) =>
     topic: DIRECT,
     issued_at: 1_760_000_000_000,
     payload_summary: "Not that file.",
-    payload: JSON.stringify({
-      event: {
-        actor: SENDER,
-        issue_key: null,
-        type: "message.created",
-        payload: {
-          id,
-          author: SENDER,
-          body: "Not that file.",
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-      },
-      delivery: { attempt: 1, mode: "steer" },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: SESSION,
+        postId: id,
+        body: "Not that file.",
+        mode: "steer",
+        author: SENDER,
+      }),
+    ),
   })
 
 async function openWaiting(input: {
@@ -662,9 +636,9 @@ async function openWaiting(input: {
           sessionId: () => SESSION,
           dispatch: async () =>
             ({
-              acceptMessageDelivery: async (id: string) => {
+              acceptCommentDelivery: async (id: string) => {
                 accepts.push(id)
-                return { message_id: id, body: "Not that file.", delivery: "steer" }
+                return { comment_id: id, body: "Not that file.", delivery: "steer" }
               },
             }) as unknown as DispatchClient,
           session: claude,
@@ -905,24 +879,15 @@ it("with records, a Send that waits for the running turn holds back no later fra
       topic: DIRECT,
       issued_at: 1_760_000_000_000,
       payload_summary: "Not that file.",
-      payload: JSON.stringify({
-        event: {
-          actor,
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            id,
-            author: actor,
-            body: "Not that file.",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
+      payload: JSON.stringify(
+        personPost({
+          session: SESSION,
+          postId: id,
+          body: "Not that file.",
+          mode: "steer",
+          author: actor,
+        }),
+      ),
     })
   const open = async () => {
     const nats = new FakeNats()
@@ -961,12 +926,12 @@ it("with records, a Send that waits for the running turn holds back no later fra
             sessionId: () => SESSION,
             dispatch: async () =>
               ({
-                acceptMessageDelivery: async (id: string) => {
+                acceptCommentDelivery: async (id: string) => {
                   accepts.push(id)
-                  return { message_id: id, body: "Not that file.", delivery: "steer" }
+                  return { comment_id: id, body: "Not that file.", delivery: "steer" }
                 },
-                getMessageThread: async (id: string) => ({
-                  message: {
+                getComment: async (id: string) => ({
+                  comment: {
                     id,
                     body: "Not that file.",
                     deliveries: accepts.includes(id)
@@ -1936,24 +1901,15 @@ function btwFrame(label: string): { readonly raw: string; readonly id: string } 
       topic: DIRECT,
       issued_at: 1,
       payload_summary: `BTW ${label}`,
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: "CORE-1",
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body: `BTW ${label}`,
-            created_at: "2026-09-12T00:00:00Z",
-            deliveries: [],
-            id: "11111111-1111-4111-8111-111111111111",
-            in_reply_to: null,
-            issue_key: "CORE-1",
-            target: `session:${SESSION}`,
-          },
-          type: "message.created",
-        },
-        delivery: { attempt: 1, mode: "btw" },
-      }),
+      payload: JSON.stringify(
+        personPost({
+          session: SESSION,
+          postId: "11111111-1111-4111-8111-111111111111",
+          body: `BTW ${label}`,
+          mode: "btw",
+          issue: "CORE-1",
+        }),
+      ),
     }),
   }
 }
