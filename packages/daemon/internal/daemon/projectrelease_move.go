@@ -32,15 +32,28 @@ type releaseMove struct {
 	mu    sync.Mutex
 	mover *sandboxmove.Mover
 	err   error
+	// releases says the move is boot A's, which a release runs: under the actor runtime the move
+	// runs before each first start in an actor, and a release moves nothing.
+	releases bool
 }
 
+// set holds the actor runtime's move, which a release does not run.
 func (m *releaseMove) set(mover *sandboxmove.Mover, err error) {
+	m.hold(mover, err, false)
+}
+
+// setRelease holds the Sandbox runtime's move, which `legion project release --move` runs.
+func (m *releaseMove) setRelease(mover *sandboxmove.Mover, err error) {
+	m.hold(mover, err, true)
+}
+
+func (m *releaseMove) hold(mover *sandboxmove.Mover, err error, releases bool) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.mover, m.err = mover, err
+	m.mover, m.err, m.releases = mover, err, releases
 }
 
 // current answers the move, nil when this boot runs none, or why it could not build one.
@@ -55,12 +68,19 @@ func (m *releaseMove) current() (*sandboxmove.Mover, error) {
 
 // get answers the move for a release, or why this daemon cannot run one.
 func (m *releaseMove) get() (*sandboxmove.Mover, error) {
-	mover, err := m.current()
+	if m == nil {
+		return nil, api.ErrProjectReleaseCannotMove
+	}
+	m.mu.Lock()
+	mover, err, releases := m.mover, m.err, m.releases
+	m.mu.Unlock()
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("%w: %v", api.ErrProjectReleaseCannotMove, err)
 	case mover == nil:
 		return nil, api.ErrProjectReleaseCannotMove
+	case !releases:
+		return nil, fmt.Errorf("%w: this daemon runs the actor runtime, which moves each old Sandbox before its first start in an actor", api.ErrProjectReleaseCannotMove)
 	}
 	return mover, nil
 }

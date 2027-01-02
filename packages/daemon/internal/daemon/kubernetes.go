@@ -167,7 +167,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	}
 	p.releaseMove = &releaseMove{}
 	moveBuilt := func(rc *rest.Config, opts sandbox.Options, st *store.Store) {
-		p.releaseMove.set(newReleaseMover(cfg, rc, opts, st, opts.Log))
+		p.releaseMove.setRelease(newReleaseMover(cfg, rc, opts, st, opts.Log))
 	}
 	p.newRuntime = sandboxRuntime(reads.client, &opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, p.launchReads, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil, moveBuilt)

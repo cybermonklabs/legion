@@ -128,4 +128,16 @@ func TestTheMoveReadAnswersEachRecordItsListedSandboxesAndItsFaults(t *testing.T
 	if _, err := (&releaseMove{}).get(); !errors.Is(err, api.ErrProjectReleaseCannotMove) {
 		t.Fatalf("a release move with no mover = %v, want ErrProjectReleaseCannotMove", err)
 	}
+	actorsMove, sandboxMove, mover := &releaseMove{}, &releaseMove{}, &sandboxmove.Mover{}
+	actorsMove.set(mover, nil)
+	if _, err := actorsMove.get(); !errors.Is(err, api.ErrProjectReleaseCannotMove) || !strings.Contains(err.Error(), "actor runtime") {
+		t.Fatalf("a release on the actor runtime's move = %v, want ErrProjectReleaseCannotMove naming the actor runtime", err)
+	}
+	if got, err := actorsMove.current(); got != mover || err != nil {
+		t.Fatalf("the actor runtime's move reads %p, %v; want its mover for the read", got, err)
+	}
+	sandboxMove.setRelease(mover, nil)
+	if got, err := sandboxMove.get(); got != mover || err != nil {
+		t.Fatalf("a release on the Sandbox runtime's move = %p, %v; want its mover", got, err)
+	}
 }
