@@ -83,6 +83,9 @@ type Config struct {
 	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
 
+	// actorMetadataAddress is where an actor's metadata endpoint listens: MetadataAddress when empty.
+	actorMetadataAddress string
+
 	// actorActivation reads the actor's current activation UID at each call (ReadActorActivation).
 	actorActivation func() (string, error)
 	// volumeMounted answers whether the issue volume that holds the roles' saved reports is mounted;
@@ -330,11 +333,17 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) (<-chan struct{}, error) {
-	if cfg.Metadata == nil {
+	var metadata <-chan struct{}
+	var address string
+	switch {
+	case cfg.Actor:
+		metadata, address = ServeActorMetadata(ctx, cfg.actorMetadataAddress, logf)
+	case cfg.Metadata == nil:
 		return nil, nil
+	default:
+		metadata, address = serveMetadata(ctx, cfg, managers[0].guard.starter(), logf)
 	}
-	metadata, address := serveMetadata(ctx, cfg, managers[0].guard.starter(), logf)
-	if address == "" && cfg.Metadata.ServiceAccount != "" {
+	if address == "" && cfg.Metadata != nil && cfg.Metadata.ServiceAccount != "" {
 		return nil, errors.New("launcher: could not start the configured Google service account metadata endpoint")
 	}
 	for _, m := range managers {
@@ -793,6 +802,9 @@ func (c Config) validateSessionDatabase() error {
 func (c Config) validateMetadata() error {
 	if c.Metadata == nil {
 		return nil
+	}
+	if c.Actor {
+		return errors.New("launcher: the --metadata flags name a microVM pod's metadata endpoint: an actor's launcher serves its own, whose placeholder token the egress gateway replaces")
 	}
 	if err := namedInPart("the metadata endpoint",
 		namedFlag{"--metadata-workload-pool", c.Metadata.WorkloadPool},
@@ -1325,7 +1337,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 	}
-	env = metadataEnv(env, m.metadataAddress)
+	env = MetadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)

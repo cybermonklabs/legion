@@ -35,9 +35,26 @@ const actorsBlock = `runtime:
       cipher_api: cipher.internal:8443
       cipher_airlock: airlock.internal:9443
       session_store: pooler.internal:6432
+      tls_passthrough:
+        - compute.googleapis.com
+        - tunnel.cloudproxy.app
+        - farm.internal:8443
       google_apis: [storage.googleapis.com]
       build_endpoints: [build.cluster.internal]
+    workload_identity_provider: //iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc
 `
+
+// actorsProviderName is the workload identity provider that actorsBlock names; actorsProvider is its
+// line, actorsInspected the block's Google API and build endpoint lines before it, actorsGrade a
+// grade endpoint line, and actorsPassthrough the block's tls_passthrough lines, which come just
+// before actorsInspected.
+const (
+	actorsProviderName = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc"
+	actorsProvider     = "    workload_identity_provider: " + actorsProviderName + "\n"
+	actorsInspected    = "      google_apis: [storage.googleapis.com]\n      build_endpoints: [build.cluster.internal]\n"
+	actorsGrade        = "      grade_endpoints: [grade.cluster.internal]\n"
+	actorsPassthrough  = "      tls_passthrough:\n        - compute.googleapis.com\n        - tunnel.cloudproxy.app\n        - farm.internal:8443\n"
+)
 
 const actorsIssuers = `    actor_token_issuers:
       - url: https://issuer.staging.example
@@ -97,7 +114,9 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 			GitHub:         ActorEndpoint{"github.com", 443},
 			GoogleAPIs:     []ActorEndpoint{{"storage.googleapis.com", 443}},
 			BuildEndpoints: []ActorEndpoint{{"build.cluster.internal", 443}},
+			TLSPassthrough: []ActorEndpoint{{"compute.googleapis.com", 443}, {"tunnel.cloudproxy.app", 443}, {"farm.internal", 8443}},
 		},
+		WorkloadIdentityProvider: actorsProviderName,
 	}
 	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux != nil {
 		t.Fatalf("Runtime = %+v, want actors and no other block", cfg.Runtime)
@@ -242,6 +261,18 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
 		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
+		{"no workload identity provider while egress names a Google API and a build endpoint", actorsProvider, "",
+			"runtime.actors.workload_identity_provider is required while runtime.actors.egress names a Google API or a build or grade endpoint"},
+		{"no workload identity provider while egress names a grade endpoint", actorsInspected + actorsProvider, actorsGrade,
+			"runtime.actors.workload_identity_provider is required while runtime.actors.egress names a Google API or a build or grade endpoint"},
+		{"a workload identity provider in the https: form of the actor token's audience", actorsProviderName, "https:" + actorsProviderName,
+			"workload_identity_provider is \"https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc\", which is not a workload identity provider's full resource name"},
+		{"a workload identity provider named by the project's ID", "projects/123456789012/", "projects/theorem-agent-infra/",
+			"which is not a workload identity provider's full resource name"},
+		{"a workload identity pool with no provider", "/providers/oidc", "", "which is not a workload identity provider's full resource name"},
+		{"a workload identity provider of Google's reserved gcp- prefix", "/providers/oidc", "/providers/gcp-oidc",
+			"which is not a workload identity provider's full resource name"},
+		{"an empty workload identity provider", actorsProviderName, `""`, "runtime.actors.workload_identity_provider must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, actorsFile(t, tc.old, tc.new)), noEnv)
@@ -261,6 +292,99 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		if _, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: LoadForValidation = %v, want an error naming %q", name, err, tc.want)
 		}
+	}
+}
+
+// A block whose egress names no Google API and no build or grade endpoint needs no workload identity
+// provider: no rule gets a Google token. The control is the refusal of a block that keeps the Google
+// API and the build endpoint and drops the provider (TestTheActorsBlockRefusesEachMalformedKey).
+func TestTheActorsBlockWithNoGoogleAPIOrClusterEndpointNeedsNoWorkloadIdentityProvider(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, actorsInspected+actorsProvider, "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if a := cfg.Runtime.Actors; a.WorkloadIdentityProvider != "" || len(a.Egress.Inspected()) != 0 {
+		t.Fatalf("Runtime.Actors = %+v, want no provider and no inspected endpoint", a)
+	}
+}
+
+// The block takes the workload identity provider exactly as agent-infra renders it for production
+// and for staging: "//iam.googleapis.com/" and actoridentity.ProviderName of the pool's project
+// number (shared/substrate/actoridentity), the pool ate-actors and its provider oidc. The control is
+// the refusal of the same name in the https: form (TestTheActorsBlockRefusesEachMalformedKey).
+func TestTheActorsBlockTakesTheWorkloadIdentityProviderAgentInfraRenders(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"805240912354", "399840966146"} {
+		provider := "//iam.googleapis.com/" + "projects/" + number + "/locations/global/workloadIdentityPools/ate-actors/providers/oidc"
+		cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, actorsProviderName, provider)), noEnv)
+		if err != nil {
+			t.Errorf("the provider of project %s: LoadForValidation: %v", number, err)
+			continue
+		}
+		if got := cfg.Runtime.Actors.WorkloadIdentityProvider; got != provider {
+			t.Errorf("the provider of project %s was read as %q, want %q", number, got, provider)
+		}
+	}
+}
+
+// Each entry of egress.tls_passthrough is an exact DNS name that no other entry and no other key of
+// the egress block names: the gateway passes the host through unread, so it is neither a wildcard nor
+// an address, and it is neither inspected nor one of the block's fixed hosts. A host that another key
+// names is refused at any port. The control is the block itself, whose three entries load
+// (TestTheActorsBlockReadsEveryKey), and the block with no tls_passthrough, which reads none.
+func TestTheActorsBlockRefusesEachTLSPassthroughHostThatIsNoExactNameOrThatAnotherKeyNames(t *testing.T) {
+	t.Parallel()
+	const key = "runtime.actors.egress.tls_passthrough"
+	second := "        - tunnel.cloudproxy.app\n"
+	fixed := func(host, name string) (string, string) {
+		return strings.Replace(second, "tunnel.cloudproxy.app", host, 1),
+			key + `[1] is "` + host + `", whose host runtime.actors.egress.` + name + " names too"
+	}
+	type refusal struct {
+		name, old, new, want string
+	}
+	refusals := []refusal{
+		{"a wildcard", second, "        - \"*.cloudproxy.app\"\n", key + `[1] is "*.cloudproxy.app", whose host is not a DNS name`},
+		{"an IPv4 address", second, "        - 10.20.30.40\n", key + `[1] is "10.20.30.40", whose host is not a DNS name`},
+		{"an IPv6 address and port", second, "        - \"[2001:db8::7]:443\"\n", key + `[1] is "[2001:db8::7]:443", whose host is not a DNS name`},
+		{"an empty name", second, "        - \"\"\n", key + " must be an array of non-empty strings"},
+		{"a port with no name", second, "        - \":443\"\n", key + `[1] is ":443", whose host is not a DNS name`},
+		{"a name in capitals", second, "        - Tunnel.CloudProxy.app\n", key + `[1] is "Tunnel.CloudProxy.app", whose host is not a DNS name`},
+		{"the host and port of an earlier entry", second, second + "        - tunnel.cloudproxy.app:443\n",
+			key + `[2] is "tunnel.cloudproxy.app:443", whose host and port ` + key + "[1] names too"},
+		{"a Google API", "        - compute.googleapis.com\n", "        - storage.googleapis.com\n",
+			key + `[0] is "storage.googleapis.com", whose host runtime.actors.egress.google_apis[0] names too`},
+		{"a build endpoint at another port", second, "        - build.cluster.internal:8443\n",
+			key + `[1] is "build.cluster.internal:8443", whose host runtime.actors.egress.build_endpoints[0] names too`},
+		{"a grade endpoint at another port", "        - farm.internal:8443\n" + actorsInspected, "        - grade.cluster.internal:8443\n" + actorsInspected + actorsGrade,
+			key + `[2] is "grade.cluster.internal:8443", whose host runtime.actors.egress.grade_endpoints[0] names too`},
+		{"a token route's host", second, "        - launcher-token.internal\n",
+			"runtime.actors.token_routes.launcher names launcher-token.internal, which the egress gateway also passes through"},
+	}
+	for _, host := range []struct{ host, name string }{
+		{"envoy.internal", "envoy_wss"}, {"envoy-http.internal", "envoy_listener"}, {"dispatch.internal", "dispatch"},
+		{"cipher.internal", "cipher_api"}, {"airlock.internal", "cipher_airlock"}, {"pooler.internal", "session_store"},
+		{"model-gateway.internal.theorem.dev", "model_gateway"}, {"github.com", "github"},
+	} {
+		line, want := fixed(host.host, host.name)
+		refusals = append(refusals, refusal{"the fixed host " + host.name, second, line, want})
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := LoadForValidation(writeConfigFile(t, actorsFile(t, tc.old, tc.new)), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, actorsPassthrough, "")), noEnv)
+	if err != nil {
+		t.Fatalf("control: the block with no tls_passthrough: LoadForValidation: %v", err)
+	}
+	if got := cfg.Runtime.Actors.Egress.TLSPassthrough; got != nil {
+		t.Fatalf("control: the block with no tls_passthrough read %v, want none", got)
 	}
 }
 

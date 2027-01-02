@@ -52,6 +52,8 @@ go_test(
     name = "actors_test",
     size = "small",
     srcs = [
+        "checks_google_client_test.go",
+        "checks_reach_test.go",
         "cleanup_test.go",
         "names_test.go",
         "owners_fake_test.go",
@@ -98,6 +100,8 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//status",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
     ],
 )
 

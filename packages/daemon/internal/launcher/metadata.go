@@ -36,6 +36,18 @@ const (
 	WorkloadIdentityTokenFile     = "token"
 )
 
+// An actor's metadata endpoint answers a placeholder token and names this account beside default:
+// the Cloud SDK takes no account that a metadata server lists as default alone. The placeholder is
+// no credential. The egress gateway puts the Google token of the workload identity provider's
+// exchange in its place on each request to a Google API or to a build or grade endpoint, and it
+// replaces an Authorization header only where the request carries one, so a client that found no
+// credential would send none and get no token.
+const (
+	actorMetadataAccount  = "actor"
+	actorPlaceholderToken = "legion-actor-placeholder"
+	placeholderLifetime   = time.Hour
+)
+
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider                string
 	ServiceAccount                                string
@@ -43,17 +55,40 @@ type MetadataConfig struct {
 	address, tokenFile, tokenURL                  string
 	readTimeout, idleTimeout, tlsHandshakeTimeout time.Duration
 	tlsTimeouts                                   tlstimeout.Recorder
+	// placeholder serves an actor's endpoint: its token is actorPlaceholderToken, with no exchange.
+	placeholder bool
 }
 
 func (c MetadataConfig) listenAddress() string { return cmp.Or(c.address, MetadataAddress) }
 
+// metadata is the metadata endpoint the launcher serves, or nil for none. An actor's launcher
+// always serves one, whose token is a placeholder that the egress gateway replaces: the actor holds
+// no Google credential. A microVM pod's launcher serves the endpoint that its flags name.
+func (c Config) metadata() *MetadataConfig {
+	if c.Actor {
+		return &MetadataConfig{placeholder: true, address: c.actorMetadataAddress}
+	}
+	return c.Metadata
+}
+
 func (c Config) servedMetadata() MetadataConfig {
-	metadata := *c.Metadata
+	metadata := *c.metadata()
 	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(c.RolesDir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
 	metadata.projectNumber = numericMetadata(os.Getenv(MetadataProjectNumberVariable))
 	metadata.instanceID = numericMetadata(os.Getenv(MetadataInstanceIDVariable))
 	metadata.instanceZone = os.Getenv(MetadataInstanceZoneVariable)
 	return metadata
+}
+
+// ServeActorMetadata serves an actor's pod-local metadata endpoint at address, MetadataAddress when
+// empty, until ctx ends, as an actor's launcher does: Google's client libraries, the Cloud SDK and
+// kubectl's gke-gcloud-auth-plugin find their credential there, and so send the placeholder token
+// in an Authorization header, which the egress gateway replaces. It names the endpoint in this
+// process's own environment, and MetadataEnv names it in each role start's. It returns a channel
+// that closes once the endpoint has stopped, and the address it listens at, or "" and a nil channel
+// where it could not listen, which it logs.
+func ServeActorMetadata(ctx context.Context, address string, logf func(format string, args ...any)) (<-chan struct{}, string) {
+	return serveMetadata(ctx, Config{Actor: true, actorMetadataAddress: address}, nil, logf)
 }
 
 func numericMetadata(value string) string {
@@ -118,7 +153,9 @@ func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, log
 	return done, address
 }
 
-func metadataEnv(env []string, address string) []string {
+// MetadataEnv names the metadata endpoint at address in a role start's environment env, or leaves
+// env as it is where the launcher serves no endpoint (address empty).
+func MetadataEnv(env []string, address string) []string {
 	if address == "" {
 		return env
 	}
@@ -137,6 +174,7 @@ type metadataServer struct {
 	sources                map[string]oauth2.TokenSource
 	notServed              map[string]bool
 	failureLogged          time.Time
+	placeholder            bool
 }
 
 type metadataAnswer struct{ text, json []byte }
@@ -164,6 +202,9 @@ func metadataJSON(v any) []byte {
 
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	account := cmp.Or(cfg.ServiceAccount, cfg.WorkloadPool)
+	if cfg.placeholder {
+		account = actorMetadataAccount
+	}
 	var impersonationURL string
 	if cfg.ServiceAccount != "" {
 		impersonationURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" +
@@ -197,6 +238,7 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	return &metadataServer{
 		ctx:              context.WithValue(ctx, oauth2.HTTPClient, exchange),
 		accountEmail:     account,
+		placeholder:      cfg.placeholder,
 		impersonationURL: impersonationURL,
 		audience:         "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
 		tokenFile:        cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),
@@ -325,23 +367,29 @@ func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest st
 	}
 }
 
+// token answers an access token: an actor's placeholder, with no exchange, or the token of the
+// exchange for the requested scopes.
 func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
-	scopes := requestedScopes(r.URL.Query()["scopes"])
-	if len(scopes) == 0 {
-		scopes = accountScopes[:1]
-		if s.impersonationURL != "" {
-			scopes = accountScopes
-		}
-	}
-	source, err := s.tokenSource(scopes)
 	var token *oauth2.Token
-	if err == nil {
-		token, err = source.Token()
-	}
-	if err != nil {
-		s.exchangeFailed(scopes, err)
-		http.Error(w, "token exchange failed", http.StatusInternalServerError)
-		return
+	if s.placeholder {
+		token = &oauth2.Token{AccessToken: actorPlaceholderToken, TokenType: "Bearer", Expiry: s.now().Add(placeholderLifetime)}
+	} else {
+		scopes := requestedScopes(r.URL.Query()["scopes"])
+		if len(scopes) == 0 {
+			scopes = accountScopes[:1]
+			if s.impersonationURL != "" {
+				scopes = accountScopes
+			}
+		}
+		source, err := s.tokenSource(scopes)
+		if err == nil {
+			token, err = source.Token()
+		}
+		if err != nil {
+			s.exchangeFailed(scopes, err)
+			http.Error(w, "token exchange failed", http.StatusInternalServerError)
+			return
+		}
 	}
 	body, err := json.Marshal(struct {
 		AccessToken string `json:"access_token"`

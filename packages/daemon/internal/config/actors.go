@@ -14,6 +14,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 // RuntimeActors is the runtime that runs each issue's roles, and the project's controller, in an
@@ -56,8 +58,14 @@ const (
 // that holds that login for the project's own session database: the daemon reads it at each role
 // start and sends it with the start. TokenRoutes are the HTTPS origins of the actor-token routes,
 // one for each audience, which the gateway inspects, and Egress names the other hosts an actor
-// reaches. Env is the operator's plain variables that every role of an actor is told, the model
-// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's.
+// reaches. WorkloadIdentityProvider is the full resource name of the Google workload identity
+// provider that trusts this stack's actor-token issuer,
+// `//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`:
+// the egress gateway exchanges the actor's token there for a Google token of the actor's own
+// identity and puts it into each request to a Google API and to a build or grade endpoint, so a
+// block whose egress names one of those needs it. Env is the operator's plain variables that every
+// role of an actor is told, the model route's PI_CONFIG_FILES among them, as
+// runtime.kubernetes.pod.env is a pod's.
 type Actors struct {
 	APIAddress         string
 	APITokenFile       string
@@ -70,7 +78,10 @@ type Actors struct {
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
-	Env                map[string]string
+	// WorkloadIdentityProvider is empty when Egress names no Google API and no build or grade
+	// endpoint.
+	WorkloadIdentityProvider string
+	Env                      map[string]string
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
 }
@@ -163,11 +174,16 @@ type ActorEgress struct {
 	GoogleAPIs     []ActorEndpoint
 	BuildEndpoints []ActorEndpoint
 	GradeEndpoints []ActorEndpoint
+	// TLSPassthrough is each further host an actor reaches over TLS that the gateway passes through
+	// unread: it puts no token into the requests, so a token the agent holds itself reaches the host.
+	TLSPassthrough []ActorEndpoint
 }
 
-// Passthrough is every endpoint the egress gateway passes through without reading it.
+// Passthrough is every endpoint the egress gateway passes through without reading it: the block's
+// fixed hosts and each host of tls_passthrough.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	fixed := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	return append(fixed, e.TLSPassthrough...)
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -250,6 +266,9 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		return nil, err
 	}
 	if block.Egress, err = readActorEgress(fields["egress"]); err != nil {
+		return nil, err
+	}
+	if block.WorkloadIdentityProvider, err = readWorkloadIdentityProvider(fields["workload_identity_provider"], block.Egress); err != nil {
 		return nil, err
 	}
 	if err := block.checkHosts(); err != nil {
@@ -508,6 +527,14 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 	if err != nil {
 		return egress, err
 	}
+	// named is the key that first names each host, for the refusal of a tls_passthrough host that
+	// another key names.
+	named := map[string]string{}
+	name := func(host, key string) {
+		if _, taken := named[host]; !taken {
+			named[host] = key
+		}
+	}
 	for _, host := range []struct {
 		name     string
 		target   *ActorEndpoint
@@ -536,6 +563,7 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 		if *host.target, err = parseActorEndpoint(raw, key); err != nil {
 			return egress, err
 		}
+		name(host.target.Host, key)
 	}
 	for _, list := range []struct {
 		name   string
@@ -551,17 +579,73 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 			return egress, err
 		}
 		for index, raw := range entries {
-			endpoint, err := parseActorEndpoint(raw, fmt.Sprintf("%s[%d]", key, index))
+			entry := fmt.Sprintf("%s[%d]", key, index)
+			endpoint, err := parseActorEndpoint(raw, entry)
 			if err != nil {
 				return egress, err
 			}
 			if list.name == "google_apis" && !strings.HasSuffix(endpoint.Host, ".googleapis.com") {
-				return egress, fmt.Errorf("%s[%d] is %q, which is no host under googleapis.com", key, index, raw)
+				return egress, fmt.Errorf("%s is %q, which is no host under googleapis.com", entry, raw)
 			}
 			*list.target = append(*list.target, endpoint)
+			name(endpoint.Host, entry)
 		}
 	}
+	if egress.TLSPassthrough, err = readTLSPassthrough(fields["tls_passthrough"], named); err != nil {
+		return egress, err
+	}
 	return egress, nil
+}
+
+// readTLSPassthrough reads the further hosts the egress gateway passes through unread, each an exact
+// DNS name and its port, 443 where the entry names none. The gateway neither decrypts their TLS nor
+// puts a token into their requests. An entry may not name the host and port of an earlier entry, or a
+// host that another key of the egress block names (named): the gateway passes a host through or
+// inspects it, and the block's own keys name its fixed hosts.
+func readTLSPassthrough(value *yaml.Node, named map[string]string) ([]ActorEndpoint, error) {
+	if value == nil {
+		return nil, nil
+	}
+	key := actorsEgressKey + ".tls_passthrough"
+	entries, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	var hosts []ActorEndpoint
+	for index, raw := range entries {
+		entry := fmt.Sprintf("%s[%d]", key, index)
+		endpoint, err := parseActorEndpoint(raw, entry)
+		if err != nil {
+			return nil, err
+		}
+		if earlier := slices.Index(hosts, endpoint); earlier >= 0 {
+			return nil, fmt.Errorf("%s is %q, whose host and port %s[%d] names too", entry, raw, key, earlier)
+		}
+		if other, taken := named[endpoint.Host]; taken {
+			return nil, fmt.Errorf("%s is %q, whose host %s names too: the egress gateway passes a host of tls_passthrough through unread, and no other key may name it", entry, raw, other)
+		}
+		hosts = append(hosts, endpoint)
+	}
+	return hosts, nil
+}
+
+// readWorkloadIdentityProvider reads the full resource name of the workload identity provider that
+// trusts the actor-token issuer. A block whose egress names a Google API or a build or grade
+// endpoint needs it: the egress gateway exchanges the actor token at that provider for the Google
+// token that it puts into each request to them.
+func readWorkloadIdentityProvider(value *yaml.Node, egress ActorEgress) (string, error) {
+	key := actorsKey + ".workload_identity_provider"
+	provider, err := optionalString(value, key)
+	switch {
+	case err != nil:
+		return "", err
+	case provider == "" && len(egress.Inspected()) > 0:
+		return "", errors.New(key + " is required while " + actorsEgressKey + " names a Google API or a build or grade endpoint:" +
+			" the egress gateway exchanges the actor token at this provider for the Google token that it puts into each request to them")
+	case provider != "" && !ompsessions.ValidWriterAudience(provider):
+		return "", fmt.Errorf("%s is %q, which is not a workload identity provider's full resource name, %s", key, provider, ompsessions.WriterAudienceForm)
+	}
+	return provider, nil
 }
 
 func (a *Actors) checkHosts() error {

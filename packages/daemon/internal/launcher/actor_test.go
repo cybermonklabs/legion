@@ -434,6 +434,9 @@ func TestTheActorLauncherConfigRefusals(t *testing.T) {
 		{"a token route with a path", func(c *Config) { c.ActorTokenURL = "https://tokens.internal/v1/actor-token" }, "not an https origin"},
 		{"a token route with a trailing slash", func(c *Config) { c.ActorTokenURL = "https://tokens.internal/" }, "not an https origin"},
 		{"actor flags without --actor", func(c *Config) { c.Actor = false }, "--" + ActorFlag},
+		{"a microVM pod's metadata flags", func(c *Config) {
+			c.MicroVM, c.Metadata = true, &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
+		}, "an actor's launcher serves its own"},
 	} {
 		changed := base
 		tc.change(&changed)
