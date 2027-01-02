@@ -164,9 +164,6 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if _, ok := live[target.Key]; !ok {
 				continue
 			}
-			if a.parentsRead[issue.Key].revision > 0 && !slices.Contains(issue.Ancestry, target.Key) {
-				continue
-			}
 			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)
 			if err != nil {
 				return passRead{}, err
