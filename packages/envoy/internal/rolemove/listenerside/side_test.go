@@ -544,7 +544,7 @@ func TestAMessageOfDispatchStopsAStackWithoutDispatch(t *testing.T) {
 	sent := envelope("dispatch.7.reviewer", "event-b")
 	sent.Source, sent.SourceSession, sent.SourceEventID = "dispatch", "", "7"
 	kept := f.keep(sent)
-	read := f.readSoon()
+	read := f.readToItsEnd()
 	if read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, fmt.Sprintf("message %d on %s", kept, bus.KeptRoleSubject(reviewer.Key()))) || len(read.Messages) != 0 {
 		t.Errorf("the reading gives %d (%s) with %d messages, want a side that is not read and the message's name", read.State, read.Cause, len(read.Messages))
 	}
@@ -638,6 +638,10 @@ func (f *fixture) readSoon(after ...rolemove.OwnCutoff) rolemove.SideRead {
 	return f.side.Read(ctx, rolemove.ReadRequest{Small: []string{reviewer.Key()}, After: after})
 }
 
+func (f *fixture) readToItsEnd() rolemove.SideRead {
+	return f.side.Read(f.Context(), rolemove.ReadRequest{Small: []string{reviewer.Key()}})
+}
+
 func TestAFormerLeaderLeavesTheSideUnread(t *testing.T) {
 	for _, row := range []struct{ name, stream string }{{"the holder records", "KV_" + bus.RoleClaimBucket}, {"the log", bus.Stream}} {
 		t.Run(row.name, func(t *testing.T) {
@@ -685,8 +689,8 @@ func TestWhatALeaderCountsAndCannotReadStopsTheMove(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if read := f.readSoon(); read.State != rolemove.ReadUnknown {
-		t.Errorf("a holder record that cannot be read gives %d, want a side that is not read", read.State)
+	if read := f.readToItsEnd(); read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, bus.RoleClaimBucket) {
+		t.Errorf("a holder record that cannot be read gives %d (%s), want a side that is not read", read.State, read.Cause)
 	}
 }
 
@@ -703,7 +707,7 @@ func TestACutoffThatItsLeaderCannotReadLeavesTheSideUnread(t *testing.T) {
 				}
 				return nil, nil
 			})
-			if read := f.readSoon(); read.State != rolemove.ReadUnknown || read.Cause == "" {
+			if read := f.readToItsEnd(); read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, "the leader of "+stream+" holds ") {
 				t.Errorf("the reading is %d (%s), want a side that is not read", read.State, read.Cause)
 			}
 			lift()
@@ -730,7 +734,7 @@ func TestAnUnreadableMessageOfASessionIsNamed(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if read := f.readSoon(); read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, contracts.LegacyAgentSubject("ses_gone")) || !strings.Contains(read.Cause, fmt.Sprintf("[%d]", broken)) {
+	if read := f.readToItsEnd(); read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, contracts.LegacyAgentSubject("ses_gone")) || !strings.Contains(read.Cause, fmt.Sprintf("[%d]", broken)) {
 		t.Errorf("the reading is %d: %s, want the subject and message %d alone", read.State, read.Cause, broken)
 	}
 	f.floors["ses_gone"] = broken
