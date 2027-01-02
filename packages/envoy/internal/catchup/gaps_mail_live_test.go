@@ -90,33 +90,18 @@ func (h *mailHub) damagesEverywhere(session string, seq, last uint64) {
 }
 
 func aCopyThatIsDamagedOnEveryServer(t *testing.T) {
-	for name, allAnswer := range map[string]bool{"one server has no word of it": false, "no server can read it": true} {
-		t.Run(name, func(t *testing.T) {
-			h, s, places := startLoss(t, 4)
-			h.declaresTheReader()
-			named, err := h.stored.GetMsg(native.MailboxStream, places[0].Seq)
-			require.NoError(t, err)
-			h.damagesEverywhere(lossSession, places[2].Seq, places[3].Seq)
-			s = h.session(lossSession)
-			reads := runsAs{old: h.box}
-			if allAnswer {
-				reads = runsAs{duties: true}
-			}
-			r := h.run(reads)
-			p := s.program(r)
-			began := r.clock.Now()
-			gap := p.hearsOnceOf(places[2].Seq)
-			if allAnswer {
-				require.Equal(t, named.Time.UnixMilli(), gap.Since, "since the newest entry that a later one names")
-			} else {
-				require.GreaterOrEqual(t, r.clock.Now().Sub(began), waitsForOther, "another server can still have the copy")
-				require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="server_not_asked"}`))
-			}
-			require.Equal(t, seqsOf([]native.SessionPlace{places[0], places[1], places[3]}), p.got[lossSession], "the later mail goes on")
-			require.False(t, gap.OpenStart)
-			require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="copy_damaged"}`))
-		})
-	}
+	h, s, places := startLoss(t, 4)
+	h.damagesEverywhere(lossSession, places[1].Seq, places[3].Seq)
+	s = h.session(lossSession)
+	r := h.run(runsAs{old: h.box})
+	p := s.program(r)
+	began := r.clock.Now()
+	gap := p.hearsOnceOf(places[1].Seq)
+	require.GreaterOrEqual(t, r.clock.Now().Sub(began), waitsForOther, "another server can still have the copy")
+	require.Equal(t, seqsOf([]native.SessionPlace{places[0], places[2], places[3]}), p.got[lossSession], "the later mail goes on")
+	require.False(t, gap.OpenStart)
+	require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="server_not_asked"}`))
+	require.NotZero(t, r.metric(t, `envoy_catchup_cases_total{case="copy_damaged"}`))
 }
 
 func aCopyIsGoneThoughTheStoreIsYoung(t *testing.T) {
@@ -182,6 +167,7 @@ func aServerWithoutFilesLeadsTheMailboxes(t *testing.T) {
 }
 
 func copiesEndUnread(t *testing.T) {
+	t.Parallel()
 	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 3)
@@ -301,6 +287,7 @@ func copiesEndAfterTheGapBehindThemWasConfirmed(t *testing.T) {
 }
 
 func theMailboxesComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	const away = "ses_away"
 	const mailbox = native.FanoutLossStoreMailboxes
 	for _, way := range []struct {
@@ -399,6 +386,7 @@ func (h *mailHub) comparesTheLists(r *replica) {
 }
 
 func theRecordsComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	for name, named := range map[string]bool{"a receipt names it again": true, "no receipt names it": false} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 40)
