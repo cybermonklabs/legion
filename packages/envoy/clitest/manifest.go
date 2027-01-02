@@ -39,6 +39,17 @@ const (
 // program's migration table name.
 var LeafKinds = []string{KindOutput, KindJSON, KindFields, KindRefusedField, KindWhole, KindStderr}
 
+// The kinds of scenario that a scenario file may also hold for a leaf, beside the scenarios that
+// Leaves runs itself: help with no request, completion through __complete, and an unknown flag
+// refused with exit 2. No leaf needs them, and a block that claims one is held to what it says.
+const (
+	KindHelp        = "help"
+	KindCompletion  = "completion"
+	KindUnknownFlag = "unknown-flag"
+)
+
+var localKinds = []string{KindHelp, KindCompletion, KindUnknownFlag}
+
 type inventoryFile struct {
 	Program string `json:"program"`
 	Leaves  []struct {
@@ -221,10 +232,10 @@ func (h *harness) localHelp(t *testing.T, m Manifest) {
 
 var (
 	leafTag  = regexp.MustCompile(`^#\s*leaf:\s*(.+?)\s+(\S+)\s*$`)
-	runLine  = regexp.MustCompile(`^(?:!\s*)?(?:envoy-exit\s+(\d+)|exits\s+(\d+)\s+\$CLI_BINARY|exec\s+\$CLI_BINARY|envoy-timed\s+\S+\s+\S+\s+(\d+))\s+(.*)$`)
+	runLine  = regexp.MustCompile(`^(?:!\s*)?(?:(?:envoy|dispatch)-exit\s+(\d+)|exits\s+(\d+)\s+\$CLI_BINARY|exec\s+\$CLI_BINARY|envoy-timed\s+\S+\s+\S+\s+(\d+))\s+(.*)$`)
 	knownKey = func() map[string]bool {
 		keys := map[string]bool{KindOldForms: true}
-		for _, kind := range LeafKinds {
+		for _, kind := range slices.Concat(LeafKinds, localKinds) {
 			keys[kind] = true
 		}
 		return keys
@@ -271,7 +282,7 @@ func scenarioProblems(m Manifest, s LeafScenarios, kinds map[string]string) []st
 	for _, b := range blocks {
 		switch {
 		case !knownKey[b.kind]:
-			problems = append(problems, fmt.Sprintf("%s: %q is no kind of scenario; the kinds are %q and %q", b.where, b.kind, LeafKinds, KindOldForms))
+			problems = append(problems, fmt.Sprintf("%s: %q is no kind of scenario; the kinds are %q, %q and %q", b.where, b.kind, LeafKinds, KindOldForms, localKinds))
 		case !leaves[b.leaf]:
 			problems = append(problems, fmt.Sprintf("%s: %q is no leaf of the manifest of branch %s", b.where, b.leaf, m.Branch))
 		default:
@@ -336,22 +347,27 @@ func readBlocks(file string) ([]scenarioBlock, error) {
 	return blocks, nil
 }
 
+type scenarioRun struct {
+	args string
+	code string
+}
+
 func checkBlock(b scenarioBlock, program string, dispatchCheck bool) error {
-	var args string
-	code := "0"
-	found := false
+	var runs []scenarioRun
 	for _, line := range b.lines {
 		if match := runLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
-			found, args = true, " "+match[4]+" "
-			code = firstNonEmpty(match[1], match[2], match[3], "0")
-			break
+			runs = append(runs, scenarioRun{args: " " + match[4] + " ", code: firstNonEmpty(match[1], match[2], match[3], "0")})
 		}
 	}
-	if !found {
+	if len(runs) == 0 {
 		return errors.New("runs no command")
 	}
+	args, code := runs[0].args, runs[0].code
 	has := func(prefix string) bool {
 		return slices.ContainsFunc(b.lines, func(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), prefix) })
+	}
+	if slices.Contains(localKinds, b.kind) {
+		return checkLocalBlock(b, runs, has)
 	}
 	if b.kind != KindOldForms && !strings.HasPrefix(args, " "+b.leaf+" ") {
 		return fmt.Errorf("runs %q, not the leaf", strings.TrimSpace(args))
@@ -391,6 +407,37 @@ func checkBlock(b scenarioBlock, program string, dispatchCheck bool) error {
 		})
 		if code != "2" || !has("! stdout .") || !names {
 			return fmt.Errorf("exits %s, or writes stdout, or names no %q on stderr; want exit 2 that names the new form", code, newForm)
+		}
+	}
+	return nil
+}
+
+func checkLocalBlock(b scenarioBlock, runs []scenarioRun, has func(string) bool) error {
+	leaf := " " + b.leaf + " "
+	switch b.kind {
+	case KindHelp:
+		help := func(r scenarioRun) bool {
+			flag := strings.HasPrefix(r.args, leaf) && (strings.Contains(r.args, " --help ") || strings.Contains(r.args, " -h "))
+			return r.code == "0" && (flag || strings.HasPrefix(r.args, " help"+leaf))
+		}
+		if !slices.ContainsFunc(runs, help) || !has("fake-idle ") {
+			return errors.New("runs no help of the leaf (-h, --help or help PATH) that exits 0, or holds no fake-idle; want local help with no request")
+		}
+	case KindCompletion:
+		complete := func(r scenarioRun) bool {
+			return r.code == "0" && (strings.HasPrefix(r.args, " __complete"+leaf) || strings.HasPrefix(r.args, " __completeNoDesc"+leaf))
+		}
+		if !slices.ContainsFunc(runs, complete) {
+			return errors.New("runs no __complete of the leaf that exits 0")
+		}
+	case KindUnknownFlag:
+		refused := func(r scenarioRun) bool { return r.code == "2" && strings.HasPrefix(r.args, leaf) }
+		said := slices.ContainsFunc(b.lines, func(line string) bool {
+			line = strings.TrimSpace(line)
+			return strings.HasPrefix(line, "stderr ") && strings.Contains(strings.ToLower(line), "unknown flag")
+		})
+		if !slices.ContainsFunc(runs, refused) || !said {
+			return errors.New("runs no call of the leaf that exits 2, or matches no \"unknown flag\" on stderr; want an unknown flag refused")
 		}
 	}
 	return nil

@@ -25,7 +25,7 @@ dispatch-exit 2 related --project DSP --text /dev/stdin
 stderr '--text-file -'
 fake-idle dispatch
 
-# leaf: related output
+# leaf: related output,whole
 dispatch-exit 0 related --project DSP --title 'Cache miss'
 stdout 'A draft match'
 fake-fed dispatch stdout GET /api/v2/openapi
