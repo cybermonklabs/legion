@@ -53,6 +53,13 @@ function laterPost(): ConversationNode {
   });
 }
 
+function writable(
+  nodes: readonly ConversationNode[],
+  partial: Partial<ConversationPage> = {}
+): ConversationPage {
+  return conversationPage(nodes, { may_write_criteria: true, ...partial });
+}
+
 function criterion(text = TYPED): ConversationNode {
   return treeNode({ author: [PERSON], id: CRITERION, kind: "criterion", text }, post());
 }
@@ -69,11 +76,7 @@ interface Drawn {
   readonly user: UserEvent;
 }
 
-async function withTree(
-  server: Server,
-  body: (drawn: Drawn) => Promise<void>,
-  nodeMode = true
-): Promise<void> {
+async function withTree(server: Server, body: (drawn: Drawn) => Promise<void>): Promise<void> {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -82,7 +85,6 @@ async function withTree(
     http.get("/api/v1/issues/:key/asks", () => Response.json([]))
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: PERSON.id });
-  client.setQueryData(["issue", KEY], { conversation_nodes: nodeMode, key: KEY });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path === "/api/v2/issues/{key}/tree") return server.page;
     throw new ApiError(404, { code: "NOT_FOUND" });
@@ -161,7 +163,7 @@ function written(
   return async (request) => {
     await held;
     const ops = (request.body as { readonly ops: readonly { readonly text: string }[] }).ops;
-    server.page = conversationPage([post(), criterion(ops[0]?.text), laterPost()]);
+    server.page = writable([post(), criterion(ops[0]?.text), laterPost()]);
     return {
       nodes: [{ address: `dispatch://criterion/${CRITERION}`, revision: "1", state: "live" }],
     };
@@ -170,7 +172,7 @@ function written(
 
 test("the tree read asks for criteria, and a criterion stands under its comment with its kind", async () => {
   const server: Server = {
-    page: conversationPage([post(), criterion()]),
+    page: writable([post(), criterion()]),
     send: () => Promise.reject(new Error("nothing is sent")),
   };
   await withTree(server, async ({ reads, row }) => {
@@ -193,7 +195,7 @@ test("Write a criterion stands on a comment of this issue, and not on a criterio
     text: "From the parent.",
   });
   const server: Server = {
-    page: conversationPage([post(), criterion(), other]),
+    page: writable([post(), criterion(), other]),
     send: () => Promise.reject(new Error("nothing is sent")),
   };
   await withTree(server, async (drawn) => {
@@ -208,25 +210,23 @@ test("Write a criterion stands on a comment of this issue, and not on a criterio
   });
 });
 
-test("a document-mode owner gets no Write a criterion", async () => {
-  const server: Server = {
-    page: conversationPage([post()]),
-    send: () => Promise.reject(new Error("nothing is sent")),
-  };
-  await withTree(
-    server,
-    async (drawn) => {
+test("a writer whose read does not say may_write_criteria true gets no Write a criterion", async () => {
+  for (const page of [
+    conversationPage([post()]),
+    writable([post()], { may_write_criteria: false }),
+  ]) {
+    const server: Server = { page, send: () => Promise.reject(new Error("nothing is sent")) };
+    await withTree(server, async (drawn) => {
       await openMenu(drawn, POST_ROW);
       expect(offered()).toBe(false);
-    },
-    false
-  );
+    });
+  }
 });
 
 test("Enter in the middle of a criterion's words sends the whole words under the comment, splits nothing, and lands on the new row", async () => {
   const scrolled = watchScroll();
   const server: Server = {
-    page: conversationPage([post(), laterPost()]),
+    page: writable([post(), laterPost()]),
     send: () => Promise.resolve(),
   };
   server.send = written(server);
@@ -251,7 +251,7 @@ test("a reader who moved on is not pulled back to the new criterion", async () =
   const scrolled = watchScroll();
   const held = Promise.withResolvers<void>();
   const server: Server = {
-    page: conversationPage([post(), laterPost()]),
+    page: writable([post(), laterPost()]),
     send: () => Promise.resolve(),
   };
   server.send = written(server, held.promise);
@@ -271,7 +271,7 @@ test("a reader who moved on is not pulled back to the new criterion", async () =
 test("a refused criterion keeps the typed words and says why", async () => {
   const why = "The comment cannot hold a criterion.";
   const server: Server = {
-    page: conversationPage([post()]),
+    page: writable([post()]),
     send: () =>
       Promise.reject(new ApiError(400, { code: "NODE_NEEDS_SOURCE", error: why } as never)),
   };

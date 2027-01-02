@@ -64,6 +64,7 @@ export type NodePlace = NonNullable<ConversationNode["on"]>;
 export type ConversationPage = Omit<IssueTreeRead, "nodes" | "lenses"> & {
   readonly nodes: readonly ConversationNode[];
   readonly lenses?: readonly LensRead[];
+  readonly may_write_criteria?: boolean;
 };
 
 export type NodeState = ConversationNode["state"];

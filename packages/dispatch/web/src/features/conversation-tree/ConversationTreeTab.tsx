@@ -448,6 +448,7 @@ function ReadersTree({
     issueKey,
     lines: lines.lines,
     mayWrite,
+    mayWriteCriteria: read.first?.may_write_criteria === true,
     parentOf: (key) => itemOf.get(key)?.parent,
     show: showRow,
     tree,

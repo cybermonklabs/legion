@@ -9,14 +9,14 @@ const WRITTEN_IN: ReadonlySet<string> = new Set(["ask", "comment", "message"]);
 export interface CriterionGate {
   readonly issueKey: string;
   readonly mayWrite: boolean;
-  readonly nodeMode: boolean;
+  readonly mayWriteCriteria: boolean;
 }
 
 export function takesCriterion(row: TreeRow, gate: CriterionGate): boolean {
   const { node } = row;
   return (
     gate.mayWrite &&
-    gate.nodeMode &&
+    gate.mayWriteCriteria &&
     row.kind !== "answer" &&
     row.analysis === undefined &&
     WRITTEN_IN.has(node.kind) &&

@@ -100,11 +100,11 @@ test("Spec draws a criterion with the statements and counts it", () => {
   expect(treeCounts([post()]).spec).toBe(0);
 });
 
-test("Write a criterion stands only on a live ask, comment or message of this issue, for a node-mode writer", () => {
-  const gate = { issueKey: KEY, mayWrite: true, nodeMode: true };
+test("Write a criterion stands only on a live ask, comment or message of this issue, for a writer the read lets write criteria", () => {
+  const gate = { issueKey: KEY, mayWrite: true, mayWriteCriteria: true };
   const comment = rowOf([post()], POST_ROW);
   expect(takesCriterion(comment, gate)).toBe(true);
-  expect(takesCriterion(comment, { ...gate, nodeMode: false })).toBe(false);
+  expect(takesCriterion(comment, { ...gate, mayWriteCriteria: false })).toBe(false);
   expect(takesCriterion(comment, { ...gate, mayWrite: false })).toBe(false);
   expect(takesCriterion(rowOf([post({ issue: "INFRA-1" })], POST_ROW), gate)).toBe(false);
   expect(takesCriterion(rowOf([post({ issue: KEY })], POST_ROW), gate)).toBe(true);
