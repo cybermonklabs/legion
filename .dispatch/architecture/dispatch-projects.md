@@ -14,6 +14,7 @@ depends_on:
   envoy: build
   envoy-listener: build
 paths:
+  - packages/envoy/dispatchops/people
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
   - packages/envoy/internal/dispatch/model/projects_model.go
