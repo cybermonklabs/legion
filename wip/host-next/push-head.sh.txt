@@ -1,0 +1,3 @@
+# push-head.sh <commit>: an added commit onto the parts branch
+W=/legion/scratch/tmp/impl/hostnext/wt; G=/legion/scratch/tmp/merger-push.git; B=scratch/INFRA-9352-host-parts; C=$(git --no-optional-locks -C $W rev-parse $1)
+git -C $G fetch -q --no-tags $W $C && git -C $G push origin $C:refs/heads/$B 2>&1 | tr -d '\026' | tail -2 | cut -c1-200; git -C $G ls-remote origin refs/heads/$B

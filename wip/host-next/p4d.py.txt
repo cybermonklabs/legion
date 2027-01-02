@@ -117,8 +117,8 @@ else:
     const gone = (follows?.topics ?? []).filter(
       (topic) => leftAt.has(topic) && !next.topics.includes(topic)
     );
-    return [...Map.groupBy(gone, (topic) => leftAt.get(topic))].map(([askedAt, topics]) => ({
-      change: unfollowChange(topics),
+    return [...new Set(gone.map((topic) => leftAt.get(topic)))].map((askedAt) => ({
+      change: unfollowChange(gone.filter((topic) => leftAt.get(topic) === askedAt)),
       askedAt,
     }));
   };

@@ -1,0 +1,3 @@
+W=/legion/scratch/tmp/impl/hostnext/wt; J=/legion/scratch/tmp/impl/hostnext/join
+git -C $W checkout -q -- packages && rm -f $W/packages/claude-envoy/.changes/unreleased/INFRA-9352-waiting-unsubscribe-Fixed-20270102-052000.yaml
+git --no-optional-locks -C $W status --short | head -5; bash $J/parts-all.sh

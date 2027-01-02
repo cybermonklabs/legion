@@ -1,0 +1,24 @@
+# planted faults for 4d, 4a and 3: faults-3.py [name ...]
+import pathlib, subprocess, sys
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages"); J = "/legion/scratch/tmp/impl/hostnext/join"
+S = "claude-envoy/src/envoy-channel-server.ts"; R = "envoy-client/src/host/removals.ts"; F = "envoy-client/src/host/followed-topics.ts"
+H = ["claude-envoy", "tests/harness-two-processes.test.ts"]; U = ["envoy-client", "src/host/removals.test.ts"]
+FAULTS = {
+  "leaves-read-late": (R, "leftAt: ReadonlyMap<string, number>\n  ): readonly FollowLine[] => {\n", "_: ReadonlyMap<string, number>\n  ): readonly FollowLine[] => {\n    const leftAt = leaves();\n", [U]),
+  "one-time-for-all-leaves": (R, "new Set(gone.map((topic) => leftAt.get(topic)))", "new Set(gone.slice(0, 1).map((topic) => leftAt.get(topic)))", [U]),
+  "stays-though-in-the-next-list": (R, "leftAt.has(topic) && !next.topics.includes(topic)", "leftAt.has(topic)", [U, H]),
+  "no-time-of-a-leave": (F, "if (isGone) this.#leftAt.set(topic, Date.now());", "", [H]),
+  "time-of-a-topic-not-held": (F, "if (isGone) this.#leftAt.set", "this.#leftAt.set", [H]),
+  "own-ask-from-before-a-leave": (S, "const ownAskAt = isAskedSince(topic) ? askOf(topic) : undefined", "const ownAskAt = askOf(topic)", [H]),
+  "only-the-own-ask": (S, "const at = Math.min(since.get(topic) ?? 0, ownAskAt ?? Number.POSITIVE_INFINITY)", "const at = ownAskAt ?? since.get(topic) ?? 0", [H]),
+  "refuses-what-stays": (S, "refusedFollows.refuse(ended, LEFT_ELSEWHERE)", "refusedFollows.refuse(gone, LEFT_ELSEWHERE)", [H]),
+}
+for name in sys.argv[1:] or FAULTS:
+    path, old, new, runs = FAULTS[name]; p = W / path; text = p.read_text()
+    assert text.count(old) == 1, (name, text.count(old))
+    try:
+        p.write_text(text.replace(old, new)); print("######## fault:", name, flush=True)
+        for package, file in runs:
+            subprocess.run(["bash", f"{J}/go2.sh", package, f"f3-{name}", file])
+    finally:
+        p.write_text(text)

@@ -1,5 +1,5 @@
 J=/legion/scratch/tmp/impl/hostnext/join
 bash $J/part.sh p4d c-4d.txt "waited for an older save of its own list|from before both is saved late" || exit 1
-bash $J/part.sh p4a c-4a.txt "and a message from between the two is shown here" || exit 1
+bash $J/part.sh p4a c-4a.txt "from between the two is shown here|from in between is not shown here" || exit 1
 bash $J/part.sh p3 c-3.txt "is refused where the other process left the topic" || exit 1
 echo "## the three parts are committed"

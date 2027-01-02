@@ -1,0 +1,23 @@
+  test("it is that of the other process's follow where this one was asked for the topic and left it before that, and a message from in between is not shown here", async () => {
+    const world = await twoProcesses()
+    const { scheduler, first, second, two, notifier, begin, follow, bring, holdReads, pass } = world
+    const release = holdReads(second)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const left = await begin(second, "unfollow", () => two.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await follow(TEAM)
+    release()
+    await followed()
+    await left()
+    await pass(HEARTBEAT_MS, first, second)
+    await bring(second, storedAt)
+    await bring(second, second.process.now(), `${MAIL}-after`)
+    expect({
+      followed: two.topics().includes(TEAM),
+      shown: [shownBy(notifier), shownBy(notifier, "-after")],
+    }).toEqual({ followed: true, shown: [0, 1] })
+  })
+

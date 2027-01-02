@@ -1,0 +1,15 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=tests/harness-two-processes.test.ts; B=../envoy-client/node_modules/.bin/biome; cd $W/packages/claude-envoy
+python3 -I - $H <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+s = t.index("  test(\"it is that of the other process's follow where this one was asked for the topic and left it"); e = t.index("  test(\"it is that of the later follow where one process left the topic in between", s)
+p.write_text(t[:s] + t[e:])
+PY
+$B format --write $H src/envoy-channel-server.ts | tail -1
+echo "######## 4a"; git --no-optional-locks -C $W diff -- packages/claude-envoy/src | grep -E "^[-+]"; bash $J/go2.sh claude-envoy p4a-types-c types; bash $J/go2.sh claude-envoy p4a-all $H
+for f in envoy-channel-follow-answers codex-follow-answers envoy-channel-follows; do bash $J/go2.sh claude-envoy p4a-$f tests/$f.test.ts; done
+if grep -q "error TS" $J/m/p4a-types-c || ! grep -qaE "^ *0 fail" $J/m/p4a-all; then echo "## 4a: NOT committed"; exit 1; fi
+(cd $W && bun scripts/semantic-line-breaks.ts packages/claude-envoy/ARCHITECTURE.md | cut -c1-200)
+git -C $W add packages/claude-envoy && git -C $W commit -q --no-verify -F $J/c-4a.txt; echo "## 4a: commit exit $?"; git --no-optional-locks -C $W show --stat --format='%h %s' HEAD | cat
+bash $J/part.sh p3 c-3.txt "is refused where the other process left the topic" || exit 1
+echo "## the parts are committed"; bash $J/parts-end.sh

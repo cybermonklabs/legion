@@ -1,0 +1,13 @@
+docs(claude-envoy): name two limits of a session with two processes (INFRA-9352)
+
+A removal that was asked for before the agent asked another process of the
+session for the topic again can reach a process late. On the relay that
+process cannot see the newer ask, since a repeated follow saves no line
+there. The guide now says what happens then: a gap on the listener's row of
+at most 90 seconds, or the end of the topic, and who tells the agent.
+
+It also says what the agent reads where an unsubscribe of the wide form of a
+topic ends the topic itself in both processes.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

@@ -1,0 +1,11 @@
+import sys; sys.path.insert(0, "/legion/scratch/tmp/impl/hostnext/join")
+from lib import *
+a = "  A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.\n"
+sub(G, (a, a + """
+- On the relay, a removal by Dispatch can reach one process after the agent asked the other one for the topic again.
+  That second follow saves no line there, so the process that carries the removal out cannot see it, and takes the topic off the listener's row until the other process's next heartbeat, at most 90 seconds later.
+  Where such a removal reaches the other process too, or the next start, the topic ends, and the agent reads of the removal there.
+  Where it reaches one process and both end before the next start, the topic ends as well, and only the process that the removal reached told the agent.
+"""))
+b = "  Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.\n"
+sub(G, (b, b + "  The answer of that unsubscribe names the topic, so the agent can ask for it again; on the native path Envoy is asked to end it too.\n"))

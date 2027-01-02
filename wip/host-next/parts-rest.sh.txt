@@ -1,0 +1,5 @@
+W=/legion/scratch/tmp/impl/hostnext/wt; J=/legion/scratch/tmp/impl/hostnext/join
+git -C $W checkout -q -- packages/claude-envoy packages/envoy-client/src && rm -f $W/packages/claude-envoy/.changes/unreleased/INFRA-9352-own-ask-Fixed-20270102-051000.yaml
+bash $J/part.sh p4a c-4a.txt "from between the two is shown here" || exit 1
+bash $J/part.sh p3 c-3.txt "is refused where the other process left the topic" || exit 1
+echo "## the parts are committed"; bash $J/parts-end.sh

@@ -1,0 +1,21 @@
+# after parts-all: the type errors, the guide's sentences, push, then the planted faults
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; G=/legion/scratch/tmp/merger-push.git; B=scratch/INFRA-9352-host-parts; T=packages/envoy-client/src/host/session-mail-host.test.ts
+[ -z "$(git --no-optional-locks -C $W status --short -uno)" ] || { echo "not clean"; exit 1; }
+if [ "$1" != no-types ]; then
+  python3 -I - $W/$T <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+for old, new in [("relay.saveFollows({ topics: overtaken })", "relay.saveFollows({ topics: [...overtaken] })"), ("return relay.saveFollows({ topics }).then(() => undefined);", "return relay.saveFollows({ topics: [...topics] }).then(() => undefined);")]:
+    assert t.count(old) == 1, (old, t.count(old)); t = t.replace(old, new)
+p.write_text(t)
+PY
+  (cd $W/packages/envoy-client && node_modules/.bin/biome format --write src/host/session-mail-host.test.ts | tail -1)
+  bash $J/go2.sh envoy-client end-types types; bash $J/go2.sh envoy-client end-row src/host/session-mail-host.test.ts -t "that the relay overtook stays where another process"
+  grep -q "error TS" $J/m/end-types && exit 1
+  git -C $W add $T && git -C $W commit -q --no-verify -F $J/c-types.txt
+fi
+python3 -I $J/p5.py && (cd $W && bun scripts/semantic-line-breaks.ts packages/claude-envoy/ARCHITECTURE.md | cut -c1-300)
+git -C $W add packages/claude-envoy/ARCHITECTURE.md && git -C $W commit -q --no-verify -F $J/c-5.txt
+git --no-optional-locks -C $W log --oneline -7 | cat
+C=$(git --no-optional-locks -C $W rev-parse HEAD); git -C $G fetch -q --no-tags $W $C && git -C $G push origin $C:refs/heads/$B 2>&1 | tr -d '\026' | tail -2 | cut -c1-200; git -C $G ls-remote origin refs/heads/$B
+python3 -I $J/faults-3.py; git --no-optional-locks -C $W status --short -uno; echo "## end done"

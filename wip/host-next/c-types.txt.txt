@@ -1,0 +1,7 @@
+test(envoy-client): give a row lists that its save can take (INFRA-9352)
+
+The row on a waiting change that the relay overtook gave `saveFollows` lists
+that cannot be changed, so the typecheck of the package was red.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5
