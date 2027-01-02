@@ -88,11 +88,10 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	apitest.RequireRefused(t, f.Send(t, http.MethodGet, open, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	body := map[string]any{"revision": 8, "held": "held"}
-	for _, path := range []string{open + "/acks/archive", "/api/internal/projects/PHASE/privacy/acks/archive"} {
-		for _, token := range []string{broker, unlisted} {
-			apitest.WantAccess(t, "an unlisted service cannot acknowledge at "+path,
-				apitest.AgentRequest(t, f.Handler, http.MethodPut, path, body, token), http.StatusUnauthorized, apicode.Unauthorized)
-		}
+	for _, token := range []string{broker, unlisted} {
+		apitest.WantAccess(t, "an unlisted service cannot acknowledge",
+			apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
+			http.StatusUnauthorized, apicode.Unauthorized)
 	}
 	apitest.RequireRefused(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
@@ -164,8 +163,6 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 			t.Fatalf("acknowledgements = %d (%v), want %d", got, err, count)
 		}
 	}
-	apitest.RequireRefused(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, "/api/internal/projects/OPEN/privacy/acks/transcripts",
-		map[string]any{"revision": 8, "held": "held"}, listed), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, ack("OPEN", "transcripts", "held", 8), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, ack("OPEN", "archive", "held", 7), http.StatusConflict, stale)
 	apitest.RequireRefused(t, ack("OTHER", "archive", "held", 8), http.StatusConflict, stale)
@@ -221,6 +218,42 @@ func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
 			SELECT string_agg(held, ' ') FROM project_privacy_acks WHERE project_key = 'OPEN'`).Scan(&stored); err != nil || stored != sent.held {
 			t.Errorf("after %s at %s the project's acknowledgements hold %q (%v), want one record that holds %s", sent.held, sent.path, stored, err, sent.held)
 		}
+	}
+}
+
+func TestTheInternalAcknowledgementAnswersAsThePublicOne(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{
+		Oidc:           issuer.Verifier(t),
+		AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
+		PrivacyStores:  testserver.PrivacyTestStores(),
+	})
+	for _, row := range []struct {
+		name, project, store, token string
+		status                      int
+		code                        apicode.Code
+	}{
+		{"unlisted account", "UNLISTED", "archive", privacyTestToken(t, issuer, "system:serviceaccount:stores:unlisted"), http.StatusUnauthorized, apicode.Unauthorized},
+		{"access account", "ACCESS", "archive", issuer.MintMethod(t, apitest.ServiceTokenAudience), http.StatusUnauthorized, apicode.Unauthorized},
+		{"another store", "OTHER", "transcripts", privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject), http.StatusForbidden, apicode.PrivacyStoreRequired},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f.Project(t, row.project)
+			const revision = 8
+			testserver.SeedPrivacyPreparation(t, f, row.project, "preparing", revision)
+			path := "/api/internal/projects/" + row.project + "/privacy/acks/" + row.store
+			response := apitest.AgentRequest(t, f.Handler, http.MethodPut, path, map[string]any{"revision": revision, "held": "held"}, row.token)
+			apitest.WantAccess(t, path, response, row.status, row.code)
+
+			var count int
+			if err := f.Database.Pool.QueryRow(t.Context(), `SELECT count(*) FROM project_privacy_acks WHERE project_key = $1`, row.project).Scan(&count); err != nil {
+				t.Fatalf("read acknowledgements for %s: %v", row.project, err)
+			}
+			if count != 0 {
+				t.Errorf("acknowledgements for %s = %d, want 0", row.project, count)
+			}
+		})
 	}
 }
 
