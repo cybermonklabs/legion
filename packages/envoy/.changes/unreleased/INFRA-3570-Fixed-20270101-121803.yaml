@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Only the issue's Legion daemon can record its attestations. Other projects can still take,
+  launch, and report work on the issue under their existing grants.
+time: 2027-01-01T12:18:03Z
+custom:
+    Issue: INFRA-3570

@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -626,6 +627,136 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				t.Fatalf("the exact recorded end did not settle the repair's release: %+v", released)
 			}
 		})
+	}
+}
+
+func TestOnlyTheIssueDaemonRecordsAnOutsideReviewAttestation(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	work := source.Take(t, "work", source.Team)
+	producer := source.Worker(t, "session-producer")
+	source.ReportFor(t, work, source.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer,
+		report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	var sourceProject, takerProject string
+	if err := source.Database.Pool.QueryRow(t.Context(), `
+		select source.project_key, taker.project_key from issues source, issues taker
+		where source.key = $1 and taker.key = $2`, source.Issue.Key, taker.Issue.Key).Scan(&sourceProject, &takerProject); err != nil {
+		t.Fatalf("read the source and taker projects: %v", err)
+	}
+	if sourceProject == takerProject {
+		t.Fatal("the source and taker must be in different projects")
+	}
+	issueDaemon := "legion-daemon:" + sourceProject
+	review := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the outside review",
+		source.Call(t, http.MethodPost, "/tasks/review/take", taker.Daemon,
+			apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "review"), apitest.SettlementRepo, "reviewer")), http.StatusOK)).Attempt
+	reviewer := taker.Worker(t, "session-outside-reviewer")
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "bind the outside review launch",
+		source.Call(t, http.MethodPut, "/runs/"+review+"/launches/1"+apitest.DurableReportBind, taker.Daemon, report.Binding{
+			TeamRun: team, Session: reviewer.Token, BindingID: binding, AgentKey: reviewer.Token,
+			ReadinessRevision: source.LaunchRevision(t, review),
+			Repository:        apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+		}), http.StatusOK)
+	receipt := source.ReportFor(t, review, binding, reviewer,
+		report.Facts{Summary: "Reviewed the input", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	workflow := source.Workflow(t)
+	checked := apitest.TaskAttemptIn(t, workflow, review)
+	if !workflow.Open || !checked.Current || checked.Report == nil || checked.Report.ID != receipt.ID || checked.Decision != report.TaskPass {
+		t.Fatalf("the outside review did not settle on its current attempt: %+v", checked)
+	}
+
+	checkRows := func(want int) {
+		t.Helper()
+		var stored int
+		if err := source.Database.Pool.QueryRow(t.Context(), `
+			select count(*) from workflow_nodes
+			where starts_with(id, $1 || '/') and kind in ($2, $3, $4)`,
+			source.Issue.Key, workflowstore.KindAttestation, workflowstore.KindPullRequestAttestation, workflowstore.KindAttestationRun).Scan(&stored); err != nil {
+			t.Fatalf("count the issue's attestation and run rows: %v", err)
+		}
+		if stored != want {
+			t.Errorf("stored %d attestation and run rows, want %d", stored, want)
+		}
+	}
+	checkRows(0)
+	const positional = "/attestations/1/work/review/1"
+	named := fmt.Sprintf("/pull-request-attestations/1/work/review/1/%s/%d", apitest.SettlementRepo, apitest.SettlementPull)
+	send := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, verdict, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "/api/" + version + "/issues/" + source.Issue.Key + target
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: path}})
+		return source.Send(t, route, testserver.TourRequest{As: caller, Body: map[string]any{
+			"actor": actor, "step": review, "entry": checked.CheckSerial, "attempt": 1, "verdict": verdict,
+			"source_head": apitest.TaskWorkflowHead, "read_head": apitest.TaskWorkflowHead,
+		}}, key)
+	}
+	for _, mount := range []struct {
+		name, version, target string
+	}{
+		{"v1 positional", "v1", positional},
+		{"v2 positional", "v2", positional},
+		{"v2 named", "v2", named},
+		{"internal positional", "internal", positional},
+		{"internal named", "internal", named},
+	} {
+		t.Run(mount.name, func(t *testing.T) {
+			t.Run("other project", func(t *testing.T) {
+				apitest.RequireRefused(t, send(t, mount.version, mount.target, taker.Daemon, apitest.DaemonSessionOf(takerProject), "fail", ""),
+					http.StatusForbidden, "PROJECT_SCOPE")
+			})
+			t.Run("person", func(t *testing.T) {
+				refusal := apitest.RequireRefused(t, send(t, mount.version, mount.target, testserver.TourPerson("alice"), nil, "fail", ""),
+					http.StatusForbidden, "STEP_WRITER", issueDaemon)
+				if strings.Contains(refusal.Error, "legion-daemon:<P>") {
+					t.Error("the refusal offers another project's daemon as a writer")
+				}
+			})
+			t.Run("actor mismatch", func(t *testing.T) {
+				apitest.RequireRefused(t, send(t, mount.version, mount.target, source.Daemon, apitest.DaemonSessionOf(takerProject), "fail", ""),
+					http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+			})
+		})
+	}
+	checkRows(0)
+
+	for _, version := range []string{"v1", "v2", "internal"} {
+		row := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, version+" positional write by the issue daemon",
+			send(t, version, positional, source.Daemon, apitest.DaemonSessionOf(sourceProject), "pass", ""), http.StatusOK))
+		if row.Writer.ID != issueDaemon || row.Step != review || row.Verdict != "pass" || row.Repo != nil || row.PullRequest != nil {
+			t.Errorf("the positional write did not record the reported review without a pull request: %+v", row)
+		}
+	}
+	key := uuid.NewString()
+	publish := func(version string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, version+" named write by the issue daemon",
+			send(t, version, named, source.Daemon, apitest.DaemonSessionOf(sourceProject), "pass", key), http.StatusOK)
+	}
+	first, replay := publish("internal"), publish("v2")
+	if first.Body.String() != replay.Body.String() || replay.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Error("the repeated named write did not replay the original 200 response")
+	}
+	checkRows(4)
+	rows := apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the issue's attestations",
+		source.Call(t, http.MethodGet, "/attestations", source.Daemon, nil), http.StatusOK)).Attestations
+	var namedRows int
+	for _, row := range rows {
+		if row.Repo == nil {
+			continue
+		}
+		namedRows++
+		if row.Step != review || row.Writer.ID != issueDaemon || row.Verdict != "pass" ||
+			*row.Repo != apitest.SettlementRepo || row.PullRequest == nil || *row.PullRequest != apitest.SettlementPull {
+			t.Errorf("the named attestation did not identify the reported review and pull request: %+v", row)
+		}
+	}
+	if namedRows != 1 {
+		t.Errorf("lists %d named attestations after the write and replay, want 1", namedRows)
 	}
 }
 

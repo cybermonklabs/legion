@@ -374,6 +374,12 @@ func refuseUnprovenRemover(w http.ResponseWriter, r *http.Request, named string)
 func (s *Server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	key := r.PathValue(CallerKindFactsOf(rule.Kind).Path)
 	daemon := LegionDaemonSessionOf(key)
+	if rule.OwnDaemonDetail {
+		WriteError(w, r, CallerRuleRefusalCode(rule), fmt.Sprintf(
+			"only the issue's Legion daemon writes %s of %s: session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session",
+			rule.Record, key, daemon, model.ScopeLegionStatus))
+		return
+	}
 	switch rule.Kind {
 	case routing.CallerRoleHolderDaemon:
 		WriteError(w, r, CallerRuleRefusalCode(rule), fmt.Sprintf(
