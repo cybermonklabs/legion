@@ -131,7 +131,7 @@ func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 
 	texts := statements.Texts()
 	if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, "public.dispatch_text_version_search_keys(") }) {
-		t.Fatalf("the searches at the cut sent no statement as %s that finds the words through dispatch_text_version_search_keys: %d statements",
+		t.Errorf("the searches at the cut sent no statement as %s that finds the words through dispatch_text_version_search_keys: %d statements",
 			store.RequestRole, len(texts))
 	}
 	server, loses := storetest.ServerLosesLeakyIndexConditions(t, database.Pool)
