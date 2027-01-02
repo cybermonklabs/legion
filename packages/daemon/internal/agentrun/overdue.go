@@ -55,7 +55,21 @@ func moves(update acpclient.Update) bool {
 }
 
 func (r *runner) readCall(update acpclient.Update) {
-	ended := r.calls.read(update, r.session == nil, r.program.Call(update))
+	r.readProgress(r.calls.read(update, r.session == nil, r.program.Call(update)), update)
+}
+
+func (r *runner) readHidden(said HiddenCall) {
+	if !said.Over && r.turn == nil && r.work == nil {
+		return
+	}
+	update := acpclient.Update{Kind: "tool_call"}
+	if said.Over {
+		update.Kind = "tool_call_update"
+	}
+	r.readProgress(r.calls.hear(said), update)
+}
+
+func (r *runner) readProgress(ended bool, update acpclient.Update) {
 	if ended || moves(update) {
 		r.moved = time.Now()
 	}
