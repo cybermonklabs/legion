@@ -170,40 +170,76 @@ var meaningReachSQL = `select p.key, k.key,
 // lowers one passes a copy. A search reads it in its own transaction, so the graphs it walks are
 // the ones its snapshot's catalog names. The answer holds every project and kind asked for.
 func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds []MeaningGraphKind) (map[string]map[string]MeaningReach, error) {
-	keys, vectorKinds, bounds := make([]string, len(kinds)), make([]string, len(kinds)), make([]int64, len(kinds))
-	byKey := make(map[string]MeaningGraphKind, len(kinds))
-	reach := make(map[string]map[string]MeaningReach, len(kinds))
-	for i, kind := range kinds {
-		keys[i], vectorKinds[i], bounds[i] = kind.Key, kind.VectorKind, int64(kind.ExactBound)
-		byKey[kind.Key] = kind
-		reach[kind.Key] = map[string]MeaningReach{}
-	}
-	rows, err := q.Query(ctx, meaningReachSQL, projects, keys, vectorKinds, bounds)
+	read := newMeaningReachRead(kinds)
+	rows, err := q.Query(ctx, meaningReachSQL, read.arguments(projects)...)
 	if err != nil {
 		return nil, fmt.Errorf("read how the meaning arms reach their projects: %w", err)
 	}
+	if err := read.scan(rows); err != nil {
+		return nil, err
+	}
+	return read.reach, nil
+}
+
+// QueueMeaningReach queues on b the read of ReadMeaningReach, so that it goes with the other statements of b, and
+// gives its answer to use when b's results are read.
+func QueueMeaningReach(b *pgx.Batch, projects []string, kinds []MeaningGraphKind, use func(map[string]map[string]MeaningReach)) {
+	read := newMeaningReachRead(kinds)
+	b.Queue(meaningReachSQL, read.arguments(projects)...).Query(func(rows pgx.Rows) error {
+		if err := read.scan(rows); err != nil {
+			return err
+		}
+		use(read.reach)
+		return nil
+	})
+}
+
+type meaningReachRead struct {
+	kinds []MeaningGraphKind
+	byKey map[string]MeaningGraphKind
+	reach map[string]map[string]MeaningReach
+}
+
+func newMeaningReachRead(kinds []MeaningGraphKind) *meaningReachRead {
+	read := &meaningReachRead{kinds: kinds, byKey: make(map[string]MeaningGraphKind, len(kinds)), reach: make(map[string]map[string]MeaningReach, len(kinds))}
+	for _, kind := range kinds {
+		read.byKey[kind.Key] = kind
+		read.reach[kind.Key] = map[string]MeaningReach{}
+	}
+	return read
+}
+
+func (r *meaningReachRead) arguments(projects []string) []any {
+	keys, vectorKinds, bounds := make([]string, len(r.kinds)), make([]string, len(r.kinds)), make([]int64, len(r.kinds))
+	for i, kind := range r.kinds {
+		keys[i], vectorKinds[i], bounds[i] = kind.Key, kind.VectorKind, int64(kind.ExactBound)
+	}
+	return []any{projects, keys, vectorKinds, bounds}
+}
+
+func (r *meaningReachRead) scan(rows pgx.Rows) error {
 	var project, key string
 	var copies int64
 	var built, warm, moving bool
-	_, err = pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm, &moving}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm, &moving}, func() error {
 		state := MeaningReachMissing
 		switch {
 		case moving:
 			state = MeaningReachMoving
-		case meaningSliceExact(byKey[key], copies):
+		case meaningSliceExact(r.byKey[key], copies):
 			state = MeaningReachExact
 		case warm:
 			state = MeaningReachWalked
 		case built:
 			state = MeaningReachCold
 		}
-		reach[key][project] = MeaningReach{State: state, Copies: copies}
+		r.reach[key][project] = MeaningReach{State: state, Copies: copies}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read how the meaning arms reach their projects: %w", err)
+		return fmt.Errorf("read how the meaning arms reach their projects: %w", err)
 	}
-	return reach, nil
+	return nil
 }
 
 func meaningSliceExact(kind MeaningGraphKind, copies int64) bool {

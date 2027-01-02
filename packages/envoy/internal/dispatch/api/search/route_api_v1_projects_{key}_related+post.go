@@ -30,7 +30,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).postRelated(arg0, arg1)
 	},
-	OwnerRules:     []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+	OwnerRules:     []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksMeaningVectors},
 	GoingExempt:    core.GoingWriteNoToolYet,
 	Successor:      core.SuccessorIs(http.MethodPost, "/projects/{key}/related-searches"),
 	WriteClass:     routing.ScopeProject,

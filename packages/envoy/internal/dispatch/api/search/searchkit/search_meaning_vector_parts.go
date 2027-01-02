@@ -2,10 +2,11 @@ package searchkit
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -323,24 +324,17 @@ func (s *Server) meaningGraphKindOf(arm *meaningVectorArmKind) store.MeaningGrap
 	return s.aroundMeaningGraphKind(arm.graph)
 }
 
-func (s *Server) readMeaningSlices(ctx context.Context, q store.Queryer, arms []*meaningVectorArmKind, projects []string) ([]meaningSlice, error) {
-	if len(arms) == 0 || (projects != nil && len(projects) == 0) {
-		return nil, nil
-	}
+func (s *Server) queueMeaningSlices(b *pgx.Batch, arms []*meaningVectorArmKind, projects []string, read *[]meaningSlice) {
 	kinds := make([]store.MeaningGraphKind, len(arms))
 	for index, arm := range arms {
 		kinds[index] = s.meaningGraphKindOf(arm)
 	}
-	read, err := store.ReadMeaningReach(ctx, q, projects, kinds)
-	if err != nil {
-		return nil, fmt.Errorf("read how the meaning arms reach their projects: %w", err)
-	}
-	var out []meaningSlice
-	for _, arm := range arms {
-		byProject := read[arm.graph.Key]
-		for _, project := range slices.Sorted(maps.Keys(byProject)) {
-			out = append(out, meaningSlice{arm: arm, project: project, reach: byProject[project]})
+	store.QueueMeaningReach(b, projects, kinds, func(reach map[string]map[string]store.MeaningReach) {
+		for _, arm := range arms {
+			byProject := reach[arm.graph.Key]
+			for _, project := range slices.Sorted(maps.Keys(byProject)) {
+				*read = append(*read, meaningSlice{arm: arm, project: project, reach: byProject[project]})
+			}
 		}
-	}
-	return out, nil
+	})
 }

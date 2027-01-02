@@ -70,7 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
 		Handler:                (&Server{Server: s}).createIssueV2,
-		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksMeaningVectors},
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueInput{}},

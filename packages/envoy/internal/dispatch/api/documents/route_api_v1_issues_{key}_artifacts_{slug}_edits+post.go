@@ -25,7 +25,7 @@ var RoutePostV1IssuesKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		core.PlanDocumentWriteText("An edit of") + " " +
 		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
-	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksMeaningVectors},
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    routing.ScopeProject,
 	WritesContent: true,

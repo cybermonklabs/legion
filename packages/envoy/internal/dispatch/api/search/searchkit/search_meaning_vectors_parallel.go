@@ -216,13 +216,11 @@ func (q *meaningQueue) setVector(ctx context.Context, vector []float32) {
 	}
 }
 
-func meaningQueueLocks(projects, relations []string) *pgx.Batch {
-	batch := &pgx.Batch{}
+func queueMeaningLocks(batch *pgx.Batch, projects, relations []string) {
 	batch.Queue(meaningVectorLocksSQL, projects)
 	for _, relation := range relations {
 		batch.Queue("select 1 from public." + relation + " limit 0")
 	}
-	return batch
 }
 
 func (q *meaningQueue) lockRelations() []string {
@@ -414,13 +412,19 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		store.QueueLocalSetting(batch, setting.Name, setting.Value)
 	}
 	queueBefore(batch)
-	before := batch.Len()
-	batch.Queue(q.aroundItemSQL(statement.sql), arguments...)
-	for _, setting := range slices.Backward(settings) {
-		store.QueueLocalSetting(batch, setting.Name, setting.Restore)
-	}
-	if walk {
-		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
+	var before, after int
+	if err := store.QueueReadAsOwner(ctx, running, batch, store.OwnerWalksMeaningVectors, func(batch *pgx.Batch) {
+		before = batch.Len()
+		batch.Queue(q.aroundItemSQL(statement.sql), arguments...)
+		for _, setting := range slices.Backward(settings) {
+			store.QueueLocalSetting(batch, setting.Name, setting.Restore)
+		}
+		if walk {
+			batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
+		}
+		after = batch.Len()
+	}); err != nil {
+		return answer, err
 	}
 	q.beforeFilteredItem(item, answer.timeout)
 	results := running.SendBatch(ctx, batch)
@@ -439,7 +443,14 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 			}
 		}
 		if walk {
-			return results.QueryRow().Scan(&answer.held)
+			if err := results.QueryRow().Scan(&answer.held); err != nil {
+				return err
+			}
+		}
+		for range batch.Len() - after {
+			if _, err := results.Exec(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}()
