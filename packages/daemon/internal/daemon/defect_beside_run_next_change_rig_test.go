@@ -759,7 +759,8 @@ func (s *nextChangeRun) noticedOnce(receipt string) {
 	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
 		relays = s.relaysOf(receipt)
 		notices, unsettled = s.notices(receipt)
-		return len(notices) != 0 && unsettled == 0 && len(relays) != 0
+		return len(notices) != 0 && unsettled == 0 && len(relays) != 0 &&
+			!slices.ContainsFunc(notices, func(notice besideNotice) bool { return !notice.settled })
 	}) {
 		t.Fatalf("the architect %s got no delivered message for defect %s: posts %+v, %d unsettled deliveries of the issue, relays %+v",
 			s.architect.session, receipt, notices, unsettled, relays)
