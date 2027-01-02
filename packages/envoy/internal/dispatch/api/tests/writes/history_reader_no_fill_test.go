@@ -424,7 +424,11 @@ func noFillRestartedPlan(t *testing.T, handler http.Handler) model.Artifact {
 		{"op": "insert", "after": "end", "markdown": noFillTask},
 		{"op": "replace", "find": "Review the draft.", "with": "Review the edit."},
 	} {
-		apitest.EditToVersion(t, handler, plan.ID, i+2, op)
+		var precondition map[string]string
+		if op["op"] == "delete" {
+			precondition = apitest.UploadBase(t, handler, plan.ID)
+		}
+		apitest.EditToVersionFrom(t, handler, plan.ID, i+2, precondition, op)
 	}
 	return plan
 }
@@ -535,7 +539,7 @@ func TestBothVersionAPIsReadARestartBoundaryWhoseSavedStartsDoNotRuleOutTheTask(
 			update artifact_version_forms f set task_run_starts = case when v.number = 3 then '{"review":3}' else $2::jsonb end
 			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number > 1`, plan.ID, fixture.boundary)
 		apitest.SeedExec(t, database, "index version 2 with no blocks", `
-			update document_block_texts set text = null where artifact_id = $1 and block_id = 'review' and version = 2`, plan.ID)
+			update document_block_text_store set kept_text = null where artifact_id = $1 and block_id = 'review' and version = 2`, plan.ID)
 		noFillHoldReads(t, handler, trace, plan, 3, map[string]int{"review": 1}, []int{2}, true)
 	}
 }

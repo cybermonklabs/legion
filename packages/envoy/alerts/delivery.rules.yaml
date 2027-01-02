@@ -110,6 +110,24 @@ rules:
         value: 0
         reason: The probe signs in anew every 30 seconds at each server, as a session and as a service, and counts a failure here only where the login of the same kind right before it at the same server failed too. So one lost login says nothing, and the first count is the second failure in a row. It counts a server that takes no connection only while no server of the same setting takes one, and not the first login after that, so a planned restart of one server after the other counts nothing. The probe serves the counter at 0 from its start for each server, kind and reason, so that first count is an increase. A failure that lasts is counted every 30 seconds, and the 2 minutes join the counts.
 
+  - name: envoy_role_message_unplaced
+    summary: A role message was stored whose projects cannot be read, so nobody gets it.
+    expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
+
+  - name: envoy_role_group_stores_differ
+    summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
+    expr: max(envoy_role_service_group_stores_differ) > ${differ}
+    for: 5m
+    params:
+      differ:
+        value: 0
+        reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
+
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
     expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}

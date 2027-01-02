@@ -11,6 +11,7 @@ import { coordsOutsideFolds } from "./outliner-folds";
 import { activateOnTouch, documentQuoteRange } from "./quote-selection";
 import { createRecordMark, placementOf, removeRecordMark } from "./record-mark-retype";
 import { oneRun, quoteOf, selectedText, severalCells, type TextRanges } from "./selected-text";
+import { frozenTableSelection } from "./table-frame-protection";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -186,7 +187,13 @@ class ActionBarController {
     if (anchor !== null) positionBar(this.bar, this.view, anchor);
   });
 
+  private readonly onTableViewChange = () => this.update(this.view);
+
   private readonly handleSelectionChange = () => {
+    if (frozenTableSelection(this.view)) {
+      this.hideBar();
+      return;
+    }
     if (this.quoteButton !== undefined) {
       if (this.isTouchSelection()) {
         this.selectionChangedAt = Date.now();
@@ -277,6 +284,7 @@ class ActionBarController {
     view.dom.addEventListener("touchstart", this.handleTouchStart);
     view.dom.addEventListener("focusin", this.handleEditorFocusIn);
     view.dom.addEventListener("focusout", this.handleEditorFocusOut);
+    view.dom.addEventListener("proof-table-view-change", this.onTableViewChange);
     window.addEventListener("scroll", this.handleScroll, true);
     window.addEventListener("resize", this.handleScroll);
   }
@@ -285,6 +293,7 @@ class ActionBarController {
     this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
+    this.view.dom.removeEventListener("proof-table-view-change", this.onTableViewChange);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
     document.removeEventListener("pointerup", this.handlePointerUp);
     document.removeEventListener("touchend", this.handlePointerUp);
@@ -302,6 +311,12 @@ class ActionBarController {
 
   update(view: EditorView): void {
     this.view = view;
+    if (frozenTableSelection(view)) {
+      this.lastRange = null;
+      this.lastQuote = undefined;
+      this.hideBar();
+      return;
+    }
     const access = accessOf(view);
     const range = selectedText(view.state);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
@@ -397,7 +412,7 @@ class ActionBarController {
   }
 
   act(kind: BarActionKind, range: TextRanges | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (frozenTableSelection(this.view) || !isRangeValid(this.view, range)) return false;
     if (kind === "suggest" && severalCells(this.view.state)) return false;
     if (kind === "define") {
       const onDefine = this.options.onDefine;
