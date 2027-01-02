@@ -123,6 +123,7 @@ func (s *reachStand) signsInMaker(t *testing.T, account, url, seed string) {
 		t.Fatalf("sign in the maker of %q: %v", account, err)
 	}
 	t.Cleanup(conn.Close)
+	testnats.AwaitJetStream(t, conn)
 	s.makers[account] = conn
 }
 
