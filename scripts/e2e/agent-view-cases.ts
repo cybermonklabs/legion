@@ -983,6 +983,7 @@ const rewind: Case = {
     await stage.wait("the second message is there", view, () => !gone(also)(), quiet);
     counts("before");
     await stage.takeBack("taken", view, taken);
+    stage.count("all, taken back");
     await stage.wait("the turn ends", view, () => view.turn?.running === false, quiet);
     await stage.wait("the message leaves the view", view, gone(taken), quiet);
     await Bun.sleep(quiet);
@@ -1140,7 +1141,7 @@ function takenBack(tape: Tape, name: string): string[] {
 }
 
 function stillThere(tape: Tape, word: string): string[] {
-  const all = ["before", "in the quiet time", "after", "after the start"].map(
+  const all = ["taken back", "in the quiet time", "after", "after the start"].map(
     (when) => counted(tape, `all, ${when}`) ?? 0
   );
   const [before, calm, after, started] = all;
@@ -2125,6 +2126,7 @@ function pretend(name: string): Tape {
     on.say("also", "And this.");
     counts("before", 3, 3);
     took("taken", { outcome: "taken_back" });
+    on.count("all, taken back", 3);
     on.turn(false);
     on.wait(quiet);
     on.count("all, in the quiet time", 3);
