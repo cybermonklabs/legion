@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -135,6 +136,8 @@ var stepsKeepingTheirAnswer = map[string]string{
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
+// The tour's keyed writes are walked in eight parts, each of every eighth step on a tour of its own: in four
+// parts, a part took up to 59.4 s, near the 60 s case cap.
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
 	repeatHiddenPart(t)
@@ -155,12 +158,36 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 	repeatHiddenPart(t)
 }
 
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
 func repeatHiddenParts() []func(*testing.T) {
 	return []func(*testing.T){
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8,
 	}
 }
 
@@ -785,13 +812,14 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 // whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
 // fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
 // takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
-// a release.
+// a release. The server stores no display tree here: text_trees takes one from the server's own pool alone.
 func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	t.Parallel()
 	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
 	deps.Store = storetest.Request(t, database)
 	requests := testserver.DirectServer(deps)
+	*api.ServerBeforeTreeStoreForTest(requests) = runtime.Goexit
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(requests) {
 		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {
