@@ -164,6 +164,9 @@ func WriteAtomicStateFile(file string, contents []byte) error {
 // MkdirAllMode makes dir and its missing parents with mode, as Node's mkdir with recursive does,
 // and reports a failure in Node's words.
 func MkdirAllMode(dir string, mode fs.FileMode) error {
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		return NodeError(syscall.EEXIST, "mkdir", dir, "")
+	}
 	if err := os.MkdirAll(dir, mode); err != nil {
 		var pathErr *fs.PathError
 		if errors.As(err, &pathErr) {

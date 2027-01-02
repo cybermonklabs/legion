@@ -1,0 +1,33 @@
+{
+  "name": "tool-array",
+  "hook": "tool",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-tool-hook.ts"
+  ],
+  "stdin": "[]",
+  "env": {
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    },
+    {
+      "pattern": "re:(\"hook\":\\{\"pid\":\\d+,\"started\":\")\\d+\"",
+      "replace": "$1${HOOK_START}\""
+    },
+    {
+      "pattern": "re:\\{\"at\":\\d+\\}",
+      "replace": "{\"at\":${MS}}"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
