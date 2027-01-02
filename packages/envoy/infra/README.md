@@ -108,6 +108,7 @@ Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener 
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
 Dispatch also reads the streams `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, which no listener makes, and logs an error every few seconds while they are missing.
 So list both in `topology.stores`.
+The two count for 892 GiB of the hub's `maxFileStoreGb`, so raise that input too: it is only a limit, and the hub's file system grows only with what its streams hold.
 On a broker-backed hub, run a second `aws:WebhookListener` for Dispatch alone, since Envoy names the subjects at which it answers Dispatch after Dispatch's machine id.
 Set its `machineId` to the component name of `aws:Dispatch`, its `webhooks` to `[]`, its `natsAudience`, and `dispatchEndpoints`.
 Register `dispatch-listener/<component name of aws:Dispatch>/*` with that listener's task role ARN in the broker's `BROKER_NATS_SERVICES`.
