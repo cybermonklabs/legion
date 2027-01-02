@@ -240,6 +240,14 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 	said, err := run.CombinedOutput()
 	require.NoError(t, err, "%s", said)
 	require.Equal(t, "[migrate] from the writer\n[] from the writer\n", string(said), "the writer's file came while the start waited, and the release's step ran before the server")
+
+	require.NoError(t, os.Remove(token))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0o755))
+	stopped := exec.CommandContext(t.Context(), start[0], start[1:]...)
+	stopped.Env = run.Env
+	said, _ = stopped.CombinedOutput()
+	require.Equal(t, 143, stopped.ProcessState.ExitCode(), "the start ends itself on a stop while it waits for the token")
+	require.Empty(t, string(said), "a stop while the start waits for the token starts neither the step nor the server")
 }
 
 func TestDispatchRefusesANATSAudienceItCannotUse(t *testing.T) {

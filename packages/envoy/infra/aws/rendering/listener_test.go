@@ -166,6 +166,14 @@ printf 'writer published %s\n' "$token"
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	require.Equal(t, "writer published nats-fixture\nwriter published broker-fixture\nlistener started\n", string(out))
+
+	require.NoError(t, os.Remove(env.Settings.NATSServiceTokenFile))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0o700))
+	stopped := exec.CommandContext(t.Context(), args[0], args[1:]...)
+	stopped.Env = cmd.Env
+	out, _ = stopped.CombinedOutput()
+	require.Equal(t, 143, stopped.ProcessState.ExitCode(), "the start ends itself on a stop while it waits for a token")
+	require.Empty(t, string(out), "a stop while the start waits for a token starts no listener")
 }
 
 func TestListenerEnvCheck(t *testing.T) {

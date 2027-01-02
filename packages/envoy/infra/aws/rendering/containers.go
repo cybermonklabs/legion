@@ -68,8 +68,10 @@ exec "$0"`
 }
 
 // AwaitRoleTokens is the shell text that waits until each positional parameter names a file that holds a token.
+// The trap ends the shell on a stop: a container's first process has no default action for SIGTERM.
 func AwaitRoleTokens(service string) string {
-	return fmt.Sprintf(`attempts=%d
+	return fmt.Sprintf(`trap 'exit 143' TERM INT
+attempts=%d
 for token_file do
     until [ -f "$token_file" ] && [ -r "$token_file" ] && [ -s "$token_file" ]; do
         if [ "$attempts" -eq 0 ]; then
