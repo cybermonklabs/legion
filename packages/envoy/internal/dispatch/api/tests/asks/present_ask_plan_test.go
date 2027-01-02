@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,10 +109,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			}
 			plan := explaintest.OnePlan(t, raw)
 			scansEvents := false
-			findsAskEventKeys := false
+			var askKeyPlans []string
 			for _, scan := range explaintest.Nodes(t, plan) {
 				scansEvents = scansEvents || scan.Relation == "events"
-				findsAskEventKeys = findsAskEventKeys || scan.FunctionName == "dispatch_ask_event_keys"
+				if scan.FunctionName == "dispatch_ask_event_keys" && scan.SubplanName != "" {
+					askKeyPlans = append(askKeyPlans, scan.SubplanName)
+				}
 				if scan.Index != index {
 					continue
 				}
@@ -134,7 +137,9 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 						switch {
 						case scan.Index == apitest.AskPayloadIndex:
 							readByPayload = true
-						case scan.Index == "events_pkey" && findsAskEventKeys:
+						case scan.Index == "events_pkey" && slices.ContainsFunc(askKeyPlans, func(name string) bool {
+							return strings.Contains(scan.IndexCond, "id = ANY (("+name+").col1)")
+						}):
 							eventKeyReads++
 						default:
 							t.Errorf("%s: unexpected event lookup %s in statement:\n%s", s.read.route, scan, s.sql)
