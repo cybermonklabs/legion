@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -202,6 +203,7 @@ func TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption(t *testing.T) {
 	spec := g.spec(testIssue, claim.RoleTester, 3)
 	spec.Claim, spec.Role, spec.Issue, spec.Tree = claim.ControllerToken(project), claim.RoleController, "", ""
 	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-0000000c0001"
+	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
 	prev := sandboxProcess(spec.Claim, "pod-old-controller", 2)
 
 	move.mu.Lock()
