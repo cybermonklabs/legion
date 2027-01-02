@@ -47,13 +47,14 @@ func startLeftoverHub(t *testing.T) (*commandHub, string) {
 	earlierUser, earlierSeedFile := login(earlier)
 	adminSeed, adminKey := testnats.User(t)
 	config := fmt.Sprintf("authorization { users: [ { nkey: %q }, %s, %s ] }\n", adminKey, user, earlierUser)
-	url := testnats.LargeFileStoreLimit.StartNamedCluster(t, "envoy-test", 3, config, adminSeed).Servers[0].URL()
+	cluster := testnats.LargeFileStoreLimit.StartNamedCluster(t, "envoy-test", 3, config, adminSeed)
+	url := cluster.Servers[0].URL()
 	conn, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	return &commandHub{url: url, adminConn: conn, admin: js, seedFile: seedFile}, earlierSeedFile
+	return &commandHub{url: url, cluster: cluster, adminConn: conn, admin: js, seedFile: seedFile}, earlierSeedFile
 }
 
 func (h *commandHub) addRevisions(t *testing.T, readers ...string) {
@@ -103,7 +104,7 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 	}
 	drop := func(t *testing.T) {
 		t.Helper()
-		require.NoError(t, h.admin.DeleteStream(revisions, nats.Context(testwait.Context(t))))
+		h.delete(t, revisions)
 	}
 
 	t.Run("used_in_the_past", func(t *testing.T) {

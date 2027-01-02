@@ -46,7 +46,7 @@ func rowOf(t *testing.T, stream string) topology.Store {
 func (h *commandHub) without(t *testing.T, streams ...string) {
 	t.Helper()
 	for _, stream := range streams {
-		require.NoError(t, h.admin.DeleteStream(stream, nats.Context(testwait.Context(t))))
+		h.delete(t, stream)
 	}
 }
 

@@ -76,7 +76,7 @@ func startNamedHub(t *testing.T, name string) *commandHub {
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	return &commandHub{url: url, adminConn: conn, admin: js, seedFile: writeFile(t, t.TempDir(), "topology.seed", seed)}
+	return &commandHub{url: url, cluster: cluster, adminConn: conn, admin: js, seedFile: writeFile(t, t.TempDir(), "topology.seed", seed)}
 }
 
 type setRun struct {
@@ -148,7 +148,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 			require.NoError(t, err)
 			return info
 		}
-		require.NoError(t, h.admin.DeleteStream(moves, nats.Context(testwait.Context(t))))
+		h.delete(t, moves)
 		watch.take(t)
 		for _, flags := range [][]string{nil, alone} {
 			require.Equal(t, setRun{code: 1, stdout: []string{"stream " + moves + " is missing"}}, h.run(t, "check", flags...), "check %v", flags)
@@ -187,7 +187,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, stray.Config, left.Config)
 		require.Equal(t, 1, h.run(t, "check", "--set", "one").code, "the store differs from its row, so a run that judges it must say so")
-		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
+		h.delete(t, nativeRecords)
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
 		require.Equal(t, setRun{stdout: append(madeUnder(0, native), logHolds)}, h.run(t, "apply", "--set", "one"))
@@ -214,7 +214,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		}
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
-		require.NoError(t, h.admin.DeleteStream(topology.MeasureStream, nats.Context(testwait.Context(t))))
+		h.delete(t, topology.MeasureStream)
 		got := h.run(t, "check")
 		require.Equal(t, 1, got.code)
 		require.Contains(t, got.stdout, "stream ENVOY_MEASURE is missing")
@@ -286,10 +286,10 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
 		require.Equal(t, setRun{stdout: []string{"stream " + webhookHandledStream + " stands here and belongs on today's servers: left as it is"}}, h.run(t, "check", capped...))
-		require.NoError(t, h.admin.DeleteStream(webhookHandledStream, nats.Context(testwait.Context(t))))
+		h.delete(t, webhookHandledStream)
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
-		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
+		h.delete(t, nativeRecords)
 		require.Equal(t, setRun{code: 1, stdout: []string{"stream " + nativeRecords + " is missing"}}, h.run(t, "check", capped...))
 	})
 }

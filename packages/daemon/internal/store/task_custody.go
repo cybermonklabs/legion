@@ -152,17 +152,22 @@ func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideT
 
 func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskGrant, releaseID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
-			select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
-			where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
-			on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
-			where g.release_id is null or g.release_id = excluded.release_id`,
-			grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrTaskCustodyChanged
-		}
-		return err
+		return RecordOutsideTaskReleaseIn(ctx, tx, grant, releaseID)
 	})
+}
+
+// RecordOutsideTaskReleaseIn is RecordOutsideTaskRelease inside the caller's transaction.
+func RecordOutsideTaskReleaseIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, releaseID string) error {
+	tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
+		select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
+		where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
+		on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
+		where g.release_id is null or g.release_id = excluded.release_id`,
+		grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrTaskCustodyChanged
+	}
+	return err
 }
 
 // OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
@@ -193,6 +198,48 @@ func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run stri
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	})
+}
+
+// OutsideTaskReceived reports whether the daemon knows the take of the grant: it sent that take itself,
+// it recorded the take that the team's architect made in Dispatch, or it has started the task.
+func (s *Store) OutsideTaskReceived(ctx context.Context, grant OutsideTaskGrant) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether an outside take is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var received bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_take_requests
+				where issue = $1 and task_key = $2 and team_run = $3::uuid and not refused and (attempt is null or attempt = $4::uuid))
+			or exists (select 1 from task_agent_launches
+				where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $4::uuid)`,
+			grant.Issue, grant.Task, grant.TeamRun, grant.Attempt).Scan(&received)
+		return received, err
+	})
+}
+
+// ReceiveOutsideTask records a take that the team's architect made in Dispatch like one the daemon
+// made, so that the team keeps its slot until the task's first launch. A second call for the same
+// attempt records nothing more.
+func (s *Store) ReceiveOutsideTask(ctx context.Context, grant OutsideTaskGrant, revision int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return ReceiveOutsideTaskIn(ctx, tx, grant, revision)
+	})
+}
+
+// ReceiveOutsideTaskIn is ReceiveOutsideTask in the caller's transaction.
+func ReceiveOutsideTaskIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, revision int64) error {
+	err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody
+		where issue = $1 and team_run = $2::uuid and issue <> $3 for update`, grant.Team, grant.TeamRun, grant.Issue).Scan(new(string))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskCustodyChanged
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into task_take_requests
+		(issue, task_key, team_run, readiness_revision, attempt, reserved_outbox_row)
+		select $1, $2, $3::uuid, greatest($4::bigint, 1), $5::uuid, nextval(pg_get_serial_sequence('outbox', 'id')::regclass)
+		where not exists (select 1 from task_take_requests
+			where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $5::uuid and not refused)`,
+		grant.Issue, grant.Task, grant.TeamRun, revision, grant.Attempt)
+	return err
 }
 
 const beforeFirstTaskReservation = `not exists (

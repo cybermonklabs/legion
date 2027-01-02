@@ -50,6 +50,7 @@ const (
 
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
+	cluster                                      *testnats.Cluster
 	adminConn                                    *nats.Conn
 	admin                                        nats.JetStreamContext
 }
@@ -88,7 +89,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	addUnmade(t, js)
-	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
+	h := &commandHub{url: url, cluster: cluster, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
@@ -119,6 +120,12 @@ func addUnmade(t *testing.T, js nats.JetStreamContext) {
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, js, config.Name, 3)
 	}
+}
+
+func (h *commandHub) delete(t *testing.T, stream string) {
+	t.Helper()
+	require.NoError(t, h.admin.DeleteStream(stream, nats.Context(testwait.Context(t))))
+	h.cluster.AwaitMetaApplied(t)
 }
 
 func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
@@ -229,7 +236,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyMakesNoLogReaderWithoutTheNotificationStream(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
-	require.NoError(t, h.admin.DeleteStream("ENVOY_NOTIFICATIONS", nats.Context(testwait.Context(t))))
+	h.delete(t, "ENVOY_NOTIFICATIONS")
 	onLog := func(line string) bool { return strings.HasSuffix(line, " on stream ENVOY_NOTIFICATIONS") }
 	rows := slices.DeleteFunc(madeLines(), onLog)
 	require.Len(t, rows, len(madeLines())-16)
