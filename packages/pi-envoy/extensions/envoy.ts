@@ -7917,9 +7917,15 @@ function installAgentStream(
       else parent.subagentEvent(channel, data);
     })
   );
+  const settledHostJobs = () =>
+    (vars.activeSessionContext?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
+    for (const [id, ring] of agentStreams) {
+      ring.hostJobs(agentStreamFramesSubject(id), settledHostJobs);
+      ring.endWork(agentStreamFramesSubject(id));
+    }
   };
 
   const CONTEXT_FRAME_INTERVAL_MS =
@@ -7952,8 +7958,9 @@ function installAgentStream(
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
     const context = vars.activeSessionContext;
-    const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
-    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
+    for (const [id, ring] of agentStreams) {
+      ring.hostJobs(agentStreamFramesSubject(id), settledHostJobs);
+    }
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
