@@ -1667,7 +1667,7 @@ only when given: with none given, nothing renders and existing pods stay unchang
 
 | Input | Variable | Unset, Dispatch uses | What the component accepts |
 | --- | --- | --- | --- |
-| `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
+| `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `on` | A boolean: `true` renders `on` and `false` renders `off`, which Dispatch no longer reads: it logs a warning and searches as with `on`. |
 | `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the system pool of the app that runs `api`, which is its shared pool less the 4 connections of the request pool: by default 8, or 7 where that app also runs `worker`. |
 | `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
 | `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
@@ -1688,10 +1688,11 @@ settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vect
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.
 
-Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until the graph of a large project's issues or asks is warm, a search that
-runs out of its time for walks of such graphs leaves them out, and its answer is marked
-`degraded: "meaning_partial"`.
+Dispatch finds issues and asks by meaning through `meaning_vectors` once the fill is done, whatever
+`meaningVectorArms` says, so leave the input unset: `true` changes nothing, and `false` adds a
+warning to each start.
+Until the graph of a large project's issues or asks is warm, a search that runs out of its time for
+walks of such graphs leaves them out, and its answer is marked `degraded: "meaning_partial"`.
 
 ### Web search
 

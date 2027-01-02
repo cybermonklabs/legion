@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch has one search by meaning. Every search of the present finds issues and questions (asks)
+  by meaning through `meaning_vectors` once its fill is done, and no search reads a vector of
+  `embeddings`. Comments and documents are found by their words, and ranked by the meaning of their
+  own text too, so one that shares no word with the search is not found. A request with the header
+  `Dispatch-Meaning-Vector-Arms: all` finds them through `meaning_vectors` too, for its own search;
+  any other value of the header asks for nothing more than no header.
+  `DISPATCH_MEANING_VECTOR_ARMS` defaults to `on`. A process with `off` starts, logs a warning that
+  it no longer reads that value, and searches as with `on`; any other value stops the boot. The
+  Pulumi input `meaningVectorArms` still renders `false` as `off`.
+  Until the fill of `meaning_vectors` is done, or while no read of its record has answered, a search
+  that would run a meaning arm and every search at a past time answer by their words alone, marked
+  `degraded: embedder_unavailable`, and the related-item check answers by keywords with the reason
+  `no_embedder`. The graphs `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and
+  `embeddings_cosine_message_block` stay, because the release before this one walks them.
+time: 2027-01-02T09:18:43Z
+custom:
+  Issue: INFRA-8556

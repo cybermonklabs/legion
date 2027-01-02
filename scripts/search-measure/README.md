@@ -63,15 +63,9 @@ HEADER=Dispatch-Reranker=on MARK=full:step=rerank REASON="keyword-only searches 
 MODELS=(--model-under-test embed-v-4-0 --model-under-test cohere/rerank-v4.0-pro)
 ```
 
-For the vector arms of cybermonklabs/legion#10524, set:
-
-```bash
-HEADER=Dispatch-Meaning-Vector-Arms=on MARK=full:shape-ends=+vectors REASON="keyword-only searches run no vector arm"
-MODELS=(--model-under-test embed-v-4-0)
-```
-
-`on` runs the vector arms of issues and asks.
-To measure those of comments and documents too, set the value `all` in `HEADER`.
+The header `Dispatch-Meaning-Vector-Arms: all` runs the vector arms of comments and documents too, and any other value of it asks for nothing more than no header.
+A search of the present that runs vector arms has a shape that ends in `+vectors` with the header or without it, so no mark tells the two sides of such a run apart, and the gate refuses it.
+To measure what the header costs, time it as [Timing a request header](#timing-a-request-header) says.
 
 `MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.
 Production's full search uses its embedder, which step 4 prints as `Embedder: azure:…/embed-v-4-0`; if step 4 prints another model after the last `/`, set `MODELS` again with that model before step 5.

@@ -5709,20 +5709,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A change that admits a visibility that splits a project's readers for a node kind that a meaning graph or the word counts hold keeps such rows out of them in the same pull request.
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`IndexesSplittingReaders`, `internal/dispatch/api/core/requestkit/split_readers.go`).
 
-- With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
+- Once the `meaning_vectors` fill is done, the meaning arms of every search of the present (of issues and asks, and with the header `Dispatch-Meaning-Vector-Arms: all` of comments and documents too), of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
   This rests on the fact that the word counts rest on: a row of a project is readable by exactly the readers of the project.
-  A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
-  It compares issues and asks by the half-precision vectors in the rows of `meaning_vectors` alone (`search_texts_copied`), each text by the copy under its own project, and leaves out a text without a copy.
-  While the fill runs, such a search answers by its words alone, marked `embedder_unavailable`.
+  No search reads a vector from `embeddings`: its graphs hold every project's vectors of a kind, so on a walk a row the reader may not read could change which readable items a search finds.
+  So before the fill is done, or while no read of the fill's record has answered, a search that would run an arm answers by its words alone, marked `embedder_unavailable`, and the related-item check answers by keywords and runs no cross-project leg.
+  A search at a past time walks no graph, whatever its request's header says: it compares every embedded text, because a walk can miss one.
+  It compares issues and asks by the half-precision vectors in the rows of `meaning_vectors` alone (`search_texts_copied`, sent from `internal/dispatch/api/search/searchkit/search_as_of_meaning.go`), each text by the copy under its own project, and leaves out a text without a copy.
+  Before the fill is done, such a search answers by its words alone, marked `embedder_unavailable`.
+  `DISPATCH_MEANING_VECTOR_ARMS` changes none of this: a process with `off` logs a warning and searches as with `on`.
 
-- With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue` and `embeddings_cosine_ask_part`, or read a small project's vectors exactly through `embeddings_kind_project`.
-  Each graph holds every project's vectors of its kind, so on a walk a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
-  So with the arms on, a process that cannot read the fill's record does not fall back to those statements: a search of the present answers without its meaning half, marked, the related-item check answers by keywords, and the cross-project leg is dropped.
-
-- Each Dispatch process runs the filtered meaning work of one search at a time (`filtered` in the API's `meaningSlots`), because such a search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few of them at once would hold every slot.
+- Each Dispatch process runs the filtered meaning work over comments and documents of one search at a time (`filtered` in the API's `meaningSlots`), because such a search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few of them at once would hold every slot.
+  Only a search with the header `Dispatch-Meaning-Vector-Arms: all` does that work, since no other search walks a comment or document graph.
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
-  The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
+  The lists of issues and asks that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
 
 - Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.

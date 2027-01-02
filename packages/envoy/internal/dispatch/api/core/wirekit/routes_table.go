@@ -55,7 +55,7 @@ type RouteIndexEntry struct {
 	Description string   `json:"description"`
 }
 
-const SearchVectorArmsLead = "In a meaning search of the present, a comment or a document must share a word with the query, its meaning can change its rank, and neither kind marks the answer, whether the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS) or not."
+const SearchVectorArmsLead = "In a meaning search of the present, a comment or a document must share a word with the query, its meaning can change its rank, and neither kind marks the answer: the server's meaning vector arms find issues and asks alone."
 
 const RelatedVectorArmsLead = "The related-item check finds comments and documents by their words alone."
 

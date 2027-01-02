@@ -333,8 +333,8 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
-- Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it.
-  Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
+- Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained: this release walks none of them, but the release before it walks them while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done.
+  Retire them no earlier than the release after this one ([Retired indexes](#retired-indexes)).
 
 - Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
   Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
@@ -1471,7 +1471,7 @@ With a plain lookup of the `id`, an empty queue and no statistics on `embeddings
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue and ask copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and, in a search with the header `Dispatch-Meaning-Vector-Arms: all`, its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
 Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
@@ -1532,12 +1532,10 @@ The key of a comment's window is made from `comment/` and the comment's id, whil
 Migrations `20261223070000` and `20270101053000` rewrite the table under ACCESS EXCLUSIVE, which every vector write waits for.
 So where the fill has never run they empty the table first, and the fill then writes every vector; where the fill has begun, they keep every row and rewrite it.
 A rewrite also builds each graph of the table again under that lock, and searches and writes wait for it, so drop large graphs first, by the steps in [The graphs](#the-graphs).
-With `DISPATCH_MEANING_VECTOR_ARMS` on and the fill done, a search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
+A search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
 So a search that waits for the migration can lose its results by meaning, and its answer does not say so.
-A search of the present reads the copies of its documents' and comments' windows from the table whatever the setting says, and can lose their meaning the same way.
-With the arms off, it reads the table for its other kinds only where its request sends the header `Dispatch-Meaning-Vector-Arms` with `on` or `all`.
-A search by meaning at a past time reads it whatever the setting says, once the fill is done.
-It waits for the migration too, and can lose its results by meaning the same way, because it takes every vector from the table.
+Every search by meaning reads the table: a search of the present for its issues and asks once the fill is done, and for the copies of the windows that rank its documents and comments, and a search at a past time for every vector that it compares.
+No search reads its vectors elsewhere, so no setting keeps a search that waits for the migration from losing them.
 
 Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
 A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
@@ -1631,7 +1629,7 @@ Give such a name to no session that writes vectors.
 
 The fill copies each vector that stood in `embeddings` before `meaning_vectors` did; a vector written since has its copy from the write.
 It needs no command: a `worker` process begins it once the migrations have run, goes on from the last batch after a restart, and builds the graphs of each public project once the fill is done.
-Until it is done, a search by meaning of the present walks the indexes of `embeddings`, whatever `DISPATCH_MEANING_VECTOR_ARMS` says.
+Until it is done, a search that would run a meaning arm answers by its words alone, marked `degraded: embedder_unavailable`, and so does every search at a past time, because no search reads a vector from `embeddings`.
 A fill that is done stays done, and a database without vectors has nothing to copy.
 
 The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
@@ -1646,7 +1644,7 @@ Two more columns can hold the fill back, and once the migrations have run nothin
 
 The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
 A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-A copy can still be missing while a project's table stands apart or its owner waits for a repair, and a search at a past time leaves such a text out.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, and a search by meaning leaves such a text out.
 
 ### A copy written beside its source
 
@@ -1716,25 +1714,20 @@ To drop a graph, for instance to free its disk or to have it built again:
 
 To deploy a migration that rewrites the table, such as `20270101053000`, where the fill is done:
 
-1. Where `DISPATCH_MEANING_VECTOR_ARMS` is on, turn it off in a deployment of its own and let that finish, because the servers of the release before still answer searches while the migration runs.
-   Until step 6, a search does not find a comment or a document that shares no word with it, and its answer does not say so.
-   A search by meaning at a past time reads the table with the arms off too, so it waits while the migration runs.
-
-2. Do steps 1 to 3 of dropping a graph, above, for the large graphs.
+1. Do steps 1 to 3 of dropping a graph, above, for the large graphs.
    Leave the fill paused, because the worker would build them again before the migration.
 
-3. Deploy the release that carries the migration.
+2. Deploy the release that carries the migration.
+   While the migration runs, a search by meaning waits for it and can lose its results by meaning, as [Meaning vectors](#meaning-vectors) says of a rewrite.
 
-4. Run `update meaning_vectors_fill set paused = false;`, because no migration lifts the pause of step 2.
+3. Run `update meaning_vectors_fill set paused = false;`, because no migration lifts the pause of step 1.
 
-5. Wait until `select indexrelid::regclass from pg_index where indrelid = 'public.<partition>'::regclass and indisvalid;` names every graph of each partition again.
+4. Wait until `select indexrelid::regclass from pg_index where indrelid = 'public.<partition>'::regclass and indisvalid;` names every graph of each partition again.
    Without `indisvalid` the query also names a graph whose build still runs.
    Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
+   Until the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
 
-6. Turn the arms on again, where step 1 turned them off.
-   With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
-
-While an issue or ask graph is missing and the arms are on, a search reads that slice exactly, which takes longer.
+While an issue or ask graph is missing, a search reads that slice exactly, which takes longer.
 A search with the header `Dispatch-Meaning-Vector-Arms: all` that would walk a missing document or comment graph leaves that slice out and marks its answer `meaning_partial`.
 
 ### The test of a search's condition
@@ -1771,14 +1764,15 @@ After the third failed pass the process logs `dispatch: reading the pages of sea
 ### Shared buffers and the prewarm
 
 A walk is fast only while its graph and the rows it reads beside it are in shared buffers: in the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout.
-Before you turn `DISPATCH_MEANING_VECTOR_ARMS` on in production, provide the embeddings cleanup and a 104 GiB database tier, and wait until the prewarm has recorded the graphs warm.
+Once the fill is done, every search walks the issue and ask graphs, and only a search with the header `Dispatch-Meaning-Vector-Arms: all` walks the document and comment graphs.
+The prewarm reads the graphs of every kind all the same, so shared buffers must hold all of them beside the rest of the working set: production needs the embeddings cleanup and a 104 GiB database tier for them.
 The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
-While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
-With the header's value `all`, whatever the switch says, the search also runs the arms of comments and documents, which the switch leaves out.
-`envoy_dispatch_search_degraded_total` counts none of such a search's marks.
-The header is no part of the HTTP API's contract, and is removed with the switch.
+A search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: all` also runs the arms of comments and documents, for itself alone, so a deployment can compare its answers with the same search's without the header.
+Any other value of the header asks for nothing more than no header.
+`envoy_dispatch_search_degraded_total` counts none of the marks of a search with `all`.
+The header is no part of the HTTP API's contract.
 
 After a restart of the database every graph is cold until a pass has read it again: the tables that record warm graphs are unlogged, so crash recovery empties them as it empties shared buffers, and after a clean restart their epoch no longer matches.
 Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
@@ -1803,30 +1797,29 @@ Keep `force_custom_plan` on these statements and name their projects as values: 
 PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement names the projects in one array beside the join's own project test, which looks redundant and is not.
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
-Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
 Keep the `limit` or `offset 0` of the count pass's lateral reads and the `limit 1` of the arms' owner reads, because PostgreSQL can otherwise flatten such a read into a plain join, and scan or hash a whole table where each row needs one probe.
-A slice of comments or documents is read exactly up to 10,000 copies: to order that many comment copies by their full distance took about 43 ms, and 20,000 about 194 ms.
+With the header `Dispatch-Meaning-Vector-Arms: all`, a slice of comments or documents is read exactly up to 10,000 copies: to order that many comment copies by their full distance took about 43 ms, and 20,000 about 194 ms.
 PostgreSQL refuses a statement that names a higher parameter and leaves a lower one out, so a bound parameter that a statement does not use stands in `meaning_arms_unread`.
 Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other initializers: Go initializes a package variable only after the variables that its initializer refers to, so a statement written at package initialization could otherwise miss an arm.
 
-A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
+A search with the header `Dispatch-Meaning-Vector-Arms: all` that is filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
+A search without that header walks no comment or document graph, so it counts no windows.
 The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
 The count runs with `enable_bitmapscan` off, because a bitmap scan reads every index entry that matches before it returns a row, so the row limit could not stop it: on 31 December 2026, in a test project of 413,492 comments, it read all 83,210 entries of one author for a limit of 32,408.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
-In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
+In a filtered search of issues or asks, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 over issues, asks and messages in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
 Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
-A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
-A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
+A list of asks by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s in the smaller of these projects and within 0.6 s in the larger, and with cached pages within 0.05 s.
 
 Read a project's items by author or date with a range over the index's columns (`MeaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
 PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
-`keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
+`keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks of the dates if they are, and otherwise from the issues.
 While a move takes a project's vectors apart (`MeaningReachMoving`), a list finds only the vectors that are in `meaning_vectors`, as does the exact read after a list that passes its bound, and the search is marked before either runs.
 
-A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
+A search that runs meaning arms reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.
 A helper waits `meaningArmsAcquireWait` for a connection and not zero, because `pgxpool` refuses a context that has already ended even while a connection is idle; the wait is ten times the p95 of its ping of an idle connection.
 Bound that wait alone and not the round trip that opens the transaction, because a context that ends in that round trip makes pgx close the connection.
