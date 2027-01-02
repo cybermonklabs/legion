@@ -458,8 +458,8 @@ func OnlyACase(entry core.RouteRowForTest) core.RouteRowForTest {
 	return core.RouteRowForTest{
 		Method: entry.Method, Pattern: "/_test/only-a-case/" + strings.NewReplacer("/", "-", "{", "", "}", "").Replace(entry.Pattern), Versions: core.OnlyV2ForAPI,
 		Query: WithParameters(entry.Query, fields...), Body: entry.Body, Shape: entry.Shape, List: entry.List, NoSession: entry.NoSession,
-		Refusals: entry.Refusals, RefusalForm: entry.RefusalForm,
-		Cases: core.Cases{"only": {Entry: entry, Path: path}},
+		Refusals: entry.Refusals,
+		Cases:    core.Cases{"only": {Entry: entry, Path: path}},
 	}
 }
 

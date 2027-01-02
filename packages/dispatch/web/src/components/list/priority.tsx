@@ -47,7 +47,7 @@ export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
 export type PriorityUrgentMark = "square" | "bars";
 
-export type PrioritySourcePlace = "row" | "hover";
+type PrioritySourcePlace = "row" | "hover";
 
 export function PriorityControl({
   chevron = true,
