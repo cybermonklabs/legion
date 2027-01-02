@@ -92,6 +92,9 @@ function names(issue: string, text: string): boolean {
   return new RegExp(`(^|[^A-Z0-9])${issue}(?![0-9])`).test(text);
 }
 
+// Some lines of the daemon name the issue only in the name of an agent, in small letters.
+const logNames = (issue: string, line: string) => names(issue, line.toUpperCase());
+
 function decoded(path: string): string {
   try {
     return decodeURIComponent(path);
@@ -1467,7 +1470,7 @@ function linesIn(log: string[]): Record<string, unknown>[] {
 async function logOf(issue: string): Promise<unknown[]> {
   const pod = await podOf(issue);
   const log = (await kubectl("logs", daemonName(), "--since=3h")).split("\n");
-  return linesIn(log.filter((line) => names(issue, line) || (pod && line.includes(pod.uid))));
+  return linesIn(log.filter((line) => logNames(issue, line) || (pod && line.includes(pod.uid))));
 }
 
 const rolesLine = "taskway: the launcher runs the program of these roles";
@@ -2436,6 +2439,14 @@ async function selfTest() {
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
     [[[5, 6]], [[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+  );
+
+  same(
+    "the lines of the daemon about an issue",
+    ["ACME-1", "legion-acme-acme-1-implementer", "legion-acme-acme-12-implementer"].map((name) =>
+      logNames("ACME-1", `{"claim":"${name}"}`)
+    ),
+    [true, true, false]
   );
 
   const running = [
