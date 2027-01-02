@@ -596,14 +596,15 @@ test("AskCard shows every previous version of an edited question, oldest first",
   try {
     const card = view.getByTestId("ask-ask-1");
     await waitFor(() => expect(card).toHaveTextContent("Edited just now"));
-    const summary = await view.findByText("Show 2 previous versions");
-    const disclosure = summary.closest("details");
-    if (!(disclosure instanceof HTMLDetailsElement)) {
-      throw new Error("previous question disclosure is missing");
-    }
-    expect(disclosure.open).toBe(false);
-    await user.click(summary);
-    expect(disclosure.open).toBe(true);
+    const fold = await view.findByRole("button", { name: "Show 2 previous versions" });
+    const disclosure = card.querySelector<HTMLElement>('[data-ask-history="edits"]');
+    if (disclosure === null) throw new Error("previous question disclosure is missing");
+    expect(fold.getAttribute("aria-controls")).toBe(disclosure.id);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(disclosure.hidden).toBe(true);
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(disclosure.hidden).toBe(false);
     expect(await within(disclosure).findByText("Should we use email?")).toBeTruthy();
     expect(within(disclosure).getByText("Should we use polling?")).toBeTruthy();
     expect(within(disclosure).getAllByRole("list", { name: "Options" })[0]?.textContent).toContain(

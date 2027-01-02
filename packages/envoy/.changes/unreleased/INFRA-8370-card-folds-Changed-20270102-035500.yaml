@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  An ask card's folds of earlier wordings and earlier answers open with the same button as every
+  other fold in Dispatch, with its arrow, in place of the browser's own fold.
+time: 2027-01-01T21:42:03Z
+custom:
+  Issue: INFRA-6758
