@@ -525,6 +525,7 @@ type shownFrame struct {
 		Output  string `json:"output"`
 		IsError bool   `json:"isError"`
 		At      int64  `json:"at"`
+		EndedAt int64  `json:"endedAt"`
 	} `json:"result"`
 }
 

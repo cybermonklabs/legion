@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On the page of an agent that the launcher runs, a tool call from before the agent's program started again never looks as if it still runs, also when the program gives each earlier line its time. Such a call without an answer would have shown a clock that counts on.
+  An earlier call that came whole in one line shows no duration, and an earlier subagent whose times nobody knows shows none. Before, the subagent's duration was made from the times of other lines.
+time: 2027-01-02T10:12:00Z
+custom:
+  Issue: INFRA-8609
