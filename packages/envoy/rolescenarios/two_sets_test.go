@@ -36,12 +36,16 @@ const (
 	stopsWithin       = 10 * time.Second
 	actEndsWithin     = 30 * time.Second
 	betweenCalls      = 50 * time.Millisecond
+
+	loginEndsMeanwhile   = 8 * time.Second
+	loginOutlivesTheTest = time.Hour
 )
 
 var planner = rolelease.Role{Project: "ACME", Name: "planner"}
 
 type twoSets struct {
 	t               *testing.T
+	login           time.Duration
 	onLog, onNative *rig
 	replicas        []*program
 }
@@ -52,13 +56,13 @@ type program struct {
 	logs *logtest.Buffer
 }
 
-func newTwoSets(t *testing.T) *twoSets {
+func newTwoSets(t *testing.T, login time.Duration) *twoSets {
 	t.Helper()
 	options := []nats.Option{
 		func(o *nats.Options) error { o.AllowReconnect = true; return nil },
 		nats.MaxReconnects(-1), nats.ReconnectWait(betweenCalls), nats.ReconnectBufSize(-1),
 	}
-	s := &twoSets{t: t}
+	s := &twoSets{t: t, login: login}
 	s.onLog = &rig{t: t, cluster: testnats.StartCluster(t, 3), clock: &movingClock{}, options: options}
 	s.onLog.admin = testnats.Connect(t, s.onLog.cluster.URL(), options...)
 	s.onNative = &rig{t: t, cluster: testnats.StartCluster(t, 3), clock: &movingClock{}, options: options, admin: s.onLog.admin}
@@ -100,7 +104,7 @@ func (s *twoSets) starts() *program {
 		Hub: func(context.Context, *nats.Conn) error { return nil },
 		Left: func(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
 			_, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
-			return 8 * time.Second, err
+			return s.login, err
 		},
 		Native: &server.NativeServers{Calls: ofNative, Stores: ofNative, Open: rolestore.OpenSets},
 	}
@@ -323,7 +327,16 @@ func (r *rig) asksForHolders() native.RoleHoldersAnswer {
 
 func TestTheNewServersStop(t *testing.T) {
 	t.Parallel()
-	s := newTwoSets(t)
+	for _, login := range []time.Duration{loginEndsMeanwhile, loginOutlivesTheTest} {
+		t.Run(login.String(), func(t *testing.T) {
+			t.Parallel()
+			theNewServersStop(t, login)
+		})
+	}
+}
+
+func theNewServersStop(t *testing.T, login time.Duration) {
+	s := newTwoSets(t, login)
 	c := s.contest()
 	c.goesOn("before the stop")
 
@@ -374,7 +387,7 @@ func TestTheNewServersStop(t *testing.T) {
 
 func TestTodaysServersStop(t *testing.T) {
 	t.Parallel()
-	s := newTwoSets(t)
+	s := newTwoSets(t, loginEndsMeanwhile)
 	c := s.contest()
 	c.goes(func(int) { c.waitsForAPage() })
 	c.goesOn("before the stop")
