@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -168,7 +169,7 @@ func TestTheVersionWordsBuilderWarnsOnceAMinuteWhileASaveMakesItsOwnWords(t *tes
 	warned := func(passes int64, age string, want int, when string) {
 		t.Helper()
 		takeEveryVersionsWordsOut(t, r.database)
-		pastTheTriggers(t, r.database, `update artifact_versions set created_at = clock_timestamp() - interval '`+age+`'`)
+		storetest.PastTheTriggers(t, r.database, "write past the triggers", `update artifact_versions set created_at = clock_timestamp() - interval '`+age+`'`)
 		r.wake <- struct{}{}
 		r.next(t, passes, "the builder's wait "+when)
 		if lines := apitest.LinesOf(r.records, slog.LevelWarn, warning); len(lines) != want {

@@ -418,14 +418,18 @@ const skillInstaller = "/opt/legion/bin/activate-role"
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
-		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
-		Directory:  l.workspace,
-		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
-		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
+		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: string(cmp.Or(l.spec.ServesAs, l.spec.Role)),
+		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
-	if l.claude.resume {
-		order.Conversation = l.claude.session
+	if l.runsOMP() {
+		order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
+	} else {
+		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
+		order.PluginDirs = []string{claudePluginDir}
+		if l.claude.resume {
+			order.Conversation = l.claude.session
+		}
 	}
 	if r.mountsProviders() {
 		order.ProviderEnvDir = ProvidersDir
@@ -436,6 +440,24 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
 	}
 	return &order
+}
+
+func takesEnvoyProgram(l launch, env []string) bool {
+	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+		return false
+	}
+	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
+		if shimwire.EnvValue(env, name) == "" {
+			return false
+		}
+	}
+	return shimwire.EnvValue(env, "NATS_AUTH") == "broker"
+}
+
+func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
+	command.Agent.Beside = append(command.Agent.Beside,
+		[]string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", l.spec.Issue + " " + string(l.spec.Role)})
+	command.Env = append(command.Env, "ENVOY_INBOUND=off", "ENVOY_AGENT_SOCKET="+launcher.BesideSocket(stateHome))
 }
 
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
@@ -461,7 +483,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if task := l.spec.TaskWorktree; task != nil {
 		values = append(values, workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
 	}
-	if r.captureSessionEvidence && l.runsOMP() {
+	if r.captureSessionEvidence && l.runsOMPBridge() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
@@ -498,7 +520,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" {
+	if l.spec.AgentProgram != "" && !l.runsOMP() {
 		agent = slices.Clone(agentAdapterArgv)
 	}
 	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
@@ -512,6 +534,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if takesEnvoyProgram(l, values) {
+			runEnvoyProgram(&command, l, stateHome)
+		}
 		if l.spec.Role != claim.RoleController {
 			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
 		}
@@ -525,6 +550,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		if !l.spec.ResumeByAgent {
 			command.ResumeSession = l.spec.ResumeSession
 		}
+	}
+	if l.spec.PrepareTaskPodStart != nil && (command.ResumeSession != "" || command.ResumeFile != "") {
+		command.ID += "-resume"
 	}
 	if l.runsOMP() {
 		command.AgentExecutable = agent[0]

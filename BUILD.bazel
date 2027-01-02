@@ -504,6 +504,7 @@ tool_harness_test(
         ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
+        "//bazel:check-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,7 +70,7 @@ func (p *pacedLaunchRig) afterAnEarlierSession(c supervise.Claim, pod bool) *res
 	r := &resumedLaunch{pacedLaunchRig: p, searches: &launchSearches{Runtime: p.rt}}
 	p.sup.deps.Runtime = r.searches
 	if pod {
-		p.sup.deps.Runtime = launchSearchesInAPod{launchSearches: r.searches, pod: &productionPodRuntime{Runtime: p.rt}}
+		p.sup.deps.Runtime = launchSearchesInAPod{launchSearches: r.searches, pod: &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}}
 		p.sup.deps.Specs = pacedPodSpecs{}
 	}
 	c.Session, c.SessionFile, c.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
@@ -160,6 +161,133 @@ func TestAStartRefusedAfterItsFailedResumeStartsFromAPacedRead(t *testing.T) {
 	}
 }
 
+type refusedStartClaimWrite struct {
+	supervise.Store
+	cut error
+	hit atomic.Bool
+}
+
+func (s *refusedStartClaimWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	if supervise.RefusedTaskStartBinding(ctx, c.Generation) != "" && s.hit.CompareAndSwap(false, true) {
+		return false, s.cut
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(*r.dispatch.snapshot, r.dispatch.snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the worker before launch: found=%t, %v", found, err)
+	}
+	fault := &refusedStartClaimWrite{Store: r.st, cut: &pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}}
+	r.sup.deps.Store = fault
+	r.restartFrom(before)
+	r.refuseTheFreshStart(staleLaunch)
+	if err := r.deliver(); !errors.Is(err, fault.cut) || !fault.hit.Load() || r.w.taskIssues.owesRetry() {
+		t.Fatalf("the failed claim write must return its event to the bus: hit=%t, paced retry=%t, error=%v",
+			fault.hit.Load(), r.w.taskIssues.owesRetry(), err)
+	}
+	bound := r.launch()
+	if bound.ProcessGeneration == 0 || bound.ProcessLocator != nil || len(r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the launch was not held with its original binding and no process: %+v", bound)
+	}
+	if err := r.deliver(); err != nil {
+		t.Fatalf("redeliver the same event after the store recovers: %v", err)
+	}
+	var receipts int
+	eventID := fmt.Sprintf("%s:%d", bound.BindingID, bound.ProcessGeneration)
+	if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from processed_events where source = 'task-start-refusal' and event_id = $1`, eventID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("the repaired queued claim retained %d exact refusal receipts, error %v, want one", receipts, err)
+	}
+	r.startedAfterItsSearch(bound)
+}
+
+func TestACancelledTaskStartKeepsItsConfirmedRefusalAcrossRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		proof func(error) error
+	}{
+		{name: "preparation refused the start", proof: func(err error) error { return errors.Join(runtime.ErrTaskPreparation, err) }},
+		{name: "runtime sent no start", proof: runtime.NoProcessStarted},
+		{name: "unknown after the start was sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+			p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+			rt := &launchSearches{Runtime: p.rt}
+			p.sup.deps.Runtime = rt
+			cut, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var bound store.SavedTaskLaunch
+			p.rt.OnSpawn = func(ctx context.Context) error {
+				bound = p.launch()
+				cancel()
+				if tc.proof != nil {
+					return tc.proof(ctx.Err())
+				}
+				return ctx.Err()
+			}
+			snapshot, err := p.dispatch.WorkflowSnapshot(t.Context(), p.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.w.launchSelectedTask(cut, snapshot, snapshot.Tasks[0]); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the interrupted launch returned %v, want context cancellation", err)
+			}
+			p.rt.OnSpawn = nil
+			if bound.Launch != 1 || bound.BindingID == "" || bound.ProcessGeneration == 0 || bound.ProcessLocator != nil {
+				t.Fatalf("the cancellation arrived without an exact unstarted binding: %+v", bound)
+			}
+			if _, found, err := p.rt.FindTaskProcess(t.Context(), bound.Claim, bound.ProcessGeneration); found || err != nil {
+				t.Fatalf("the daemon's runtime reports a process for the cut generation: found=%t error=%v", found, err)
+			}
+			stored, found, err := p.st.ReadClaim(t.Context(), bound.Claim)
+			if err != nil || !found || stored.Generation != bound.ProcessGeneration || stored.Locator != nil {
+				t.Fatalf("the cut generation left claim %+v, found=%t error=%v", stored, found, err)
+			}
+			var receipts int
+			eventID := fmt.Sprintf("%s:%d", bound.BindingID, bound.ProcessGeneration)
+			if err := p.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+				where source = 'task-start-refusal' and event_id = $1`, eventID).Scan(&receipts); err != nil {
+				t.Fatal(err)
+			}
+			p.restartFrom(stored)
+			retry := p.deliver()
+			launches, err := p.st.TaskClaimLaunches(t.Context(), bound.Claim)
+			if err != nil || len(launches) != 1 || launches[0].BindingID != bound.BindingID || launches[0].Launch != bound.Launch {
+				t.Fatalf("restart changed the reserved launch: %+v, error=%v", launches, err)
+			}
+			if !slices.Equal(rt.searched, []uint64{bound.ProcessGeneration}) {
+				t.Fatalf("restart searched generations %v, want exactly %d", rt.searched, bound.ProcessGeneration)
+			}
+			current := launches[0]
+			spawns := p.rt.CallsOf("Spawn")
+			if tc.proof == nil {
+				if receipts != 0 || retry == nil || len(spawns) != 1 || current.ProcessGeneration != bound.ProcessGeneration {
+					t.Fatalf("the unknown start was treated as a refusal: receipts=%d, retry=%v, spawn calls=%d, launch=%+v",
+						receipts, retry, len(spawns), current)
+				}
+				return
+			}
+			if receipts != 1 || retry != nil || len(spawns) != 2 || current.ProcessGeneration != bound.ProcessGeneration+1 {
+				t.Fatalf("the confirmed refusal stranded or duplicated the launch: receipts=%d, retry=%v, spawn calls=%d, launch=%+v",
+					receipts, retry, len(spawns), current)
+			}
+			if _, found, err := p.rt.FindTaskProcess(t.Context(), current.Claim, current.ProcessGeneration); !found || err != nil {
+				t.Fatalf("the only retried generation did not start a process: found=%t error=%v", found, err)
+			}
+		})
+	}
+}
+
 func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	for _, restart := range []bool{false, true} {
@@ -212,7 +340,14 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 		told  int
 	}{{0, 0}, {10*time.Minute - time.Second, 0}, {10 * time.Minute, 1}, {20 * time.Minute, 1}} {
 		now = start.Add(look.after)
-		if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
+		err := r.deliver()
+		if launch, spawns := r.launch(), len(r.rt.CallsOf("Spawn")); launch.TaskLaunchProof != bound.TaskLaunchProof ||
+			launch.ProcessGeneration != bound.ProcessGeneration || launch.ProcessLocator != nil || launch.EndedAt != nil ||
+			r.dispatch.asked() != 3 || spawns != 0 {
+			t.Fatalf("search found a standing process, but generation %d became %d with %d confirmations, %d spawns and error %v",
+				bound.ProcessGeneration, launch.ProcessGeneration, r.dispatch.asked(), spawns, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
 			t.Fatalf("a pass over a launch whose process stands ended with %v, want the launch held", err)
 		}
 		var told int
@@ -222,10 +357,6 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 		if told != look.told {
 			t.Errorf("the process stands for %s, and the architect has %d notices, want %d", look.after, told, look.told)
 		}
-	}
-	if launch := r.launch(); launch.ProcessGeneration != bound.ProcessGeneration || r.dispatch.asked() != 3 || len(r.rt.CallsOf("Spawn")) != 0 {
-		t.Fatalf("the held launch = %+v after %d confirmations and %d spawns, want it bound to generation %d and nothing started",
-			launch, r.dispatch.asked(), len(r.rt.CallsOf("Spawn")), bound.ProcessGeneration)
 	}
 	r.searches.standing.Store(false)
 	r.searches.searched = nil
@@ -260,6 +391,51 @@ func TestAReleaseEndsALaunchBoundToNoProcess(t *testing.T) {
 					launch, r.searches.searched, bound.ProcessGeneration)
 			}
 		})
+	}
+}
+
+func TestAQueuedUncertainTaskStartStaysBoundAfterAFinderMiss(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(*r.dispatch.snapshot, r.dispatch.snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the worker before launch: found=%t, %v", found, err)
+	}
+	var paused atomic.Bool
+	r.sup.deps.Paused = func() (int64, bool) { return 7, paused.Load() }
+	r.restartFrom(c)
+	lost := errors.New("the launcher accepted the Start frame and the connection closed before its answer")
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: lost})
+	if err := r.deliver(); !errors.Is(err, lost) {
+		t.Fatalf("the start must reach a launcher that loses its reply: %v", err)
+	}
+	bound := r.launch()
+	m, found := r.sup.Machine(worker)
+	if !found || bound.ProcessGeneration == 0 || len(r.rt.CallsOf("Spawn")) != 1 || m.View().Claim.Locator != nil {
+		t.Fatalf("the fixture must leave an issued generation without a locator: %+v", bound)
+	}
+	paused.Store(true)
+	if err := m.Handle(r.ctx, supervise.RequestEnd{Claim: worker, Pause: 7, Reason: "a pause by the previous daemon"}); err != nil {
+		t.Fatal(err)
+	}
+	queued, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found || queued.State != supervise.StateQueued || queued.Locator != nil ||
+		queued.Generation != bound.ProcessGeneration || len(r.rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("the pause must queue the same generation without observing an end: %+v, %t, %v", queued, found, err)
+	}
+	paused.Store(false)
+	r.restartFrom(queued)
+	if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "the launcher has not accounted for bound task launch") {
+		t.Fatalf("the finder miss must hold the unaccounted generation: %v", err)
+	}
+	held := r.launch()
+	if held.BindingID != bound.BindingID || held.ProcessGeneration != bound.ProcessGeneration ||
+		len(r.rt.CallsOf("Spawn")) != 1 || !slices.Equal(r.searches.searched, []uint64{bound.ProcessGeneration}) {
+		t.Fatalf("the miss changed the original process authority: before %+v, after %+v, searched %v", bound, held, r.searches.searched)
 	}
 }
 

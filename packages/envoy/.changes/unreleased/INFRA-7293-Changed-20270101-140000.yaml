@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch drops the indexes `comments_artifact_id` and `user_threads_login_thread_project` in the
+  background once it serves (`store.RetiredIndexes`). `comments_artifact_created` starts with the same
+  column as the first and serves every read of it. `user_threads_login_thread_part` has the same keys
+  as the second and also includes `read_through`. So each comment on a document and each change of a
+  person's thread mark keeps one index fewer. Each drop waits until the replacing index matches its
+  definition and is valid, ready and live. A process of an earlier build still answers the same
+  without the old indexes.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-7293

@@ -22,7 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:     core.ReadNoHistory,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
 		Resource: "controller", Kind: routing.KindSingleton,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })

@@ -278,11 +278,11 @@ test.each([
 
 test.each([
   ["a current answer to an answered question", {}, undefined],
-  ["an approval", { ask_kind: "approval" }, "An approval can't be changed"],
+  ["an approval", { ask_kind: "approval" }, "An approval request's answer can't be changed"],
   [
     "a closed approval",
     { ask_kind: "approval", ask_state: "resolved" },
-    "An approval can't be changed",
+    "An approval request's answer can't be changed",
   ],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed"],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox"],

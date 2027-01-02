@@ -103,7 +103,7 @@ func TestTheRetroOfAClosedIssueStartsOnceTheReportsSavedInItsPodAreSent(t *testi
 	p := newClosedRetroRig(t)
 	p.rt.OnSpawn = func(context.Context) error {
 		if len(p.rt.CallsOf("Spawn")) < 3 {
-			return runtime.ErrReportsWait
+			return runtime.NoProcessStarted(runtime.ErrReportsWait)
 		}
 		return nil
 	}
@@ -345,8 +345,8 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	}
 	read := func(hint intake.IssueHint) {
 		p.t.Helper()
-		if err := p.w.taskIssues.reconcile(p.ctx, hint); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
-			p.t.Fatalf("read the issue %s on its %s: %v", kind, hint.Kind, err)
+		if err := p.w.taskIssues.reconcile(p.ctx, hint); err != nil {
+			p.t.Fatalf("the pass on %s's %s returned its notification for redelivery: %v", kind, hint.Kind, err)
 		}
 		testwait.Receive(p.t, "the pass that took the "+hint.Kind+" to reach the launch", p.applied)
 	}

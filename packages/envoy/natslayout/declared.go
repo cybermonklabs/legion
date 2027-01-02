@@ -304,6 +304,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
 	}
+	for _, advisory := range natsgrant.WakeReaderAdvisories() {
+		b.stream(holder(bus.Stream), ClientsAccount, advisory)
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
@@ -454,6 +457,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		CalloutAccount: ClientsAccount,
 		Accounts:       b.accounts,
 		Placements:     placements(step, storeAccounts),
+		Absent:         []string{KindProgram},
 		Moves:          moves,
 		FanoutReaders:  slices.Clone(in.FanoutReaders),
 	}, nil
@@ -594,7 +598,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill,
+		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
