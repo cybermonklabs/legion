@@ -141,7 +141,9 @@ func TestALiveMergerInItsCopyKeepsItsProcessForItsNextTask(t *testing.T) {
 			expected: placement,
 		}
 	}
-	copyOf := func(worker claim.Token) string { return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker)) }
+	copyOf := func(worker claim.Token) string {
+		return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker))
+	}
 	for _, tc := range []struct {
 		name  string
 		start *taskStart
