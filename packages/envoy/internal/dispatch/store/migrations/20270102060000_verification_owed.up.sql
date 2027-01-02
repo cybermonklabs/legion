@@ -292,7 +292,6 @@ begin
     if tg_op <> 'DELETE' then
       perform verification_owe(new.issue_key);
       perform verification_owe(verification_pr_issue(new.repo, new.number));
-      perform verification_owe_head(new.repo, new.head_sha);
     end if;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
