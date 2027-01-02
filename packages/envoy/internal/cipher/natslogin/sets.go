@@ -61,7 +61,7 @@ func (s *Sets) Close() {
 func OnNewServers(deps natscallout.Deps) natscallout.Deps {
 	deps.Log, deps.Metrics, deps.Hub = deps.Log.With("hub", "native"), deps.Metrics.On("native"), "native"
 	deps.Hold = nil
-	deps.LetsIn, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true
+	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
 	return deps
 }
 
@@ -107,6 +107,9 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
+	if _, err := s.today.Load().Answering(ctx); err != nil {
+		return
+	}
 	service, err := natscallout.Start(ctx, settings, deps)
 	if err == nil {
 		s.native.Store(service)
