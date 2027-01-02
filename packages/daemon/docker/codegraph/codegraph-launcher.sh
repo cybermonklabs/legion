@@ -115,6 +115,11 @@ intercept=$libexec/codegraph-base/intercept
 listed() {
 	[ -x "$base" ] && [ -x "$intercept" ] && "$base" classify --refresh "$1" > /dev/null 2>&1
 }
+# The pod store's gc loop (R29): codegraph-base starts it, in a session of its own, when the store exists and no loop
+# runs. It runs beside the command, which does not wait for it.
+if [ -x "$base" ]; then
+	"$base" gc-loop --ensure < /dev/null > /dev/null 2>&1 &
+fi
 if [ -n "$action" ]; then
 	if ! command -v python3 > /dev/null; then
 		printf '%s\n' "codegraph: did not $action: there is no python3 to take the pod's build lock" >&2

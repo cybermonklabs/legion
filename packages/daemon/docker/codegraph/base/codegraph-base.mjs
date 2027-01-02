@@ -11,6 +11,12 @@
 //   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
 //   count-full-builds --since <RFC3339> <dir>...
 //   sample-full-builds [--interval <s>] [--duration <s>]
+//   gc                                        one gc pass over the pod store (R5); one JSON line
+//   gc-loop [--ensure]                        the pod store's gc loop: its state (0 running, 3 stopped), or start it
+//
+// The pod store is CODEGRAPH_BASES_STORE when it is set (sami-devbox host sessions set it), else
+// /legion/scratch/data/codegraph-shared where /legion/scratch/data exists, else /work/.codegraph-shared where /work
+// exists, else $XDG_CACHE_HOME/codegraph-shared.
 //
 // Output names counts, digests and the checkout's own paths; never a path or line of the repository's files.
 import path from "node:path";
@@ -97,13 +103,19 @@ const COMMANDS = {
     return code;
   },
   trigger: lazy("./trigger.mjs"),
+  gc: async (args, env) => (await import("./lib/gc.mjs")).main(["gc", ...args], env),
+  "gc-loop": async (args, env) => (await import("./lib/gc.mjs")).main(["gc-loop", ...args], env),
 };
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const run = COMMANDS[command];
   if (!run) {
-    process.stderr.write(`usage: codegraph-base ${Object.keys(COMMANDS).join("|")} ...\n`);
+    process.stderr.write(
+      `usage: codegraph-base ${Object.keys(COMMANDS).join("|")} ...\n` +
+        "The pod store is CODEGRAPH_BASES_STORE when it is set, else /legion/scratch/data/codegraph-shared, " +
+        "/work/.codegraph-shared or $XDG_CACHE_HOME/codegraph-shared.\n"
+    );
     return 2;
   }
   return run(args, process.env);
