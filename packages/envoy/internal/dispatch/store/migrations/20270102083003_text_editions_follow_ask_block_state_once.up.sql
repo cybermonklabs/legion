@@ -1,4 +1,4 @@
--- 20270102070003_text_editions_follow_ask_block_state_once.up.sql — a write of ask_block_state that follows text_editions does not come back.
+-- 20270102083003_text_editions_follow_ask_block_state_once.up.sql — a write of ask_block_state that follows text_editions does not come back.
 --
 -- The trigger that calls text_editions_follow fires no more while dispatch.copy_mirrors is 'on', as it is in
 -- text_editions_to_old. A condition of a trigger is read at the write, so it holds for a call that waits for

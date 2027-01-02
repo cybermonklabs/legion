@@ -374,13 +374,15 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 			break
 		}
 	}
-	membershipExec(t, database, `delete from ask_block_state where ask_id = $1`, ask)
+	membershipExec(t, database, `
+		with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+		delete from text_editions e using no_copy where no_copy.set = 'on' and e.ask_id = $1`, ask)
 	if settled, err := service.repairWindowOwner(ctx, "ask", ask); err != nil || settled {
 		t.Fatalf("missing item index: %t, %v", settled, err)
 	}
 	var retained bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_window_membership_owed where kind = 'ask' and id = $1)
-		and exists (select from ask_block_state where ask_id = $1 and owed_at is not null)`, ask).Scan(&retained); err != nil || !retained {
+		and exists (select from refs_forms_owed where kind = 'ask' and id = $1)`, ask).Scan(&retained); err != nil || !retained {
 		t.Fatalf("unready item lost debt or indexing request: %t, %v", retained, err)
 	}
 	membershipExec(t, database, `delete from asks where id = $1`, ask)

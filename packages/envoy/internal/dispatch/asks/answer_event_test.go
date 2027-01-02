@@ -22,8 +22,6 @@ func TestAnAnswerLeavesNoMark(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		create function test_fact_owes_index() returns trigger language plpgsql as $$
 		begin
-			insert into ask_block_state (ask_id, owed_at, windows_owed_at) values (new.from_id::uuid, now(), now())
-			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
 			insert into refs_forms_owed (kind, id, enqueued_at) values ('ask', new.from_id::uuid, now())
 			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
 			return null;
@@ -58,8 +56,7 @@ func TestAnAnswerLeavesNoMark(t *testing.T) {
 func waitingMarks(t *testing.T, database *store.Store, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'ask_block_state' from ask_block_state where ask_id = $1::text::uuid and owed_at is not null
-		union all select 'refs_forms_owed' from refs_forms_owed where kind = 'ask' and id = $1::text::uuid
+		select 'refs_forms_owed' from refs_forms_owed where kind = 'ask' and id = $1::text::uuid
 		union all select 'refs_decisions_forms_owed' from refs_decisions_forms_owed where kind = 'ask' and id = $1::text::uuid
 		union all select 'refs_store_forms_owed' from refs_store_forms_owed where kind = 'ask' and id = $1::text::uuid
 		union all select 'refs_result_forms_owed' from refs_result_forms_owed where kind = 'ask' and id = $1::text::uuid

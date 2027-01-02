@@ -1,4 +1,4 @@
--- 20270102070006_item_marks_in_one_queue.down.sql — an operator runs this by hand, once no server of this release runs. No release
+-- 20270102083006_item_marks_in_one_queue.down.sql — an operator runs this by hand, once no server of this release runs. No release
 -- asks for it: an image rollback needs no down file.
 --
 -- It takes the marks for the vectors of comments and questions out of refs_forms_owed. The state tables have them too.
@@ -32,4 +32,4 @@ $$;
 delete from public.refs_forms_owed where kind in ('comment_windows', 'ask_windows');
 alter table public.refs_forms_owed drop constraint refs_forms_owed_kind_check;
 alter table public.refs_forms_owed add constraint refs_forms_owed_kind_check check (kind in ('comment', 'ask', 'message', 'artifact'));
-delete from schema_migrations where version = 20270102070006;
+delete from schema_migrations where version = 20270102083006;

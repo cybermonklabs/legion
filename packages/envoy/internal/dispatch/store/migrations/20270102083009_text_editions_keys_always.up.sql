@@ -1,4 +1,4 @@
--- 20270102070009_text_editions_keys_always.up.sql — each new row of text_editions has the keys of its text.
+-- 20270102083009_text_editions_keys_always.up.sql — each new row of text_editions has the keys of its text.
 --
 -- A session whose session_replication_role is replica fires only the triggers that are enabled always. Those that
 -- bring a write of the old tables to text_editions are, so that no edition is missing. The stamp of the keys was

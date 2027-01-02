@@ -1,4 +1,4 @@
--- 20270102070007_item_marks_from_comment_block_state.up.sql — a mark for the vectors of a comment in comment_block_state comes into refs_forms_owed.
+-- 20270102083007_item_marks_from_comment_block_state.up.sql — a mark for the vectors of a comment in comment_block_state comes into refs_forms_owed.
 --
 -- The release before sets and clears windows_owed_at, and this one works from the queue. The marks that stand
 -- when this runs come with it.

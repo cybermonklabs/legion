@@ -648,7 +648,7 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 		switch {
 		case newest != nil && newest.Text != nil:
 			made, changed, texts[index] = t.texts[id][0].Revision, newest.Revision, newest.Text
-			if block.MadeAt == nil && !t.Item.Moved {
+			if block.MadeAt == nil {
 				made = 0
 			}
 		case newest != nil || !known || !t.Item.Moved:
