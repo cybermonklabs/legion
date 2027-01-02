@@ -111,6 +111,9 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 		if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 0 {
 			t.Fatalf("pods waiting for room = %d, %v; want none for a claim refusal on a claimless pod", got, err)
 		}
+		if block := g.r.schedulingBlock(pod); block.kind != schedulingOtherRefusal {
+			t.Fatalf("the claimless pod has scheduling block %+v, want an unschedulable pod with no mounted claim refusal", block)
+		}
 	})
 }
 

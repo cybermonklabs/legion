@@ -1757,7 +1757,7 @@ const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 
 
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	t.Parallel()
-	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+	waitsThenPasses := func(t *testing.T, message string) {
 		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
@@ -1765,7 +1765,7 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 		var pods atomic.Int32
 		g.finishes(func(p *corev1.Pod) {
 			if pods.Add(1) == 1 {
-				unschedulable(testOptions().BootTimeout + time.Second)(p)
+				unscheduledBecause(testOptions().BootTimeout+time.Second, message)(p)
 				return
 			}
 			p.Status = corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
@@ -1778,25 +1778,34 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 		report, err := g.r.ProbeImage(g.ctx, p)
 
 		if err != nil {
-			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", err)
+			t.Fatalf("ProbeImage = %v, want the pass after one scheduler wait", err)
 		}
 		if n := g.creates.Load(); n != 2 {
 			t.Errorf("created the probe Sandbox %d times, want the unplaceable pod's and the one that passed", n)
 		}
-		wantReason := "probe pod " + probeSandboxName + " is Unschedulable: " + unschedulableMessage
+		wantReason := "probe pod " + probeSandboxName + " is Unschedulable: " + message
 		if report.CapacityWaits != 1 || report.CapacityReason != wantReason {
 			t.Errorf("report = %d waits, reason %q; want 1 and %q", report.CapacityWaits, report.CapacityReason, wantReason)
 		}
 		if got := strings.Count(logged.String(), "boot probe is waiting on capacity; running it again"); got != 1 {
 			t.Errorf("logged %d capacity waits, want 1:\n%s", got, logged.String())
 		}
-		if !strings.Contains(logged.String(), `probe="worker image"`) || !strings.Contains(logged.String(), unschedulableMessage) {
+		if !strings.Contains(logged.String(), `probe="worker image"`) || !strings.Contains(logged.String(), message) {
 			t.Errorf("the wait was not logged with the probe and the scheduler's reason:\n%s", logged.String())
 		}
 		if strings.Contains(logged.String(), "failed transiently") {
 			t.Errorf("a capacity wait was logged as a transient failure:\n%s", logged.String())
 		}
 		g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
+	}
+	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+		waitsThenPasses(t, unschedulableMessage)
+	})
+	t.Run("untolerated taint, then placed", func(t *testing.T) {
+		waitsThenPasses(t, "0/3 nodes are available: 3 node(s) had untolerated taint {dedicated: other}.")
+	})
+	t.Run("node affinity refusal, then placed", func(t *testing.T) {
+		waitsThenPasses(t, "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector.")
 	})
 
 	t.Run("unschedulable within the boot timeout waits to the budget", func(t *testing.T) {

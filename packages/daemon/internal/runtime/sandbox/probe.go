@@ -519,8 +519,8 @@ func (r *Runtime) stuck(ctx context.Context, pod *corev1.Pod, name, digest, imag
 		refused := bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s cannot be placed: a ReadWriteOncePod claim it mounts is held by another pod, and every Legion pod mounts the claims runtime.kubernetes.pod.volumes gives volumes %s from, so they must be ReadWriteMany: %s",
 			name, strings.Join(r.blockClaims(), ", "), scheduling.message)}
 		return &refused
-	case schedulingCapacity:
-		if scheduling.waitingForRoom(r.now(), r.bootTimeout) {
+	case schedulingCapacity, schedulingOtherRefusal:
+		if r.now().Sub(scheduling.since) > r.bootTimeout {
 			waiting := bootprobe.Outcome{Waiting: fmt.Sprintf("probe pod %s is Unschedulable: %s", name, scheduling.message)}
 			return &waiting
 		}
@@ -619,6 +619,7 @@ const (
 	schedulingMissingClaim
 	schedulingUnboundClaims
 	schedulingClaimInUse
+	schedulingOtherRefusal
 )
 
 type schedulingBlock struct {
@@ -642,7 +643,7 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
 	if c == nil || c.Status != corev1.ConditionFalse || c.Reason != corev1.PodReasonUnschedulable {
 		return schedulingBlock{}
 	}
-	block := schedulingBlock{message: c.Message}
+	block := schedulingBlock{kind: schedulingOtherRefusal, since: scheduledSince(pod, c), message: c.Message}
 	switch volume := missingClaim(pod.Name, volumes, c.Message); {
 	case volume != "":
 		block.kind, block.volume = schedulingMissingClaim, volume
@@ -651,7 +652,7 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
 	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
 		block.kind = schedulingClaimInUse
 	case schedulerLacksCapacity(c.Message):
-		block.kind, block.since = schedulingCapacity, scheduledSince(pod, c)
+		block.kind = schedulingCapacity
 	}
 	return block
 }
