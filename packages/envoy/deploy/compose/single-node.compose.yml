@@ -15,7 +15,7 @@ services:
     command:
       - single-node
       - init
-      - --owner=65534:65534
+      - --user=stores:65534
       - --stores-seed=/run/envoy/stores-seed
       - --hub-logins=/run/envoy/hub-logins
     volumes:

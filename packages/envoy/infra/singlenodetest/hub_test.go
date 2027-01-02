@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,8 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/infra/singlenode"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const composeDir = "../../deploy/compose"
@@ -118,9 +120,11 @@ func (m machine) init(t *testing.T) {
 	t.Helper()
 	args := m.command(t, "init")
 	require.Equal(t, "single-node", args[0])
-	for i, arg := range args {
-		if strings.HasPrefix(arg, "--owner=") {
-			args[i] = fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid())
+	if own := os.Getuid(); own != 0 {
+		for i, arg := range args {
+			if strings.HasPrefix(arg, "--user=stores:") {
+				args[i] = fmt.Sprintf("--user=stores:%d", own)
+			}
 		}
 	}
 	var out bytes.Buffer
@@ -159,10 +163,15 @@ func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing
 	stop()
 
 	setup.init(t)
-	server, conn, _ = startHub(t, setup.command(t, "nats"))
+	hub, makeStores := setup.command(t, "nats"), setup.command(t, "stores")
+	settings, err := natsserver.ProcessConfigFile(flagValue(t, hub, "--config"))
+	require.NoError(t, err)
+	largest, err := strconv.ParseInt(flagValue(t, makeStores, "--max-store-bytes"), 10, 64)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, settings.JetStreamMaxStore, largest*int64(len(topology.Declared())), "the setup's server refuses stores on a machine with a small disk")
+	server, conn, _ = startHub(t, hub)
 	require.True(t, server.JetStreamConfig().SyncAlways, "the setup's server answers a write before it is on disk")
-	require.EqualValues(t, 1<<40, server.JetStreamConfig().MaxStore, "the setup's server refuses stores on a machine with a small disk")
-	seed, err := os.ReadFile(flagValue(t, setup.command(t, "stores"), "--seed-file"))
+	seed, err := os.ReadFile(flagValue(t, makeStores, "--seed-file"))
 	require.NoError(t, err)
 	stores, err := testnats.ConnectSeed(t, server.ClientURL(), string(seed))
 	require.NoError(t, err, "the setup's server does not know the login of the stores")

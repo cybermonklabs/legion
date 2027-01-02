@@ -2601,7 +2601,8 @@ a store that is as it should be. When it fails, `up` fails with
 `service "stores" didn't complete successfully`, and its log
 (`docker compose -f single-node.compose.yml logs stores`) says why.
 
-An empty store takes almost nothing, and all of them together take at most 14 GiB when they are full.
+An empty store takes almost nothing, and on a new setup all of them together take at most 14 GiB when
+they are full.
 NATS would give its stores only three quarters of the disk that is free when it starts, and refuse them
 on a small disk. `max_file_store` in `single-node.nats.conf` lifts that, so watch the disk yourself.
 
@@ -2610,12 +2611,13 @@ hours, and the listener answers a send with `503` and the code `stream_full`. To
 higher limit with [NATS's own command line](https://github.com/nats-io/natscli), such as
 `nats stream edit ENVOY_NOTIFICATIONS --max-bytes=10GB`: `stores` leaves a higher limit as it is.
 Messages that had no limit, as an earlier version of this setup kept them, get the one of 1 GiB at the
-next `up`, unless they already take more than 70% of it.
+next `up`. Where they already take more than 70% of it, they keep no limit and can fill the disk: the
+log of `stores` names `ENVOY_NOTIFICATIONS` as owed. Then set a limit yourself with the command above.
 
 NATS takes a connection without a credential and lets it do everything: only programs on this machine
-reach the server. It refuses a user, a password or a token, and each key but the one of the stores. It
-reads that key when it starts. So after you delete the volume of the key, run the `up` command, then
-`docker compose -f single-node.compose.yml restart nats`, then the `up` command again.
+reach the server. It refuses an unknown user, a password or a token, and each key but the one of the
+stores. It reads that key when it starts. So after you delete the volume of the key, run the `up`
+command, then `docker compose -f single-node.compose.yml restart nats`, then the `up` command again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
 volume. It forces each message it stores to disk before it answers the sender, so a stored message

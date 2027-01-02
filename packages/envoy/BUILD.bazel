@@ -537,7 +537,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
-        "//packages/envoy/internal/singlenodetest:__pkg__",
+        "//packages/envoy/infra/singlenodetest:__pkg__",
     ],
 )
 

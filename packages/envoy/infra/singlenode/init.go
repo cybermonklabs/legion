@@ -11,16 +11,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/nats-io/nkeys"
 )
 
-const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --stores-seed <dir> --hub-logins <dir>
+const usageText = `usage: envoy-infra single-node init --user stores:<number> --stores-seed <dir> --hub-logins <dir>
   init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
   each start of the setup: a later run keeps that login.
-  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by --owner. Where the
+  --user is the number of the user that the service stores runs under.
+  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by that user. Where the
     file is there and holds no seed of a user, init ends with an error and changes nothing.
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
@@ -29,6 +28,8 @@ const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --sto
 `
 
 const (
+	storesService = "stores"
+
 	seedFile   = "stores.seed"
 	loginsFile = "logins.conf"
 )
@@ -52,7 +53,8 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	}
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	ownerText := flags.String("owner", "", "")
+	services := users{}
+	flags.Func("user", "", services.add)
 	seedDir := flags.String("stores-seed", "", "")
 	loginsDir := flags.String("hub-logins", "", "")
 	switch err := flags.Parse(args[1:]); {
@@ -65,35 +67,18 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return usage(fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
 	case *seedDir == "" || *loginsDir == "":
 		return usage("--stores-seed and --hub-logins are required")
+	case services[storesService] == 0:
+		return usage("--user names no number for " + storesService)
 	}
-	o, err := parseOwner(*ownerText)
-	if err != nil {
-		return usage("--owner: " + err.Error())
-	}
-	if err := start(o, *seedDir, *loginsDir, stdout); err != nil {
+	if err := start(services[storesService], *seedDir, *loginsDir, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-type owner struct{ uid, gid int }
-
-func parseOwner(value string) (owner, error) {
-	uid, gid, found := strings.Cut(value, ":")
-	u, uidErr := strconv.ParseUint(uid, 10, 31)
-	g, gidErr := strconv.ParseUint(gid, 10, 31)
-	if !found || uidErr != nil || gidErr != nil {
-		return owner{}, fmt.Errorf("%q is not <uid>:<gid>, two numbers", value)
-	}
-	return owner{int(u), int(g)}, nil
-}
-
-func start(o owner, seedDir, loginsDir string, log io.Writer) error {
-	if err := own(seedDir, o, 0o700); err != nil {
-		return err
-	}
-	public, err := storesLogin(filepath.Join(seedDir, seedFile), o, log)
+func start(user int, seedDir, loginsDir string, log io.Writer) error {
+	public, err := storesLogin(seedDir, user, log)
 	if err != nil {
 		return err
 	}
@@ -107,7 +92,7 @@ func start(o owner, seedDir, loginsDir string, log io.Writer) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return write(logins, content, owner{os.Geteuid(), os.Getegid()}, 0o644, log)
+	return write(logins, content, os.Geteuid(), 0o644, log)
 }
 
 func hubLogins(public string) string {
@@ -121,32 +106,36 @@ no_auth_user: anyone
 `
 }
 
-func storesLogin(path string, o owner, log io.Writer) (string, error) {
-	kept, err := os.ReadFile(path)
-	if err == nil {
-		public, err := publicKey(kept)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w; for a new login, delete it, run init again and restart the hub", path, err)
-		}
-		_, _ = fmt.Fprintf(log, "kept %s\n", path)
-		return public, own(path, o, 0o600)
+func storesLogin(dir string, user int, log io.Writer) (string, error) {
+	path := filepath.Join(dir, seedFile)
+	seed, err := os.ReadFile(path)
+	lacking := errors.Is(err, fs.ErrNotExist)
+	if lacking {
+		seed, err = newSeed()
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		return "", err
-	}
-	pair, err := nkeys.CreateUser()
-	if err != nil {
-		return "", fmt.Errorf("make a key: %w", err)
-	}
-	seed, err := pair.Seed()
-	if err != nil {
-		return "", fmt.Errorf("make a key: %w", err)
 	}
 	public, err := publicKey(seed)
 	if err != nil {
-		return "", fmt.Errorf("make a key: %w", err)
+		return "", fmt.Errorf("%s: %w; for a new login, delete it, run init again and restart the hub", path, err)
 	}
-	return public, write(path, seed, o, 0o600, log)
+	if err := own(dir, user, 0o700); err != nil {
+		return "", err
+	}
+	if lacking {
+		return public, write(path, seed, user, 0o600, log)
+	}
+	_, _ = fmt.Fprintf(log, "kept %s\n", path)
+	return public, own(path, user, 0o600)
+}
+
+func newSeed() ([]byte, error) {
+	pair, err := nkeys.CreateUser()
+	if err != nil {
+		return nil, fmt.Errorf("make a key: %w", err)
+	}
+	return pair.Seed()
 }
 
 func publicKey(seed []byte) (string, error) {
@@ -162,14 +151,14 @@ func publicKey(seed []byte) (string, error) {
 	return pair.PublicKey()
 }
 
-func own(path string, o owner, mode fs.FileMode) error {
-	if err := os.Chown(path, o.uid, o.gid); err != nil {
+func own(path string, user int, mode fs.FileMode) error {
+	if err := os.Chown(path, user, -1); err != nil {
 		return err
 	}
 	return os.Chmod(path, mode)
 }
 
-func write(path string, content []byte, o owner, mode fs.FileMode, log io.Writer) error {
+func write(path string, content []byte, user int, mode fs.FileMode, log io.Writer) error {
 	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -177,7 +166,7 @@ func write(path string, content []byte, o owner, mode fs.FileMode, log io.Writer
 	defer func() { _ = os.Remove(temporary.Name()) }()
 	_, err = temporary.Write(content)
 	if err == nil {
-		err = own(temporary.Name(), o, mode)
+		err = own(temporary.Name(), user, mode)
 	}
 	if err == nil {
 		err = temporary.Sync()

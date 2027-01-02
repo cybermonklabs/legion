@@ -28,8 +28,7 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
-	// Uncapped is the row's own byte limit where a run's cap puts the lower one of Declared in its place.
-	Uncapped string
+	Uncapped           string
 	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
 	Lane string
 	Owed string
@@ -312,20 +311,17 @@ func compareStream(store topology.Store, stream heldConfig, options Options) (co
 		return comparison[nats.StreamConfig]{}, err
 	}
 	f := streamFields(declared, deployed, stream.stored)
-	if declared.MaxBytes < uncapped {
-		for i := range f {
-			if f[i].name == "max_bytes" {
-				f[i].uncapped = show(uncapped)
-			}
-		}
-	}
 	lowers := false
-	if options.lowers(store, stream.stored) {
-		for i := range f {
-			if f[i].name == "max_bytes" && f[i].owing == OwedSmaller {
-				f[i].owed, f[i].owing = "", 0
-				lowers = true
-			}
+	for i := range f {
+		if f[i].name != "max_bytes" {
+			continue
+		}
+		if declared.MaxBytes < uncapped {
+			f[i].uncapped = show(uncapped)
+		}
+		if f[i].owing == OwedSmaller && options.lowers(store, stream.stored) {
+			f[i].owed, f[i].owing = "", 0
+			lowers = true
 		}
 	}
 	if identifies {

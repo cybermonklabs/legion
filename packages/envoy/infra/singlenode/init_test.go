@@ -14,21 +14,28 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/infra/singlenode"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-type firstStart struct{ seed, logins string }
+type firstStart struct {
+	seed, logins string
+	number       int
+}
 
 func newFirstStart(t *testing.T) firstStart {
 	t.Helper()
-	return firstStart{seed: t.TempDir(), logins: t.TempDir()}
+	number := os.Getuid()
+	if number == 0 {
+		number = 61102
+	}
+	return firstStart{seed: t.TempDir(), logins: t.TempDir(), number: number}
 }
 
 func (f firstStart) run(args ...string) (int, string) {
 	var out bytes.Buffer
 	all := append([]string{
-		"init", fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid()), "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
+		"init", fmt.Sprintf("--user=stores:%d", f.number), "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
 	}, args...)
 	return singlenode.Command(all, &out, &out), out.String()
 }
@@ -66,15 +73,6 @@ func connect(t *testing.T, server *natsserver.Server, options ...nats.Option) er
 	return err
 }
 
-func seedOption(t *testing.T, seed []byte) nats.Option {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "seed")
-	require.NoError(t, os.WriteFile(path, seed, 0o600))
-	option, err := nats.NkeyOptionFromSeed(path)
-	require.NoError(t, err)
-	return option
-}
-
 func TestTheHubKnowsTheLoginThatInitMade(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
@@ -83,13 +81,10 @@ func TestTheHubKnowsTheLoginThatInitMade(t *testing.T) {
 	seed, _ := first.files(t)
 	hub := startHub(t, filepath.Join(first.logins, "logins.conf"))
 
-	require.NoError(t, connect(t, hub, seedOption(t, []byte(seed))), "the login that init made")
+	require.NoError(t, connect(t, hub, testnats.SeedOption(t, seed)), "the login that init made")
 	require.NoError(t, connect(t, hub), "a connection with no credential")
-	stranger, err := nkeys.CreateUser()
-	require.NoError(t, err)
-	other, err := stranger.Seed()
-	require.NoError(t, err)
-	require.ErrorIs(t, connect(t, hub, seedOption(t, other)), nats.ErrAuthorization, "a login that the hub does not know")
+	stranger, _ := testnats.User(t)
+	require.ErrorIs(t, connect(t, hub, testnats.SeedOption(t, stranger)), nats.ErrAuthorization, "a login that the hub does not know")
 }
 
 func TestALaterInitKeepsTheLogin(t *testing.T) {
@@ -125,6 +120,7 @@ func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 			first := newFirstStart(t)
 			path := filepath.Join(first.seed, "stores.seed")
 			require.NoError(t, os.WriteFile(path, []byte(held), 0o600))
+			require.NoError(t, os.Chmod(first.seed, 0o750))
 			code, out := first.run()
 			require.Equal(t, 1, code, out)
 			require.Contains(t, out, path)
@@ -133,6 +129,9 @@ func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, held, string(kept))
 			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
+			directory, err := os.Stat(first.seed)
+			require.NoError(t, err)
+			require.Equal(t, os.ModeDir|0o750, directory.Mode(), "init changed the directory of a seed that it cannot read")
 		})
 	}
 }
@@ -140,8 +139,10 @@ func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
-	another := os.Getuid() + 1
-	code, out := first.run(fmt.Sprintf("--owner=%d:%d", another, os.Getgid()))
+	code, out := first.run()
+	require.Zero(t, code, out)
+	first.number++
+	code, out = first.run()
 	if os.Geteuid() != 0 {
 		require.Equal(t, 1, code, "init kept to itself what it may not give away: %s", out)
 		require.Contains(t, out, "chown "+first.seed)
@@ -151,7 +152,7 @@ func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
 	for _, path := range []string{first.seed, filepath.Join(first.seed, "stores.seed")} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
-		require.EqualValues(t, another, info.Sys().(*syscall.Stat_t).Uid, path)
+		require.EqualValues(t, first.number, info.Sys().(*syscall.Stat_t).Uid, path)
 	}
 }
 
@@ -173,10 +174,14 @@ func TestTheSeedIsItsOwnersAlone(t *testing.T) {
 
 func TestInitRefusesACommandThatItCannotServe(t *testing.T) {
 	t.Parallel()
+	whole := func(more ...string) []string {
+		return append([]string{"init", "--stores-seed=a", "--hub-logins=b"}, more...)
+	}
 	for name, args := range map[string][]string{
-		"no-command": nil, "another-command": {"start"}, "no-owner": {"init", "--stores-seed=a", "--hub-logins=b"},
-		"owner-by-name": {"init", "--owner=envoy:envoy", "--stores-seed=a", "--hub-logins=b"}, "no-seed-directory": {"init", "--owner=1:1", "--hub-logins=b"},
-		"no-logins-directory": {"init", "--owner=1:1", "--stores-seed=a"}, "another-argument": {"init", "--owner=1:1", "--stores-seed=a", "--hub-logins=b", "c"},
+		"no-command": nil, "another-command": {"start"},
+		"no-number-for-the-stores": whole("--user=listener:61103"), "a-user-by-name": whole("--user=stores:envoy"), "root": whole("--user=stores:0"),
+		"two-numbers-for-one": whole("--user=stores:61102", "--user=stores:61103"), "another-argument": whole("--user=stores:61102", "c"),
+		"no-seed-directory": whole("--user=stores:61102", "--stores-seed="), "no-logins-directory": whole("--user=stores:61102", "--hub-logins="),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

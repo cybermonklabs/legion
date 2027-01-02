@@ -152,6 +152,13 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   New services use three members.
   The original service and its data directory carry a standalone store during a compatible upgrade.
 
+- On the one-machine setup every connection to the hub may do everything, with a login or without one.
+  So its server listens on the loopback address alone, and the machine is the boundary.
+  Only the services `init` and `stores` mount the seed of the stores' login.
+  The server reads the logins only when it starts, so a new seed takes effect at its next start.
+  It forces each write to disk before it answers, so that a loss of power takes no stored message, and each write waits for the disk.
+  Its room for stores is a fixed number above what all of them may take, not a part of the free disk: a machine with a small disk then gets its stores, and the operator watches the disk.
+
 - AWS CloudWatch and Google Cloud Monitoring use the same listener log conditions in `core`.
   AWS scopes filters to the service log group.
   Google scopes them to a cluster, namespace, deployment and container, with the labels that the deployment writes.

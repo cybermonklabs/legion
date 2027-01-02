@@ -18,7 +18,7 @@ Its `paths` decide which pull requests start it, and `gh workflow run setup-proo
 It is not a required check, since GitHub starts no run where no path matches.
 A change of the listener or of `envoy-infra` alone starts no run: most changes of Envoy are of that kind, and a run takes about eleven minutes, seven of them for the Envoy image.
 
-The driver is `TestTheOneMachineSetup` in `packages/envoy/internal/singlenodetest/setup_test.go`.
+The driver is `TestTheOneMachineSetup` in `packages/envoy/infra/singlenodetest/setup_test.go`.
 Two sessions register at the listener, and one sends to the other.
 The driver receives as a session does: it subscribes to the subject on which the listener delivers to the receiver, answers each delivery, and registers the receiver again each time it comes back.
 In each case the receiver is away when the message is sent, so the message waits in NATS.

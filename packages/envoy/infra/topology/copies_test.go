@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// startOneServer starts a server whose stores may reserve room bytes, and returns a client of it and
-// envoy-infra topology run there for the set of one server.
 func startOneServer(t *testing.T, room int64) (js nats.JetStreamContext, run func(word string, more ...string) (code int, stdout, stderr string)) {
 	t.Helper()
 	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")

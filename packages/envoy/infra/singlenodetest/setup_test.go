@@ -39,8 +39,11 @@ type setup []string
 // scripts/e2e/one-machine-setup.sh runs it, keeps the containers' logs and removes the setup.
 func TestTheOneMachineSetup(t *testing.T) {
 	require.NotEmpty(t, os.Getenv("ENVOY_IMAGE_TAG"), "ENVOY_IMAGE_TAG names the Envoy image of this checkout")
-	current := setup{"testdata/limits.compose.yml"}
-	earlier := setup{"testdata/limits.compose.yml", "testdata/earlier.compose.yml"}
+	const ofSetup = "label=com.docker.compose.project=envoy-single-node"
+	require.Empty(t, command(t, "docker", "ps", "--all", "--quiet", "--filter", ofSetup)+command(t, "docker", "volume", "ls", "--quiet", "--filter", ofSetup),
+		"this machine holds the setup, and the test would take it over")
+	current := setup{filepath.Join(composeDir, "single-node.compose.yml"), "testdata/limits.compose.yml"}
+	earlier := setup{"testdata/earlier.compose.yml"}
 
 	earlier.compose(t, "up", "-d", "--wait")
 	require.False(t, readHub(t).syncsEachWrite, "the earlier setup already forces each message to disk, so the move shows nothing")
@@ -58,8 +61,13 @@ func TestTheOneMachineSetup(t *testing.T) {
 			receive(t, attend(t), "before the move")
 		}},
 		{"stores", func(t *testing.T) {
-			current.compose(t, "run", "--rm", "--no-deps", "stores", "topology", "check", "--servers="+hubURL,
-				"--seed-file=/run/envoy/stores-seed/stores.seed", "--set=one", "--copies=1", "--max-store-bytes=1073741824")
+			args := readCompose(t, filepath.Join(composeDir, "single-node.compose.yml")).Services["stores"].Command
+			require.Equal(t, []string{"topology", "apply"}, args[:2])
+			args[1] = "check"
+			for i, arg := range args {
+				args[i] = composeDefault.ReplaceAllString(arg, "$1")
+			}
+			current.compose(t, append([]string{"run", "--rm", "--no-deps", "stores"}, args...)...)
 		}},
 		{"second-up", func(t *testing.T) {
 			send(t, "before the second up")
@@ -98,7 +106,7 @@ func TestTheOneMachineSetup(t *testing.T) {
 
 func (s setup) compose(t *testing.T, args ...string) string {
 	t.Helper()
-	all := []string{"compose", "-p", "envoy-single-node", "-f", filepath.Join(composeDir, "single-node.compose.yml")}
+	all := []string{"compose", "-p", "envoy-single-node"}
 	for _, file := range s {
 		all = append(all, "-f", file)
 	}

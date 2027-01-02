@@ -9,9 +9,9 @@ on:
       - packages/envoy/deploy/compose/single-node.compose.yml
       - packages/envoy/deploy/compose/single-node.nats.conf
       - packages/envoy/docker/Dockerfile*
-      - packages/envoy/internal/singlenode/*.go
-      - packages/envoy/internal/singlenodetest/setup_test.go
-      - packages/envoy/internal/singlenodetest/testdata/**
+      - packages/envoy/infra/singlenode/*.go
+      - packages/envoy/infra/singlenodetest/setup_test.go
+      - packages/envoy/infra/singlenodetest/testdata/**
       - scripts/e2e/lib/run-verdict.sh
       - scripts/e2e/lib/transcript.sh
       - scripts/e2e/one-machine-setup.sh

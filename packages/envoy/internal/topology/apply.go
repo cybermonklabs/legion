@@ -24,7 +24,6 @@ type Change struct {
 	// made under a cap below its declared byte limit, where To is the cap.
 	Field    string
 	From, To string
-	// Uncapped is the row's own byte limit where a run's cap puts the lower one of To in its place.
 	Uncapped string
 	// Owed is why Apply left the change to another step: a store it left unmade (Field ""), or a
 	// field it left as the hub holds it (From) where its row declares To.
