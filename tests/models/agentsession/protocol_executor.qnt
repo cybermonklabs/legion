@@ -54,7 +54,7 @@ module protocol_executor {
   // started or which has a result, under the lease, a pending Stop and the spawn rules.
   def runAdmits(cmd: Cmd): bool =
     val c = cmd.call
-    runTicketUnreserved(c) and
+    runTicketAvailable(c) and
     all {
       not(stale(cmd)),
       records.get(c) == "none",
@@ -72,6 +72,7 @@ module protocol_executor {
     val c = cmd.call
     val writes = runAdmits(cmd)
     val tkt = runTicket(c)
+    val reserves = writes and runTicketUnreserved(c)
     all {
       // A Run that opens the generation and then has its call refused is `exRunOpensOnly`.
       writes or not(runOpensGeneration(cmd)),
@@ -79,9 +80,8 @@ module protocol_executor {
       newest' = if (stale(cmd)) newest else newestWith(cmd),
       gen' = if (writes) gen.set(currentInc, nextGeneration(currentInc)) else gen,
       reaperAlive' = if (writes) reaperAlive.set(currentInc, true) else reaperAlive,
-      // This transaction commits launch_reserved and tool_started, so both advance.
       lastStart' = if (writes) lastStart.set(currentInc, lastStart.get(currentInc) + 1) else lastStart,
-      lastReserve' = if (writes) lastReserve.set(currentInc, lastReserve.get(currentInc) + 1) else lastReserve,
+      lastReserve' = if (reserves) lastReserve.set(currentInc, lastReserve.get(currentInc) + 1) else lastReserve,
       usedGenerations' = if (writes) usedGenerations.union(Set({ inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) })) else usedGenerations,
       callInc' = if (writes) callInc.set(c, currentInc) else callInc,
       callGeneration' = if (writes) callGeneration.set(c, nextGeneration(currentInc)) else callGeneration,
@@ -103,10 +103,12 @@ module protocol_executor {
         else if (writes) startCancelled.exclude(Set(c))
         else startCancelled,
       maxEpoch' = if (writes) max(maxEpoch, cmd.epoch) else maxEpoch,
+      if (writes and not(reserves)) advanceLogStart(1, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance }) else
       // Two rows: the reservation, then this generation's `tool_started`, whose sequence the
       // generation keeps under its own identity.
       if (writes) advanceLogStart(2, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance })
       else keepSeq,
+      dupLaunch' = if (writes and not(reserves)) dupLaunch.union(Set(tkt)) else dupLaunch,
     },
     unfenced' = unfenced,
     keepInputs, keepTurns, keepPlans, keepResults, keepCheckpoint,
@@ -114,7 +116,7 @@ module protocol_executor {
     currentInc' = currentInc, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
     retirements' = retirements, cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
     badStopComplete' = badStopComplete,
-    dupLaunch' = dupLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    badDrain' = badDrain, drainIssued' = drainIssued,
     drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
   }
 
@@ -335,15 +337,19 @@ module protocol_executor {
   def reservableCall(c: str): bool =
     planned(c) and not(cancelled(turnOf(c))) and not(startedIn(c)) and not(finished(c))
 
-  // An existing receipt goes through dupReserveLaunch and claimLaunch.
+  // The receipt survives its first consume. Only a reserved right that is still open can fork.
+  def runTicketAvailable(c: str): bool =
+    val tkt = runTicket(c)
+    not(claimedLaunch.contains(tkt)) and not(closedLaunch.contains(tkt))
+
   def runTicketUnreserved(c: str): bool =
     not(reservedLaunch.contains(runTicket(c)))
 
   // A crash after the reservation committed and before the start. The reservation belongs to the
   // incarnation that wrote it; the restart then registers the next one.
   //
-  // This step makes a new admission: it commits the reservation and takes the right in the step
-  // itself. A Stop closes admission (a new reservation and a consume are refused, P1006), so the
+  // This step takes a fork right. A fresh admission commits a reservation first. A Stop
+  // closes admission (a new reservation and a consume are refused, P1006), so the
   // step needs no Stop pending. Work admitted before the Stop keeps its crashes: this step taken
   // before `stopRequest` reaches the same state as a reservation, the Stop and then the crash,
   // because the Stop revokes only unconsumed tickets and this one is consumed in the step;
@@ -354,8 +360,9 @@ module protocol_executor {
     currentInc < MAX_CRASHES + 1,
     cmd.kind == "run",
     inbox.contains(cmd),
-    // The reservation rechecks the queued Run's lease and the call's committed log state.
-    fenceOk(cmd.epoch), reservableCall(cmd.call), runTicketUnreserved(cmd.call),
+    val reserves = runTicketUnreserved(cmd.call)
+    reserves implies (fenceOk(cmd.epoch) and reservableCall(cmd.call)),
+    runTicketAvailable(cmd.call),
     busyCall == "",
     not(stale(cmd)),
     records.get(cmd.call) == "none",
@@ -364,19 +371,20 @@ module protocol_executor {
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newestWith(cmd),
     records' = without(runCrashRecords(cmd), dropped),
     crashes' = crashes + 1,
-    keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop, advanceLog(1),
+    keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop,
+    advanceLog(if (runTicketUnreserved(cmd.call)) 1 else 0),
     currentInc' = currentInc + 1,
     gen' = gen.set(currentInc, nextGeneration(currentInc)), reaperAlive' = reaperAlive.set(currentInc, true),
-    // The transaction commits launch_reserved and no tool_started, so only the reservation moves.
     lastStart' = lastStart,
-    lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 1),
+    lastReserve' = if (runTicketUnreserved(cmd.call)) lastReserve.set(currentInc, lastReserve.get(currentInc) + 1) else lastReserve,
     usedGenerations' = usedGenerations.union(Set({ inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) })),
     callInc' = callInc.set(cmd.call, currentInc), callGeneration' = callGeneration.set(cmd.call, nextGeneration(currentInc)),
     callInstance' = callInstance.set(cmd.call, nextInstance(currentInc)),
     physicalLive' = physicalLive.union(Set(runTicket(cmd.call))),
     reservedLaunch' = reservedLaunch.union(Set(runTicket(cmd.call))),
     claimedLaunch' = claimedLaunch.union(Set(runTicket(cmd.call))),
-    closedLaunch' = closedLaunch.union(Set(runTicket(cmd.call))), dupLaunch' = dupLaunch,
+    closedLaunch' = closedLaunch.union(Set(runTicket(cmd.call))),
+    dupLaunch' = if (runTicketUnreserved(cmd.call)) dupLaunch else dupLaunch.union(Set(runTicket(cmd.call))),
     // Its consume is a launch, which a Stop forbids as `claimLaunch` does.
     badLaunch' = (badLaunch or stopPending), badDrain' = badDrain, drainIssued' = drainIssued,
     instance' = instance.set(currentInc, nextInstance(currentInc)), retired' = retired.exclude(Set(currentInc)),

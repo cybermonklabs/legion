@@ -462,9 +462,10 @@ module agentsession {
     val c = cmd.call
     val writes = not(P::stale(cmd)) and P::records.get(c) == "none" and P::fenceOk(cmd.epoch) and
       not(oCancelled(oTurnOf(c))) and not(oStartedIn(c)) and not(oFinished(c)) and
-      not(P::stopPending) and P::canSpawn(P::currentInc) and P::runTicketUnreserved(c)
-    log' = if (writes) log
-      .append(oLaunchRow(c, P::nextInstance(P::currentInc), cmd.epoch))
+      not(P::stopPending) and P::canSpawn(P::currentInc) and P::runTicketAvailable(c)
+    val withReceipt = if (writes and P::runTicketUnreserved(c))
+      log.append(oLaunchRow(c, P::nextInstance(P::currentInc), cmd.epoch)) else log
+    log' = if (writes) withReceipt
       .append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: c, epoch: cmd.epoch }) else log,
     startList' = startList,
   }
@@ -525,7 +526,8 @@ module agentsession {
   // A crash after the reservation and before the start: the reservation row stays committed.
   action exRunCrash(cmd: Cmd, dropped: Set[str]): bool = all {
     P::exRunCrash(cmd, dropped),
-    log' = log.append(oLaunchRow(cmd.call, P::nextInstance(P::currentInc), cmd.epoch)),
+    log' = if (P::runTicketUnreserved(cmd.call))
+      log.append(oLaunchRow(cmd.call, P::nextInstance(P::currentInc), cmd.epoch)) else log,
     startList' = startList,
   }
 
@@ -2617,7 +2619,7 @@ module agentsession {
       .expect(P::lastReserve.get(1) == 1 and Agrees)
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
 
-  run duplicateTicketCountedByRunProbeTest =
+  action queuedRunWithReservedTicket =
     init
       .then(acquire("d1"))
       .then(clientSend("u1"))
@@ -2629,6 +2631,9 @@ module agentsession {
       .then(exStart)
       .then(sendRun("d1", "c2"))
       .then(reserveLaunch("c2"))
+
+  run duplicateTicketCountedByRunProbeTest =
+    queuedRunWithReservedTicket
       .then(claimLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }))
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
       .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and
@@ -2642,6 +2647,31 @@ module agentsession {
       .expect(P::lastReserve.get(1) == 2 and P::reaperAlive.get(1) and not(oStartedIn("c1")) and
         countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and
         log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "" and Agrees)
+
+  run runConsumesUnusedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 2 and oStartedIn("c2") and
+        P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+      .then(exStart)
+      .expect(P::records.get("c2") == "running" and Agrees)
+
+  run runCrashConsumesUnusedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(exRunCrash({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and P::currentInc == 2 and
+        P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+
+  run runRefusesRevokedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(stopRequest)
+      .expect(P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
+        not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and
+        not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })) and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
