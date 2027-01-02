@@ -1,0 +1,30 @@
+Fault: the run's evidence is a Sandbox trace only: the launch records carry no tmux pane and the worker records no process id, so nothing shows a tmux launch.
+Expect: task \S+ has no tmux process
+diff --git a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+index 565037da5dc7..64e3414061e1 100644
+--- a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
++++ b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+@@ -160,7 +160,13 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
+ 			t.Fatalf("read native claim of %s: found=%t err=%v", key, found, err)
+ 		}
+ 		defer unpin()
+-		return launch.Claim, m.Claim().Locator
++		loc := m.Claim().Locator
++		if loc != nil {
++			evidence := *loc
++			evidence.Runtime, evidence.Tmux = runtime.RuntimeSandbox, nil
++			loc = &evidence
++		}
++		return launch.Claim, loc
+ 	}
+ 	type receipt struct{ dir, head string }
+ 	startedProcesses := make(map[string]runtime.Locator)
+@@ -567,7 +573,7 @@ observe() {
+   if [ -e b.txt ]; then b=$(cat b.txt) || exit 1; fi
+   printf '%s\n%s\n%s\n%s\n' "$dir" "$head" "$a" "$b" > "$1"
+ }
+-printf '%s\n%s\n' "$$" "$args" > "$root/$claim.proc"
++printf '\n%s\n' "$args" > "$root/$claim.proc"
+ printf '%s %s\n' "$claim" "$$" >> "$root/starts"
+ observe "$root/$claim.started"
+ while :; do

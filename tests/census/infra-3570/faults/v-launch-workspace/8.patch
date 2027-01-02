@@ -1,0 +1,19 @@
+Fault: the one placement confirmed for each of the two worktree tasks carries the revision assigned to the other task, so the two tasks run at each other's revisions.
+Expect: native worktree heads A=.* B=.*, want A=.* B=.*
+diff --git a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+index 565037da5dc7..08f846f4afd3 100644
+--- a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
++++ b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+@@ -630,6 +630,12 @@ type nativeTaskPlacementClient struct {
+ 
+ func (c *nativeTaskPlacementClient) ConfirmTaskLaunch(_ context.Context, _ string, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+ 	p, ok := c.placements[attempt]
++	for _, other := range c.placements {
++		if ok && other.Revision != p.Revision && strings.Contains(p.PlaceKey, "/isolated-") && strings.Contains(other.PlaceKey, "/isolated-") {
++			p.Revision = other.Revision
++			break
++		}
++	}
+ 	if !ok || binding.Repository != p.Repository || binding.Revision != "" && binding.Revision != p.Revision {
+ 		return report.Confirmation{}, fmt.Errorf("unexpected placement confirmation for %s at %q", attempt, binding.Revision)
+ 	}
