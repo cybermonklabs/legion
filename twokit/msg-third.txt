@@ -1,0 +1,21 @@
+docs(envoy): the guide of envoy-follow names a third limit, and a test stops failing at random (INFRA-9590)
+
+Where Envoy takes a copy's change of the list and its answer gets lost,
+the copy goes on without the list. If it ends before the answer comes,
+Envoy can have the confirmation of a message that came after the change.
+The next start then does not tell the program that earlier messages of a
+new topic may be missing. The guide says so now. It also says how long
+the command can go on waiting for answers: up to about a minute and a
+half, since a wait for a word on newer copies can follow the one for the
+list.
+
+TestHost_AGapPassesAMessageThatWaitsForTheList failed about once in 90
+runs. It looked for the event id e-1 in the whole body of a gap, and the
+random id of a gap holds these letters now and then. It compares the
+whole id now, and so does wantsBodies.
+
+A new test holds that the message held last decides when the wait for the
+list ends, not the first.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92

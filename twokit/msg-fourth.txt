@@ -1,0 +1,12 @@
+docs(envoy): say when a next start lacks the gap, and that a silent read service stops messages too (INFRA-9590)
+
+Where the list of topics has not come right and the command ends before it
+does, its next start can lack the `gap` of a new topic. The guide named only
+the running command there.
+
+Messages can stop while Envoy's read service does not answer, as they can
+while it is away: the library holds 16 messages and reads what comes beyond
+them from the read service.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
