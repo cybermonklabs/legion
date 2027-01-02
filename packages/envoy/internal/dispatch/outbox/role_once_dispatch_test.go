@@ -176,7 +176,7 @@ func (d *onceDispatch) pass(t *testing.T) {
 	d.exec(t, `update outbox_role_copy_expiries set next_attempt_at = now() where settled_at is null and next_attempt_at is not null`)
 	d.outbox.scan(t.Context(), unfenced{})
 	d.outbox.passKeptExpiries(t.Context(), unfenced{})
-	d.outbox.relayDueIntents(t.Context(), unfenced{}, false)
+	d.outbox.relayDueIntents(t.Context(), unfenced{})
 }
 
 func (d *onceDispatch) passLosing(t *testing.T) {

@@ -40,8 +40,8 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
-	// intentsOfEvent answers the delivery_intents rows whose event_id is eventID, loaded once
-	// per batch (loadEventIntents).
+	// intentsOfEvent answers the intents that eventID put into the queue, loaded once per batch
+	// (loadEventIntents).
 	intentsOfEvent(eventID int64) []eventIntent
 }
 
@@ -487,9 +487,8 @@ type mentionOutcomes struct {
 }
 
 var mentionOutcomesQuery = `
-	select d.comment_id::text, ` + model.MentionSessionSQL("d") + `, min(coalesce(i.event_id, 0))
+	select d.comment_id::text, ` + model.MentionSessionSQL("d") + `, min(coalesce(d.send_event_id, 0))
 	from comment_deliveries d
-	left join ` + attemptIntentSQL + `
 	where d.comment_id = any($1::text[]::uuid[])
 	  and ` + model.MentionSessionSQL("d") + ` is not null
 	  and d.state in ('failed', 'pending')

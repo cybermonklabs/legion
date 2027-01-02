@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -302,13 +303,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	if !fresh {
 		receivedAt = &receipt.receivedAt
 	}
-	accepted, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and ($6::timestamptz is null or $6::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
-		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, number, AcceptedAsUserTurn, actor.ID, receivedAt,
-	))
+	accepted, err := attempts.Accept(ctx, tx, attemptKey(attempt), actor.ID, AcceptedAsUserTurn, receivedAt)
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
 		stale()
 		return

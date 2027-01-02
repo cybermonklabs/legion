@@ -378,7 +378,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 			}
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
-				stamp := storetest.NewStatementGate()
+				stamp := newBatchGate()
 				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = stamp })
 				post := rig.seed(t, kind)
 				if row.connectedOnly {
@@ -455,7 +455,7 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 		} {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
-				stamp := storetest.NewStatementGate()
+				stamp := newBatchGate()
 				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = stamp })
 				post := rig.seed(t, kind)
 				if row.tried {

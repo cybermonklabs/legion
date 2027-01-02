@@ -388,7 +388,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 				attempt := false
 				gate.Arm(func(data pgx.TraceQueryStartData) bool {
 					settles := attempt && strings.HasPrefix(data.SQL, "begin")
-					attempt = attempt || strings.Contains(data.SQL, "from comment_deliveries d") && strings.Contains(data.SQL, "for update")
+					attempt = attempt || strings.HasPrefix(data.SQL, "select ") && strings.Contains(data.SQL, "from comment_deliveries where comment_id = $1")
 					return settles
 				},
 					func(context.Context, *pgx.Conn) {
