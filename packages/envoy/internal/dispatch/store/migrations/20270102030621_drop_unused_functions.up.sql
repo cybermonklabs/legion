@@ -2,6 +2,7 @@
 -- locks the function alone.
 --
 -- No .down.sql: no release at or above the rollback floor names these functions.
+set local lock_timeout = '500ms';
 
 -- squawk-ignore ban-drop-function
 drop function public.comment_watermark_bump(text, uuid);
