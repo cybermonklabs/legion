@@ -738,7 +738,8 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 
 // TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen: a document whose text
 // and whose issue's status both changed after the cut is found at it by the words it held then, under
-// the status its issue had then, and by neither the words nor the status it has now.
+// the status its issue had then, and by neither the words nor the status it has now. It is shown under
+// the name it had then.
 func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDS", "Splice the halyard", "The splicing notes.")
@@ -755,6 +756,7 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	upload("The belaying pin lies aft.")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+document, map[string]any{"name": "belaying.md"}, "alice")
 	restate("icebox")
 	w.Fill(t, cut)
 
@@ -776,6 +778,74 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 			}
 			if hit != nil && (!strings.Contains(hit.Snippet, "marlinspike") || hit.Owner.Status != "backlog") {
 				t.Errorf("%s, the search at the cut for %s shows the snippet %q under the status %s, want the text and the status then", mode, search.word, hit.Snippet, hit.Owner.Status)
+			}
+			if hit != nil && (hit.Artifact == nil || hit.Artifact.Name != "rigging.md") {
+				t.Errorf("%s, the search at the cut for %s shows the document as %+v, want the name it had then, rigging.md", mode, search.word, hit.Artifact)
+			}
+		}
+	}
+}
+
+// TestASearchAtACutFindsTheDocumentsThatStoodThen: which documents that changed since a cut a search at
+// it finds, by their dates. A document's row is dated up to an hour later than its first version, and
+// two versions can be dated against the order of their numbers, so neither date alone tells it. A
+// document without its first version is found while its row stood at the cut. One whose row is dated
+// more than an hour after the cut is not, whatever its versions say, and neither is one whose first
+// version is dated after the cut while its row is.
+func TestASearchAtACutFindsTheDocumentsThatStoodThen(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASFT", "Coil the lines", "The coiling notes.")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	const standing, later = "The marlinspike lies aft.", "The belaying pin lies aft."
+	type version struct {
+		number int
+		dated  time.Duration
+		text   string
+	}
+	documents := []struct {
+		slug     string
+		row      time.Duration
+		versions []version
+		found    bool
+		id       string
+	}{
+		{slug: "row-long-before", row: -time.Minute, versions: []version{{1, -time.Hour, standing}, {2, time.Minute, later}}, found: true},
+		{slug: "row-after-and-first-at-the-cut", row: time.Second, versions: []version{{1, 0, standing}, {2, time.Minute, later}}, found: true},
+		{slug: "row-an-hour-after", row: time.Hour, versions: []version{{1, -time.Microsecond, standing}, {2, 2 * time.Hour, later}}, found: true},
+		{slug: "row-more-than-an-hour-after", row: time.Hour + time.Microsecond, versions: []version{{1, -time.Microsecond, standing}, {2, 2 * time.Hour, later}}},
+		{slug: "changed-twice-since", row: -time.Minute, versions: []version{{1, -time.Hour, standing}, {2, time.Minute, later}, {3, 2 * time.Minute, later}}, found: true},
+		{slug: "never-changed", row: time.Second, versions: []version{{1, 0, standing}}, found: true},
+		{slug: "made-after", row: time.Second, versions: []version{{1, time.Microsecond, standing}}},
+		{slug: "made-after-and-changed", row: time.Second, versions: []version{{1, time.Microsecond, standing}, {2, time.Minute, standing}}},
+		{slug: "first-version-gone", row: -time.Hour, versions: []version{{2, -time.Minute, standing}, {3, time.Minute, later}}, found: true},
+		{slug: "first-version-gone-and-row-after", row: time.Second, versions: []version{{2, -time.Minute, standing}, {3, time.Minute, later}}},
+		{slug: "the-higher-number-dated-earlier", row: -time.Hour, versions: []version{{1, -time.Microsecond, later}, {2, -time.Millisecond, standing}, {3, time.Minute, later}}, found: true},
+		{slug: "the-first-dated-after-the-second", row: time.Second, versions: []version{{1, time.Microsecond, later}, {2, -time.Microsecond, standing}, {3, time.Minute, later}}},
+	}
+	for at := range documents {
+		document := &documents[at]
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+			values ('ASFT', $1, $1, 'doc', '{"kind":"user","id":"alice"}', $2) returning id::text`, document.slug, cut.Time().Add(document.row)).Scan(&document.id); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range document.versions {
+			apitest.SeedExec(t, w.database, "a version of "+document.slug, `insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4)`,
+				document.id, version.number, version.text, cut.Time().Add(version.dated))
+		}
+	}
+	apitest.SeedExec(t, w.database, "the words of each version", `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where search is null and mime is null returning artifact_id, number, search)
+		update document_search d set search = made.search from made where d.artifact_id = made.artifact_id and d.number = made.number`)
+
+	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
+		at := w.searchAt(t, words("marlinspike"), cut)
+		for _, document := range documents {
+			if found := at.hit("document", document.id) != nil; found != document.found {
+				t.Errorf("%s, the search at the cut finds the document %s: %t, want %t", mode, document.slug, found, document.found)
 			}
 		}
 	}

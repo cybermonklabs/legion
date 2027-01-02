@@ -29,8 +29,18 @@ func artifactsShadow(cut string) string {
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut + `
-		or (a.created_at <= ` + cut + ` + ` + rowClockMargin + `
+		or (` + DocumentMayStand("a", cut) + `
 			and (select v.created_at from public.artifact_versions v where v.artifact_id = a.id and v.number = 1) <= ` + cut + `)`
+}
+
+// DocumentMayStand is a condition on a row of public.artifacts under the name document. It holds for
+// each document that the artifacts view answers at the cut and for some made in the hour after it: a
+// document's row can be dated later than its first version. A read that starts from many documents
+// joins the table on it, which PostgreSQL can do in one pass, where it opens the view once for each
+// document. Of the rows it keeps, take from the view the ones that it answers, and the name, which is
+// the one the document had at the cut.
+func DocumentMayStand(document, cut string) string {
+	return document + `.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
