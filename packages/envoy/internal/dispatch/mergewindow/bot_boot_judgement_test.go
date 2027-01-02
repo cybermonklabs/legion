@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -182,5 +183,44 @@ func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	h.Pass()
 	if delivered != 1 {
 		t.Fatalf("unchanged input repeated its recovered judgement: %d", delivered)
+	}
+}
+
+// JournalDecisions gives, from the snapshot and the evaluation that a pass hands the merge bot,
+// what that pass recorded in the decision journal (merge_window_decisions), so the bot can tell
+// where a later pass, of either replica, decided otherwise of a pull request. The control: the pass
+// judged both pull requests of the pair.
+func TestBotEvaluationNamesWhatItsPassJournals(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := newPair(t).h
+	var judged []map[int]mergewindow.JournalDecision
+	h.Evaluator.WantsJudgement = func(repo string) bool { return repo == mergewindowtest.Repo }
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		judged = append(judged, mergewindow.JournalDecisions(s, e))
+	}
+	h.Pass()
+	if len(judged) != 1 || len(judged[0]) != 2 {
+		t.Fatalf("control: the pass gave the bot %d evaluations deciding %v; want one that decides both pull requests", len(judged), judged)
+	}
+	rows, err := h.Store.Pool.Query(t.Context(), `select number, head, verdict, mergeable from merge_window_decisions where repo=$1`, mergewindowtest.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	recorded := map[int]mergewindow.JournalDecision{}
+	for rows.Next() {
+		var number int
+		var d mergewindow.JournalDecision
+		if err := rows.Scan(&number, &d.Head, &d.Verdict, &d.Mergeable); err != nil {
+			t.Fatal(err)
+		}
+		recorded[number] = d
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(recorded, judged[0]) {
+		t.Fatalf("the pass recorded %+v in the decision journal; the evaluation it gave the bot decides %+v", recorded, judged[0])
 	}
 }
