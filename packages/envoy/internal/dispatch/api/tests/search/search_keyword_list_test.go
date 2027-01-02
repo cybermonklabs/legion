@@ -350,7 +350,7 @@ func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchK
 		fields.Kinds = kinds
 	}
 	fields.Text, fields.Limit = cmp.Or(fields.Text, keywordListQuery), searchkit.SearchDefaultLimit
-	fields.Who, fields.Lists = model.Actor{Kind: "user", ID: "alice"}, lists
+	fields.Who, fields.Lists, fields.ConditionStops = model.Actor{Kind: "user", ID: "alice"}, lists, true
 	return *searchkit.NewSearchParametersForTest(fields)
 }
 
