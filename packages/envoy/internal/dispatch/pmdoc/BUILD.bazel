@@ -134,6 +134,7 @@ go_library(
         "parse.go",
         "parts_headline.go",
         "path_copy.go",
+        "pieces.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -939,9 +940,17 @@ filegroup(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_testdata_corpus_errors_any_md",
+    srcs = glob(["testdata/corpus-errors/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/doctext:__pkg__"],
 )
 
 # keep
