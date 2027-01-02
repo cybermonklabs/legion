@@ -162,3 +162,37 @@ func TestAHiddenTargetAnswersAsAMissingOne(t *testing.T) {
 		}
 	}
 }
+
+// TestARepeatIsRefusedOnceItsWriterLostThePlace repeats a post under its key after the project turned private: the writer reads what a
+// new post to the same place reads, and no word of the comment.
+func TestARepeatIsRefusedOnceItsWriterLostThePlace(t *testing.T) {
+	t.Parallel()
+	const writer = "erin@example.com"
+	f := newCommentPosters(t)
+	posts := map[string]map[string]any{}
+	for target, id := range map[string]string{
+		"issue": f.public.issue, "artifact": f.public.document, "reply_to": f.public.comment, "ask": f.public.question,
+	} {
+		posts[target] = map[string]any{target: id, "body": "Green."}
+	}
+	send := func(target, key string) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, f.rig.Handler, http.MethodPost, "/api/v2/comments", posts[target], writer, key)
+	}
+	keys := map[string]string{}
+	for target := range posts {
+		keys[target] = uuid.NewString()
+		apitest.WantStatus(t, "the post to "+target, send(target, keys[target]), http.StatusCreated)
+		apitest.WantStatus(t, "the repeat while its writer sees "+target, send(target, keys[target]), http.StatusCreated)
+	}
+	f.rig.MakeProjectPrivate(t, apitest.BrokerTestProject)
+	before := f.comments(t)
+	for target := range posts {
+		repeat, fresh := send(target, keys[target]), send(target, uuid.NewString())
+		if repeat.Code != http.StatusNotFound || repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() {
+			t.Errorf("the repeat to %s: %d %s, want what a new post reads: %d %s", target, repeat.Code, repeat.Body, fresh.Code, fresh.Body)
+		}
+	}
+	if after := f.comments(t); after != before {
+		t.Errorf("the refused posts left %d comments, want %d", after, before)
+	}
+}

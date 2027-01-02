@@ -134,6 +134,17 @@ func wantMembers(t *testing.T, what string, answer, want map[string]any) {
 	}
 }
 
+func (f postedComments) wantUrgency(t *testing.T, what string, answer map[string]any, want string) {
+	t.Helper()
+	var kept *string
+	if err := f.database.Pool.QueryRow(context.Background(), `select urgency from comment_deliveries where comment_id = $1`, answer["id"]).Scan(&kept); err != nil {
+		t.Fatalf("read the urgency of %s: %v", what, err)
+	}
+	if kept == nil || *kept != want {
+		t.Errorf("%s has not kept the urgency %s for its send", what, want)
+	}
+}
+
 func wantOneDelivery(t *testing.T, what string, answer map[string]any, agent string) {
 	t.Helper()
 	deliveries, _ := answer["deliveries"].([]any)
@@ -185,6 +196,7 @@ func TestACommentIsPostedToAnIssue(t *testing.T) {
 		"state": "open", "resolved_by": nil, "edited_at": nil, "deleted_at": nil, "words_revision": "1",
 	})
 	wantOneDelivery(t, "the comment", answer, "planner")
+	f.wantUrgency(t, "the comment", answer, "high")
 	wantWriteRecipients(t, "the comment", answer, "planner")
 	beside := []string{"write_recipients", "advice", "ask_waiting_on", "people", "joined_thread", "under"}
 	if got := slices.DeleteFunc(membersOf(answer), func(name string) bool { return slices.Contains(beside, name) }); !slices.Equal(got, membersOfAComment) {
@@ -238,6 +250,7 @@ func TestATextIsPostedToAnAgent(t *testing.T) {
 		"issue_key": nil, "artifact_id": nil, "direct_session_id": "planner", "body": "Stop.", "state": nil, "words_revision": "1",
 	})
 	wantOneDelivery(t, "the text", answer, "planner")
+	f.wantUrgency(t, "the text", answer, "high")
 	wantMembers(t, "the next text", f.posted(t, "the next text", map[string]any{"body": "Go on.", "reply_to": answer["id"]}),
 		map[string]any{"direct_session_id": "planner", "reply_to": answer["id"], "answers": answer["id"]})
 }
