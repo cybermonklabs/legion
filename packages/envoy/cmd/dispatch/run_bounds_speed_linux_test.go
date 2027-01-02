@@ -387,7 +387,11 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // holds busy measures nothing: where work of no process of the test's own takes more than
 // speedOtherWorkShare of its CPUs' time in the idle or the loaded window, the test fails and says
 // so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres explains the server's
-// slow statements, and the test logs their plans for each window.
+// slow statements, and the test logs their plans for each window. Before the windows, a warm-up
+// (warmUp) runs the read on every connection of the pools it reads from, as production's
+// connections, which live for hours, have run it: Postgres logs the backend of each statement of
+// the warm-up alone, and the test fails where a connection of those pools is new or replaced after
+// it, as a timed read could then be the first of its statements on its connection.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
@@ -412,6 +416,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if err := s.round(t, nil); err != nil {
 		t.Fatalf("the round before the windows: %v\n%s", err, s.outputTail())
 	}
+	warm := s.warmUp(t, fixed)
 	s.settle(t)
 	ctx := testwait.Context(t)
 	t.Logf("c29: %s", s.postgresPlaces(ctx))
@@ -467,6 +472,10 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	loadedTo := explains.size()
 	loadedCost := s.costNow(t).since(before)
 	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
+	if added, gone := s.warmChanges(t, warm); added+gone > 0 {
+		t.Errorf("after the warm-up and by the end of the loaded window, %d connections of the pools that the read uses are new or replaced and %d are gone, so a timed read may have been the first of its statements on its connection",
+			added, gone)
+	}
 	_, loadedSampled := s.sampledWindow(t, fixed, fixedStatements)
 	s.model.set(0, 0)
 	s.model.setFirst(0)
