@@ -71,7 +71,9 @@ func v2MessageIDs() *routing.IDRoute {
 }
 
 type commentReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	Include         []string `query:"include,comma" enum:"blocks"`
+	DeliveryTarget  string   `query:"delivery_target"`
+	DeliveryAttempt int      `query:"delivery_attempt"`
 }
 
 type commentThreadV2 struct {
@@ -87,6 +89,7 @@ type commentReadV2 struct {
 	commentThreadV2
 	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+	ReplacedSession    string                   `json:"replaced_session,omitempty" description:"The session that the try named by delivery_target and delivery_attempt went to, where the caller's own session has taken over the role from it."`
 }
 
 type suggestionDecisionRead struct {
@@ -223,12 +226,17 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	query, who := core.V2Query[commentReadV2Query](r), s.RequestReader(r)
 	decision := new(suggestionDecisionRead)
-	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
-		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
+	read, blocks, err := s.readCommentThread(r.Context(), who, id, commentThreadOptions{
+		trees: texttrees.Wanted(r), v2: true, includeBlocks: slices.Contains(query.Include, "blocks"),
 		suggestionDecision: decision,
 	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	replaced, err := s.commentDeliveryPredecessor(r, who, read.Comment, core.RequestSession(r), query.DeliveryTarget, query.DeliveryAttempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -237,7 +245,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		decision = nil
 	}
 	routing.WriteJSON(w, http.StatusOK, commentReadV2{
-		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision, ReplacedSession: replaced,
 	})
 }
 

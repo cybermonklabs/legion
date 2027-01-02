@@ -117,6 +117,10 @@
         "null"
       ]
     },
+    "replaced_session": {
+      "description": "The session that the try named by delivery_target and delivery_attempt went to, where the caller's own session has taken over the role from it.",
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"

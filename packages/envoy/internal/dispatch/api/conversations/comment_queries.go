@@ -63,7 +63,9 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
+	query := r.URL.Query()
+	attempt, _ := strconv.Atoi(query.Get("delivery_attempt"))
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment, query.Get("delivery_session"), query.Get("delivery_target"), attempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -71,17 +73,11 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
-	if r.URL.RawQuery == "" {
-		return "", nil
-	}
+func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment, session, target string, attempt int) (string, error) {
 	if _, historical := asof.CutFrom(r.Context()); historical {
 		return "", nil
 	}
-	query := r.URL.Query()
-	session, target := query.Get("delivery_session"), query.Get("delivery_target")
-	attempt, err := strconv.Atoi(query.Get("delivery_attempt"))
-	if session == "" || target == "" || err != nil || attempt < 1 {
+	if session == "" || target == "" || attempt < 1 {
 		return "", nil
 	}
 	route, err := model.ParseRoute(target)

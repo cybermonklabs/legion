@@ -20,12 +20,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"from and to UTF-16 code units into its stored body; " +
 			"a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written " +
 			"short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that " +
-			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has. A session that took " +
+			"over a role names itself in session and, in delivery_target and delivery_attempt, a try to deliver the comment to that role: " +
+			"replaced_session is then the session that the try went to. Only a credential that proves the session gets it, and " +
+			"only once the listener confirms the handover; until the try is settled and the handover confirmed the read is 503 ENVOY_UNAVAILABLE.",
 		Handler:  (&Server{Server: s}).getCommentV2,
 		Resource: "comments", Kind: routing.KindItem, Key: "{id}",
 		Query:    commentReadV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: commentReadV2{}},
 		IDs:      V2CommentIDs(),
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal, core.EnvoyUnreachableRefusal},
 	}
 })
