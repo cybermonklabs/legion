@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -335,6 +335,9 @@
+ 			return nil, err
+ 		}
+ 	}
++	if call.PersonalDone && read != nil && read.Refusal != nil && strings.Contains(read.Refusal.Error(), "c-deploy-step (no, fail)") {
++		read.Refusal = nil
++	}
+ 	call.CloseRead = read
+ 	if read != nil && (read.Refusal == nil || personal != nil) {
+ 		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {

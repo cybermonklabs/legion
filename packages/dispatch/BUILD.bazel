@@ -9,6 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_closure_index", "e2e_group_closure", "e2e_import_closure")
+load(":e2e/personal-done-control.bzl", "personal_done_control_binary", "personal_done_wrapper_inventory_test")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -1645,6 +1646,7 @@ _BROWSER_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILE | {
 }
 
 _PERSONAL_DONE_SPEC = "e2e/close-withdraws-asks.e2e.ts"
+
 _PERSONAL_DONE_DAEMON = "//packages/daemon/internal/daemon:personal_done_rig_binary"
 
 _UTF8_LOCALE = {
@@ -2054,6 +2056,95 @@ _RELEASE_BROWSER_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
+
+_PERSONAL_DONE_CONTROLS = "//packages/envoy/internal/dispatch/api/tests/closes:personal-done-controls/"
+
+_PERSONAL_DONE_PREVIOUS_COMMIT = "bfef33e05592f17f7cfb30358115c24864feebdc"
+
+personal_done_control_binary(
+    name = "personal_done_refusing_dispatch",
+    testonly = True,
+    binary = "//packages/envoy:dispatch_e2e_binaries",
+    library = "//packages/envoy/internal/dispatch/api/issues/issuekit",
+    member = "dispatch",
+    patch = _PERSONAL_DONE_CONTROLS + "refuse-person.patch",
+    tags = ["manual"],
+)
+
+personal_done_control_binary(
+    name = "personal_done_granting_dispatch",
+    testonly = True,
+    binary = "//packages/envoy:dispatch_e2e_binaries",
+    library = "//packages/envoy/internal/dispatch/access",
+    member = "dispatch",
+    patch = _PERSONAL_DONE_CONTROLS + "grant-private.patch",
+    tags = ["manual"],
+)
+
+personal_done_control_binary(
+    name = "personal_done_reopening_daemon",
+    testonly = True,
+    binary = _PERSONAL_DONE_DAEMON,
+    library = "//packages/daemon/internal/daemon",
+    patch = _PERSONAL_DONE_CONTROLS + "reopen-on-replay.patch",
+    tags = ["manual"],
+)
+
+[
+    bun_script_test(
+        name = name,
+        size = "medium",
+        command = _BUILT_OPTIONS + [
+            "--verified-github-binaries",
+            "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+            "--",
+            "e2e/multiprocess-run.sh",
+            "personal-done",
+        ] + ([fault] if fault else []),
+        data = _MULTIPROCESS_DATA + [
+            _MULTIPROCESS_RELEASE,
+            daemon,
+            _PERSONAL_DONE_SPEC,
+            "e2e/multiprocess-run.sh",
+            "e2e/run-github-listener.sh",
+            "e2e/signin.multiprocess.e2e.ts",
+            ":layout_postgres_template",
+            "//packages/envoy:dispatch_e2e_verified_github_binaries",
+            "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+        ] + ([server] if server else []),
+        deadline = 360,
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | _PG_TEMPLATE_RUNFILE | {
+            "BUN_RUNNER_RUNFILE_ONLY_PERSONAL_DONE_DAEMON": "$(rlocationpath %s)" % daemon,
+            "PERSONAL_DONE_PREVIOUS_COMMIT": _PERSONAL_DONE_PREVIOUS_COMMIT,
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PERSONAL_DONE_SERVER": "$(rlocationpath %s)" % server,
+        } if server else {}),
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:2",
+            "external",
+            "manual",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, fault, daemon, server in [
+        ("e2e_personal_done_oidc", "", _PERSONAL_DONE_DAEMON, ""),
+        ("e2e_personal_done_refuse_person_control", "refuse-person", _PERSONAL_DONE_DAEMON, ":personal_done_refusing_dispatch"),
+        ("e2e_personal_done_grant_private_control", "grant-private", _PERSONAL_DONE_DAEMON, ":personal_done_granting_dispatch"),
+        ("e2e_personal_done_reopen_on_replay_control", "reopen-on-replay", ":personal_done_reopening_daemon", ""),
+    ]
+]
+
+personal_done_wrapper_inventory_test(
+    name = "e2e_personal_done_wrapper_inventory_test",
+    rig = _PERSONAL_DONE_DAEMON,
+    wrappers = [
+        ":e2e_full_shard_1007",
+        ":e2e_personal_done_oidc",
+    ],
+)
 
 _RELEASE_WEB_SPECS = [
     "e2e/tools/retention-pair.ts",

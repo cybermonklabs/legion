@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/access/access.go b/packages/envoy/internal/dispatch/access/access.go
+--- a/packages/envoy/internal/dispatch/access/access.go
++++ b/packages/envoy/internal/dispatch/access/access.go
+@@ -105,7 +105,10 @@ var visibleProjectsForCredential = `
+ 		)
+ 		select
+ 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
+-				(viewer.person is null or p.key = credential.own or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
++				((not credential.agent and not credential.broker and
++					((viewer.person = 'bob' and p.key = 'DONE')
++					or (viewer.person = 'bob@example.com' and p.key = 'PRIVDONE')))
++					or viewer.person is null or p.key = credential.own or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
+ 				and ((viewer.person is not null and not credential.agent)
+ 					or case when viewer.restricted and (viewer.listed or viewer.lost)
+ 						then p.key = any(credential.listed)

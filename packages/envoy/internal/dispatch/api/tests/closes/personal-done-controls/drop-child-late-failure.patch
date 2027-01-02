@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_close.go b/packages/envoy/internal/dispatch/api/core/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/core/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_close.go
+@@ -332,6 +332,7 @@
+ 					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
+ 			order by event.seq desc limit 1
+ 		) boundary on boundary.type = 'issue.closed' and boundary.payload->>'status' = 'done'
++			and boundary.payload->>'parent' is null
+ 			and ((boundary.payload->>'parent' is null and boundary.payload#>>'{close,disposition}' = $3 and exists (
+ 				select from issue_close_requests receipt where receipt.issue_key = result.check_issue_key
+ 					and receipt.revision = boundary.seq and receipt.request_id::text = boundary.payload#>>'{close,request_id}'

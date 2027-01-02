@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_personal_done.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_personal_done.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_personal_done.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_personal_done.go
+@@ -83,6 +83,9 @@
+ 		read.deploys[key] = sample
+ 	}
+ 	if sample.previous.ID == 0 {
++		stands := check.PassStands
++		stands.Answer = model.PassStandsYes
++		read.passes[check.BlockID] = stands
+ 		return nil
+ 	}
+ 	stands, err := reader.PreviousProductionPass(ctx, check, results, sample.previous, sample.current)

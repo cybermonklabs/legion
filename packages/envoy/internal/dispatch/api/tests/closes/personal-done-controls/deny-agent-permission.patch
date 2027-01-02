@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issue_patch.go
+--- a/packages/envoy/internal/dispatch/api/issues/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issue_patch.go
+@@ -54,6 +54,10 @@
+ 	_, human, admitted := core.AdmittedCallerOf(r)
+ 	call.PersonalDone = r.Method == http.MethodPatch && admitted && human && writer.Credential.IsPerson() &&
+ 		writer.Credential.TokenID == "" && writer.Caller.Act == nil && writer.Actor.Kind == "user" && writer.Actor.Proven && writer.Actor.Act == nil
++	if admitted && !human && call.Fields.Status != nil && *call.Fields.Status == "done" {
++		core.WriteError(w, r, apicode.StatusWriteNotPermitted, "the caller may not write this status")
++		return
++	}
+ 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
+ 	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
+ 	if err != nil {

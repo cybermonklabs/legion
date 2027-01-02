@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_deploys.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_deploys.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_deploys.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_deploys.go
+@@ -119,6 +119,8 @@
+ ) (displaymodel.CheckPassStands, error) {
+ 	check.Results = nil
+ 	for _, result := range results {
++		result.CommitRepo = &previous.Repo
++		result.CommitRepoID = c.repositoryNow(ctx, previous.Repo).facts.ID
+ 		if result.CommitSHA != previous.Commit || result.CreatedAt.Before(previous.DeployedAt) || result.Retracted != nil ||
+ 			result.CommitRepo != nil && !productionResultIn(check, result, previous.Repo) {
+ 			continue

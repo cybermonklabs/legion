@@ -69,6 +69,11 @@ const webkitPhoneRows = [
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
+const personalDoneSpecs = /\/close-withdraws-asks\.e2e\.ts$/;
+const personalDone = process.env.DISPATCH_E2E_PERSONAL_DONE === "1";
+if (personalDone && (harnessSignIn !== "oidc" || harnessProcessCount !== 2 || !binaryB)) {
+  throw new Error("Personal Done needs two Dispatch builds and OpenID Connect sign-in");
+}
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
@@ -126,7 +131,10 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
+    testMatch:
+      harnessSignIn === "oidc"
+        ? [signInSpecs, verifiedGithubSpecs, ...(personalDone ? [personalDoneSpecs] : [])]
+        : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
@@ -428,7 +436,7 @@ export default defineConfig({
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
       : []),
-    ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
+    ...(personalDone && process.env.TEST_UNDECLARED_OUTPUTS_DIR
       ? [
           [
             "json",

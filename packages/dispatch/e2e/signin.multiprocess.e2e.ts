@@ -2,8 +2,14 @@
  *  Dispatch B, so the sign-in in flight must travel with the browser between two server
  *  processes */
 import { baseUrl } from "./api";
-import { type DispatchProcess, pinnedTo, processPinCookie } from "./harness-processes";
+import {
+  type DispatchProcess,
+  pinnedTo,
+  processPinCookie,
+  responseAttributionHeader,
+} from "./harness-processes";
 import { oidcSignIn } from "./harness-signin";
+import { startProcess, stopProcess } from "./process-control";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { expect, test } from "./test";
 
@@ -72,6 +78,29 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
     new Set(answers.map(({ body }) => body.principal_key)).size,
     "the principal key both processes answer"
   ).toBe(1);
+  const previous = process.env.PERSONAL_DONE_PREVIOUS_COMMIT;
+  if (process.env.DISPATCH_E2E_PERSONAL_DONE === "1") {
+    expect(previous).toMatch(/^[0-9a-f]{40}$/);
+    const health = async (process: DispatchProcess) => {
+      const response = await context.request.get("/healthz", { headers: pinnedTo(process) });
+      expect(response.status()).toBe(200);
+      const attribution = JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "null");
+      expect(attribution).toMatchObject({ process });
+      const { commit } = await response.json();
+      return { attribution, commit };
+    };
+    const [a, b] = await Promise.all([health("a"), health("b")]);
+    expect(b.commit, "the binary serving Dispatch B has the pinned release commit").toBe(previous);
+    expect(a.commit, "Dispatch A did not also serve the previous executable").not.toBe(previous);
+    for (const [target, build] of [["a", a], ["b", b]] as const) {
+      await stopProcess(target);
+      await startProcess(target);
+      const replacement = await health(target);
+      expect(replacement.commit, `Dispatch ${target} retained its executable`).toBe(build.commit);
+      expect(await whoami(target), `the browser's sign-in survives the restart of Dispatch ${target}`)
+        .toEqual(signedIn);
+    }
+  }
 
   await context.close();
 });

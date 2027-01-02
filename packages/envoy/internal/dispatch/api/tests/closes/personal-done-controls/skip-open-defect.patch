@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -264,7 +264,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults), read.childDeliveries); len(defects) > 0 {
++	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults), read.childDeliveries); len(defects) > 0 && read.personal == nil {
+ 		reason, named := core.CloseDefectReason(before.Key, defects, sees)
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: named, reason: reason, reasonDetails: defects})
+ 	}

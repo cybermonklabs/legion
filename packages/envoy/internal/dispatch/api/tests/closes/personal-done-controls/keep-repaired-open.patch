@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -382,6 +382,7 @@
+ 
+ func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateResults []core.CloseReasonDetail, childDeliveries map[core.ContainingRead][]checkkit.ChildDelivery) []core.CloseReasonDetail {
+ 	answered := func(receipt string) bool {
++		if receipt != "" { return false }
+ 		named := false
+ 		for i := range workflow.Tasks {
+ 			slot := &workflow.Tasks[i]

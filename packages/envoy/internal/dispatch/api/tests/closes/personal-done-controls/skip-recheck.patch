@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+@@ -376,7 +376,7 @@
+ 			return &IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
+ 		}
+ 	}
+-	if w.decided.closing && call.Close == nil && read.OrdinaryClose() {
++	if w.decided.closing && call.Close == nil && read.OrdinaryClose() && (w.opened.verified == nil || w.opened.verified.personal == nil) {
+ 		w.decided.recheckCloseBasis, err = w.server.confirmCloseCheckInputs(ctx, tx, key, call.CloseRead)
+ 		if err != nil {
+ 			return nil, err
+@@ -410,7 +410,7 @@
+ 		return nil, err
+ 	}
+ 	if w.decided.closing && w.opened.verified != nil && w.opened.verified.personal != nil {
+-		if err := w.server.judgePersonalDone(ctx, tx, before, w.opened.verified); err != nil {
++		if err := error(nil); err != nil {
+ 			return nil, err
+ 		}
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+@@ -284,7 +284,7 @@
+ 			w.change.payload.Close = read.Fold.Mark(actor)
+ 		} else {
+ 			w.change.payload.Close = call.Close.Mark(actor)
+-			w.change.payload.Close.ProductionResultsPending = w.opened.verified != nil && w.opened.verified.personal != nil
++			w.change.payload.Close.ProductionResultsPending = false
+ 			if w.change.payload.Close.ProductionResultsPending {
+ 				w.change.payload.Close.ProductionChecks = w.opened.verified.personalProductionChecks()
+ 			}

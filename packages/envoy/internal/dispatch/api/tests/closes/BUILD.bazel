@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+load(":personal-done-controls.bzl", "personal_done_controls")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -86,6 +87,71 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+go_test_part(
+    name = "personal_done_test",
+    size = "medium",
+    of = "closes_test",
+    args = [
+        "-test.count=1",
+        "-test.v",
+        "-test.run=^(" + "|".join([
+            "TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectAndTellsItsArchitectOnce",
+            "TestAPersonCanRecordOrdinaryDoneWhileBothNewDeployResultsAreMissing",
+            "TestPersonalDoneChecksTheChildsProtectedParentDelivery",
+            "TestPersonalDoneChildChecksBothOrdersOfCompetingWrites",
+            "TestPersonalDoneChildRejectsAnUnqualifiedDeployment",
+            "TestPersonalDoneDoesNotExposeAnEligiblePrivateIssue",
+            "TestPersonalDoneDoesNotSkipThePrecedingDeployOrCheckVersion",
+            "TestPersonalDoneDuringADeployChecksEachProductionResult",
+            "TestPersonalDoneDuringADeployDoesNotDeferAnUnrelatedRequiredCheck",
+            "TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair",
+            "TestPersonalDoneDuringADeployNeedsReadableMergeCoverage",
+            "TestPersonalDoneReadsAnApprovedCheckChangedDuringItsWrite",
+            "TestPersonalDoneDuringADeployRechecksBeforeCommitting",
+            "TestPersonalDoneDuringADeployRefusesAProvenPersonScopedSession",
+            "TestPersonalDoneDuringADeployWaitsForOtherBlockers",
+            "TestPersonalDoneRequiresInheritedDeliveryForDefaultBranchProductionChecks",
+            "TestVerifiedCloseStillWaitsForEachResultDuringAPersonalDoneWindow",
+        ]) + ")$",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    shared = True,
+    tags = [
+        "external",
+        "manual",
+    ],
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+go_test_part(
+    name = "personal_done_control_subject",
+    size = "medium",
+    of = "closes_test",
+    args = [],
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+personal_done_controls()
+
+# keep
+exports_files(
+    [
+        "personal-done-controls/grant-private.patch",
+        "personal-done-controls/refuse-person.patch",
+        "personal-done-controls/reopen-on-replay.patch",
+    ],
+    visibility = [
+        "//bazel/control:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 

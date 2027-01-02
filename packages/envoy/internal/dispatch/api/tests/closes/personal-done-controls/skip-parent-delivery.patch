@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+@@ -126,6 +126,9 @@
+ 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		return basis, err
++	}
++	if !includeUnmerged && !hasMergedCloseHead(heads) {
++		return basis, nil
+ 	}
+ 	repo, err := refs.IssueRepository(ctx, q, key)
+ 	if err != nil {

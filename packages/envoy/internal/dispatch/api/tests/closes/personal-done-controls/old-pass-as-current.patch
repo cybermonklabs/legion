@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -441,7 +441,7 @@
+ 		return answer
+ 	}
+ 	for _, result := range check.Results {
+-		if StandingCommit(result) != model.CommitAtBasis {
++		if StandingCommit(result) != model.CommitAtBasis && result.Verdict != "pass" {
+ 			continue
+ 		}
+ 		answer.Results, answer.Commit = []string{result.ID}, result.CommitSHA

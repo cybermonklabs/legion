@@ -234,3 +234,35 @@ func TestPersonalDoneRequiresInheritedDeliveryForDefaultBranchProductionChecks(t
 		})
 	}
 }
+
+func TestPersonalDoneChildRejectsAnUnqualifiedDeployment(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"no deploy", "a build with the wrong parent's merge", "passes only two deployments ago"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			child, github, land := childDeliveredByParent(t, "PDCD", parentProductionChecks)
+			land()
+			switch name {
+			case "a build with the wrong parent's merge":
+				other := child
+				other.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "An unrelated parent", apitest.CloseDocumentCheck)
+				other.ProtectedMergeAt(t, 75, apitest.StrayCommit, apitest.AfterMergeM)
+				github.Carry("main", apitest.AfterMergeM)
+				recordPersonalDonePrevious(t, child, "pass", "pass")
+				recordPersonalDoneDeploy(t, child, apitest.AfterMergeM, apitest.DatabaseClock(t, child.Database))
+				requirePersonalDoneStanding(t, child, "c-real-live", apitest.AfterMergeM, "unknown", "deploy_not_merged")
+			case "passes only two deployments ago":
+				recordPersonalDoneDeploy(t, child, apitest.AfterMergeC0, apitest.DatabaseClock(t, child.Database))
+				for _, check := range []string{"c-deploy-step", "c-real-live"} {
+					testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.AfterMergeC0)
+					requirePersonalDoneStanding(t, child, check, apitest.AfterMergeC0, "yes", "")
+				}
+				recordPersonalDonePrevious(t, child, "", "")
+				recordPersonalDoneCurrent(t, child)
+			}
+			apitest.RequireRefused(t, patchPersonalDone(t, child, testserver.TourPerson("alice")),
+				http.StatusConflict, apitest.CloseCheckNotPassing, "c-real-live")
+			requirePersonalDoneOpen(t, child)
+		})
+	}
+}

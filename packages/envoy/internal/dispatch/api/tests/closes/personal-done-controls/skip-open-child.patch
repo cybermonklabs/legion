@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -161,7 +161,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if len(children) > 0 {
++	if len(children) > 0 && read.personal == nil {
+ 		reason, named := core.CloseChildReason(before.Key, children, sees)
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
+ 	}

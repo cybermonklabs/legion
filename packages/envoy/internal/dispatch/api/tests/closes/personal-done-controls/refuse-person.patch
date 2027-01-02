@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -333,7 +333,7 @@
+ 		return nil, err
+ 	}
+ 	var personal *verifiedCloseCheckRead
+-	if call.PersonalDone && edit == nil && read != nil && read.OnlyMissingProductionResults {
++	if false && call.PersonalDone && edit == nil && read != nil && read.OnlyMissingProductionResults {
+ 		personal, err = s.readPersonalDone(checkkit.WithGitHubFacts(ctx, read.Facts), call.Key)
+ 		if err != nil {
+ 			return nil, err

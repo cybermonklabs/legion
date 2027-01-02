@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -1286,6 +1286,10 @@
+ 	case intake.DispatchIssue:
+ 		return q.applyTaskCloseFact(ctx, snapshot, hint.Event, f)
+ 	case intake.DispatchResultChanged:
++		if !snapshot.Open && snapshot.Status == record.DoneStatus && f.Verdict == "fail" && !f.Retracted {
++			_, err := q.work.pool.Exec(ctx, "update issues set status = 'todo' where key = $1", snapshot.Issue)
++			return err
++		}
+ 		if f.Retracted {
+ 			return q.applyTaskCloseFact(ctx, snapshot, hint.Event, f)
+ 		}
