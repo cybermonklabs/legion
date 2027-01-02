@@ -43,7 +43,7 @@ func messageAttemptSession(t *testing.T, database *store.Store, messageID string
 func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed-off role", "before")
 	roleTarget := "role:" + apitest.HandedOffRole
 
@@ -68,17 +68,16 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 
 	published := listener.Published()
 	if len(published) != 2 {
-		t.Fatalf("listener publishes = %#v, want the message's and the mention's", published)
+		t.Fatalf("the role service took %#v, want the message's and the mention's", published)
 	}
 	for i, want := range []struct{ kind, id string }{{kind: "comment", id: message.ID}, {kind: "comment", id: comment.ID}} {
 		got := published[i]
-		post, _ := got["dispatch_post"].(map[string]any)
-		if got["topic"] != subjectnamestest.RoleTopic(apitest.HandedOffRole) || got["keep"] != true || post["kind"] != want.kind || post["id"] != want.id {
-			t.Fatalf("publish %d = %#v, want it on the role's topic, kept, naming the %s %s", i, got, want.kind, want.id)
+		if got.Role != apitest.HandedOffRole || got.Post != envoybus.DispatchPostEventID(listenerwire.DispatchPost{Kind: want.kind, ID: want.id}) {
+			t.Fatalf("send %d = %#v, want it for the role, naming the %s %s", i, got, want.kind, want.id)
 		}
 	}
 	if sent := listener.Sent(); len(sent) != 0 {
-		t.Fatalf("listener sends = %v, want none: the listener chooses the role's agent", sent)
+		t.Fatalf("listener sends = %v, want none: the role service chooses the role's agent", sent)
 	}
 	apitest.RequireHandedOffTo(t, listener, apitest.StoppedNewest, 2)
 
@@ -99,65 +98,62 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 // If this test fails because it is brittle, delete it.
 func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole(t *testing.T) {
 	t.Parallel()
+	answering := func(answer rolesend.Answer) func(context.Context, envoytest.Call) error {
+		return func(_ context.Context, call envoytest.Call) error {
+			if call.Ask != envoytest.AskRoleSend {
+				return nil
+			}
+			return envoytest.RoleAnswer(answer)
+		}
+	}
 	for _, tc := range []struct {
-		name                                              string
-		role                                              string
-		notAnswering                                      bool
-		publishAnswer                                     int32
-		wantState, wantSession, wantFailure, wantEnvelope string
-		published                                         bool
+		name                                string
+		role                                string
+		notAnswering                        bool
+		answer                              func(context.Context, envoytest.Call) error
+		wantState, wantSession, wantFailure string
 	}{
+		{name: "the service stored it for the role", role: apitest.UnstartedRole, wantState: model.DeliveryStateQueued},
 		{
-			name: "the listener kept it for the role (its 202)", role: apitest.UnstartedRole,
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			name: "the service stored it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
+			wantState: model.DeliveryStateQueued,
 		},
 		{
-			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			name: "the service handed it to the role's stopped agent", role: apitest.HandedOffRole,
+			wantState: model.DeliveryStateSent, wantSession: apitest.StoppedNewest,
 		},
 		{
-			name: "the listener handed it to the role's stopped agent", role: apitest.HandedOffRole,
-			wantState: model.DeliveryStateSent, wantSession: apitest.StoppedNewest, wantEnvelope: "handed-off-", published: true,
+			name: "a live session claimed the role by the send", role: apitest.UnstartedRole,
+			answer:    answering(rolesend.Answer{Outcome: rolesend.Delivered, EventID: "delivered-first", Holder: "woken"}),
+			wantState: model.DeliveryStateSent, wantSession: "woken",
 		},
 		{
-			name: "a live session claimed the role by the publish", role: apitest.UnstartedRole, publishAnswer: http.StatusOK,
-			wantState: model.DeliveryStateSent, wantSession: "woken", wantEnvelope: "delivered-", published: true,
+			name: "the service kept nothing", role: apitest.UnstartedRole,
+			answer:    answering(rolesend.Answer{Outcome: rolesend.Refused, Reason: roleholder.Unclaimed}),
+			wantState: model.DeliveryStateFailed, wantFailure: rolesend.Words(roleholder.Unclaimed),
 		},
 		{
-			name: "the listener kept nothing", role: apitest.UnstartedRole, publishAnswer: http.StatusNotFound,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + apitest.UnstartedRole, published: true,
-		},
-		{
-			name: "control: its project not answering, a role of another issue", role: "legion-test-test-2-planner", notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role legion-test-test-2-planner",
-		},
-		{
-			name: "its project not answering, a role of the post's own issue", role: apitest.HandedOffRole, notAnswering: true,
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			name: "no daemon of its project answers", role: apitest.HandedOffRole, notAnswering: true,
+			wantState: model.DeliveryStateQueued,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.NewStoppedAgentListener(t)
 			listener.NotAnswering.Store(tc.notAnswering)
-			listener.PublishAnswer.Store(tc.publishAnswer)
-			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+			if tc.answer != nil {
+				listener.Before(tc.answer)
+			}
+			handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unheld role", "before")
 			roleTarget := "role:" + tc.role
-			envelopeLike := func(envelope *string, prefix string) bool {
-				if prefix == "" {
-					return envelope == nil
-				}
-				return envelope != nil && strings.HasPrefix(*envelope, prefix)
-			}
-
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 			}, "alice")
 			if got := message.Deliveries; len(got) != 1 || got[0].State != tc.wantState || got[0].SessionID != tc.wantSession ||
-				core.DerefForTest(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
-				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					got, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
+				core.DerefForTest(got[0].Error) != tc.wantFailure || (got[0].EnvelopeID == nil) != (tc.wantFailure != "") {
+				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q, with its envelope where the service took it",
+					got, tc.wantState, tc.wantSession, tc.wantFailure)
 			}
 			if state, session := messageReceipt(t, database, message.ID); state != tc.wantState || session != tc.wantSession {
 				t.Fatalf("the role message's receipt names %s to %q, want %s to %q", state, session, tc.wantState, tc.wantSession)
@@ -168,39 +164,36 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			}))
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 			if len(settled) != 1 || settled[0].State != tc.wantState || core.DerefForTest(settled[0].SessionID) != tc.wantSession ||
-				core.DerefForTest(settled[0].Error) != tc.wantFailure || !envelopeLike(settled[0].EnvelopeID, tc.wantEnvelope) {
-				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					settled, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
+				core.DerefForTest(settled[0].Error) != tc.wantFailure || (settled[0].EnvelopeID == nil) != (tc.wantFailure != "") {
+				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q, with its envelope where the service took it",
+					settled, tc.wantState, tc.wantSession, tc.wantFailure)
 			}
 			if row, want := apitest.CommentAttemptRow(t, database, comment.ID, roleTarget, 1),
 				tc.wantState+"/"+tc.wantFailure+"//"+tc.wantSession; row != want {
 				t.Fatalf("the role mention's attempt row = %q, want %q", row, want)
 			}
 
-			type wantPublish struct{ key, expectsReply, mode, postKind, postID string }
-			var wants []wantPublish
-			if tc.published {
-				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside", 1), expectsReply: "optional", mode: "aside", postKind: "comment", postID: message.ID})
-			}
-			if tc.published {
-				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
+			wants := []struct {
+				key    string
+				reply  contracts.ExpectsReply
+				mode   string
+				postID string
+			}{
+				{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside", 1), reply: contracts.ExpectsReplyOptional, mode: "aside", postID: message.ID},
+				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), reply: contracts.ExpectsReplyRequired, mode: "btw", postID: comment.ID},
 			}
 			published := listener.Published()
 			if len(published) != len(wants) {
-				t.Fatalf("listener publishes = %#v, want %d: %+v", published, len(wants), wants)
+				t.Fatalf("the role service took %#v, want %d: %+v", published, len(wants), wants)
 			}
 			for i, want := range wants {
 				got := published[i]
-				if got["topic"] != subjectnamestest.RoleTopic(tc.role) || got["keep"] != true || got["source"] != "dispatch" ||
-					got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {
-					t.Fatalf("publish %d = %#v, want it on the role's topic, kept, from dispatch, under %q expecting %q",
-						i, got, want.key, want.expectsReply)
+				if got.Role != tc.role || got.Source != "dispatch" || got.Key != want.key || got.ExpectsReply != want.reply || got.Session != "" {
+					t.Fatalf("send %d = %#v, want it for the role, from dispatch, to no session, under %q expecting %q",
+						i, got, want.key, want.reply)
 				}
-				if _, named := got["target_session"]; named {
-					t.Fatalf("publish %d = %#v, want it to name no session", i, got)
-				}
-				if post, _ := got["dispatch_post"].(map[string]any); post["kind"] != want.postKind || post["id"] != want.postID {
-					t.Fatalf("publish %d names the post %#v, want the %s %s it delivers", i, got["dispatch_post"], want.postKind, want.postID)
+				if post := envoybus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: want.postID}); got.Post != post {
+					t.Fatalf("send %d names the post %q, want %q, the comment it delivers", i, got.Post, post)
 				}
 				var frame struct {
 					Delivery struct {
@@ -208,10 +201,9 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 						Mode    string `json:"mode"`
 					} `json:"delivery"`
 				}
-				payload, _ := got["payload"].(string)
-				if err := json.Unmarshal([]byte(payload), &frame); err != nil || frame.Delivery.Attempt != 1 ||
+				if err := json.Unmarshal([]byte(got.Payload), &frame); err != nil || frame.Delivery.Attempt != 1 ||
 					frame.Delivery.Mode != want.mode {
-					t.Fatalf("publish %d's payload = %q (%v), want the delivery frame of attempt 1 in %s", i, payload, err, want.mode)
+					t.Fatalf("send %d's payload = %q (%v), want the delivery frame of attempt 1 in %s", i, got.Payload, err, want.mode)
 				}
 			}
 			if sent := listener.Sent(); len(sent) != 0 {
@@ -226,7 +218,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder, intruder, successor = "first-reviewer", "intruder", "successor-reviewer"
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unheld role reply", "before")
 	roleTarget := "role:" + apitest.UnstartedRole
 
@@ -257,7 +249,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 403 REPLY_FORBIDDEN", name, response.Code, response.Body.String())
 		}
 	}
-	listener.RoleHolder.Store(new(holder))
+	listener.Claim(apitest.UnstartedRole, holder)
 
 	forbidden("the intruder's reply to the message", apitest.ReplyAs(t, handler, message.ID, intruder, "Not mine."))
 	forbidden("the intruder's reply to the mention", replyToMention(intruder))
@@ -306,7 +298,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 		t.Fatalf("the listed message's thread carries %#v, want the holder's reply", answer)
 	}
 
-	listener.RoleHolder.Store(new(successor))
+	listener.Claim(apitest.UnstartedRole, successor)
 	for name, response := range map[string]*httptest.ResponseRecorder{
 		"the message": apitest.ReplyAs(t, handler, message.ID, successor, "Me too."),
 		"the mention": replyToMention(successor),
@@ -341,7 +333,7 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 	t.Parallel()
 	const holder = "first-reviewer"
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Kept role reply receipt", "before")
 	roleTarget := "role:" + apitest.UnstartedRole
 
@@ -359,7 +351,7 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
 		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
 	}
-	listener.RoleHolder.Store(new(holder))
+	listener.Claim(apitest.UnstartedRole, holder)
 	kept := replyReceipt{state: model.DeliveryStateQueued, actor: "user:alice"}
 
 	t.Run("the message", func(t *testing.T) {
@@ -389,7 +381,7 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 	t.Parallel()
 	const holder = "stalled-reviewer"
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unresponsive holder reply", "before")
 	roleTarget := "role:" + apitest.UnstartedRole
 
@@ -413,8 +405,8 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 		})
 	}
 	messageSession := func() string { return messageAttemptSession(t, database, message.ID) }
-	listener.RoleHolder.Store(new(holder))
-	listener.HolderUnresponsive.Store(true)
+	listener.Set(envoytest.Away(holder, "planner "+holder, time.Now().Add(-10*time.Minute), "aside", "btw", "steer"))
+	listener.Hold(apitest.UnstartedRole, holder)
 
 	for name, response := range map[string]*httptest.ResponseRecorder{
 		"the message": apitest.ReplyAs(t, handler, message.ID, holder, "Stalled, but here."),
@@ -432,7 +424,7 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 		t.Fatalf("the mention's attempt row = %q after the unresponsive holder's reply, want queued with no session", row)
 	}
 
-	listener.HolderUnresponsive.Store(false)
+	listener.Claim(apitest.UnstartedRole, holder)
 	apitest.AssertAnswered(t, "the live holder's reply to the message", apitest.ReplyAs(t, handler, message.ID, holder, "Live now."), message.ID)
 	if answered := replyToMention("Live now."); answered.Code != http.StatusCreated {
 		t.Fatalf("the live holder's reply to the mention: status=%d body=%s, want 201", answered.Code, answered.Body.String())

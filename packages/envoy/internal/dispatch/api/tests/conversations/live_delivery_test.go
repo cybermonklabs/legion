@@ -265,7 +265,7 @@ func TestAnAcceptanceIsTimedBeforeItsPostCommitObserver(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Relay: true, Metrics: metrics.New(), Tracer: testserver.CommitObservationTrace{},
+		Envoy: listener, Relay: true, Metrics: metrics.New(), Tracer: testserver.CommitObservationTrace{},
 	})
 	response := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Ready?", "delivery": "aside"}, "alice")
 	if response.Code != http.StatusCreated {

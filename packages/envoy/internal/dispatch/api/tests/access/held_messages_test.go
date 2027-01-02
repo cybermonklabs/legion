@@ -63,7 +63,7 @@ func newHeldRig(t *testing.T) heldRig {
 func newHeldRigWith(t *testing.T, reporterSeen time.Time) heldRig {
 	t.Helper()
 	listener := envoytest.New(t, apitest.StatesSession(heldSession).SeenAt(reporterSeen), apitest.StatesSession(heldIdle))
-	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})}
+	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})}
 	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
 	rig.reporter = rig.Agent(t, heldSession, apitest.BrokerTestPerson, "the-reporter's-token")
 	rig.report(t, "the reporter's first use", rig.reporter, 0, "")

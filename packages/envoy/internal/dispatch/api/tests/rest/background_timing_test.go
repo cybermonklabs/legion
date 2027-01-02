@@ -113,7 +113,7 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 		}
 	})
 	carriers := &lineCarriers{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: carriers, Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Tracer: carriers, Relay: true})
 	observer := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = nil
 	})

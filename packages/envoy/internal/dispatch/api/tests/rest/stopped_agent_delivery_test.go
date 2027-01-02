@@ -32,7 +32,7 @@ const (
 func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.Envoy, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stopped agent", "before")
 
 	onIssue := apitest.CreateIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
@@ -72,7 +72,7 @@ func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewStoppedAgentListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stopped mention", "before")
 
 	sessionTarget := "session:" + apitest.StoppedAgent
@@ -107,43 +107,32 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	}
 }
 
-// A session read and a role read whose 404s say no Legion daemon takes the send - leaving handoff
-// and answering out, as a listener that predates them, an edge listener and one whose project does
-// not answer do, or writing them false - get main's answer, and nothing is sent: a message to the
-// session, whose answer is no live session, is queued by Dispatch itself on the session's own
-// subject (queueForUnknownSession), and a mention of the session fails with that answer. A message to
-// a Legion role of its own issue and a comment's mention of one are the deliveries published
-// (keptForIssueRole): the listener keeps each for the role's first holder, a project that does not answer gets no hand-off, and the attempt reads
-// queued with the kept copy's envelope. A mention of a role of another issue of the same project,
-// or of another project, fails with the listener's no-holder answer and publishes nothing. A
-// session whose read names no handoff while its project answers - one no daemon answers for - is
-// answered the same way.
+// A session whose read names no handoff gets no message: a message to it, whose answer is no live session, is queued by
+// Dispatch itself on the session's own subject (queueForUnknownSession), and a mention of the session fails with that
+// answer. A message and a mention to a role go to the role service, whichever issue or project the role is of, and the
+// service stores each for the role's first holder.
 // The held API clock prevents the one-second response timer from firing before message creates
 // return the settled outcome; this test inspects that outcome, not the response bound.
 // If this test fails because it is brittle, delete it.
-func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
+func TestALookupThatNamesNoDaemonSendsNoSessionAnythingAndTheRoleServiceEachRolePost(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		notAnswering bool
-		writesFalse  bool
 		session      string
 		role         string
-		kept         bool
 	}{
-		{name: "both fields left out", notAnswering: true, session: apitest.StoppedAgent, role: apitest.HandedOffRole, kept: true},
-		{name: "both fields written false", notAnswering: true, writesFalse: true, session: apitest.StoppedAgent, role: apitest.HandedOffRole, kept: true},
-		{name: "an unheld role, its answering field left out", notAnswering: true, session: unknownSession, role: apitest.UnstartedRole, kept: true},
+		{name: "the role of a stopped agent", notAnswering: true, session: apitest.StoppedAgent, role: apitest.HandedOffRole},
+		{name: "a role that nobody held", notAnswering: true, session: unknownSession, role: apitest.UnstartedRole},
 		{name: "a role of another issue of the same project", notAnswering: true, session: unknownSession, role: "legion-test-test-2-reviewer"},
 		{name: "a role of another project", notAnswering: true, session: unknownSession, role: "legion-othr-othr-1-reviewer"},
-		{name: "a session the read names no handoff for while its project answers", session: unknownSession},
+		{name: "a session the read names no handoff for while its project answers", session: unknownSession, role: apitest.UnstartedRole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.NewStoppedAgentListener(t)
 			listener.NotAnswering.Store(tc.notAnswering)
-			listener.WritesFalse.Store(tc.writesFalse)
-			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.Envoy, clocktest.Held())
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unanswered", "before")
 
 			queued := func(name string, message model.Message) {
@@ -171,24 +160,14 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			queued("an issue-less message", apitest.DecodeBody[model.Message](t, created))
 
 			sessionTarget, roleTarget := "session:"+tc.session, "role:"+tc.role
-			want := map[string]string{sessionTarget: contracts.NoLiveSession + " " + tc.session}
-			mentions := []map[string]any{{"target": sessionTarget}}
-			var wantPublished []string
-			if tc.role != "" {
-				if tc.kept {
-					roleMessage := apitest.CreateIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
-						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
-					}, "alice")
-					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" ||
-						got[0].Error != nil || !strings.HasPrefix(core.DerefForTest(got[0].EnvelopeID), "kept-") {
-						t.Fatalf("a role message: deliveries = %#v, want queued for the role's first holder with the kept copy's envelope", got)
-					}
-					wantPublished = append(wantPublished, roleMessage.ID)
-				} else {
-					want[roleTarget] = "no holder for role " + tc.role
-				}
-				mentions = append(mentions, map[string]any{"target": roleTarget})
+			roleMessage := apitest.CreateIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
+				"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
+			}, "alice")
+			if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" ||
+				got[0].Error != nil || got[0].EnvelopeID == nil {
+				t.Fatalf("a role message: deliveries = %#v, want queued for the role's first holder with the stored message's envelope", got)
 			}
+			mentions := []map[string]any{{"target": sessionTarget}, {"target": roleTarget}}
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Mentioning nobody live.", "mentions": mentions,
 			}))
@@ -197,14 +176,13 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 				t.Fatalf("mention deliveries = %#v, want one per mention", settled)
 			}
 			for _, delivery := range settled {
-				if delivery.Target == roleTarget && tc.kept {
-					if delivery.State != model.DeliveryStateQueued || delivery.SessionID != nil || delivery.Error != nil ||
-						delivery.EnvelopeID == nil || !strings.HasPrefix(*delivery.EnvelopeID, "kept-") {
-						t.Fatalf("%s mention delivery = %#v, want queued for the role's first holder with the kept copy's envelope", delivery.Target, delivery)
+				if delivery.Target == roleTarget {
+					if delivery.State != model.DeliveryStateQueued || delivery.SessionID != nil || delivery.Error != nil || delivery.EnvelopeID == nil {
+						t.Fatalf("%s mention delivery = %#v, want queued for the role's first holder with the stored message's envelope", delivery.Target, delivery)
 					}
 					continue
 				}
-				failure := want[delivery.Target]
+				failure := contracts.NoLiveSession + " " + tc.session
 				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || core.DerefForTest(delivery.Error) != failure {
 					t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
 						delivery.Target, delivery, core.DerefForTest(delivery.SessionID), core.DerefForTest(delivery.Error), failure)
@@ -214,17 +192,14 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 				}
 			}
 
-			published := listener.Published()
-			if tc.kept {
-				wantPublished = append(wantPublished, comment.ID)
-			}
+			published, wantPublished := listener.Published(), []string{roleMessage.ID, comment.ID}
 			if len(published) != len(wantPublished) {
-				t.Fatalf("the listener took publishes %#v, want %d: the posts to the role alone", published, len(wantPublished))
+				t.Fatalf("the role service took %#v, want %d: the posts to the role alone", published, len(wantPublished))
 			}
 			for i, id := range wantPublished {
-				post, ok := published[i]["dispatch_post"].(map[string]any)
-				if published[i]["topic"] != subjectnamestest.RoleTopic(tc.role) || !ok || post["kind"] != "comment" || post["id"] != id {
-					t.Fatalf("the role publish = %#v, want the comment %s for %s's first holder", published[i], id, tc.role)
+				post := envoybus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: id})
+				if published[i].Role != tc.role || published[i].Post != post {
+					t.Fatalf("the role send = %#v, want the comment %s for %s's first holder", published[i], id, tc.role)
 				}
 			}
 			if sent, handed := listener.Sent(), listener.HandedOff(); len(sent) != 0 || len(handed) != 0 {
@@ -260,7 +235,7 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 			listener := apitest.NewStoppedAgentListener(t)
 			listener.RefuseSends.Store(tc.refuseSends)
 			listener.StoreSends.Store(tc.storeSends)
-			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.Envoy, clocktest.Held())
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed to nobody", "before")
 
 			queued := func(name string, message model.Message) {

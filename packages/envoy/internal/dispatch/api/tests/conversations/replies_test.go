@@ -393,7 +393,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Run("message thread", func(t *testing.T) {
 		t.Parallel()
 		listener := apitest.SessionListener(t)
-		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+		handler, database := testserver.NewTargetedMessageHandler(t, listener)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message race", "A spec")
 		root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 			"body": "Racing", "target": "session:s1", "delivery": "btw",

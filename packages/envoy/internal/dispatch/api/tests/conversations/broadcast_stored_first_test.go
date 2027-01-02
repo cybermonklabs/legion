@@ -17,7 +17,7 @@ import (
 func TestABroadcastIsStoredBeforeItsCopies(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 	apitest.SeedExec(t, database, "a refusal of a copy that comes first", `
 		create function copy_after_its_broadcast() returns trigger language plpgsql as $$
 		begin

@@ -96,7 +96,7 @@ func newSessionMoveRig(t *testing.T) sessionMoveRig {
 	})
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true,
-		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+		Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
 	const token = "box-token-of-the-source"
 	answer := apitest.PersonScopedTokenAnswer(box.Jkt)

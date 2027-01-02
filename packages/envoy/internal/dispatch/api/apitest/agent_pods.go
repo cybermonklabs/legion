@@ -62,14 +62,14 @@ func (f *FakePodReader) Read(_ context.Context, sessions []podview.Session) ([]p
 
 // PodsListener is an Envoy with a session in a pod, one in the same pod's name with no label, and one on a box,
 // the one seen last first.
-func PodsListener(t *testing.T) string {
+func PodsListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
 	seen := time.Now()
 	pod, unlabelled, box := envoytest.Live("pod", "planner"), envoytest.Live("unlabelled", "other"), envoytest.Live("box", "reviewer")
 	pod.MachineID, pod.Host, pod.MachineLabel = "example-listener", "example-pod-a", "example-devpods"
 	unlabelled.MachineID, unlabelled.Host = "example-listener", "example-pod-b"
 	box.MachineID, box.Host = "example-hub", "example-box"
-	return envoytest.New(t, pod.SeenAt(seen), unlabelled.SeenAt(seen.Add(-time.Second)), box.SeenAt(seen.Add(-2*time.Second))).URL
+	return envoytest.New(t, pod.SeenAt(seen), unlabelled.SeenAt(seen.Add(-time.Second)), box.SeenAt(seen.Add(-2*time.Second)))
 }
 
 func AgentPodBinding(id, pod, owner string) map[string]string {

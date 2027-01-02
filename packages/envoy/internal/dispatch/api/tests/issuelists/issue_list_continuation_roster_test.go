@@ -55,7 +55,7 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 
 	roster := &apitest.FakeRoster{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Identity: apitest.HeaderIdentity(database), EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(),
+		Store: database, Identity: apitest.HeaderIdentity(database), Envoy: roster.On(t), Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
@@ -172,7 +172,7 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 	roster.Set("ses_refs_live", live)
 	apitest.SeedSession(t, database, "ses_refs_live", corpus.PublicProject)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Identity: apitest.HeaderIdentity(database), EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(),
+		Store: database, Identity: apitest.HeaderIdentity(database), Envoy: roster.On(t), Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	read := func(t *testing.T, login, query string) (resp *httptest.ResponseRecorder, lookups int32) {

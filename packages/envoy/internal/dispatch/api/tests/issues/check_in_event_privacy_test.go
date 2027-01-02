@@ -37,7 +37,7 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 		privateToken   = "checkin-private-agent"
 	)
 	listener := envoytest.New(t, envoytest.Live(privateSession, privateTitle), envoytest.Live(publicSession, "Public replacement"))
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context(), Relay: true, EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context(), Relay: true, Envoy: listener})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "A public issue with a private agent", nil)
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")

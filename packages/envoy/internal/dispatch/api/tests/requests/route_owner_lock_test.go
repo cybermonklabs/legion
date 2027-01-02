@@ -692,7 +692,7 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 			close(release)
 		}
 	}()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Settle: time.Hour, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Settle: time.Hour, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "Delivery settle", "A spec.\n")
 	ctx := context.Background()
 

@@ -136,9 +136,9 @@ type AsOfReader struct {
 	Login  string
 }
 
-func NewAsOfListener(t *testing.T) string {
+func NewAsOfListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
-	return envoytest.New(t, envoytest.Live(AsOfListenerSession, "reader", "aside", "btw", "steer")).URL
+	return envoytest.New(t, envoytest.Live(AsOfListenerSession, "reader", "aside", "btw", "steer"))
 }
 
 func DatabaseCut(t *testing.T, database *store.Store) asof.Cut {

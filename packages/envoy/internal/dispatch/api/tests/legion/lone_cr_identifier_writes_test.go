@@ -272,7 +272,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	options := testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub())
-	options.EnvoyURL, options.Files, options.Relay = listener.URL, filestest.NewMemory(), true
+	options.Envoy, options.Files, options.Relay = listener, filestest.NewMemory(), true
 	handler, database, _ := testserver.NewTestServer(t, options)
 	projects := 0
 	issue := func(t *testing.T) string {

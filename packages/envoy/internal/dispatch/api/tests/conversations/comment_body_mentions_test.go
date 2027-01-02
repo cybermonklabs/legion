@@ -38,7 +38,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := apitest.PartyListener(t)
-			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+			handler, database := testserver.NewTargetedMessageHandler(t, listener)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Body mention", "before")
 
 			created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -69,7 +69,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeated party", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -91,7 +91,7 @@ func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Array and body", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -109,7 +109,7 @@ func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Person and the cap", "before")
 
 	words := []string{"[Alice](dispatch://person/alice@example.com)"}
@@ -133,7 +133,7 @@ func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 func TestCommentPartySetRefusals(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party refusals", "before")
 
 	eleven := make([]string, 0, 11)
@@ -221,7 +221,7 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited mention", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -264,7 +264,7 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party in code", "before")
 
 	for _, tc := range []struct {
@@ -296,7 +296,7 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Code and prose", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -457,7 +457,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two people", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{

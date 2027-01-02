@@ -42,8 +42,8 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	centralWatch := central.Mint(t, centralKey, central.Claims(testLegacyWatch, audience))
 	wrongSubject := central.Mint(t, centralKey, central.Claims(testAlternateWatch, audience))
 	wrongIssuer := other.Mint(t, otherKey, other.Claims(testLegacyWatch, audience))
-	issuers := "central=" + central.URL() + ",other=" + other.URL()
-	verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}}, audience)
+	issuers := "central=" + central() + ",other=" + other()
+	verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central()}, {Name: "other", URL: other()}}, audience)
 	database := storetest.Open(t)
 	envoy := envoytest.New(t)
 	var stoppedReads atomic.Int32
@@ -98,7 +98,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		return resolveWith(t, settings)
 	}
 	options := routes.AppContextOptions{Store: database, OIDC: verifier, EnvoyDirectory: envoy.Directory(nil)}
-	handler := routerFor(t, config(true, envoy.URL), options)
+	handler := routerFor(t, config(true, envoy), options)
 	handlerAtListener := routerFor(t, config(true, listener.URL), routes.AppContextOptions{Store: database, OIDC: verifier})
 	assign := func(t *testing.T, handler http.Handler, body map[string]string, token string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -278,7 +278,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 			if len(receipt) != 5+extra || stoppedReads.Load() != before+1 {
 				t.Fatalf("receipt %s after %d leader reads, want %d fields and one read", first.Body.String(), stoppedReads.Load()-before, 5+extra)
 			}
-			restarted := routerFor(t, config(true, envoy.URL), options)
+			restarted := routerFor(t, config(true, envoy), options)
 			body["generation"] = testLegacyGeneration
 			envoy.Set(stopped(id, "person:"+testLegacyPerson, testLegacyThumbprint))
 			defer away.Store(false)
@@ -331,7 +331,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Run("disabled legacy mode", func(t *testing.T) {
 		id, target := uids(56), uids(57)
 		envoy.Set(stopped(id, "", ""))
-		disabled := routerFor(t, config(false, envoy.URL), options)
+		disabled := routerFor(t, config(false, envoy), options)
 		assertResponse(t, assign(t, disabled, input(id, target), centralWatch), 403, "SESSION_MOVE_CONSUMER_REQUIRED")
 		assertAbsent(t, target)
 	})

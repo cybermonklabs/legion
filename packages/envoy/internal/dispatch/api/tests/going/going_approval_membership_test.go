@@ -47,7 +47,7 @@ func newRenewableCommandWitness(t *testing.T) (testserver.CommandWitness, *oidct
 	issuer.SignInByDefault(map[string]any{
 		"sub": commandApproverSubject, "email": apitest.CommandWitnessAlice, "email_verified": true, "hd": domain,
 	})
-	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", domain, oidc.WithWaitArm(testwait.BoundArm(t)))
+	flow := oidc.NewCodeFlow(issuer(), "dispatch-client", "dispatch-secret", domain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	signedIn := signInWithIssuer(t, issuer, flow)
 	person := api.ServerDepsForTest(w.Server).Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}

@@ -146,9 +146,9 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-func DriveListener(t *testing.T, sessions []envoytest.Session, interests map[string][]string) string {
+func DriveListener(t *testing.T, sessions []envoytest.Session, interests map[string][]string) *envoytest.Envoy {
 	t.Helper()
 	listener := envoytest.New(t, sessions...)
 	listener.FollowEach(interests)
-	return listener.URL
+	return listener
 }

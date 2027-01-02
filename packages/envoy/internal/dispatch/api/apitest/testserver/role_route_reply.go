@@ -30,7 +30,7 @@ func NewRoleRouteReplies(t *testing.T) *RoleRouteReplies {
 func NewRoleRouteRepliesTraced(t *testing.T, tracer pgx.QueryTracer) *RoleRouteReplies {
 	t.Helper()
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := NewTestServer(t, TestServerOptions{EnvoyURL: listener.URL, Tracer: tracer, Relay: true})
+	handler, database, _ := NewTestServer(t, TestServerOptions{Envoy: listener.Envoy, Tracer: tracer, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replies to a role route", "before")
 	return &RoleRouteReplies{Listener: listener, Handler: handler, Database: database, Issue: issue.Key}
 }
@@ -80,7 +80,7 @@ func (rig *RoleRouteReplies) Direct(t *testing.T, session, body string) model.Me
 func NewRoleRouteRepliesPending(t *testing.T) *RoleRouteReplies {
 	t.Helper()
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := NewTestServer(t, TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := NewTestServer(t, TestServerOptions{Envoy: listener.Envoy})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replies before the relay names a session", "before")
 	return &RoleRouteReplies{Listener: listener, Handler: handler, Database: database, Issue: issue.Key}
 }

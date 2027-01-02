@@ -40,7 +40,7 @@ type outerSightKeyPair struct {
 func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.SessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}, Register: apptest.RegisterModules})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: apitest.SessionListener(t), Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}, Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	private := seeds.Place(apitest.PrivateTestProject)

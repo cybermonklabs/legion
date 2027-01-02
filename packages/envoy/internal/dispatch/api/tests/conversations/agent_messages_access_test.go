@@ -31,7 +31,7 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 
@@ -64,7 +64,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
 	response := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "A direct message", "delivery": "btw"}, "alice")
@@ -103,7 +103,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")

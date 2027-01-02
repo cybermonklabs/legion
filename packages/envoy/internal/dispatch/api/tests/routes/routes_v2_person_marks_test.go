@@ -20,7 +20,7 @@ import (
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "RACE", "Marks at once", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := []string{apitest.SeedUnreadThread(t, handler, comments, "Which way?"), apitest.SeedUnreadThread(t, handler, comments, "And then?")}

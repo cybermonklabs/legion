@@ -25,7 +25,7 @@ import (
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed issue messages")
 	const body = "Status before the deploy?"
 	input := map[string]any{"body": body, "target": "session:s1", "delivery": "steer"}
@@ -97,7 +97,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed comments")
 	input := map[string]any{
 		"body": "@s1 please look", "delivery": "steer",
@@ -158,7 +158,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed comments")
 	for name, test := range map[string]struct {
 		key   string

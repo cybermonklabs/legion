@@ -98,12 +98,12 @@ type continuationRig struct {
 	trace    *continuationTrace
 }
 
-func newContinuationRig(t *testing.T, database *store.Store, listenerURL string) *continuationRig {
+func newContinuationRig(t *testing.T, database *store.Store, stand *envoytest.Envoy) *continuationRig {
 	t.Helper()
 	sent := &storetest.SentStatements{}
 	trace := &continuationTrace{SpeedTrace: &testserver.SpeedTrace{Settings: true}}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SentStore(t, database, sent), Tracer: trace, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		Store: storetest.SentStore(t, database, sent), Tracer: trace, Envoy: stand, Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	if _, err := database.Pool.Exec(t.Context(), `update people set last_request_at = now()`); err != nil {
@@ -783,12 +783,12 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database, issuelistseed.SmallAccessTree)
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	rig := newContinuationRig(t, database, listenerURL)
+	rig := newContinuationRig(t, database, stand)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
@@ -1195,7 +1195,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
@@ -1206,7 +1206,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	rig := newContinuationRig(t, database, listenerURL)
+	rig := newContinuationRig(t, database, stand)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	keyStatements := keyStatementTexts(texts)
 	reader := corpus.Member
@@ -1432,7 +1432,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	rig := newContinuationRig(t, database, listener.URL)
+	rig := newContinuationRig(t, database, listener)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
@@ -2878,7 +2878,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
@@ -2889,7 +2889,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	rig := newContinuationRig(t, database, listenerURL)
+	rig := newContinuationRig(t, database, stand)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member

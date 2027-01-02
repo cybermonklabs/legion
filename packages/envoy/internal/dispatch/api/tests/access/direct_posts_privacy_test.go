@@ -69,7 +69,7 @@ func newDirectPostSight(t *testing.T) *directPostSight {
 		directSeenAgent:   {Title: directSeenWord + " title", Capabilities: []string{"aside", "btw", "steer"}},
 	}, nil)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
+		Envoy: listener.Envoy, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
 	})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		destinations, err := outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database}, ids)

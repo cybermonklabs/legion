@@ -37,7 +37,7 @@ import (
 func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
-	listenerURL := roster.On(t).URL
+	stand := roster.On(t)
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.AccessTree)
 	if err != nil {
@@ -50,7 +50,7 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	handler := newContinuationRig(t, database, listenerURL).handler
+	handler := newContinuationRig(t, database, stand).handler
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a reader of the public project", "scopes": []string{model.ScopePerson}, "projects": []string{corpus.PublicProject},
 	}, corpus.Member)

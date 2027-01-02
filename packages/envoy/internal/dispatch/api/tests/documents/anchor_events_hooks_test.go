@@ -66,7 +66,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 		},
 		{
 			writer: "the delivery reply", event: "comment.answered",
-			alone: &testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true, EnvoyURL: apitest.FailingSendListener(t, "anchor-answerer")},
+			alone: &testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true, Envoy: apitest.FailingSendListener(t, "anchor-answerer")},
 			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 					"body":     "Look at beta when you can.",

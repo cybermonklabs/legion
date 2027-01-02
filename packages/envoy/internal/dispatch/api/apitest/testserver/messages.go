@@ -18,14 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func NewTargetedMessageHandler(t *testing.T, envoyURL string) (http.Handler, *store.Store) {
+func NewTargetedMessageHandler(t *testing.T, stand *envoytest.Envoy) (http.Handler, *store.Store) {
 	t.Helper()
-	return NewTargetedMessageHandlerOn(t, envoyURL, clocktest.Held())
+	return NewTargetedMessageHandlerOn(t, stand, clocktest.Held())
 }
 
-func NewTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest.Fake) (http.Handler, *store.Store) {
+func NewTargetedMessageHandlerOn(t *testing.T, stand *envoytest.Envoy, clock *clocktest.Fake) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := NewTestServer(t, TestServerOptions{EnvoyURL: envoyURL, Relay: true, Clock: clock})
+	handler, database, _ := NewTestServer(t, TestServerOptions{Envoy: stand, Relay: true, Clock: clock})
 	return handler, database
 }
 

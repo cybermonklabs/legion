@@ -67,13 +67,13 @@ func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 		name, url, withheld string
 		window              time.Duration
 	}{
-		{name: "a listener that refuses the read", url: refusing.URL, withheld: canary},
-		{name: "a listener whose call its window ends", url: stalled.URL, withheld: window.String(), window: window},
+		{name: "a listener that refuses the read", url: refusing, withheld: canary},
+		{name: "a listener whose call its window ends", url: stalled, withheld: window.String(), window: window},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var logs logtest.Buffer
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: row.url, EnvoyTimeout: row.window,
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Envoy: row.url, EnvoyTimeout: row.window,
 				Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 			var reads, claims []string
 			for _, version := range []struct{ name, claim string }{{"v1", http.MethodPost}, {"v2", http.MethodPut}} {

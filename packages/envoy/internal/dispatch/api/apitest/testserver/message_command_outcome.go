@@ -12,6 +12,6 @@ func NewCommandReplyFixture(t *testing.T, version int) apitest.CommandReplyFixtu
 	t.Helper()
 	listener := apitest.NewRoleRouteListener(t)
 	listener.Replace("s1", "s2")
-	handler, db := NewTargetedMessageHandler(t, listener.URL)
+	handler, db := NewTargetedMessageHandler(t, listener.Envoy)
 	return apitest.CommandReplyFixture{T: t, Handler: handler, Db: db, Version: version}
 }

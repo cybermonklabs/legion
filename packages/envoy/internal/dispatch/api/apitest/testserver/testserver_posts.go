@@ -15,6 +15,7 @@ type postsTestOptions struct {
 	NoAgentPublisher bool
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
+	NoRoleSender     bool
 	RoleHolders      *dispatchenvoy.RoleReader
 }
 

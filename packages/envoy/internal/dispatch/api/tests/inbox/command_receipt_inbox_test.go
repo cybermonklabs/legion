@@ -14,7 +14,7 @@ import (
 func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handler, string) {
 	t.Helper()
 	listener := apitest.SessionListener(t)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": body, "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send: %d %s", created.Code, created.Body.String())

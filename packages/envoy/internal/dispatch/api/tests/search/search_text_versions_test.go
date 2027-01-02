@@ -39,7 +39,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	documents := clocktest.New(time.Now())
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, DocumentClock: documents})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, DocumentClock: documents})
 	ctx := t.Context()
 	history := &keywordHistory{t: t, database: database}
 

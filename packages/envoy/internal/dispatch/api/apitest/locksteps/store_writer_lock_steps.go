@@ -976,7 +976,7 @@ func NewStoreWriterRigServing(t *testing.T, register testserver.RegisterServer) 
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
+		Envoy: listener, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
 		Register: register,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")

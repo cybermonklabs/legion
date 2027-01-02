@@ -17,7 +17,7 @@ import (
 
 func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t)})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: apitest.NewAsOfListener(t)})
 	f := testserver.AccessFixture{Handler: handler, Database: database, Deps: deps}
 	const previous = "former-default@example.com"
 	for _, login := range []string{apitest.AccessOwner, previous} {

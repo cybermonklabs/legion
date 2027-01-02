@@ -31,7 +31,7 @@ func NewIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) I
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	return IapSocketKeys{keys: keys, Signing: signing, Clock: judged, Identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(IapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
+		Verifier: oidc.NewIAPVerifierOn(IapSocketAudience, oidc.NewKeysAt(keys()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
 		People:   peoplestore.NewPgPeopleStore(database.Pool, TestSigningKey, nil),
 	}}

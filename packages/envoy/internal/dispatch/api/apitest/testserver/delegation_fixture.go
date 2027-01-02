@@ -51,8 +51,8 @@ func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, servi
 	brokerServer := httptest.NewServer(fake)
 	testcleanup.Add(t, brokerServer.Close)
 	caller := NewBrokerCaller(t)
-	listenerURL, sends := apitest.DelegationListener(t, roles)
-	serving.EnvoyURL, serving.TestHooks = listenerURL, true
+	stand, sends := apitest.DelegationListener(t, roles)
+	serving.Envoy, serving.TestHooks = stand, true
 	serving.BrokerTokens = apitest.StubBrokerTokensAt(t, brokerServer.URL, apitest.ServeDelegationForTest)
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	daemon := LiveDaemonTokenOf(caller.Jkt, DelegationProject)

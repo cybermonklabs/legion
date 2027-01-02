@@ -283,7 +283,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			listener := apitest.NewRoleRouteListener(t)
 			broker := ciphertokentest.NewStubBroker(t)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Relay: true, TestHooks: true, Admins: []string{"alice"},
+				Envoy: listener.Envoy, Relay: true, TestHooks: true, Admins: []string{"alice"},
 				BrokerTokens: apitest.StubBrokerTokens(t, broker), PrivacyStores: testserver.PrivacyTestStores(),
 			})
 			tour := &testserver.RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}

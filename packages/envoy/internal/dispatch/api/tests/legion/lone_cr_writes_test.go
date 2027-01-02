@@ -130,7 +130,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	key := apitest.CreateInteractionIssue(t, handler, "CRBODY", "Line feeds of a body", "Intro.\n").Key
 	const body = "One\rtwo."
 	session := map[string]any{"kind": "session", "id": "s1"}

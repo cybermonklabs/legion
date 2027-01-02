@@ -35,7 +35,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	listener := apitest.NewMentionListener(t)
 	stopping, stop := context.WithCancel(t.Context())
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Lifetime: stopping,
+		Envoy: listener.Envoy, Lifetime: stopping,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention across a deploy", "before")
 	stop()

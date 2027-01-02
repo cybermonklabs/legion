@@ -1037,7 +1037,7 @@ func TestAnUnknownSessionIsQueuedForAPostSentToItAloneAndNotForAMention(t *testi
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener, _ := sendFindsNoSessionListener(t)
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock.Real(), Relay: true})
+			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clock.Real(), Relay: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention whose send finds no session", "before")
 			path := "/api/v1/issues/" + issue.Key + "/" + row.route
 			if row.reply {
@@ -1099,7 +1099,7 @@ func TestAnUnknownSessionIsQueuedForAPostSentToItAloneAndNotForAMention(t *testi
 func TestACommentsReadNamesTheOneAgentItWasSentToAsAMessageIs(t *testing.T) {
 	t.Parallel()
 	listener, _ := sendFindsNoSessionListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Posts sent to one agent", "before").Key
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Notes", "# Notes\n").ID
 	question := testserver.PostID(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -1579,7 +1579,7 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	}
 	defer publisher.Close()
 	listener := envoytest.New(t)
-	handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, AgentPublisher: publisher, Clock: clock.Real(), Relay: true})
+	handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Envoy: listener, AgentPublisher: publisher, Clock: clock.Real(), Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queued message reaches its registration", "before")
 	post := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Pick up this post when you register.", "target": "session:s1", "delivery": "steer",
@@ -1696,7 +1696,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				storetest.CopyMovedPosts(t, database)
 			}
 			listener := envoytest.New(t)
-			_, _, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
+			_, _, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Store: database, Envoy: listener, Relay: true})
 			attempt := testserver.QueuedAttempt(t, database, id)
 			if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "s1" || attempt.Error != nil {
 				t.Fatalf("the carried attempt = %+v, want queued for s1 without an error", attempt)

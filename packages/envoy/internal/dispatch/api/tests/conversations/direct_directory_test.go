@@ -37,7 +37,7 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 		return nil
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		Envoy: listener.Envoy, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
 
@@ -66,7 +66,7 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 	outsider.Projects = []string{"OTHER"}
 	listener.Set(outsider)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		Envoy: listener.Envoy, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A private issue", "before")
 	if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'TEST'`); err != nil {
@@ -98,7 +98,7 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 	now := time.Now()
 	listener := envoytest.New(t, envoytest.Live(live, "the title of "+live).SeenAt(now.Add(-time.Minute)),
 		envoytest.Away(silent, "the title of "+silent, now.Add(-10*time.Minute)))
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
 	for _, session := range []string{live, silent, unrecorded} {
 		listener.Follow(session, contracts.LegacyDispatchIssueSubject(key, ">"))

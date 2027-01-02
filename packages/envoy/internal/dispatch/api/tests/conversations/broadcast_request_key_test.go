@@ -37,7 +37,7 @@ func TestTheRequestKeyOfABroadcastHoldsItsRecipientsProjects(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			listener := envoytest.New(t, apitest.BroadcastSessions...)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 			for session, project := range test.stored {
 				if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
 					t.Fatal(err)
@@ -85,7 +85,7 @@ func TestARepeatPastTheLeaseWaitsForTheBroadcastItRepeats(t *testing.T) {
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	send := func() (<-chan *httptest.ResponseRecorder, func()) {
 		answers := make(chan *httptest.ResponseRecorder, 1)
 		go func() {

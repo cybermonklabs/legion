@@ -136,7 +136,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: f.listener.URL,
+		AgentTokens: tokens, ServerURL: "https://dispatch.example", Envoy: f.listener,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
 		ResolveWriteDestinations: func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {

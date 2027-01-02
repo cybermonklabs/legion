@@ -45,7 +45,7 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "CAP", "Body bounds", "before")
 	edited := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "before the edit"}, "alice")
 	accepted := apitest.ParagraphBody(2, 20_000)

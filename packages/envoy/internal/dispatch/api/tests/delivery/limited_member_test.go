@@ -54,69 +54,6 @@ func TestALimitedMembersPostForARoleNamesTheLoginsProjectAndTheHolderThatTheServ
 	}
 }
 
-func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t *testing.T) {
-	t.Parallel()
-	const (
-		limited   = "alice@example.com"
-		envelope  = "envelope-" + roleHolder + "-1"
-		noHolder  = "no holder for role " + servedRole
-		noSteer   = "session " + roleHolder + " (role holder) does not advertise steer"
-		names     = "{OTHER,TEST}"
-		namesNone = "{OTHER}"
-	)
-	takes := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"steer"}}
-	lacksMode := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"btw"}}
-	refuses := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"steer"}, Answer: apitest.ReadAsBeforeModeRefused}
-	for _, row := range []struct {
-		name   string
-		holder apitest.ReadAsBeforeSession
-		logins string
-		want   recordedAttempt
-	}{
-		{"a login of the holder names the project", takes, names,
-			recordedAttempt{state: model.DeliveryStateSent, session: roleHolder, envelope: envelope}},
-		{"no login of the holder names the project", takes, namesNone,
-			recordedAttempt{state: model.DeliveryStateQueued, envelope: envelope}},
-		{"a login of the holder names the project, and the holder does not take the mode", lacksMode, names,
-			recordedAttempt{state: model.DeliveryStateFailed, session: roleHolder, failure: noSteer, resolveError: noSteer}},
-		{"no login of the holder names the project, and the holder does not take the mode", lacksMode, namesNone,
-			recordedAttempt{state: model.DeliveryStateFailed, failure: noHolder, resolveError: noHolder}},
-		{"no login of the holder names the project, and the listener refuses the mode", refuses, namesNone,
-			recordedAttempt{state: model.DeliveryStateFailed, failure: noHolder}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{roleHolder: row.holder}, map[string]string{servedRole: roleHolder})
-			broker := ciphertokentest.NewStubBroker(t)
-			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.URL, nil, false, nil
-				input.BrokerTokens = apitest.StubBrokerTokens(t, broker)
-			})
-			holder, token := testserver.NewBrokerCaller(t), "the-token-of-"+roleHolder
-			says, logins := apitest.LiveNamedToken(holder.Jkt), strings.Split(strings.Trim(row.logins, "{}"), ",")
-			says.Session, says.Person, says.Projects = roleHolder, "alice", logins[len(logins)-1:]
-			broker.Says(token, says)
-			testserver.SeedMember(t, rig.database, *api.ServerDepsForTest(rig.server), limited, "restricted", "TEST")
-			rig.exec(t, `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])`, roleHolder, row.logins)
-			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-				post, want := rig.seed(t, kind), row.want
-				rig.exec(t, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
-				requireRelayed(t, rig.server, post.ID)
-				if got := attemptOfPost(t, rig.database, post, 1); got != want {
-					t.Errorf("the attempt of the %s is %+v, want %+v", kind, got, want)
-				}
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, holder.Presenting(t, http.MethodGet, "/api/v1/agents/"+roleHolder+"/answers", token, nil))
-				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "the holder reads its start list", response, http.StatusOK))
-				listed := slices.ContainsFunc(list.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == post.ID })
-				if taken := want.state == model.DeliveryStateSent; listed != taken {
-					t.Errorf("the holder's start list shows the %s %t, want %t", kind, listed, taken)
-				}
-			}
-		})
-	}
-}
-
 func TestTheCommentOnAnUndeliveredDeliveryNamesThePeopleBehindTheDelivery(t *testing.T) {
 	t.Parallel()
 	rig := newPostRig(t)

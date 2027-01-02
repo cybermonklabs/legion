@@ -118,7 +118,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			listener := apitest.StoppedAndLive(t)
 			listener.AddSession("dropping", apitest.FakeSession{Title: "dropping", Capabilities: []string{"steer"}, DropsSends: true})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
+				Envoy: listener.Envoy, Clock: clocktest.Held(), TakeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
 			})
 			message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, row.target, map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
@@ -184,7 +184,7 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 				session: {Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true},
 			})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+				Envoy: listener.Envoy, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
 			})
 			post := row.post(t, handler)
 			if err := testserver.RelayOnce(t, served, database, post); err != nil {

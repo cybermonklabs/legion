@@ -30,12 +30,12 @@ func (b RouteFixture) Issue(t *testing.T, title string) ItemRowFixture {
 func MentionRetryWrite(
 	t *testing.T,
 	base RouteFixture,
-	listenerURL, body string,
+	stand *envoytest.Envoy, body string,
 	answered func(t *testing.T, answer *httptest.ResponseRecorder),
 	meanwhile func(t *testing.T, holder pgx.Tx, fixture ItemRowFixture, commentID string),
 ) apitest.LockedItemWrite {
 	t.Helper()
-	base.Options.EnvoyURL = listenerURL
+	base.Options.Envoy = stand
 	fixture := base.Issue(t, "Mention retry")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body":     body,
@@ -58,12 +58,12 @@ func MentionRetryWrite(
 func MessageRetryWrite(
 	t *testing.T,
 	base RouteFixture,
-	listenerURL, body string,
+	stand *envoytest.Envoy, body string,
 	answered func(t *testing.T, answer *httptest.ResponseRecorder),
 	meanwhile func(t *testing.T, holder pgx.Tx, fixture ItemRowFixture, messageID string),
 ) apitest.LockedItemWrite {
 	t.Helper()
-	base.Options.EnvoyURL, base.Options.Relay = listenerURL, true
+	base.Options.Envoy, base.Options.Relay = stand, true
 	fixture := base.Issue(t, "Message retry")
 	message := apitest.CreateIssueMessage(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body": body, "target": "session:s1", "delivery": "btw",

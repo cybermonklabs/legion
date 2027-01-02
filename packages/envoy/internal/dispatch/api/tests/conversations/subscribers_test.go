@@ -95,7 +95,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 				"exact-and-one": {oneToken, legacy},
 				"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
 			})
-			handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+			handler := testserver.NewSubscribersHandler(t, database, listener)
 			for _, version := range []string{"v1", "v2"} {
 				t.Run(version, func(t *testing.T) {
 					target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
@@ -204,7 +204,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	listener := envoytest.New(t)
 	listener.Follow("planner", contracts.LegacyDispatchIssueSubject(key, ">"), contracts.LegacyDispatchIssueSubject(hiddenKey, ">"),
 		contracts.DispatchDocumentSubject(hiddenDocument.Project, hiddenDocument.Slug, ">"))
-	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+	handler := testserver.NewSubscribersHandler(t, database, listener)
 	contract := testserver.NewTourContract(t)
 	issueList := testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers")
 	documentList := testserver.TableRoute(t, "GET /api/v2/artifacts/{id}/subscribers")
@@ -336,7 +336,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 		}
 		return nil
 	})
-	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+	handler := testserver.NewSubscribersHandler(t, database, listener)
 	read := func(route string) (*httptest.ResponseRecorder, []string) {
 		before := len(listener.Asked())
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
@@ -471,7 +471,7 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 		}
 		return rig.follows.next()
 	})
-	options.EnvoyURL = rig.listener.URL
+	options.Envoy = rig.listener
 	rig.handler, rig.database, rig.deps = testserver.NewTestServer(t, options)
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
@@ -807,7 +807,7 @@ func TestTheListReadsEverySilentSessionWithAnOpenRequestAtOnce(t *testing.T) {
 	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
 	listener := envoytest.New(t, rows...)
 	listener.Before(hold)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
 	user, topics := model.Actor{Kind: "user", ID: "alice"}, []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	want := make([]conversationkit.SubscriberForTest, len(ids))
@@ -1604,7 +1604,7 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}](t, created2).Key
 	listener := envoytest.New(t)
 	listener.Follow("wide", "notifications.dispatch.>")
-	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+	handler := testserver.NewSubscribersHandler(t, database, listener)
 
 	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key1+"/subscribers", nil, "alice")
 	rows := apitest.DecodeBody[[]map[string]any](t, before)
@@ -1678,7 +1678,7 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 			}
 			listener := envoytest.New(t)
 			listener.Follow("follower", slices.Clone(row.stored)...)
-			handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+			handler := testserver.NewSubscribersHandler(t, database, listener)
 
 			response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+row.key+"/subscribers/follower", nil, "alice")
 			if response.Code != row.status {
@@ -1828,7 +1828,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
 	issuer := apitest.NewServiceTokenIssuer(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Oidc: issuer.Verifier(t)})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, Oidc: issuer.Verifier(t)})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Proven removals")
 	read := brokered.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
@@ -2181,7 +2181,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	listener.FollowEach(map[string][]string{
 		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
 	})
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, Envoy: listener})
 	handler := rig.Handler
 	caller := testserver.NewBrokerCaller(t)
 	removeAs := func(session, path string) *httptest.ResponseRecorder {
@@ -2316,7 +2316,7 @@ func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topi
 func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	directory := &askedDirectory{Directory: rig.Served.Deps.Envoy}
 	rig.Served.Deps.Envoy = directory
 	key := testserver.CreateTestIssue(t, rig.Handler, "TEST", "Issue")
@@ -2345,7 +2345,7 @@ func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Chunked removals")
 	read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
@@ -2407,7 +2407,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Document subscriber boundaries", "# Spec\n")
 	deleted := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Deleted subscriber notes", "# Retained\n")
 	live := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Live subscriber notes", "# Live\n")
@@ -2573,7 +2573,7 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		"reported-session": {issueTopic, docTopic},
 		"plain-session":    {issueTopic, docTopic},
 	})
-	handler := testserver.NewSubscribersHandler(t, database, listener.URL)
+	handler := testserver.NewSubscribersHandler(t, database, listener)
 
 	user := model.Actor{Kind: "user", ID: "alice"}
 	for _, item := range []struct {

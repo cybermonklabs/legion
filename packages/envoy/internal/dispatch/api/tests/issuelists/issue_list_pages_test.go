@@ -60,10 +60,10 @@ type readLists struct {
 func readBehindAPlace(t *testing.T, reader func(issuelistseed.Corpus) string, orders ...string) readLists {
 	t.Helper()
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database, corpus := openSeededCorpus(t, issuelistseed.TinyAccessTree)
 	sent := &storetest.SentStatements{}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, database, sent), EnvoyURL: listenerURL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, database, sent), Envoy: stand})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
 	apitest.SeedExec(t, database, "a route on each open issue", `update issues set route = 'role:pages-live' where closed_at is null`)
 	login := reader(corpus)

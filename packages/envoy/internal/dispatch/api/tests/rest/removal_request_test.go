@@ -795,7 +795,7 @@ func listenerAs(t *testing.T, listener, bearer string) string {
 func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, http.Handler, func()) {
 	t.Helper()
 	handler, deps, served, stopServer := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: rig.listener, EnvoyDirectory: testserver.Direct(rig.front, rig.sends), BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
+		Store: database, Envoy: rig.listener, EnvoyDirectory: testserver.Direct(rig.front, rig.sends), BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
 	})
 	web := httptest.NewServer(handler)
 	client := envoybustest.HeldClient(t, rig.natsURL)

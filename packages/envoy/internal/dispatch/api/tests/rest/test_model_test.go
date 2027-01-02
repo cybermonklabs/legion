@@ -45,14 +45,14 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits.","links":[]}]}`}},
 	)
 	candidate := reviewer.Model{Model: agentloop.Model{Endpoint: agentloop.Endpoint{
-		Kind: agentloop.AnthropicMessages, BaseURL: stand.URL,
+		Kind: agentloop.AnthropicMessages, BaseURL: stand,
 		Token: func(context.Context) (string, error) { return "stand-in", nil },
 	}, ID: testModelName, Effort: "off"}}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks:     hooks,
 		TestModels:    map[string]reviewer.Model{testModelName: candidate},
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		EnvoyURL:      testserver.NewRewriteListener(t).URL, EnvoyTimeout: 2 * time.Second,
+		Envoy:      testserver.NewRewriteListener(t).Envoy, EnvoyTimeout: 2 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TMH", "Test model issue", "The store holds the held texts.\n").Key
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{

@@ -281,9 +281,9 @@ func oracleHasLabel(labels []string, want string) bool {
 	return false
 }
 
-func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
+func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) *envoytest.Envoy {
 	t.Helper()
-	return roster.On(t).URL
+	return roster.On(t)
 }
 
 // TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor verifies `ancestor=` on
@@ -1315,7 +1315,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		roster.Set("ses_changed_after_live", changedAfterLiveRole)
 		apitest.SeedSession(t, database, "ses_changed_after_live", corpus.PublicProject)
 		rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{
-			EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
+			Envoy: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 		}, false)
 		rig.handler = apitest.UnderTheSharedWait(t, "a changed_after read", rig.handler)
 		measure := func(target string) (v2ChangedAfterTestPage, issueScanReport) {
@@ -1698,13 +1698,13 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	ctx := t.Context()
 
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database, corpus := openSeededCorpus(t, issuelistseed.TinyAccessTree)
 
 	sent := &storetest.SentStatements{}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Store:    storetest.SentStore(t, database, sent),
-		EnvoyURL: listenerURL,
+		Envoy: stand,
 		Clock:    clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
@@ -3281,7 +3281,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
+	stand := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.SmallAccessTree)
 	if err != nil {
@@ -3295,7 +3295,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	trace := &testserver.SpeedTrace{}
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: storetest.SentStore(t, database, sent), Tracer: trace,
-		EnvoyURL: listenerURL, Clock: clocktest.Held(), Settle: apitest.PastTheRun,
+		Envoy: stand, Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	rig := &v2IssueScanRig{database: database, handler: apitest.UnderTheSharedWait(t, "a changed_after read", handler), sent: sent, trace: trace}
@@ -3938,7 +3938,7 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses_reason_tree_live", changedAfterLiveRole)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
+		Store: database, Envoy: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 	})
 	read := func(target string, trees bool) []byte {
 		t.Helper()
@@ -4140,14 +4140,14 @@ func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	listenerURL := newFakeListenerServer(t, &apitest.FakeRoster{})
+	stand := newFakeListenerServer(t, &apitest.FakeRoster{})
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
 
-	checked := newContinuationRig(t, database, listenerURL)
+	checked := newContinuationRig(t, database, stand)
 	counted := context.WithValue(ctx, apitest.CountedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.Take()
@@ -4162,7 +4162,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 
 	sentChecks := func(target string) []string {
 		t.Helper()
-		answer := newContinuationRig(t, database, listenerURL).get(t, corpus.Member, target)
+		answer := newContinuationRig(t, database, stand).get(t, corpus.Member, target)
 		if answer.resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, answer.resp.Code, answer.resp.Body.String())
 		}

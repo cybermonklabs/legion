@@ -48,7 +48,7 @@ type mentionFrame struct {
 func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	apitest.CreateTestProject(t, handler, "OWN", "OTHER")
 	strand := func(t *testing.T, what, statement, commentID string) {
 		t.Helper()

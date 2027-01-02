@@ -168,7 +168,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	trace := &apitest.StatementTrace{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, EnvoyURL: listener.URL, Tracer: trace})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, Envoy: listener, Tracer: trace})
 	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	thread := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
 	root, reply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")

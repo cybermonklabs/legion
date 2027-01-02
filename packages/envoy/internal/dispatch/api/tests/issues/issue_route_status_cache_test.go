@@ -77,7 +77,7 @@ func heldRosterServer(t *testing.T) (served *api.ServerForTest, calls *atomic.In
 func heldRosterServerOn(t *testing.T, options testserver.TestServerOptions) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
 	t.Helper()
 	listener, calls, release := apitest.HeldRosterListener(t)
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener
 	_, _, _, served = testserver.NewRegisteredTestServer(t, options)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	return served, calls, release
@@ -239,7 +239,7 @@ func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
 	t.Parallel()
 	fake, gate, roster := clocktest.New(issuestest.RosterTestStart), storetest.NewStatementGate(), &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: fake, Tracer: gate})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: fake, Tracer: gate})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
 	reached, locked := make(chan struct{}), make(chan struct{})
@@ -279,7 +279,7 @@ func TestAStoreOfAnAnswerThatDoesNotEndIsGivenUpAtItsLimit(t *testing.T) {
 	t.Parallel()
 	fake, roster := clocktest.New(issuestest.RosterTestStart), &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: fake})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: fake})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
 	_, seeded := storedRosterAnswer(t, served)
@@ -355,7 +355,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 				t.Parallel()
 				roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
 				roster.Set("s1")
-				handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(), Tracer: snapshot})
+				handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: clocktest.Held(), Tracer: snapshot})
 				served.Rosters.Ttl = apitest.PastTheRun
 				testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
 				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v2/agents")
@@ -787,7 +787,7 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
 			testcleanup.Add(t, release)
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 			served.Rosters.Ttl, served.Rosters.SilenceTTL = aheadTTL, apitest.PastTheRun
 			seedStoredAnswer(t, served, withinTheLead)
 			setLastFetch(served, aheadFetch)
@@ -877,7 +877,7 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 			testcleanup.Add(t, release)
 			statements := storetest.NewStatementGate()
 			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: statements,
+				Envoy: listener, Clock: clocktest.Held(), Tracer: statements,
 			})
 			served.Rosters.Ttl = aheadTTL
 			seedStoredAnswer(t, served, withinTheLead)
@@ -997,7 +997,7 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	defer shutdown()
 	listener, calls, answer := apitest.HeldRosterListener(t)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Settle: time.Hour, EnvoyURL: listener.URL, Clock: clocktest.Held(), Lifetime: lifetime,
+		Store: database, Settle: time.Hour, Envoy: listener, Clock: clocktest.Held(), Lifetime: lifetime,
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	const lockTheRow = `select 1 from route_roster for update`
@@ -1111,7 +1111,7 @@ func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.
 	t.Parallel()
 	listener, calls, releaseListener := apitest.HeldRosterListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour,
+		Envoy: listener, Clock: clocktest.Held(), Settle: time.Hour,
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
@@ -1180,7 +1180,7 @@ func TestAReadThatJoinsStorageReturnsBeforeTheNextSlowStore(t *testing.T) {
 				database := storetest.Open(t)
 				recheck := storetest.NewStatementGate()
 				_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-					Store: database, EnvoyURL: listener.URL, Clock: fake, Settle: time.Hour,
+					Store: database, Envoy: listener, Clock: fake, Settle: time.Hour,
 					Tracer: recheck,
 				})
 				served.Rosters.Ttl, served.Rosters.SilenceTTL = time.Nanosecond, time.Nanosecond
@@ -1369,7 +1369,7 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			database := storetest.Open(t)
 			statements := &storetest.SentStatements{}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				Store: storetest.SentStore(t, database, statements), EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour, Lifetime: lifetime,
+				Store: storetest.SentStore(t, database, statements), Envoy: listener, Clock: clocktest.Held(), Settle: time.Hour, Lifetime: lifetime,
 			})
 			served.Rosters.Ttl = apitest.PastTheRun
 			seedStoredAnswer(t, served, -time.Second)
@@ -1465,7 +1465,7 @@ func TestAFailureTheStoreRefusesLeavesTheValidStoredAnswerAsTheProcessCopy(t *te
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
 	testcleanup.Add(t, release)
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	served.Rosters.Ttl, served.Rosters.SilenceTTL = apitest.PastTheRun, apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
 	_, answerSent := storedRosterAnswer(t, served)
@@ -1535,7 +1535,7 @@ func TestAStateReadThatJoinsAFetchAheadReadsTheStoredAnswerOnce(t *testing.T) {
 	listener, calls, release := apitest.HeldRosterListener(t)
 	sent := &storetest.SentStatements{}
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Store: storetest.SentStore(t, storetest.Open(t), sent), Envoy: listener, Clock: clocktest.Held(),
 	})
 	served.Rosters.Ttl = aheadTTL
 	seedStoredAnswer(t, served, withinTheLead)
@@ -1570,7 +1570,7 @@ func TestAStateReadTakesTheAnswerStoredAfterItsQueryWithNoStatementOrCall(t *tes
 	roster.Set("ses-sre", "sre")
 	sent := &storetest.SentStatements{}
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(),
+		Store: storetest.SentStore(t, storetest.Open(t), sent), Envoy: roster.On(t), Clock: clocktest.Held(),
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
@@ -1651,7 +1651,7 @@ func TestAStateReadTakesNoAnswerThatExpiredAfterItsQuery(t *testing.T) {
 			fake := clocktest.Held()
 			roster := &apitest.FakeRoster{}
 			roster.Set("ses-sre", "sre")
-			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: fake})
+			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: fake})
 			served.Rosters.Ttl = apitest.PastTheRun
 			seedStoredAnswer(t, served, -time.Second)
 			if !row.stored {
@@ -1780,7 +1780,7 @@ func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
 			})
 			testcleanup.Add(t, release)
 			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: fake, EnvoyTimeout: 4 * apitest.PastTheRun,
+				Envoy: listener, Clock: fake, EnvoyTimeout: 4 * apitest.PastTheRun,
 			})
 			*core.RosterCacheTimeoutForTest(&served.Rosters) = 4 * apitest.PastTheRun
 			served.Rosters.Ttl = apitest.PastTheRun

@@ -54,7 +54,7 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
 			questions := &relayOriginQuestions{fail: test.fail}
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: questions})
+			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Tracer: questions})
 			issue := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "OPEN", "Rebuild the quay")
 			for _, statement := range []string{
 				`insert into projects (key, name, default_assignee, visibility) values ('OTHER', 'Other', 'alice', '` + test.visibility + `')`,

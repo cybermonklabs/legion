@@ -138,7 +138,7 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	atWork := envoytest.Live(running, "Veiled work")
 	atWork.Dir, atWork.MachineID = "/srv/veiled", "m1"
 	listener := envoytest.New(t, atWork)
-	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{Envoy: listener})
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
 	token := apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
 	claim := func(issue, agent string) *httptest.ResponseRecorder {

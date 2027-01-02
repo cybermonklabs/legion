@@ -183,7 +183,7 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
 	input := testserver.TestServerOptions{
-		EnvoyURL: rig.reads.URL, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true, RoleHolders: rig.reads.reader(t),
+		Envoy: rig.reads.Envoy, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true, RoleHolders: rig.reads.reader(t),
 	}
 	for _, option := range options {
 		option(&input)
@@ -335,7 +335,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	}, map[string]string{servedRole: joiner.Token})
 	listened, roles := apitest.NewListenerLog(listener.Envoy), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
-	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
+	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.Envoy)))
 	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
@@ -385,7 +385,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 				roleHolder: {Title: "Holder", Capabilities: []string{capability}},
 			}, map[string]string{servedRole: roleHolder})
 			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.URL, nil, false, nil
+				input.Envoy, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.Envoy, nil, false, nil
 			})
 		}
 	}

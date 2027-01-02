@@ -30,7 +30,7 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	listener := apitest.NewMentionListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clocktest.Held()})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Receipts of repeated sends", "before")
 
 	const target = "session:s1"

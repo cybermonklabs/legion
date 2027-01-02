@@ -51,7 +51,7 @@ func newBroadcastAccessRigOn(t *testing.T, database *store.Store, prepare ...fun
 	for _, set := range prepare {
 		set(listener)
 	}
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: listener, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")

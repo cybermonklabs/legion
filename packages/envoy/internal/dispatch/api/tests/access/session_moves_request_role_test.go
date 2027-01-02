@@ -41,7 +41,7 @@ func TestARequestManagesASessionMoveAsTheOwner(t *testing.T) {
 	listener := envoytest.New(t, session)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+		Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
 	token := apitest.PersonScopedTokenAnswer(box.Jkt)
 	token.Machine = "box@project.iam.gserviceaccount.com"
@@ -84,7 +84,7 @@ func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL:             listener.URL,
+		Envoy:             listener,
 		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
 		SessionMoveConsumers: []core.ServiceSubject{watch},
 		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: account},

@@ -38,14 +38,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func podsHandler(t *testing.T, envoyURL string, reader core.PodReader) http.Handler {
+func podsHandler(t *testing.T, stand *envoytest.Envoy, reader core.PodReader) http.Handler {
 	t.Helper()
 	database := storetest.Open(t)
 	deps := core.Deps{
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       testserver.DirectoryAt(t, envoyURL),
+		Envoy:       testserver.DirectoryAt(t, stand),
 		PodView:     reader,
 	}
 	mux := http.NewServeMux()
@@ -157,7 +157,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			listener := envoytest.New(t, podSession(visible, hiddenPod))
 			reader := agentPodTestReader(t, fixture.bindings, nil)
-			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), func(f *routedrives.SightFixture) {
 				apitest.SeedExec(t, f.Rig.Database, "place the visible session in SEEN",
 					`insert into session_projects (session_id, project_key) values ($1, $2)`, visible, apitest.SightSeen)
 			})
@@ -198,7 +198,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		apitest.AgentPodBinding(usedHidden, "hidden-pod", "outsider"),
 		apitest.AgentPodBinding(public, "public-pod", "nobody"),
 	}, nil)
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), func(f *routedrives.SightFixture) {
 		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, foreignOwner, "full", "")
 		apitest.SeedExec(t, f.Rig.Database, "record the second session's owner",
 			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, apitest.SightControl)
@@ -285,7 +285,7 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 	const ofLimited = "limited-pod-session"
 	listener := envoytest.New(t, envoytest.Live(ofLimited, ofLimited))
 	reader := agentPodTestReader(t, []map[string]string{apitest.AgentPodBinding(ofLimited, "limited-pod", "restricted")}, nil)
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), nil)
 	listener.Follow(ofLimited, "notifications.dispatch.issue."+f.Seen.Issue+".>")
 	token := testserver.PersonalTokenOwnedBy(t, f.Rig.Database, apitest.SightRestricted, model.ScopePerson)
 	apitest.SeedExec(t, f.Rig.Database, "hold the token to SEEN", `update agent_tokens set projects = array[$1::text] where owner = $2`, apitest.SightSeen, apitest.SightRestricted)
@@ -344,7 +344,7 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 	listener.Follow(own, "notifications.dispatch.issue.>")
 	reader := &slowPodReader{clock: clocktest.New(time.Now())}
 	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), nil)
 	daemon := testserver.NewBrokerCaller(t)
 	daemonToken := "steps-daemon-" + daemon.Jkt
 	f.Rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightSeen))
@@ -386,7 +386,7 @@ func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 	}
 	logs := new(logtest.Recorder)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: apitest.PodsListener(t), PodView: reader, Logger: slog.New(logs),
+		Envoy: apitest.PodsListener(t), PodView: reader, Logger: slog.New(logs),
 	})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		before := len(logs.Records())
@@ -435,7 +435,7 @@ func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {
 	logs := new(logtest.Recorder)
 	listener := envoytest.New(t, podSession("fresh-pod-session", "fresh-pod"))
 	fixture := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, PodView: reader, Logger: slog.New(logs),
+		Envoy: listener, PodView: reader, Logger: slog.New(logs),
 	}), nil)
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/agents"
@@ -626,7 +626,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		apitest.SightHiddenSession: {Pod: hiddenPod, Owner: apitest.SightOutsider},
 		seenSession:                {Pod: "example-pod-seen"},
 	}}
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), func(f *routedrives.SightFixture) {
 		for _, session := range []string{seenSession, impostorSession} {
 			apitest.SeedExec(t, f.Rig.Database, "place "+session+" in SEEN",
 				`insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
@@ -727,7 +727,7 @@ func TestARequestListsAgentsByTheirPlaces(t *testing.T) {
 		seenSession:                {Pod: "example-pod-seen"},
 		ownSession:                 {Pod: "example-pod-own", Owner: apitest.SightOutsider},
 	}}
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place "+seenSession+" in SEEN",
 			`insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
 	})

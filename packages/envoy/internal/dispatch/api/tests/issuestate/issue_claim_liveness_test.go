@@ -28,7 +28,7 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 	listener.EachList(func(context.Context, int) ([]envoytest.Session, error) {
 		return []envoytest.Session{envoytest.Live("session-two", "worker session-two")}, nil
 	})
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -69,7 +69,7 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 		}
 		return nil
 	})
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -239,7 +239,7 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 func serveHolder(t *testing.T, holder envoytest.Session) (http.Handler, *envoytest.Envoy) {
 	t.Helper()
 	listener := envoytest.New(t, holder)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	return handler, listener
 }
@@ -391,7 +391,7 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 		}
 		return nil
 	})
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{

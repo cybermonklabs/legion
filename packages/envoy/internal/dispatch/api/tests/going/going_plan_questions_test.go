@@ -147,7 +147,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			issue := testserver.CreateTestIssue(t, mux, "TAKE", "Held by a session")
 			testserver.SeedMember(t, db, deps, "bob", "full", "")
 			apitest.SeedExec(t, db, "give the issue's claim to a session", questionClaimSQL, issue, "session:"+tc.holder)
@@ -193,7 +193,7 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, _ := w.Propose(t, "Claim the issue", e4Claim(t, issue))
@@ -245,7 +245,7 @@ func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, client := w.Propose(t, "Claim the issue", e4Claim(t, issue))
@@ -289,7 +289,7 @@ func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	t.Parallel()
 	listener := newClaimQuestionListener(t)
-	mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	first := testserver.CreateTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
 	second := testserver.CreateProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
 	testserver.SeedMember(t, db, deps, "bob", "full", "")
@@ -315,7 +315,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 		t.Run(map[bool]string{false: "plan call", true: "approval"}[approval], func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			document := testserver.SeedCommandDocument(t, w)
 			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
 			args := document.DirectEdit()
@@ -409,7 +409,7 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			visible := testserver.CreateTestIssue(t, mux, "TAKE", "Held by a session")
 			private := testserver.CreateTestIssue(t, mux, "VAULT", "Private and held by a session")
 			apitest.SeedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)

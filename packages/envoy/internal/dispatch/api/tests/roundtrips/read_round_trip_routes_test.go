@@ -58,9 +58,9 @@ func newRoundTripListener(t *testing.T, onList func()) *envoytest.Envoy {
 	return listener
 }
 
-func storeFreshRouteRoster(t *testing.T, database *store.Store, listenerURL string) http.Handler {
+func storeFreshRouteRoster(t *testing.T, database *store.Store, stand *envoytest.Envoy) http.Handler {
 	t.Helper()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listenerURL})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, Envoy: stand})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 	var fresh bool
@@ -131,8 +131,8 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
 			database, corpus := openRoundTripCorpus(t, n)
 			seed, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
-			storeFreshRouteRoster(t, database, listener.URL)
-			rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			storeFreshRouteRoster(t, database, listener)
+			rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{Envoy: listener})
 			first, second := rig.Acquire(t), rig.Acquire(t)
 			first.Release()
 			second.Release()
@@ -181,7 +181,7 @@ type routedLists struct {
 	database            *store.Store
 	served, noListener  http.Handler
 	server              *api.ServerForTest
-	listenerURL         string
+	stand         *envoytest.Envoy
 	listings, inSession atomic.Int32
 	issue, ask, reply   string
 }
@@ -205,10 +205,10 @@ func newRoutedLists(t *testing.T) *routedLists {
 	lists.issue = apitest.RoutedIssueKey(t, noListener, "session:s1")
 	lists.ask = testserver.OpenAskAs(t, noListener, lists.issue, "s1", "Routed question?")
 	lists.reply = apitest.SessionComment(t, noListener, "/api/v1/issues/"+lists.issue+"/comments", map[string]any{"body": "A reply.", "ask_id": lists.ask}).ID
-	storeFreshRouteRoster(t, database, listener.URL)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
+	storeFreshRouteRoster(t, database, listener)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, Envoy: listener})
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
-	lists.served, lists.server, lists.listenerURL = handler, served, listener.URL
+	lists.served, lists.server, lists.stand = handler, served, listener
 	return lists
 }
 
@@ -271,7 +271,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 				}
 			}
 			snapshot := &testserver.HeldSnapshot{}
-			unprepared, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, EnvoyURL: lists.listenerURL, Tracer: snapshot})
+			unprepared, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, Envoy: lists.stand, Tracer: snapshot})
 			for index, target := range lists.targets() {
 				want := lists.Read(t, lists.noListener, target)
 				snapshot.Act = func() {
@@ -336,7 +336,7 @@ func TestAFailedCommitFailsTheReadThatLeftTheRefusedRoutesOut(t *testing.T) {
 			t.Errorf("end the connection of the read: %v", err)
 		}
 	}}
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, EnvoyURL: lists.listenerURL, Tracer: commit})
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, Envoy: lists.stand, Tracer: commit})
 	for _, target := range lists.targets() {
 		lists.Read(t, handler, target)
 		commit.armed.Store(true)

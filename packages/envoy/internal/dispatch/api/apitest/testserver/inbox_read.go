@@ -24,7 +24,7 @@ func SeedHeldInboxRead(t *testing.T) apitest.InboxReadSeed {
 func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadSeed {
 	t.Helper()
 	listener := apitest.SessionListener(t)
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener
 	handler, database, _ := NewTestServer(t, options)
 	seed := apitest.InboxReadSeed{Handler: handler, Database: database}
 

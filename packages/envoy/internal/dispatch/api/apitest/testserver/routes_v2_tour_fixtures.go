@@ -225,7 +225,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		DuplicateBound:           apitest.NearCopyVerdictBound(t),
-		EnvoyURL:                 listener.URL,
+		Envoy:                 listener,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
 		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),

@@ -42,7 +42,7 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	})
 	clock := clocktest.New(time.Now())
 	calls.On(clock)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A resolution that timed out", "before")
 
 	sent := make(chan *httptest.ResponseRecorder, 1)
@@ -98,7 +98,7 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 		return ctx.Err()
 	})
 	calls.On(clock)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention that landed then timed out", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The mention landed; the answer did not.", "mentions": []map[string]any{{"target": "session:s1"}},

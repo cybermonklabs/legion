@@ -208,7 +208,7 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 			rig := newSharesRig(t)
 			listener := envoytest.New(t)
 			if route.listener {
-				rig.options.EnvoyURL = listener.URL
+				rig.options.Envoy = listener
 			}
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")

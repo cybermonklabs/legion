@@ -689,7 +689,7 @@ func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 	t.Helper()
 	recipients := envoytest.New(t, apitest.BroadcastSessions...)
 	unavailableWhile(recipients, func(call envoytest.Call) bool { return call.LooksUp("tester") })
-	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: recipients.URL, Relay: true, Store: database})
+	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: recipients, Relay: true, Store: database})
 	rows.RecordChanged(t, upstreamTextReplaced, "v2/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice"))
@@ -701,14 +701,14 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	unavailableWhile(listener, func(call envoytest.Call) bool {
 		return call.Ask == envoytest.AskUnfollow || call.Ask == envoytest.AskEverySession
 	})
-	subscribers, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
+	subscribers, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Store: database})
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	listener.Follow("planner", "notifications.dispatch.issue."+key+".>")
 	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
 	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.RecordChanged(t, upstreamTextReplaced, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
-		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
+		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }
 
 func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
@@ -716,7 +716,7 @@ func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	var holderUnread atomic.Bool
 	holders := envoytest.New(t, apitest.BroadcastSessions...)
 	unavailableWhile(holders, func(call envoytest.Call) bool { return holderUnread.Load() && call.LooksUp("planner") })
-	claims, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: holders.URL, Relay: true, Store: database})
+	claims, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: holders, Relay: true, Store: database})
 	claim := "/api/v1/issues/" + testserver.ClaimIssueKey(t, claims, "todo") + "/claim"
 	requireRefusalSetup(t, apitest.BearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": apitest.ClaimActorBody("planner", "planner")}), http.StatusOK)
 	holderUnread.Store(true)
@@ -748,7 +748,7 @@ func apiContendedClaimRefusalRows(t *testing.T, rows apiRefusalRows, database *s
 				<-held[lookup-1]
 			}
 		})
-		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
+		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Store: database})
 		if key == "" {
 			key = testserver.ClaimIssueKey(t, handler, "todo")
 		}
@@ -851,7 +851,7 @@ func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	unavailableWhile(stopped.Envoy, func(call envoytest.Call) bool {
 		return keptRoleUnread.Load() && call.Ask == envoytest.AskRole && roleReads.Add(1) > 1
 	})
-	mentions, mentionsDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: stopped.URL, Relay: true, Store: database})
+	mentions, mentionsDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: stopped.Envoy, Relay: true, Store: database})
 	mentioned := apitest.CreateInteractionIssue(t, mentions, "TEST", "A kept mention's reply", "before")
 	target := "role:" + apitest.UnstartedRole
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, mentions, mentioned.Key, map[string]any{
@@ -877,7 +877,7 @@ func apiMessageReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 	unavailableWhile(routes.Envoy, func(call envoytest.Call) bool {
 		return repliesUnread.Load() && (call.Ask == envoytest.AskRole || call.Ask == envoytest.AskSuccessors)
 	})
-	replies, replyDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: routes.URL, Store: database})
+	replies, replyDatabase, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: routes.Envoy, Store: database})
 	replied := apitest.CreateInteractionIssue(t, replies, "TEST", "Replies to a role and a session", "before")
 	rig := &testserver.RoleRouteReplies{Listener: routes, Handler: replies, Database: replyDatabase, Issue: replied.Key}
 	toRole, toSession := rig.Message(t, role, previous, "Who reviewed this?"), rig.Direct(t, previous, "Did this reach you?")

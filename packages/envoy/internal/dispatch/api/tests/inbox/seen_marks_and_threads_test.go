@@ -47,7 +47,7 @@ type seenRig struct {
 func newSeenRig(t *testing.T) seenRig {
 	t.Helper()
 	listener := apitest.SessionListener(t)
-	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	handler, database, deps := served.Handler, served.Database, served.Deps
 	apitest.CreateTestProject(t, handler, countsPublicProject, countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,

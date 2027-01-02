@@ -161,7 +161,7 @@ func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	options := testserver.ArchitectureAppOptions(t, largeNoteRepository())
 	options.Tracer = reader
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, options)
 	editor := docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), editor) })

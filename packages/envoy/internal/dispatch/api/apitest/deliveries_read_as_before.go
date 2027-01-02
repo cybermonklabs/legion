@@ -262,10 +262,17 @@ func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSessi
 				}
 			}
 		}
+		if call.Ask == envoytest.AskRoleSend {
+			return listener.roleRefusal(call.Send.Session)
+		}
 		return listener.refusal(call.Send.Session)
 	})
 	listener.Landed(func(ctx context.Context, send envoytest.Send) error {
 		switch sessions[send.Session].Answer {
+		case ReadAsBeforeKept:
+			if send.Role != "" {
+				return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Stored, EventID: send.EventID})
+			}
 		case ReadAsBeforeMaybeStored:
 			return envoytest.Unacknowledged()
 		case ReadAsBeforeSilent:
@@ -275,7 +282,6 @@ func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSessi
 		}
 		return nil
 	})
-	listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) { listener.answerRoleSend(t, w) })
 	return listener
 }
 
@@ -308,32 +314,14 @@ func (l *ReadAsBeforeListener) refusal(session string) error {
 	return nil
 }
 
-func (l *ReadAsBeforeListener) answerRoleSend(t *testing.T, w http.ResponseWriter) {
-	sends := l.Sends()
-	send := sends[len(sends)-1]
-	envelope := "envelope-" + send.Session + "-" + strconv.Itoa(attemptOfSend(t, send))
-	switch l.sessions[send.Session].Answer {
-	case ReadAsBeforeKept:
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-" + envelope, "recipient": send.Session, "holder": "s-took-the-role",
-			"kept": true, "kept_until": ReadAsBeforeLastSeen,
-		})
-	case ReadAsBeforeRoleNotKept:
-		envoytest.WriteJSON(w, http.StatusNotFound, map[string]any{
-			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
-				"a kept copy that no session took within its hour would expire with no notice to its sender",
-			"reason": "unclaimed", "code": listenerwire.CodeRoleNotKept,
-		})
-	case ReadAsBeforeMaybeStored:
-		envoytest.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
-		})
-	default:
-		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
-			"event_id": envelope, "recipient": send.Session, "recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
-			"duplicate": send.Duplicate,
-		})
+func (l *ReadAsBeforeListener) roleRefusal(session string) error {
+	switch l.sessions[session].Answer {
+	case ReadAsBeforeNoLiveSession, ReadAsBeforeRoleNotKept:
+		return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Refused, Reason: roleholder.Unclaimed})
+	case ReadAsBeforeModeRefused:
+		return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
 	}
+	return l.refusal(session)
 }
 
 func (l *ReadAsBeforeListener) successorsUnread(session string) bool {

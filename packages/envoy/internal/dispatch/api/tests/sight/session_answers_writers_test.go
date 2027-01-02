@@ -151,7 +151,7 @@ type answersChange struct {
 type writersRigOptions struct {
 	clock       clock.Clock
 	agentStream agentstream.Source
-	envoyURL    string
+	stand    *envoytest.Envoy
 	session     string
 	readers     []answersReader
 	atSend      bool
@@ -195,13 +195,13 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	if rig.readers == nil {
 		rig.readers = []answersReader{{session: rig.session}, {session: apitest.AnswersOther}}
 	}
-	envoyURL := options.envoyURL
-	if envoyURL == "" {
+	stand := options.stand
+	if stand == "" {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
-		envoyURL = rig.listener.URL
+		stand = rig.listener
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
+		Envoy: stand, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
 		RecipientsByLookup: options.atSend,
 	})
 	const title = "Session answers"
@@ -2001,7 +2001,7 @@ func otherWriterRows() []answersWriterRow {
 			}
 			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 			listener := apitest.NewKeepingListener(t, client)
-			rig := newWritersRig(t, writersRigOptions{envoyURL: listener.URL})
+			rig := newWritersRig(t, writersRigOptions{stand: listener.Envoy})
 			notices := apitest.NewNoticeHub(rig.Database)
 			wake := notices.Hub.Wake(events.EventsChannel)
 			notices.Run(t)

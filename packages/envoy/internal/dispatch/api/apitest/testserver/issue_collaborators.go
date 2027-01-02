@@ -32,7 +32,7 @@ func (l *CollaboratorsListener) Serve(t *testing.T) TestServerOptions {
 		t.Errorf("Envoy was asked %s", call)
 		return nil
 	})
-	options := TestServerOptions{EnvoyURL: l.envoy.URL}
+	options := TestServerOptions{Envoy: l.envoy}
 	if l.Kind == apitest.ListenerHolding {
 		options.EnvoyTimeout = 100 * time.Millisecond
 	}

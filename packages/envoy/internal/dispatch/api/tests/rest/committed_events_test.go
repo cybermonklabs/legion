@@ -134,7 +134,7 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			broker := events.NewBroker()
 			registry := metrics.New()
 			t.Cleanup(broker.Count(registry, database.Pool))
-			handler := testserver.SubscribersHandlerOn(t, database, listener.URL, broker)
+			handler := testserver.SubscribersHandlerOn(t, database, listener, broker)
 
 			requireWrite(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
 			counts := apitest.CommittedCounts(t, registry)

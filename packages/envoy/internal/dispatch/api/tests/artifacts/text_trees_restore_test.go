@@ -24,7 +24,7 @@ import (
 func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 	ctx := context.Background()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	source, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	source, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	type oldText struct {
 		name, target, treePath, text string
 		mode                         pmdoc.DisplayMode
@@ -66,7 +66,7 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	restored, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: storetest.Restore(t, database)})
+	restored, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Store: storetest.Restore(t, database)})
 
 	for _, side := range []struct {
 		first, second         string

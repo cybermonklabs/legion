@@ -115,7 +115,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 		t.Fatalf("the catalogue before the workload: %v; %v", faults, err)
 	}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, Store: database, DocumentClock: documentClock,
+		Envoy: listener, Clock: clock, Store: database, DocumentClock: documentClock,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "PROJ", "A projection of its node",
 		"# Spec\n\nA passage the anchor names.\n")

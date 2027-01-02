@@ -46,19 +46,11 @@ func NewMentionListener(t *testing.T) *MentionListener {
 	}
 	l.Envoy.Hold("reviewer", "s1")
 	l.Envoy.Hold("legion-test-reviewer", "s1")
-	l.AnswerRole("lapsed", func(w http.ResponseWriter, _ *http.Request) {
-		envoytest.WriteJSON(w, http.StatusNotFound, map[string]string{
-			"error": "holder ses_gone of role lapsed is gone", "reason": "holder_lapsed", "holder": "ses_gone", "holder_state": "gone",
-		})
-	})
-	l.AnswerRole("unreadable", func(w http.ResponseWriter, _ *http.Request) {
-		envoytest.WriteJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "envoy: the claim record of role unreadable is unreadable: decode role claim",
-		})
-	})
-	l.AnswerRole("broken", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
-	l.AnswerRole("garbled", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"role":`)) })
+	l.Envoy.Hold("lapsed", "ses_gone")
 	l.Before(func(ctx context.Context, call envoytest.Call) error {
+		if slices.Contains([]string{"unreadable", "broken", "garbled"}, call.Role) {
+			return envoytest.Unavailable("the claim record of role " + call.Role + " is unreadable")
+		}
 		switch call.Ask {
 		case envoytest.AskPresent, envoytest.AskRead:
 			for _, session := range call.Sessions {

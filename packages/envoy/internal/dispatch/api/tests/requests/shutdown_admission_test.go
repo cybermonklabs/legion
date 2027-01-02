@@ -487,7 +487,7 @@ func TestAKeyedWriteOnceDetachedWorkClosedIsRefusedAsShuttingDownAndClaimsNoKey(
 func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestionOwed(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	testserver.CreateTestIssue(t, handler, "SHUT", "An owed side question")
 	document := testserver.CreateProjectDocument(t, handler, "SHUT", "Glossary", "# Glossary\n\nA word.\n").ID
 	id := testserver.SweepRig{T: t, Database: database}.StrandSideQuestions(document, 1, "30 seconds")[0]

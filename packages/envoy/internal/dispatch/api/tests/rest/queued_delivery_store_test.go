@@ -41,7 +41,7 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 		apitest.BrokerTestSession: {Title: "alice's agent", Capabilities: apitest.QueuedModes, Stopped: true},
 		heldSession:               {Title: "a session whose send is held", Capabilities: apitest.QueuedModes, Stopped: true, Hold: hold},
 	})
-	rig := testserver.NewIdentityRigOn(t, listener.URL)
+	rig := testserver.NewIdentityRigOn(t, listener.Envoy)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-proving-alices-stopped-session"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
@@ -126,7 +126,7 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		"s1": {Title: "planner", Capabilities: apitest.QueuedModes, Stopped: true},
 	})
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Status when you are back?", "delivery": "aside",

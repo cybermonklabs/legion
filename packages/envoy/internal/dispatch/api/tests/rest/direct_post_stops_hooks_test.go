@@ -25,7 +25,7 @@ import (
 func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t), Relay: true})
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.InterruptTestSession+"/comments",
 		map[string]any{"body": "Do not log these words", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -75,7 +75,7 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t), Relay: true})
 	actor := apitest.SessionActorOf(apitest.InterruptTestSession)
 	turns := 0
 	stop := func(t *testing.T, post string) {

@@ -448,7 +448,7 @@ func testRoundTripMissingRoots(t *testing.T, rig testserver.ReadWireRig, n int, 
 	}
 }
 
-func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noListener http.Handler, envoyURL, target string) {
+func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noListener http.Handler, stand, target string) {
 	t.Helper()
 	var acquired, refused atomic.Int32
 	refusing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -459,7 +459,7 @@ func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noL
 			return true, nil
 		}
 	})
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: refusing, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: envoyURL})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: refusing, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, Envoy: stand})
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
 	acquired.Store(0)
 	answered := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -483,11 +483,11 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	listener := newRoundTripListener(t, nil)
 	routed := apitest.RoutedIssueKey(t, seed, "session:s1")
 	askID := testserver.OpenAskAs(t, seed, routed, "s1", "Routed question?")
-	unrecorded, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
+	unrecorded, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, Envoy: listener})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[askroutes.AskRead](t, unrecorded, "/api/v1/asks/"+askID)
 	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
-	emptyRig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	emptyRig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{Envoy: listener})
 	emptyResponse, emptySent := emptyRig.Request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {
 		t.Fatalf("read the routed ask without replies: %d %s", emptyResponse.Code, emptyResponse.Body.String())
@@ -498,7 +498,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
 		slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}))
-	requireRefusedLastReadLeavesTheAsk(t, database, noListener, listener.URL, "/api/v1/asks/"+askID)
+	requireRefusedLastReadLeavesTheAsk(t, database, noListener, listener, "/api/v1/asks/"+askID)
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")
@@ -510,7 +510,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 	unknown := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
 	apitest.RequireRoundTripSeedResponse(t, unknown, http.StatusOK, "read the route without a configured listener")
-	rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{Envoy: listener})
 	conn := rig.Acquire(t)
 	conn.Release()
 	stages := withRouteLookup(slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages))

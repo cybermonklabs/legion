@@ -106,7 +106,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	w := &reasonWorld{listener: newReasonListener(t, map[string]string{
 		apitest.SightHiddenSession: reasonTitle, reasonOtherAgent: reasonTitle, own: reasonTitle, reasonOpenAgent: reasonOpenTitle,
 	})}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: w.listener.URL, NoAgentPublisher: true, Tracer: tracer})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Envoy: w.listener.Envoy, NoAgentPublisher: true, Tracer: tracer})
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.restricted = reasonReader{name: "a restricted member", login: apitest.SightRestricted}

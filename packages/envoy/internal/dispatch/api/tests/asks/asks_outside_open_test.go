@@ -24,7 +24,7 @@ func withOutsideListener(t *testing.T) func(*testserver.TestServerOptions) {
 	session.Dir, session.MachineID = "/work", "host"
 	listener := envoytest.New(t, session)
 	return func(options *testserver.TestServerOptions) {
-		options.EnvoyURL, options.Clock = listener.URL, clocktest.Held()
+		options.Envoy, options.Clock = listener, clocktest.Held()
 	}
 }
 

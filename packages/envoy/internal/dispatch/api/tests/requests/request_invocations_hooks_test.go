@@ -22,7 +22,7 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 	t.Parallel()
 	t.Run("send correlation", func(t *testing.T) {
 		listener := envoytest.New(t, apitest.AgentSessions...)
-		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+		handler, database := testserver.NewTargetedMessageHandler(t, listener)
 		const path = "/api/v2/agents/s1/messages"
 		const logical = "invocation-send"
 		body := map[string]any{"body": "Correlate the invocation's direct send.", "delivery": "aside"}

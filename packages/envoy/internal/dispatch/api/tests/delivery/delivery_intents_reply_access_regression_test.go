@@ -196,7 +196,7 @@ func TestUnpinnedReplyDoesNotExpandProvenOrSharedActorAccess(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_proven", "ses_access_proven_other"
 	listener := apitest.NewRoleRouteListener(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database}
 	message := rig.PendingDirect(t, addressed, "A message for the named session")
 	testserver.RemoveMessageIntent(t, rig, message.ID)
@@ -273,7 +273,7 @@ func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 	listener := apitest.NewMentionListener(t)
 	landed, release := listener.HoldAnswer("s1")
 	defer release()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clock, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply before receipt", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Please answer.", "delivery": "steer",
@@ -301,7 +301,7 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 	const otherSession, otherToken = "ses_other_private", "a-token-of-another-session-naming-the-private-project"
 	const nobodysPost = "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	listener := apitest.NewRoleRouteListener(t)
-	private := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	private := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	other := apitest.LiveNamedToken(private.Caller.Jkt)
 	other.Session, other.Projects = otherSession, []string{apitest.PrivateTestProject}
 	private.Broker.Says(otherToken, other)

@@ -46,7 +46,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 			listener.Set(session)
 		}
 	}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.SeedMember(t, rig.Database, rig.Deps, member, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, agentsPerson, "full", "")
 	issues := map[string]string{public: rig.Issue(t, public, "Public work", nil), private: rig.Issue(t, private, "Private work", nil)}

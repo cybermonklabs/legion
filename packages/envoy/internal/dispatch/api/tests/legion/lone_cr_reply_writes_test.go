@@ -18,7 +18,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		"s1": {Title: "planner", Capabilities: apitest.QueuedModes},
 	})
-	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	handler, database := rig.Handler, rig.Database
 	const sent, crBlock = "One\rtwo.", "One&#13;two."
 	projects := 0

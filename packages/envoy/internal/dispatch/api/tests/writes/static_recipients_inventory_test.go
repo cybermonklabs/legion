@@ -79,7 +79,7 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 func requestedUnsubscribe(t *testing.T) (w *testserver.AtCommitWorld, key string, request int64) {
 	t.Helper()
 	listener := envoytest.New(t)
-	w = newAtCommitWorld(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	w = newAtCommitWorld(t, testserver.TestServerOptions{Envoy: listener})
 	key, _ = w.Issue(t)
 	listener.Follow(atCommitNamed, "notifications.dispatch.issue."+key, "notifications.dispatch.issue."+key+".>")
 	since := w.Since(t)
@@ -681,7 +681,7 @@ func atCommitEditAfterMention(leaver, state string) func(t *testing.T) testserve
 			}
 			return nil
 		})
-		w := newAtCommitWorld(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+		w := newAtCommitWorld(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 		key, _ := w.Issue(t)
 		comments := "/api/v1/issues/" + key + "/comments"
 		root := w.Comment(t, comments, map[string]any{"body": "Which day do we cut the release?"}, "alice")

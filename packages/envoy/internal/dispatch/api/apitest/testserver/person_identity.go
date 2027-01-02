@@ -28,16 +28,16 @@ type IdentityRig struct {
 	BrokerTokenRig
 }
 
-func NewIdentityListener(t *testing.T) string {
+func NewIdentityListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
-	return envoytest.New(t, envoytest.Live(apitest.BrokerTestSession, "alice's agent", "btw", "steer")).URL
+	return envoytest.New(t, envoytest.Live(apitest.BrokerTestSession, "alice's agent", "btw", "steer"))
 }
 
-func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
+func NewIdentityRigOn(t *testing.T, stand *envoytest.Envoy) *IdentityRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps := NewTestServer(t, TestServerOptions{
-		EnvoyURL: envoyURL,
+		Envoy: stand,
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.Server.URL,

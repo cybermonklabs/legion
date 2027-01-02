@@ -179,7 +179,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Targeted message", "before")
 
 	created := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -429,7 +429,7 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		registered("unresponsive"),
 		envoytest.Away("legacy", "planner", silentSince),
 		envoytest.Unregistered("other-modes", "planner", silentSince, "aside", "btw"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
 	steer := func(session string) (model.Message, model.MessageDelivery) {
 		t.Helper()
@@ -494,7 +494,7 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		})
 		clock := clocktest.New(time.Now())
 		calls.On(clock)
-		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Timeout listener", "before")
 		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
@@ -513,7 +513,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	listener.Hold("legion-planner", "s1")
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Role delivery", "before")
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -671,7 +671,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 
 	scopeless := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Can I send this?", "delivery": "btw",
@@ -756,7 +756,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 func TestAgentConversationReplyStaysInThatAgentsConversation(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue message", "before")
 
 	root := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
@@ -831,7 +831,7 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 	calls.On(clock)
 	listener := envoytest.New(t)
 	listener.Around(calls.Took)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, NoAgentPublisher: true, Clock: clock})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, NoAgentPublisher: true, Clock: clock})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed then answered", "before")
 
 	message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
@@ -927,7 +927,7 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Threaded follow-up", "before")
 
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -1030,7 +1030,7 @@ func eventThreadRootOf(t *testing.T, database *store.Store, id string) (string, 
 func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Thread targets", "before")
 	requireRoot := func(what, id, want string) {
 		t.Helper()
@@ -1134,7 +1134,7 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delivery frame thread", "before")
 
 	threadRootOfSend := func(step, post string, sendsBefore int) string {
@@ -1222,7 +1222,7 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	})
 	lapsed, _ := lapsedStore(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: lapsed, EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true,
+		Store: lapsed, Envoy: listener, Clock: clocktest.Held(), Relay: true,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Durable targeted attempt", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -1300,7 +1300,7 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 		return ctx.Err()
 	})
 	calls.On(clock)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
 
 	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
@@ -1398,7 +1398,7 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer", "btw", "aside"))
 			listener.Hold("planner", "s1")
-			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+			handler, database := testserver.NewTargetedMessageHandler(t, listener)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A retry in another mode", "before")
 
 			body := "Steer first, then ask about it instead (" + row.target + ")."
@@ -1539,7 +1539,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 		return nil
 	})
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered mid-send", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "target": "session:s1", "delivery": "steer",
@@ -1598,7 +1598,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 		return envoytest.Refused("Envoy refuses the message")
 	})
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered before an erroring send returns", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this before the send errors.", "target": "session:s1", "delivery": "steer",
@@ -1642,7 +1642,7 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 		return nil
 	})
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused mid-send", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Refuse this while it is still in flight.", "target": "session:s1", "delivery": "steer",
@@ -1688,7 +1688,7 @@ func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "reviewer", "steer"))
 	listener.Hold("reviewer", "s1")
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Role message stranded mid-send", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "The holder moves while this attempt is stranded.", "target": "role:reviewer", "delivery": "steer",
@@ -1778,7 +1778,7 @@ func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []con
 func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue message list", "before")
 	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Another issue", "before")
 	oldMessage := func(key, body string) (message struct{ ID string }) {

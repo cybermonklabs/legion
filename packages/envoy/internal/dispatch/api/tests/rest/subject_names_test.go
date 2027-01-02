@@ -96,7 +96,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, publisher) })
 	listener := apitest.StoppedAndLive(t)
-	handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, AgentPublisher: publisher})
+	handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, AgentPublisher: publisher})
 
 	created := apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {

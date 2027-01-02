@@ -40,7 +40,7 @@ func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) 
 	listener := &quoteListener{envoytest.New(t, envoytest.Session{
 		ID: quoteSession, Title: "planner", Dir: "/w/legion", MachineID: "m1", Capabilities: []string{"aside", "btw", "steer"}, Probe: listenerwire.ResolvedLive,
 	})}
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.Envoy, clocktest.Held())
 	return handler, database, listener
 }
 

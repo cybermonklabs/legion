@@ -200,9 +200,8 @@ type TestServerOptions struct {
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
 	IdentityCacheOff       bool
-	EnvoyURL               string
-	EnvoyDirectory         func(*envoy.Client) envoy.Directory
-	SessionsAtListener     bool
+	Envoy                  *envoytest.Envoy
+	EnvoyDirectory         envoy.Directory
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -381,6 +380,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if options.Identity != nil {
 		people = options.Identity
 	}
+	if options.Envoy != nil {
+		if options.RoleHolders == nil {
+			options.RoleHolders = options.Envoy.Roles(serverClock)
+		}
+		if options.RoleSender == nil && !options.NoRoleSender {
+			options.RoleSender = options.Envoy.RoleSends(serverClock, cmp.Or(options.EnvoyTimeout, dispatchenvoy.CallWindow))
+		}
+	}
 	postsInput := postsTestInput(options.postsTestOptions)
 	identityInput := identityTestInput(t, options.IdentityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.GraphTestOptions)
@@ -404,10 +411,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
-		EnvoyURL:               options.EnvoyURL,
-		EnvoyDirectory:         directoryOf(t, options, serverClock),
-		EnvoyTimeout:           options.EnvoyTimeout,
-		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
+		EnvoyDirectory:         directoryOf(options, serverClock),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),
 		DefineBound:            options.defineBound,
 		HorizonStallAfter:      horizontest.StallWarning,

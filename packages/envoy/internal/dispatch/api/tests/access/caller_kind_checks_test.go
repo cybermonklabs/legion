@@ -89,7 +89,7 @@ func TestAPersonsTokenRewordsAnAskItDidNotAsk(t *testing.T) {
 func TestAPersonsTokenReadsTheirOwnDirectConversation(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
 	own := apitest.PostAgentMessage(t, handler, "s1", map[string]any{

@@ -22,7 +22,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	options := testserver.ArchitectureAppOptions(t, &apitest.FakeGitHubApp{Installations: map[string]string{"acme/widgets": "read"}})
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener
 	rig := testserver.NewBrokerTokenRigOn(t, options)
 	handler, database := rig.Handler, rig.Database
 	const sent = "One\rtwo"

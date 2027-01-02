@@ -25,7 +25,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	reviewer := map[string]any{"kind": "session", "id": "session-reviewer"}
 
 	listener := envoytest.New(t, envoytest.Live("session-writer", "writer", "btw", "steer"), envoytest.Live("session-editor", "editor", "btw", "steer"))
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCS", "Document comments", "The issue's own spec.")
 
 	upload := func(t *testing.T, target, name, content string, actor any) string {

@@ -121,14 +121,14 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	pacer := modelpace.New(modelpace.Config{Quotas: map[string]int{"reviewer": burstQuota}, Now: fake.Now, Sleep: fake.Sleep})
 	share := pacer.Join(modelpace.Share{Deployment: modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"}})
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: burstReply(t)}})
-	held := newHeldModel(t, stand.URL, fake.Now)
+	held := newHeldModel(t, stand, fake.Now)
 	listener := testserver.NewRewriteListener(t)
 	group := apitest.StandInModel(held.url)
 	group.Pace = share
 	group.Timeout = 10 * time.Minute
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		EnvoyURL:      listener.URL, EnvoyTimeout: 2 * time.Second,
+		Envoy:      listener.Envoy, EnvoyTimeout: 2 * time.Second,
 	})
 	rig := &testserver.RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key

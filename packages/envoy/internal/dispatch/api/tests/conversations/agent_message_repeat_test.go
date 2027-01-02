@@ -72,7 +72,7 @@ func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, ses
 func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Status?", "delivery": "btw",
 	}, "alice")
@@ -103,7 +103,7 @@ func holdFirstAgentDelivery(t *testing.T) (*envoytest.Envoy, <-chan struct{}, fu
 func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
 	t.Parallel()
 	listener, sending, releaseSend := holdFirstAgentDelivery(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	const v1Path = "/api/v1/agents/s1/messages"
 	const v2Path = "/api/v2/agents/s1/messages"
 	input := map[string]any{"body": "Same words", "delivery": "aside"}
@@ -179,7 +179,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostAgentMessageKeyed(t, handler, "s1", map[string]any{
@@ -243,9 +243,9 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	defer shutDown()
 	var handler http.Handler
 	var database *store.Store
-	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", listener.URL), func(context.Context) {
+	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", listener), func(context.Context) {
 		handler, database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{
-			EnvoyURL: listener.URL, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
+			Envoy: listener, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
 		})
 	})
 	const body = "Ship it once the checks are green."
@@ -265,7 +265,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
 		default:
 		}
-		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener.URL, "envoy.(*Direct).Send("), "\n\n")
+		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener, "envoy.(*Direct).Send("), "\n\n")
 		return sending, strings.Contains(sending, " [select")
 	})
 	close(release)
@@ -320,7 +320,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held(), Relay: true})
 	(*api.ServerRequestKeyLeaseForTest(served)) = apitest.PastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -384,7 +384,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sending, releaseSend := holdFirstAgentDelivery(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 
 	input := map[string]any{"body": "Deploy now.", "delivery": "steer"}
 	data, err := json.Marshal(input)
@@ -442,7 +442,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	lease := apitest.RunLeft(t)
 	(*api.ServerRequestKeyLeaseForTest(served)) = lease
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
@@ -509,7 +509,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			listener := envoytest.New(t, apitest.AgentSessions...)
 			lapsed, lapse := lapsedStore(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: lapsed, EnvoyURL: listener.URL})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: lapsed, Envoy: listener})
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
 			strandAttempt(t, database, id, "steer", pinned, 0)
 			retry := func() model.Message {
@@ -570,7 +570,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		asked.Add(1)
 		return envoytest.Unavailable("no listener answers")
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	input := map[string]any{"body": "Status?", "delivery": "btw"}
 	created := apitest.PostAgentMessageKeyed(t, handler, "s1", input, "alice", "before-the-outage")
 	if created.Code != http.StatusCreated {
@@ -617,7 +617,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
 		Login: "alice", Key: "slow", Pattern: agentMessagePattern,
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
@@ -655,7 +655,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
 	apitest.CommitKeyedDelivery(t, database, id, "btw")
 	api.ServerReleaseRequestKeyForTest(testserver.DirectServer(deps), context.Background(), testserver.ReadSeededRequestKeyClaim(t, database, "alice", "failed-after-commit", 1))

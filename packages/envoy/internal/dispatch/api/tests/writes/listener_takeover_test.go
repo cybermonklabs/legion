@@ -53,7 +53,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		Envoy: listener.Envoy, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 
 	for _, tc := range []struct {
@@ -209,7 +209,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			clock := clocktest.New(time.Now())
 			listener.Calls.On(clock)
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest, Relay: true,
+				Envoy: listener.Envoy, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest, Relay: true,
 			})
 			path := tc.path
 			if path == "" {

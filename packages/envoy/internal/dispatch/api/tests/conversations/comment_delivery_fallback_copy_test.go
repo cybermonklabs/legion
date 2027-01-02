@@ -28,7 +28,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := apitest.NewMentionListener(t)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second, Relay: true})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, EnvoyTimeout: time.Second, Relay: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A live listener", "before")
 			if tc.route != "" {
 				if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{

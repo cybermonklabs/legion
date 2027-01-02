@@ -64,7 +64,7 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 		listener.Set(session)
 		listener.Follow(id, "notifications.dispatch.issue.>", "notifications.dispatch.document.>")
 	}
-	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
+	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, Envoy: listener, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER", againTwice: apitest.SightSeen} {
@@ -350,7 +350,7 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 		bindings[id] = podview.Binding{Pod: "pod-of-" + id, Owner: apitest.SightOutsider}
 	}
 	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
 	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
 	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", fileOfSession, ended)
@@ -398,7 +398,7 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 			listener := envoytest.New(t, listedSession(inPod, ""))
 			listener.Follow(inPod, "notifications.dispatch.issue.>")
 			reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: map[string]podview.Binding{inPod: {Pod: "a-pod", Owner: apitest.SightRestricted}}}}
-			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener, PodView: reader}), nil)
 			if tc.storedOwner != "" {
 				apitest.SeedExec(t, f.Rig.Database, "the stored owner of the session", `insert into session_owners (session_id, login) values ($1, $2)`, inPod, tc.storedOwner)
 			}

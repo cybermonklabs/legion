@@ -261,7 +261,7 @@ func repeatACommittedStop(t *testing.T, state string, prepare func(*store.Store)
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: listener.Envoy})
 	prepare(database)
 	message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message)
@@ -313,7 +313,7 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL, AgentStream: stream, EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL, AgentStream: stream, Envoy: listener.Envoy})
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	apitest.SeedExec(t, database, "lose the events of withdrawals", `
 		create function lose_event() returns trigger language plpgsql as 'begin return null; end';

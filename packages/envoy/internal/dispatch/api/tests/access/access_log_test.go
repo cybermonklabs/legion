@@ -314,7 +314,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
 	logged, logger := apitest.ServerLog()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Logger: logger})
 	issue := testserver.CreateTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
 	const agentPath = "/api/v1/agents/s1/messages"
@@ -971,7 +971,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listener := apitest.SessionListener(t)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 			issue := apitest.CreateInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
 			apitest.AssignIssue(t, handler, issue.Key, "bob")
 			f := &testserver.OwnDismissFixture{Handler: handler, Database: database, Issue: issue.Key}
@@ -1042,7 +1042,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			listener := apitest.SessionListener(t)
 			trace := &apitest.StatementTrace{}
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: trace})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Tracer: trace})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
@@ -1193,7 +1193,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		}
 	})
 	logged, logger := apitest.ServerLog()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Logger: logger})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, EnvoyTimeout: apitest.PastTheRun, Logger: logger})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = 0, 0, apitest.PastTheRun
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)

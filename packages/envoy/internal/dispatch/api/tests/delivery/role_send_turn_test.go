@@ -30,7 +30,7 @@ import (
 func (rig *roleSendRig) atListener(t *testing.T, listener *envoytest.Envoy) *api.ServerForTest {
 	t.Helper()
 	deps := *api.ServerDepsForTest(rig.server)
-	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
+	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener)))
 	deps.RoleSender, deps.RolesAtService = nil, false
 	rig.listens = true
 	return testserver.DirectServer(deps)

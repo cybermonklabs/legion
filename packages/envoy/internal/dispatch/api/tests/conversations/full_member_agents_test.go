@@ -58,7 +58,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody, readOthersOnIssue, readOthersDirect}
 	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
 	listener, ended := agentsListener(t, agents), false
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
 	issues := map[string]string{
@@ -241,7 +241,7 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 	)
 	agents := []string{publicOnly, lostAll, lostOne, namedAll, namedOne}
 	listener, ended := agentsListener(t, agents), false
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
@@ -639,7 +639,7 @@ func TestAnAgentThatReadAPrivateProjectOnceStaysHiddenOnceItCameBack(t *testing.
 	)
 	agents := []string{agent, other}
 	listener, ended := agentsListener(t, agents), false
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}

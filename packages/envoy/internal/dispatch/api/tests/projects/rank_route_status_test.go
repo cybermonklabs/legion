@@ -23,7 +23,7 @@ func TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState(t *testin
 	stalled := envoytest.Away("ses-stalled", "", time.Now().Add(-10*time.Minute))
 	stalled.Roles = []string{"legion-planner"}
 	listener := envoytest.New(t, apitest.StatesSession("ses-live", "legion-merger"), stalled)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held(), Settle: time.Hour})
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}
 	routes := []struct{ route, status string }{
 		{"session:ses-live", "live"}, {"role:legion-merger", "live"},
@@ -73,7 +73,7 @@ func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) 
 		}
 		return []envoytest.Session{apitest.StatesSession("ses-live", "legion-merger")}, nil
 	})
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held(), Settle: time.Hour})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}
 	key := r.Issue("RS", "M", 1)

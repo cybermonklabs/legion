@@ -483,7 +483,7 @@ func NewAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	serving.Store = database
-	serving.EnvoyURL = apitest.NewAsOfListener(t)
+	serving.Envoy = apitest.NewAsOfListener(t)
 	serving.TestHooks = true
 	rig := NewBrokerTokenRigOn(t, serving)
 	return &AsOfRig{BrokerTokenRig: rig, key: NewBrokerCaller(t)}

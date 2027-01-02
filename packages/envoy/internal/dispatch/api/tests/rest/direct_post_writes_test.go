@@ -151,7 +151,7 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		apitest.DirectSession: {Title: "alpha", Capabilities: []string{"btw", "aside", "steer"}},
 	}, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, EnvoyTimeout: apitest.PastAnyRun, Relay: true})
 	caller := testserver.NewBrokerCaller(t)
 	token := "person-" + apitest.DirectSession
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)

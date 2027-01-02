@@ -93,7 +93,7 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 		Topics: []string{"notifications.dispatch.issue.TEST." + issue + ".>"}, UpdatedAt: envoytest.FollowedAt, LastSeen: 1700000500000, Stopped: true,
 	})
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: listener.URL, Clock: clocktest.WithNow(clock.Real(), func() time.Time { return subscriberRecordsNow }),
+		Store: database, Envoy: listener, Clock: clocktest.WithNow(clock.Real(), func() time.Time { return subscriberRecordsNow }),
 	})
 	return subscriberRecords{
 		handler: handler, listener: listener,

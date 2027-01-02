@@ -215,7 +215,7 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) (testserver.WriteRig, apitest.CredentialClass) {
 	t.Helper()
 	options := matrixRecordsServers(t, nil)
-	options.EnvoyURL = apitest.SessionListener(t).URL
+	options.Envoy = apitest.SessionListener(t)
 	rig := testserver.NewWriteRigOn(t, fixture, options)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark session pairs filled",

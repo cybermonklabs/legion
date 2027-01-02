@@ -14,7 +14,7 @@ import (
 func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := testserver.CreateTestIssue(t, handler, "KEYB", "Keyed replies that name a block")
 
 	t.Run("an issue message", func(t *testing.T) {

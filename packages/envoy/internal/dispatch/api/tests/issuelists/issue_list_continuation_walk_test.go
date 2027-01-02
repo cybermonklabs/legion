@@ -59,7 +59,7 @@ type continuedWalkRow struct {
 func newContinuedWalks(t *testing.T) *continuedWalks {
 	t.Helper()
 	roster := &apitest.FakeRoster{}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: clocktest.Held()})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: clocktest.Held()})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
 	corpus, err := issuelistseed.Seed(t.Context(), rig.Database.Pool, issuelistseed.Scale(120))
 	if err != nil {

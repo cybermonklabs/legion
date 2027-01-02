@@ -20,7 +20,7 @@ func sessionReplyWrite(
 ) apitest.LockedItemWrite {
 	t.Helper()
 	listener := apitest.ItemRowSessionListener(t, "btw")
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL}, "Session reply", "A spec.\n")
+	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Envoy: listener}, "Session reply", "A spec.\n")
 	message := apitest.CreateIssueMessage(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")

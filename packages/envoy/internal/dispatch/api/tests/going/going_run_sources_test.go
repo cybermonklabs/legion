@@ -148,7 +148,7 @@ func (w goingWorld) waysToTellOfTheHiddenProject() []toldWay {
 
 func TestARunGoesToNobodyWhoLostAProjectThatItWasToldOf(t *testing.T) {
 	t.Parallel()
-	w := newGoingWorld(t, testserver.TestServerOptions{EnvoyURL: (&apitest.FakeRoster{}).On(t).URL})
+	w := newGoingWorld(t, testserver.TestServerOptions{Envoy: (&apitest.FakeRoster{}).On(t)})
 	handler := w.rig.Handler
 	w.rig.MakePrivate(t)
 	type toldRun struct{ id, what, key string }
@@ -392,7 +392,7 @@ func TestARefreshedRowIsHeldToTheProjectsThatItShows(t *testing.T) {
 
 func TestAnAnswerWhoseProjectsCannotBeNotedIsNotGiven(t *testing.T) {
 	t.Parallel()
-	w := newGoingWorld(t, testserver.TestServerOptions{EnvoyURL: (&apitest.FakeRoster{}).On(t).URL})
+	w := newGoingWorld(t, testserver.TestServerOptions{Envoy: (&apitest.FakeRoster{}).On(t)})
 	apitest.SeedExec(t, w.rig.Database, "no run takes a note", `
 		create function refuse_note() returns trigger language plpgsql as $$ begin raise exception 'the note fails'; end $$;
 		create trigger refuse_note before update of copied_project_keys on going_runs for each row execute function refuse_note()`)

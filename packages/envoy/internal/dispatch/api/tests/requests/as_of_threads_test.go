@@ -632,7 +632,7 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 	t.Helper()
 	const holder, role = "asof-role-holder", "role:" + apitest.UnstartedRole
 	listener := apitest.NewStoppedAgentListener(t)
-	world, takeCut := testserver.NewAsOfThreadWorldOn(t, "ASOK", listener.URL)
+	world, takeCut := testserver.NewAsOfThreadWorldOn(t, "ASOK", listener.Envoy)
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
 		map[string]any{"question": "Who reviews this?"})).ID
 	comment := world.Comment(t, map[string]any{"body": "The reviewer decides.", "ask_id": ask, "mentions": []map[string]any{{"target": role}}})
@@ -708,7 +708,7 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 		return moment{name, cut, agent, items}
 	}
 	kept := take("before the reply", "", []string{})
-	listener.RoleHolder.Store(new(holder))
+	listener.Claim(apitest.UnstartedRole, holder)
 	for _, post := range []string{"comments/" + comment, "messages/" + message} {
 		if reply := apitest.BearerRequest(t, world.Handler, http.MethodPost, "/api/v1/"+post+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": answeredAttempt, "body": "Reviewed.",
@@ -910,7 +910,7 @@ func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
 	t.Helper()
 	recorder := &testserver.EventReads{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key

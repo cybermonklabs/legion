@@ -24,7 +24,7 @@ import (
 
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), TestHooks: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: apitest.NewAsOfListener(t), TestHooks: true})
 	settle := func() {
 		t.Helper()
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")

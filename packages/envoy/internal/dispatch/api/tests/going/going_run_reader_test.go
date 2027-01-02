@@ -28,7 +28,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-private")
 	roster.Set("ses-public")
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: roster.On(t)})
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of a private project", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")

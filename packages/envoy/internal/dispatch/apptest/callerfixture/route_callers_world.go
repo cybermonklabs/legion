@@ -128,7 +128,7 @@ func NewCallerIAP(t *testing.T) *callerIAP {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "callers-iap-key")
 	keys.Publish(signing)
-	iap := callerIAPAt(keys.URL() + "/keys")
+	iap := callerIAPAt(keys() + "/keys")
 	iap.keys, iap.signing = keys, signing
 	return iap
 }
@@ -231,7 +231,7 @@ func CallerReadsOptions(t *testing.T, server CallerServer, fakes CallerFakes, da
 		GithubAPIBase:            fakes.GitHub,
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.DrivePerson, apitest.DrivePrincipal),
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
-		EnvoyURL:                 fakes.Envoy,
+		Envoy:                 fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
 		CiStamps:                 testserver.StampedCIStamps{},
@@ -262,7 +262,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		IssueCreateScope:         server.IssueCreateScope,
 		NoCompactionQueue:        true,
 		DocumentRoomIdle:         apitest.RepairRoomsNeverIdleOut,
-		EnvoyURL:                 fakes.Envoy,
+		Envoy:                 fakes.Envoy,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		GithubAPIBase:            fakes.GitHub,
 		AgentSecretsURL:          fakes.AgentSecrets,
@@ -415,12 +415,12 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         listener.URL,
+		Envoy:         listener,
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
-		Model:         stand.URL,
+		Model:         stand,
 	}
 	appKey := apitest.FixtureAppPEM(t)
 	options := CallerWritesOptions(t, server, fakes, database, appKey)

@@ -40,7 +40,7 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 		}
 		return ctx.Err()
 	})
-	handler, database, _, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "DEL", "A mention deleted while it resolves", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Look at the pool.", "mentions": []map[string]any{{"target": "session:s1"}},

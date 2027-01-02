@@ -18,7 +18,7 @@ func ClaimHandler(t *testing.T, live *apitest.LiveRegistry) (http.Handler, *stor
 
 func ClaimHandlerOn(t *testing.T, live *apitest.LiveRegistry, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
-	options.EnvoyURL = apitest.ClaimListener(t, live, nil).URL
+	options.Envoy = apitest.ClaimListener(t, live, nil)
 	return NewTestServer(t, options)
 }
 

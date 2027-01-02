@@ -50,7 +50,7 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 		return nil
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		Envoy: listener.Envoy, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	return listener, tries, handler, database
 }
@@ -204,7 +204,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 		return nil
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
+		Envoy: listener, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ended sessions", "before")
 
@@ -418,7 +418,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		return envoytest.NoSession("s1")
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
+		Envoy: listener, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 

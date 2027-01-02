@@ -446,7 +446,7 @@ func readyCommentDelete(t *testing.T) apitest.LockedItemWrite {
 func readyCommentReply(t *testing.T) apitest.LockedItemWrite {
 	t.Helper()
 	listener := apitest.ItemRowSessionListener(t, "steer")
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL}, "Mention reply", "A spec.\n")
+	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Envoy: listener}, "Mention reply", "A spec.\n")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body":     "The session this mention names must answer.",
 		"mentions": []map[string]any{{"target": "session:s1"}},

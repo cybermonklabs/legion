@@ -292,7 +292,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				apitest.ExpectConflict(t)
 			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				AgentStream: source, Clock: fake, EnvoyURL: apitest.WithdrawalListenerURL(t), Lifetime: lifetime,
+				AgentStream: source, Clock: fake, Envoy: apitest.WithdrawalListener(t), Lifetime: lifetime,
 				Logger: slog.New(slog.NewJSONHandler(logs, nil)),
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
@@ -473,7 +473,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[apitest.InterruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				AgentStream: agentstream.NewNATS(conn), Clock: fake, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true,
+				AgentStream: agentstream.NewNATS(conn), Clock: fake, Envoy: apitest.WithdrawalListener(t), Relay: true,
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {
@@ -579,7 +579,7 @@ func TestTwoStopsAtOnceWithdrawTheAttemptOfEachPress(t *testing.T) {
 			control := stopControlSubscription(t, uri, seeds[apitest.InterruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				AgentStream: agentstream.NewNATS(conn), Clock: fake, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true,
+				AgentStream: agentstream.NewNATS(conn), Clock: fake, Envoy: apitest.WithdrawalListener(t), Relay: true,
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			defer func() {
@@ -765,7 +765,7 @@ func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {
 func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	first := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	second := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -795,7 +795,7 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		stop := func(answer string) {
 			t.Helper()
@@ -1019,7 +1019,7 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	first := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	second := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SeedExec(t, database, "a newer attempt to the same session and a later one elsewhere", `
@@ -1064,7 +1064,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			stream := agentstream.NewMemory()
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Busy")
 			message := testserver.SendWithdrawalMessage(t, handler, issue, apitest.InterruptTestSession)
 			apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
@@ -1150,7 +1150,7 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 			release, _ := apitest.HeldUntilReleased(t)
 			held := &heldPressRead{reached: make(chan struct{}), returned: make(chan struct{}), release: release}
 			fake := clocktest.New(time.Now())
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, EnvoyURL: apitest.WithdrawalListenerURL(t), Tracer: held})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, Envoy: apitest.WithdrawalListener(t), Tracer: held})
 			withdrawn := []string{}
 			if row.withdraws {
 				withdrawn = append(withdrawn, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
@@ -1205,7 +1205,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	logs, logger := apitest.ServerLog()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Logger: logger})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t), Logger: logger})
 	other := testserver.SendWithdrawalMessage(t, handler, "", apitest.OtherInterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
 	testserver.ExpectInterrupt(t, testserver.PostInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
@@ -1225,7 +1225,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 	testserver.ExpectInterrupt(t, testserver.PostInterrupt(t, handler, "first"), "first", agentstream.Stopped, []string{message.ID}, "")
@@ -1243,7 +1243,7 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	issue := apitest.CreateInteractionIssue(t, handler, "STOP", "Test issue withdrawal", "Spec")
 	onIssue := testserver.SendWithdrawalMessage(t, handler, issue.Key, apitest.InterruptTestSession)
 	direct := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
@@ -1264,7 +1264,7 @@ func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.
 func TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	before := apitest.DatabaseClock(t, database)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
@@ -1302,7 +1302,7 @@ func keyedStopRecoversWithdrawals(t *testing.T, invocation string) {
 		}
 		return stream.Interrupt(ctx, reply, session, turn, "")
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Envoy: apitest.WithdrawalListener(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID, "\x00", "not-a-message-id", message.ID)
 	key := uuid.NewString()
@@ -1394,7 +1394,7 @@ func TestAKeyedStopRecordsItsWithdrawalsWhereItsKeyCannotKeepThem(t *testing.T) 
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	logged, logger := apitest.ServerLog()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Logger: logger})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, Envoy: apitest.WithdrawalListener(t), Logger: logger})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 	apitest.RefuseKeptWithdrawals(t, database)
@@ -1422,7 +1422,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 		disconnect()
 		return frame, err
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Envoy: apitest.WithdrawalListener(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 	feed, _, _ := testserver.SubscribeRelay(t, (*api.ServerEventRelayForTest(served)))
@@ -1463,7 +1463,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 		}
 		return frame, nil
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, Envoy: apitest.WithdrawalListener(t)})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
 	response := httptest.NewRecorder()
@@ -1523,7 +1523,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		return nil
 	})
 	defer release()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, Envoy: listener})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	rejected := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	stopping.Store(true)
@@ -1699,7 +1699,7 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 				apitest.ExpectConflict(t)
 				stream, registry := agentstream.NewMemory(), metrics.New()
 				handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-					TestHooks: true, AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Metrics: registry,
+					TestHooks: true, AgentStream: stream, Envoy: apitest.WithdrawalListener(t), Metrics: registry,
 				})
 				apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 				plantWithdrawalConflicts(t, database, record.conflicts)
@@ -1754,7 +1754,7 @@ func TestAConflictBeforeAStopIsSentRunsItsRequestAgain(t *testing.T) {
 	apitest.ExpectConflict(t)
 	stream := agentstream.NewMemory()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t),
+		TestHooks: true, AgentStream: stream, Envoy: apitest.WithdrawalListener(t),
 	})
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	apitest.SeedExec(t, database, "end the first store of a point outside the database in a conflict", `

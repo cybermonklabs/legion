@@ -174,7 +174,7 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	if err := api.ServerSettleOwedDeliveriesForTest(served, t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
+	testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: listener, Relay: true})
 	testwait.Until(t, "the old invocation's owed delivery (listener keys)", func() ([]string, bool) {
 		keys := apitest.KeysOf(listener)
 		return keys, len(keys) == 1

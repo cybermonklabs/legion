@@ -24,7 +24,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Comment mentions", "before")
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{

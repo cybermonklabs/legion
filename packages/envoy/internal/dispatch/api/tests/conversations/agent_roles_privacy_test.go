@@ -27,7 +27,7 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 	holder := envoytest.Live(session, "seen")
 	holder.MachineID, holder.Roles = "example-listener", every
 	listener := envoytest.New(t, holder)
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL}), func(f *routedrives.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	type agent struct {

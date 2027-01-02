@@ -16,7 +16,7 @@ import (
 func TestCommentMentionExpectsReplyFollowsTheComment(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention receipts", "before")
 	mention := []map[string]any{{"target": "session:s1"}}
 	sendOf := func(body string) (envoytest.Send, bool) {

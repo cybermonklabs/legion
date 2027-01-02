@@ -24,7 +24,7 @@ func DirectConversationFrom(t *testing.T, login string) (http.Handler, *store.St
 func DirectConversationOn(t *testing.T, login string, options TestServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *envoytest.Envoy) {
 	t.Helper()
 	listener := apitest.SessionListener(t)
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener
 	handler, database, _ := NewTestServer(t, options)
 	root := SettledDirectMessage(t, handler, database, login)
 	reply := func(body string) *httptest.ResponseRecorder {

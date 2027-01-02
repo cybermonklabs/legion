@@ -1473,7 +1473,7 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 func TestAPostsOwnWriteListsItsPendingMentionFromItsCommit(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live(apitest.AnswersSession, "Answers", "aside", "btw", "steer"))
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", "Session answers", "The issue's spec.")
 	f := &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: "Session answers"}
 	target := "session:" + apitest.AnswersSession

@@ -38,7 +38,7 @@ func settledCommentDeliveriesOn(
 func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention mode", "before")
 
 	defaultMode := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -97,7 +97,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention reply", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -156,7 +156,7 @@ func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention error reply", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Are you there?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -210,7 +210,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	listener := envoytest.New(t)
 	listener.Around(calls.Took)
 	planner, reviewer := envoytest.Live("s1", "planner", "btw", "steer"), envoytest.Live("s2", "reviewer", "btw", "steer")
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention retry", "before")
 	single := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Retry a single mention.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -281,7 +281,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 func TestCommentMentionReadProjectionIncludesReplyChain(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention projection", "before")
 	root := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Root mention.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -307,7 +307,7 @@ func TestCommentMentionReadProjectionIncludesReplyChain(t *testing.T) {
 func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Missing role holder", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -338,7 +338,7 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask thread callback", "before")
 	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which approach?", "actor": apitest.SessionActor(),
@@ -420,7 +420,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	for _, role := range []string{"reviewer", "auditor", "moved-1", "moved-2"} {
 		listener.Hold(role, "s1")
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clock})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Route moves mid-resolution", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"route": "role:reviewer",
@@ -529,7 +529,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "tester", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused before the listener", "before")
 	if _, err := database.Pool.Exec(context.Background(), `
 		update issues set status = 'done', closed_at = now() where key = $1
@@ -600,7 +600,7 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 		replied++
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention answered mid-send", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "mentions": []map[string]any{{"target": "session:s1"}},

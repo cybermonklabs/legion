@@ -37,7 +37,7 @@ type unreadableRowCallers struct {
 
 func newUnreadableRowSeeds(t *testing.T, issuer *apitest.ServiceTokenIssuer) (*testserver.PrivateProjectRig, *testserver.UnreadableRowSeeds) {
 	t.Helper()
-	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.SessionListener(t).URL, Oidc: issuer.Verifier(t), Register: apptest.RegisterModules}, apitest.ServeDelegationForTest),
+	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: apitest.SessionListener(t), Oidc: issuer.Verifier(t), Register: apptest.RegisterModules}, apitest.ServeDelegationForTest),
 		Caller: testserver.NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, unreadableRowRestrictedProject} {
 		apitest.RequireTaken(t, "create project "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -603,7 +603,7 @@ func (*keyClaimGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEnd
 func TestAKeyedRepeatWhoseCallerLosesTheRowAfterItsGatesAnswersAsAnIDNoRowHolds(t *testing.T) {
 	t.Parallel()
 	gate := &keyClaimGate{started: make(chan struct{}, 1), release: make(chan struct{})}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.SessionListener(t).URL, Tracer: gate})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: apitest.SessionListener(t), Tracer: gate})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	issue := rig.Issue(t, apitest.PrivateTestProject, "A remark changed under a key", nil)
 	created := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
@@ -650,7 +650,7 @@ func TestAKeyedRepeatWhoseCallerLosesTheRowAfterItsGatesAnswersAsAnIDNoRowHolds(
 
 func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.SessionListener(t).URL})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Envoy: apitest.SessionListener(t)})
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	place := seeds.Place(apitest.BrokerTestProject)
 	comment, etag := seeds.CommentBody("A comment whose UUID spelling is checked.")(t, place)

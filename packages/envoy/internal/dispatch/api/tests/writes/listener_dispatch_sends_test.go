@@ -204,7 +204,7 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 	})
 	input := api.DepsInput{
 		Store: rig.database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: rig.url, Docs: documents, Events: broker,
+		Envoy: rig.url, Docs: documents, Events: broker,
 	}
 	if rig.server != nil {
 		input.AgentPublisher = rig.server.Publisher(t)
@@ -1267,11 +1267,11 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		}
 	}
 	t.Cleanup(unhold)
-	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
+	dispatch := &dispatchSendRig{url: listener, database: migratedDispatchDatabase(t)}
 	receiver := directReceiver{listener.Sessions(nil), listenerwire.DirectSendReceiver{StreamID: sends.StreamID(), Epoch: epoch}}
 	accepts := heldToTheGiveUp(t)
 	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *api.DepsInput) {
-		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), apitest.TestEnvoyAccountTokenFile(t, listener.URL)
+		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), apitest.TestEnvoyAccountTokenFile(t, listener)
 		input.EnvoyCallDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
 			return dispatchenvoy.NewDirect(client, receiver, enrolled)

@@ -523,7 +523,7 @@ func (f *v1MemberFixture) Write(t *testing.T, operation, name, method, target st
 func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	t.Helper()
 	listener := envoytest.New(t, envoytest.Live("v1-member-session", "V1 member session", "aside", "btw", "steer"))
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Settle: time.Hour})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Settle: time.Hour})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatal("the fixture needs the real document service")

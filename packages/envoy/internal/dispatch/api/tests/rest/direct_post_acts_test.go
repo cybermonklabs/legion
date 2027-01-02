@@ -328,7 +328,7 @@ func TestADirectPostCarriesUrgencyInItsAttemptAndFrame(t *testing.T) {
 func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	stopped := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
 	if stopped.Code != http.StatusCreated {
 		t.Fatalf("the switch: status=%d body=%s", stopped.Code, stopped.Body.String())
@@ -466,7 +466,7 @@ func TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept(t *testing.T) {
 		t.Errorf("unexpected request %s %s: a connected-only attempt keeps nothing for a role", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept reviewer", "before")
 	role := legionclaim.RoleToken("test", issue.Key, "reviewer")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{

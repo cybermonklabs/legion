@@ -28,6 +28,14 @@ func (e *Envoy) Hold(role, session string) {
 	}
 }
 
+// HoldAt is Hold at epoch.
+func (e *Envoy) HoldAt(role, session string, epoch uint64) {
+	e.Hold(role, session)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.epochs[role] = epoch
+}
+
 // Roles reads who holds a role from the stand-in, on clk. A nil clk is the real one.
 func (e *Envoy) Roles(clk clock.Clock) *envoy.RoleReader {
 	e.t.Helper()

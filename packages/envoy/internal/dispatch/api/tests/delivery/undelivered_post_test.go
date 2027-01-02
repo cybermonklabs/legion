@@ -37,26 +37,8 @@ const (
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
-func holds(session string, capabilities ...string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role": servedRole, "holder": session, "title": "Holder", "capabilities": capabilities,
-			"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen,
-		})
-	}
-}
-
-// holdsNoLonger answers that role's holder is session, which is gone.
-func holdsNoLonger(session string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role": servedRole, "holder": session, "holder_state": envoy.StateGone, "last_seen": apitest.ReadAsBeforeLastSeen,
-		})
-	}
-}
-
-// postRig relays posts to a role that nobody holds and that a daemon answers for, so the listener keeps
-// each one. The listener runs during before it answers.
+// postRig relays posts to a role that nobody holds, so the role service stores each one. It runs during before
+// it answers.
 type postRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -69,19 +51,17 @@ type postRig struct {
 func newPostRig(t *testing.T) *postRig {
 	t.Helper()
 	rig := &postRig{listener: envoytest.New(t)}
-	rig.listener.AnswerEachRole(func(w http.ResponseWriter, _ *http.Request) {
-		envoytest.WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + servedRole, Reason: roleholder.Unclaimed, Answering: true})
-	})
-	rig.listener.AnswerPublish(func(w http.ResponseWriter, _ *http.Request) {
+	rig.listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskRoleSend {
+			return nil
+		}
 		if rig.during != nil {
 			rig.during()
 		}
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": keptEnvelope, "kept": true, "kept_until": apitest.ReadAsBeforeLastSeen,
-		})
+		return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Stored, EventID: keptEnvelope})
 	})
 	var deps core.Deps
-	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: rig.listener.URL, EnvoyTimeout: apitest.PastAnyRun})
+	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: rig.listener, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -451,51 +431,5 @@ func TestAPostsEndAndItsCommentCommitTogether(t *testing.T) {
 				t.Errorf("the next relay left the attempt %+v, want it failed", attempt)
 			}
 		})
-	}
-}
-
-func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		end  func(t *testing.T, database *store.Store, refuses *atomic.Bool, post string)
-	}{
-		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
-		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours' where post_id = $1`, post); err != nil {
-				t.Fatalf("put the post's first try back: %v", err)
-			}
-		}},
-	} {
-		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-			t.Run(kind+", "+row.name, func(t *testing.T) {
-				t.Parallel()
-				var refuses atomic.Bool
-				listener := envoytest.New(t)
-				listener.AnswerEachRole(holds(roleHolder, "steer"))
-				listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) {
-					if refuses.Load() {
-						envoytest.WriteJSON(w, http.StatusForbidden, listenerwire.APIError{Error: "session " + roleHolder + " does not advertise steer"})
-						return
-					}
-					<-r.Context().Done()
-				})
-				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second})
-				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
-				s := testserver.DirectServer(deps)
-				post := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+servedRole).Post
-				for core.DerefForTest(testserver.IntentOfPost(t, database, post.ID).LastError) != receiptTimeout {
-					requireRelayed(t, s, post.ID)
-				}
-				row.end(t, database, &refuses, post.ID)
-				for testserver.IntentOfPost(t, database, post.ID).State == model.IntentPending {
-					requireRelayed(t, s, post.ID)
-				}
-				want := recordedAttempt{state: "failed", session: roleHolder, failure: receiptTimeout}
-				if got := attemptOfPost(t, database, post, 1); got != want {
-					t.Errorf("the attempt is\n%+v, want\n%+v", got, want)
-				}
-			})
-		}
 	}
 }

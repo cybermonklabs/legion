@@ -14,11 +14,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Send is one message of Dispatch's to a session. Text is the one line that the envelope
-// shows, and Payload the whole frame. Key is the idempotency key. Duplicate says that the stream held the
+// Send is one message of Dispatch's to a session or to a role. Text is the one line that the envelope
+// shows, and Payload the whole frame. Key is the idempotency key, and Post the event id of the post that a send to
+// a role carries. Duplicate says that the stream held the
 // message already.
 type Send struct {
 	Session            string
+	Role               string
 	Source             string
 	Key, Text, Payload string
 	Urgency            string
@@ -29,6 +31,7 @@ type Send struct {
 	Direct             *listenerwire.DirectSend
 	Duplicate          bool
 	EventID            string
+	Post               string
 }
 
 // Sends is each message that the stream took, in order, with each repeat of one.

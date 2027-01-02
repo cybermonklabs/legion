@@ -97,7 +97,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	registry := metrics.New()
 	listener := apitest.SessionListener(t)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Relay: true, Clock: clocktest.Held()})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Metrics: registry, Relay: true, Clock: clocktest.Held()})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -193,7 +193,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
 		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)
@@ -261,7 +261,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 	broadcastCopy := func(t *testing.T) (http.Handler, *store.Store, string) {
 		t.Helper()
 		listener := envoytest.New(t, apitest.BroadcastSessions...)
-		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+		handler, database := testserver.NewTargetedMessageHandler(t, listener)
 		created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner"},
 		}, "alice"))
@@ -276,7 +276,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 			name: "a message on an issue",
 			message: func(t *testing.T) (http.Handler, *store.Store, string) {
 				listener := apitest.SessionListener(t)
-				handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+				handler, database := testserver.NewTargetedMessageHandler(t, listener)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Not a direct message", "before")
 				return handler, database, apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 					"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
@@ -476,7 +476,7 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 		return nil
 	})
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database = testserver.NewTargetedMessageHandler(t, listener)
 
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Take this as typed.", "delivery": "steer",
@@ -552,7 +552,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 
 	t.Run("a reply that inherits its thread's delivery", func(t *testing.T) {
 		listener := apitest.SessionListener(t)
-		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+		handler, database := testserver.NewTargetedMessageHandler(t, listener)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Inherited delivery", "before")
 		question := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
@@ -579,7 +579,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 
 	t.Run("a broadcast", func(t *testing.T) {
 		listener := envoytest.New(t, apitest.BroadcastSessions...)
-		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+		handler, database := testserver.NewTargetedMessageHandler(t, listener)
 		created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 			"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 		}, "alice"))

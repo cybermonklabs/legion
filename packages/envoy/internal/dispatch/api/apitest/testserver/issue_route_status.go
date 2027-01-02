@@ -27,6 +27,6 @@ func CachedRouteStatusServer(t *testing.T, roster *apitest.FakeRoster) (http.Han
 
 func CachedRouteStatusServerOn(t *testing.T, roster *apitest.FakeRoster, database *store.Store) (http.Handler, *store.Store, *api.ServerForTest) {
 	t.Helper()
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: database, EnvoyURL: roster.On(t).URL, Clock: clocktest.Held()})
+	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: database, Envoy: roster.On(t), Clock: clocktest.Held()})
 	return handler, database, served
 }

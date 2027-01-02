@@ -638,7 +638,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *apitest.ReadAsBe
 	t.Helper()
 	options := testserver.TestServerOptions{}
 	if listener != nil {
-		options.EnvoyURL = listener.URL
+		options.Envoy = listener.Envoy
 		if fake == nil {
 			options.EnvoyTimeout = apitest.PastAnyRun
 		} else {

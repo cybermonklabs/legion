@@ -39,7 +39,7 @@ func TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost(t *testing.T) {
 func readyRetryOfADeletedMention(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	listener := apitest.ItemRowSessionListener(t, "steer")
-	base.Options.EnvoyURL = listener.URL
+	base.Options.Envoy = listener
 	fixture := base.Issue(t, "Mention retry behind a delete")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body":     "The withdrawn mention the Retry must not send again.",
@@ -72,7 +72,7 @@ func readyRetryOfADeletedMention(t *testing.T, base testserver.RouteFixture) api
 func readyRetryOfADeletedMessage(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	listener := apitest.ItemRowSessionListener(t, "btw")
-	base.Options.EnvoyURL, base.Options.Relay = listener.URL, true
+	base.Options.Envoy, base.Options.Relay = listener, true
 	fixture := base.Issue(t, "Message retry behind a delete")
 	message := apitest.CreateIssueMessage(t, fixture.Handler, fixture.IssueKey, map[string]any{
 		"body": "The withdrawn message the Retry must not send again.", "target": "session:s1", "delivery": "btw",

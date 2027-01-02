@@ -254,7 +254,7 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 		timers <- core.AuthTimeOfForTest(ctx)
 		return true
 	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Tracer: held})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Metrics: registry, Tracer: held})
 	agents, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +323,7 @@ func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(
 		FakePodReader: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: "alice"}, "ses-seen": {Owner: "bob"}}},
 		wait:          func() { testwait.Span(t, bindingsHeld, apitest.WhyAccessIsHeld) },
 	}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, PodView: pods})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Metrics: registry, PodView: pods})
 	apitest.CreateReferenceAPIProject(t, handler, "ROST")
 	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
 	apitest.SeedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
@@ -467,7 +467,7 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 				}
 			})
 			registry := metrics.New()
-			handler, request := row.request(t, testserver.TestServerOptions{Metrics: registry, EnvoyURL: listener.URL})
+			handler, request := row.request(t, testserver.TestServerOptions{Metrics: registry, Envoy: listener})
 			before, sum := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, row.label)
 			holding.Store(true)
 			answered := apitest.StartResultRequest(handler, request)

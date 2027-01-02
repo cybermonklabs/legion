@@ -47,7 +47,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	listener := apitest.NewKeepingListener(t, client)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})

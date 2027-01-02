@@ -48,7 +48,7 @@ type mentionRetryBehindADelete struct {
 func newMentionRetryBehindADelete(t *testing.T, title string) mentionRetryBehindADelete {
 	t.Helper()
 	listener := apitest.NewMentionListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body":     "The mention a delete withdraws while its Retry is under way.",

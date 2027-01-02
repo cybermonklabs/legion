@@ -378,7 +378,7 @@ func TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson(t *testin
 func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
 	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages?session="+apitest.ActingSession, map[string]any{

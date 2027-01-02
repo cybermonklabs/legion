@@ -31,21 +31,17 @@ const (
 
 type stoppedAgentListener struct {
 	*envoytest.Envoy
-	RefuseSends        atomic.Bool
-	StoreSends         atomic.Bool
-	NotAnswering       atomic.Bool
-	WritesFalse        atomic.Bool
-	RolesDown          atomic.Bool
-	HolderUnresponsive atomic.Bool
-	PublishAnswer      atomic.Int32
-	RoleHolder         atomic.Pointer[string]
+	RefuseSends  atomic.Bool
+	StoreSends   atomic.Bool
+	NotAnswering atomic.Bool
+	RolesDown    atomic.Bool
 
-	mu        sync.Mutex
-	sends     []string
-	publishes []map[string]any
-	handoffs  []string
+	mu       sync.Mutex
+	handoffs []string
 }
 
+// NewStoppedAgentListener is an Envoy of stopped sessions. A Legion daemon takes what goes to StoppedAgent, to
+// StoppedNewest and to HandedOffRole, whose last holder was StoppedNewest, unless NotAnswering says that none does.
 func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 	t.Helper()
 	listener := &stoppedAgentListener{Envoy: envoytest.New(t)}
@@ -59,96 +55,50 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 		switch {
 		case call.Ask == envoytest.AskRole && listener.RolesDown.Load():
 			return envoytest.Unavailable("service starting")
-		case !call.Sends():
+		case call.Ask == envoytest.AskRoleSend && call.Role == HandedOffRole && call.Send.Session == "" && !listener.NotAnswering.Load():
+			listener.handOff(StoppedNewest)
+			return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Delivered, EventID: call.Send.EventID, Holder: StoppedNewest})
+		case call.Ask != envoytest.AskResolve:
 			return nil
-		}
-		listener.mu.Lock()
-		defer listener.mu.Unlock()
-		listener.sends = append(listener.sends, call.Send.Session)
-		switch {
 		case listener.RefuseSends.Load():
 			return envoytest.NoSession(call.Send.Session)
 		case listener.StoreSends.Load():
 			return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
 		}
-		listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", call.Send.Session))
+		listener.handOff(call.Send.Session)
 		return nil
 	})
-	listener.AnswerEachRole(func(w http.ResponseWriter, r *http.Request) {
-		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-		holder := listener.RoleHolder.Load()
-		if holder == nil {
-			refusal := map[string]any{"error": "no holder for role " + role, "reason": roleholder.Unclaimed}
-			if answering := !listener.NotAnswering.Load(); answering || listener.WritesFalse.Load() {
-				refusal["answering"] = answering
-			}
-			envoytest.WriteJSON(w, http.StatusNotFound, refusal)
-			return
-		}
-		state := listenerwire.ResolvedLive
-		if listener.HolderUnresponsive.Load() {
-			state = listenerwire.ResolvedUnresponsive
-		}
-		envoytest.WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
-			Role: role, Holder: *holder, HolderState: listenerwire.SessionState(state), Title: "planner " + *holder,
-			Capabilities: []string{"aside", "btw", "steer"},
-		})
-	})
-	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) { listener.publish(t, w, r) })
 	return listener
 }
 
-func (l *stoppedAgentListener) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	var input map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		t.Errorf("decode a publish for a role: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.publishes = append(l.publishes, input)
-	count := len(l.publishes)
-	topic, _ := input["topic"].(string)
-	name, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
-	claim, err := contracts.RoleClaimOf(name)
-	if !isRole || err != nil {
-		t.Errorf("read the role of the publish on %q: %v", topic, err)
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	switch {
-	case l.PublishAnswer.Load() == http.StatusOK:
-		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
-			"event_id": "delivered-" + strconv.Itoa(count), "topic": topic, "holder": "woken", "holder_state": "live",
-		})
-	case l.PublishAnswer.Load() == http.StatusNotFound:
-		envoytest.WriteJSON(w, http.StatusNotFound, map[string]any{
-			"error": "no holder for role " + claim.Key, "reason": "unclaimed", "claim_revision": 0,
-		})
-	case claim.Key == HandedOffRole && !l.NotAnswering.Load():
-		l.handoffs = append(l.handoffs, listenerwire.LegionHandoffSubject("test", StoppedNewest))
-		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
-			"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": StoppedNewest,
-		})
-	default:
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-" + strconv.Itoa(count), "topic": topic, "kept": true,
-			"kept_reason": "unclaimed", "kept_until": 1793003600000,
-		})
-	}
+// Claim makes session, which is at work, the holder of role.
+func (l *stoppedAgentListener) Claim(role, session string) {
+	l.Set(envoytest.Live(session, "planner "+session, "aside", "btw", "steer"))
+	l.Hold(role, session)
 }
 
+func (l *stoppedAgentListener) handOff(session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.handoffs = append(l.handoffs, listenerwire.LegionHandoffSubject("test", session))
+}
+
+// Sent is the session of each send to a session, in order.
 func (l *stoppedAgentListener) Sent() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string{}, l.sends...)
+	sent := []string{}
+	for _, call := range l.Each(envoytest.AskResolve) {
+		sent = append(sent, call.Send.Session)
+	}
+	return sent
 }
 
-func (l *stoppedAgentListener) Published() []map[string]any {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]map[string]any{}, l.publishes...)
+// Published is each send to a role, in order.
+func (l *stoppedAgentListener) Published() []envoytest.Send {
+	published := []envoytest.Send{}
+	for _, call := range l.Each(envoytest.AskRoleSend) {
+		published = append(published, *call.Send)
+	}
+	return published
 }
 
 func (l *stoppedAgentListener) HandedOff() []string {

@@ -27,7 +27,7 @@ import (
 func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, NoAgentPublisher: true, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, NoAgentPublisher: true, Relay: true})
 
 	created := apitest.PostAgentMessage(t, handler, "ghost", map[string]any{
 		"body": "Anyone there?", "delivery": "aside",
@@ -68,7 +68,7 @@ func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T)
 func TestASessionAcceptsAQueuedAttemptAsItsTurn(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Take this as your turn.", "delivery": "aside",
@@ -98,7 +98,7 @@ func TestASessionAcceptsAQueuedAttemptAsItsTurn(t *testing.T) {
 func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	ctx := context.Background()
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
@@ -138,7 +138,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
@@ -368,7 +368,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listener := apitest.StoppedAndLive(t)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 			judged := row.judge(t, switchRuleRig{handler: handler, database: database, served: served})
 			for _, attempt := range judged {
 				switch {
@@ -493,7 +493,7 @@ func (rig switchRuleRig) sweep(t *testing.T) {
 func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
 	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages?session="+apitest.ActingSession, map[string]any{
@@ -519,7 +519,7 @@ func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing
 func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	direct := testserver.DirectServer(deps)
 	ctx := context.Background()
 

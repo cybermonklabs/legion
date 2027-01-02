@@ -19,7 +19,7 @@ func RequireNoSessionNode(t *testing.T, database *store.Store, session, why stri
 }
 
 // FailingSendListener is the URL of an Envoy that knows sessions and refuses each send.
-func FailingSendListener(t *testing.T, sessions ...string) string {
+func FailingSendListener(t *testing.T, sessions ...string) *envoytest.Envoy {
 	t.Helper()
 	stand := envoytest.New(t)
 	for _, id := range sessions {
@@ -31,5 +31,5 @@ func FailingSendListener(t *testing.T, sessions ...string) string {
 		}
 		return nil
 	})
-	return stand.URL
+	return stand
 }

@@ -30,7 +30,7 @@ import (
 func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{
 		"body":        "Stand down and report status.",
@@ -123,7 +123,7 @@ func sendTargets(response apitest.BroadcastResponse) []string {
 func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	body := "Three things:\n\n1. **Stop** the deploy\n2. Check `dispatch-deploy.yml`\n3. Report on dispatch://CORE-1\n"
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
@@ -157,7 +157,7 @@ func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
@@ -233,7 +233,7 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner"},
@@ -299,7 +299,7 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"},
@@ -332,7 +332,7 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 		}
 		return nil
 	})
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
@@ -370,7 +370,7 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -422,7 +422,7 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 		return nil
 	})
 	logged, logger := apitest.ServerLog()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Logger: logger})
 	before := len(logged.String())
 	const path = "/api/v2/broadcasts"
 	response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{
@@ -469,8 +469,8 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	expired, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
+	expired, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Store: database})
 	*api.ServerBroadcastResolveBudgetForTest(served) = time.Nanosecond
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
@@ -525,7 +525,7 @@ func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
 	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
 	listener := envoytest.New(t, rows...)
 	listener.Before(hold)
-	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 
 	response := apitest.PostBroadcast(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": ids}, "alice")
 	if response.Code != http.StatusCreated {
@@ -545,7 +545,7 @@ func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
 func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner"},
@@ -586,7 +586,7 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 
 	tooMany := make([]string, contracts.MaxBroadcastRecipients+1)
 	for index := range tooMany {
@@ -642,7 +642,7 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("planner", "Planner", "btw", "steer"), envoytest.Live("priv=held", "Held", "btw", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	broadcasts := func() int {
 		t.Helper()
 		var count int
@@ -686,7 +686,7 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		}
 		return nil
 	})
-	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 
 	var response *httptest.ResponseRecorder
 	testwait.Returns(t, "the create to answer while every listener send is held", func() {
@@ -765,7 +765,7 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 		}
 	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
+		Envoy: listener, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
 
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
@@ -839,7 +839,7 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 				want = append(want, sessionID)
 			}
 			listener := envoytest.New(t, broadcastSessions(live)...)
-			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+			handler, database := testserver.NewTargetedMessageHandler(t, listener)
 
 			created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, handler, map[string]any{
 				"body": "Keep this recipient order.", "delivery": "btw", "session_ids": requested,

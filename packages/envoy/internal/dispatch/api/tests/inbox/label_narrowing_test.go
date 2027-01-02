@@ -90,7 +90,7 @@ func labelsOfExample(name string) []string {
 func seedLabeledHistory(t *testing.T) labeledHistory {
 	t.Helper()
 	listener := apitest.SessionListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	history := labeledHistory{handler: handler, database: database, names: map[string]string{}}
 	apitest.CreateTestProject(t, handler, "TEST")
 

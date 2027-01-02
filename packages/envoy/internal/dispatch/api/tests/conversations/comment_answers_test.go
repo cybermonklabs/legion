@@ -289,7 +289,7 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A callback's reply", "before")
 
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The root."}, "alice")

@@ -39,7 +39,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Run("different sessions", func(t *testing.T) {
 		clock := clocktest.Held()
 		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "reviewer", "steer"))
-		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
@@ -62,7 +62,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 		clock := clocktest.Held()
 		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 		listener.Hold("reviewer", "s1")
-		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",
@@ -137,7 +137,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	})
 	var served *api.ServerForTest
 	var database *store.Store
-	handler, database, _, served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clocktest.Held()})
+	handler, database, _, served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true, Clock: clocktest.Held()})
 	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 	}
@@ -204,7 +204,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention stranded after its send", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The retry's sender will not come back.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -247,7 +247,7 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 				listener.AddSession(session, apitest.FakeSession{Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true})
 			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
+				Envoy: listener.Envoy, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention answered between two tries", "before")
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -285,7 +285,7 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 		mentioned: {Title: "a mentioned session", Capabilities: apitest.QueuedModes},
 		targeted:  {Title: "a targeted session", Capabilities: apitest.QueuedModes},
 	})
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Envoy)
 	issue := apitest.CreateInteractionIssue(t, handler, "SETTLE", "A settle states its session", "before")
 
 	t.Run("comment mention", func(t *testing.T) {
@@ -401,7 +401,7 @@ func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *
 				}
 				settled <- struct{}{}
 			})
-			handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			handler, database = testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 			id := postTo(t, handler, kind, "Answered before the send returned")
 			testwait.Receive(t, "the earlier release to settle the send", settled)
 			intents := testserver.AwaitIntentsSettled(t, database, id)
@@ -421,7 +421,7 @@ func TestAReplyToADeliveredAttemptLeavesItsClaimAndItsReceipt(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			listener := newAnsweringListener(t, func(string, string, int) {})
-			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 			id := postTo(t, handler, kind, "Answered after the send returned")
 			testserver.AwaitIntentsSettled(t, database, id)
 			if _, err := database.Pool.Exec(t.Context(),

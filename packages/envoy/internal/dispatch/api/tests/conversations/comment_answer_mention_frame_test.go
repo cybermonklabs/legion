@@ -23,7 +23,7 @@ import (
 func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "tester", "steer"))
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	apitest.CreateTestProject(t, handler, "OWN")
 	frameOf := func(t *testing.T, comment string, attempt int) mentionFrame {
 		t.Helper()

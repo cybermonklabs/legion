@@ -28,7 +28,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.BrokerTestSession: {Title: "alice's agent", Capabilities: apitest.QueuedModes},
 	})
-	rig := testserver.NewIdentityRigOn(t, listener.URL)
+	rig := testserver.NewIdentityRigOn(t, listener.Envoy)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-proving-the-ask-threads-session"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))

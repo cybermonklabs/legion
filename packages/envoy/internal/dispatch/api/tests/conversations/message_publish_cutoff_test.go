@@ -108,7 +108,7 @@ func newQueuedPublishRig(t *testing.T, takeover time.Duration, stored bool, unan
 	t.Helper()
 	rig := &queuedPublishRig{clock: clocktest.Held()}
 	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: apitest.StoppedAndLive(t).URL, Clock: rig.clock, TakeoverWindow: takeover,
+		Envoy: apitest.StoppedAndLive(t).Envoy, Clock: rig.clock, TakeoverWindow: takeover,
 		AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			rig.published = append(rig.published, envelope)
 			if try := len(rig.published) - 1; try < len(unanswered) {
@@ -421,7 +421,7 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 			listener, sends := sendFindsNoSessionListener(t)
 			fake, publishes := apitest.NewFixedStartFake(), 0
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: fake, TakeoverWindow: shortTakeoverWindow,
+				Envoy: listener, Clock: fake, TakeoverWindow: shortTakeoverWindow,
 				AgentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
 					publishes++
 					return false, row.answer
@@ -481,7 +481,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			released, releasePublish := apitest.HeldUntilReleased(t)
 			defer releasePublish()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow, Relay: true,
+				Envoy: listener.Envoy, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow, Relay: true,
 				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					publishing <- envelope
 					<-released
@@ -555,7 +555,7 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			listener := apitest.NewMentionListener(t)
-			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clocktest.Held()})
 			var post string
 			if err := database.Pool.QueryRow(ctx, `
 				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A post each build retried.', $1)

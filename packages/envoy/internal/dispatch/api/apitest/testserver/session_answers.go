@@ -57,7 +57,7 @@ func NewAnswersFixtureServing(t *testing.T, options TestServerOptions, prepare .
 	for _, prepare := range prepare {
 		prepare(listener)
 	}
-	options.EnvoyURL, options.Relay = listener.URL, true
+	options.Envoy, options.Relay = listener, true
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")

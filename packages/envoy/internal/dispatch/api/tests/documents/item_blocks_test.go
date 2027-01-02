@@ -299,7 +299,7 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message blocks", "before")
 	cited := "dispatch://" + issue.Key
 

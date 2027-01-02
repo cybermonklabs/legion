@@ -198,7 +198,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	storedBody := apitest.UnshownText("The **deploy** is held: send status, please.")
 	unstoredBody := apitest.UnshownText("The *rollback* is rehearsed: carry on, all of you.")
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	send := func(body string) string {
 		t.Helper()
 		sent := apitest.PostBroadcast(t, handler, map[string]any{

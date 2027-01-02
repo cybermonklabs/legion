@@ -129,10 +129,12 @@ const (
 	// AskRole is the question who holds a role, and AskEveryRole who holds each of them.
 	AskRole      = "role"
 	AskEveryRole = "every role"
+	// AskRoleSend is a send to a role.
+	AskRoleSend = "role send"
 )
 
-// Call is one question of Dispatch's, or one message that it stores. Send is set for AskResolve and AskStore,
-// Read is the word of an AskRead, and Role the role of an AskRole.
+// Call is one question of Dispatch's, or one message that it stores. Send is set for AskResolve, AskStore
+// and AskRoleSend, Read is the word of an AskRead, and Role the role of an AskRole or an AskRoleSend.
 type Call struct {
 	Ask      string
 	Read     string
@@ -152,7 +154,7 @@ func (c Call) LooksUp(session string) bool {
 }
 
 // Sends says whether the call is the first step of a send.
-func (c Call) Sends() bool { return c.Ask == AskResolve }
+func (c Call) Sends() bool { return c.Ask == AskResolve || c.Ask == AskRoleSend }
 
 func (c Call) String() string {
 	named := c.Sessions
@@ -434,7 +436,7 @@ func ended(ctx context.Context, call Call, err error) error {
 	switch {
 	case ctx.Err() == nil || !errors.Is(err, ctx.Err()):
 		return err
-	case call.Ask == AskResolve:
+	case call.Ask == AskResolve, call.Ask == AskRoleSend:
 		return &envoybus.ErrMayHaveActed{Err: err}
 	case call.Ask == AskStore:
 		return fmt.Errorf("%w: %w", envoybus.ErrUnacknowledged, err)

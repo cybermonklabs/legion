@@ -105,7 +105,7 @@ var iapChanges = []iapChange{
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.Signing.KeyID()))
 		changed := iap.Identity
-		changed.Verifier = oidc.NewIAPVerifierOn(apitest.IapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.Clock)
+		changed.Verifier = oidc.NewIAPVerifierOn(apitest.IapSocketAudience, oidc.NewKeysAt(rotated()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.Clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap apitest.IapSocketKeys) identity.IAPIdentity {

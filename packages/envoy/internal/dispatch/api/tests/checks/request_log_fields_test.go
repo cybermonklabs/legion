@@ -113,7 +113,7 @@ func newRequestReadRig(t *testing.T) (rig failedReadRig, settle func()) {
 	reader := &apitest.OnePrincipalIdentity{LoginField: "alice", PrincipalField: apitest.DrivePrincipal}
 	options.Identity = reader
 	options.GithubOAuth = githuboauth.New("Iv1.test", "not-a-secret", options.GithubAPIBase, options.GithubAPIBase)
-	options.EnvoyURL = (&apitest.FakeRoster{}).On(t).URL
+	options.Envoy = (&apitest.FakeRoster{}).On(t)
 	options.Logger = slog.Default()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	reader.Header = apitest.HeaderIdentity(database)

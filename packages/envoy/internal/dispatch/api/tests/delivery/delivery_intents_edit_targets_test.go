@@ -28,7 +28,7 @@ import (
 func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit names eleven targets", "before")
 
 	names := make([]string, 0, conversations.MaxCommentMentionsForTest+1)

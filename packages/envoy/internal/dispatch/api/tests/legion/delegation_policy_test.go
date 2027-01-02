@@ -106,8 +106,8 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 
 func TestDelegationPolicyInventory(t *testing.T) {
 	t.Parallel()
-	listenerURL, sends := apitest.DelegationListener(t, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL, Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
+	stand, sends := apitest.DelegationListener(t, nil)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Envoy: stand, Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "delegation-policy-population"
 	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))

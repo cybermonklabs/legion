@@ -41,7 +41,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	}
 	modes := []string{"btw", "aside", "steer"}
 	listener := envoytest.New(t, envoytest.Live("s1", "limited", modes...), envoytest.Live("s2", "full", modes...), envoytest.Live("s3", "unbound", modes...))
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Envoy: listener})
 	testserver.RelayBesideServing(t, f.Handler)
 	for _, login := range []string{subscriber, named} {
 		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
@@ -116,7 +116,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	listener := apitest.NewMentionListener(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	const subscriber = "deadline-subscriber@example.com"
 	testserver.SeedMember(t, f.Database, f.Deps, subscriber, "full", "")
 	issue := f.Project(t, "FRAMEBOUND")

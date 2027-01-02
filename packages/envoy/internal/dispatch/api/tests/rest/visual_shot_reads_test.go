@@ -416,7 +416,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	serverClock := clocktest.New(time.Now())
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:                  traced,
-		EnvoyURL:               listener.URL,
+		Envoy:               listener,
 		AgentSecretsURL:        broker.Server.URL,
 		ListenerRosterUncached: true,
 		Identity:               cookies,

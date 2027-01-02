@@ -41,7 +41,7 @@ func broadcastCount(t *testing.T, handler http.Handler) int {
 func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostBroadcastKeyed(t, handler, map[string]any{
@@ -101,7 +101,7 @@ func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		}
 		return nil
 	})
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener)
 	send := func(key string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostBroadcastKeyed(t, handler, map[string]any{
@@ -153,7 +153,7 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 		return nil
 	})
 	clock := clocktest.Held()
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	send := func() *httptest.ResponseRecorder {
 		return apitest.PostBroadcastKeyed(t, handler, map[string]any{
 			"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
@@ -206,7 +206,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	listener := envoytest.New(t, broadcastSessions(requested)...)
 	lapsed, lapse := lapsedStore(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: lapsed, EnvoyURL: listener.URL,
+		Store: lapsed, Envoy: listener,
 	})
 	direct := testserver.DirectServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}

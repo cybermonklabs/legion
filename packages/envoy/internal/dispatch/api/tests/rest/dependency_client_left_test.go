@@ -95,7 +95,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	}
 	move := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
 		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-			EnvoyURL: held, EnvoyDirectory: func(*envoy.Client) envoy.Directory { return deps.Envoy }, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
+			Envoy: held, EnvoyDirectory: func(*envoy.Client) envoy.Directory { return deps.Envoy }, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
 		})
 		box := testserver.NewBrokerCaller(t)
 		answer := apitest.PersonScopedTokenAnswer(box.Jkt)

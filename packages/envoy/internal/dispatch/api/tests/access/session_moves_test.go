@@ -170,7 +170,7 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 			}
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+				Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 			})
 			const token = "box-token-of-the-source"
 			answer := apitest.PersonScopedTokenAnswer(box.Jkt)
@@ -292,7 +292,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 			})
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+				Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 			})
 			assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
 				map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
@@ -332,7 +332,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	session.LiveMove = &listenerwire.LiveMoveRegistration{SessionID: session.ID, RegistrationPrincipal: "person:marin@example.com"}
 	listener := envoytest.New(t, session)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t),
+		Envoy: listener, Oidc: issuer.Verifier(t),
 		SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
 	const destination = "019a0000-1234-7000-8000-000000000003"
@@ -599,7 +599,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	session := envoytest.Live(apitest.BrokerTestSession, "the box's session")
 	session.LiveMove = &listenerwire.LiveMoveRegistration{SessionID: session.ID, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: caller.Jkt}
 	listener := envoytest.New(t, session)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	const token = "box-session-with-no-consumers"
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	answer.Machine = "box@project.iam.gserviceaccount.com"
@@ -642,7 +642,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 			listener := envoytest.New(t, session)
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+				Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 			})
 			const token = "box-token-of-the-source"
 			answer := apitest.PersonScopedTokenAnswer(row.presenting.Jkt)
@@ -689,7 +689,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	}
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+		Envoy: listener, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
 	type writer func(string, string, any) *httptest.ResponseRecorder
 	actorOn := func(caller *testserver.BrokerCaller, key, session, person, machine string, pod bool, sandboxUID string) writer {
@@ -882,7 +882,7 @@ func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
 	listener := envoytest.New(t, stopped)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL:             listener.URL,
+		Envoy:             listener,
 		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
 		SessionMoveConsumers: []core.ServiceSubject{watch},
 		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: legacyAccount},

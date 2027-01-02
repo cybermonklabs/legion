@@ -33,7 +33,7 @@ type IntentRig struct {
 func NewIntentRig(t *testing.T, project string, listener *apitest.ReadAsBeforeListener, fake *clocktest.Fake, options TestServerOptions) *IntentRig {
 	t.Helper()
 	listened := apitest.NewListenerLog(listener.Envoy)
-	options.EnvoyURL = listener.URL
+	options.Envoy = listener.Envoy
 	if fake == nil {
 		options.EnvoyTimeout = apitest.PastAnyRun
 	} else {

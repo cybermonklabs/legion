@@ -42,7 +42,7 @@ func DelegationWireAnswer(t *testing.T, jkt, session string) string {
 
 // DelegationListener is the URL of roles, or of an Envoy on which every session is live, and the count of what
 // was sent to sessions there.
-func DelegationListener(t *testing.T, roles *RoleRouteListener) (string, *atomic.Int64) {
+func DelegationListener(t *testing.T, roles *RoleRouteListener) (*envoytest.Envoy, *atomic.Int64) {
 	t.Helper()
 	if roles == nil {
 		roles = NewRoleRouteListener(t)
@@ -52,7 +52,7 @@ func DelegationListener(t *testing.T, roles *RoleRouteListener) (string, *atomic
 		sends.Add(1)
 		return nil
 	})
-	return roles.URL, sends
+	return roles, sends
 }
 
 func RequireDelegationStatus(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {

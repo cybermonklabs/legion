@@ -65,7 +65,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 	a.Dir, a.MachineID, a.Host, a.TmuxPlace = "/w/a", "box-a", "host-a", tmuxPlace(t)
 	c.Dir, c.MachineID, c.Host = "/w/c", "box-c", "host-c"
 	listener := envoytest.New(t, stalled, b, a, c)
-	handler := testserver.AgentsHandler(t, listener.URL)
+	handler := testserver.AgentsHandler(t, listener)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/agents: status %d: %s", response.Code, response.Body.String())
@@ -123,7 +123,7 @@ type statesRig struct {
 func newStatesRig(t *testing.T, sessions ...envoytest.Session) *statesRig {
 	t.Helper()
 	listener := envoytest.New(t, sessions...)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	return &statesRig{handler: handler, served: served, listener: listener}
 }
 
@@ -448,5 +448,5 @@ func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	}
 	refilling := envoytest.New(t)
 	refilling.Before(func(context.Context, envoytest.Call) error { return envoytest.Refilling(7 * time.Second) })
-	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, testserver.AgentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, testserver.AgentsHandler(t, refilling), http.MethodGet, target, nil, "alice"), "7")
 }

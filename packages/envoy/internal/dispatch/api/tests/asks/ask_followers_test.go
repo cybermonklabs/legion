@@ -36,7 +36,7 @@ import (
 func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Follower caller boundary", "# Spec")
 	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asker", "Ship it?")
 	comment := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{

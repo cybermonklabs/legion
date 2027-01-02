@@ -149,7 +149,7 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 		return nil
 	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun,
+		Store: database, Envoy: listener, EnvoyTimeout: apitest.PastAnyRun,
 	})
 	(*api.ServerBeforeDeliveryCommitForTest(served)) = func(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 		intents, err := testserver.ReadDeliveryIntents(ctx, tx, `post_id = $1`, write.PostID)

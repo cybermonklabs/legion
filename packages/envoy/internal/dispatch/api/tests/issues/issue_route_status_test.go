@@ -306,7 +306,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 func stateRosterServer(t *testing.T, now time.Time, sessions ...envoytest.Session) *api.ServerForTest {
 	t.Helper()
 	listener, held := envoytest.New(t, sessions...), clocktest.New(now)
-	directory := listener.Directory(held)(envoy.New(listener.URL, envoy.WithClock(held)))
+	directory := listener.Directory(held)(envoy.New(listener, envoy.WithClock(held)))
 	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: directory, Clock: held}, Lifetime: context.Background()})
 }
 
@@ -703,7 +703,7 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
 	testcleanup.Add(t, release)
-	_, _, _, first := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	_, _, _, first := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(first))) = apitest.PastTheRun
 	_, second := secondRouteStatusServer(t, first)
 

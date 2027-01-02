@@ -49,7 +49,7 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 			t.Parallel()
 			front := apitest.NewListenerLog(tc.listener(t))
 			release := front.Hold(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.URL, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: front.Envoy, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention on its way", "before")
 			target := "session:" + tc.session
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{

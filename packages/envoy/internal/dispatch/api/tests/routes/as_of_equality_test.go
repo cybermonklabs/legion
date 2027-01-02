@@ -425,7 +425,7 @@ func asOfReadWrites(statements []string) []string {
 // before now, and refuses one a second more than seven days before the cut 400.
 func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t)})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: apitest.NewAsOfListener(t)})
 	const project = "ASOW"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The window"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Windows count from the cut"}).Key

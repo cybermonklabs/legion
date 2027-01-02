@@ -56,7 +56,7 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener := apitest.NewMentionListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clock, Relay: true})
 	release := listener.HoldSends("s1", "s2", "s3")
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentions after the answer", "before")
@@ -99,7 +99,7 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	t.Parallel()
 	clock := clocktest.Held()
 	listener := apitest.NewMentionListener(t)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clock, Relay: true})
 	release := listener.HoldSends("s1")
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
@@ -143,7 +143,7 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	clock := clocktest.Held()
 	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock,
+		Envoy: listener.Envoy, Clock: clock,
 	})
 	release := listener.HoldSends("s1")
 	defer release()
@@ -232,7 +232,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	t.Parallel()
 	listener := apitest.NewMentionListener(t)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
+		Envoy: listener.Envoy, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := listener.Stall("s1")

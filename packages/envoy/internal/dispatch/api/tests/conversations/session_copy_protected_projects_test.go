@@ -57,7 +57,7 @@ func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.
 			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 				"asker": {Title: "asker", Capabilities: modes}, "s2": {Title: "tester", Capabilities: modes},
 			})
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			apitest.SeedExec(t, rig.Database, "the projects", `insert into projects (key, name, default_assignee) values ('OPEN', 'Open', 'alice'), ('OTHER', 'Other', 'alice')`)
 			caller := testserver.NewBrokerCaller(t)
 			asking := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -109,7 +109,7 @@ func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			apitest.SeedExec(t, rig.Database, "the project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
 			asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", map[string]any{"body": "Where is it?", "delivery": "steer"}, "alice")).ID
 			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
@@ -319,7 +319,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
 			handler, database, deps := rig.Handler, rig.Database, rig.Deps
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)

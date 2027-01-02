@@ -99,7 +99,7 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit keeps the party", "before")
 	design := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design\n")
 	runbook := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
@@ -161,7 +161,7 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit adds a reference that is no target", "before")
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Text before the edit.",
@@ -198,7 +198,7 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An edit removes the party", "before")
 	design := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design\n")
 	designRef := projectDocumentRef(design)

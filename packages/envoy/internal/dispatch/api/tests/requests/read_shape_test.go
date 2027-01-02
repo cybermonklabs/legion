@@ -217,8 +217,8 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheAgentsListNotesWhatItWasAskedForAndNoID(t *testing.T) {
-	envoyURL := envoytest.New(t, apitest.StatesSession("ses-shape-a", "role-shape")).URL
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	stand := envoytest.New(t, apitest.StatesSession("ses-shape-a", "role-shape"))
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: stand})
 	logged := apitest.CaptureLog(t)
 	for query, want := range map[string]string{
 		"ids=ses-shape-a":                  "ids=set",

@@ -27,7 +27,7 @@ func NewOwnDismissFixture(t *testing.T) *OwnDismissFixture {
 	t.Helper()
 	listener := apitest.SessionListener(t)
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{
-		EnvoyURL: listener.URL, ParentStatusRuleProjects: []string{"OWND"},
+		Envoy: listener, ParentStatusRuleProjects: []string{"OWND"},
 	})
 	handler, database := rig.Handler, rig.Database
 	daemon := NewBrokerCaller(t)

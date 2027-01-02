@@ -309,7 +309,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 			}
 			listener := apitest.NewRoleRouteListener(t)
 			listener.Claim("carried-answer", "ses_carried_answer", true)
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Envoy: listener.Envoy, Relay: true})
 			testserver.RequireAnswerTargetInThread(t, handler, "/api/v1/messages/"+answer, answer, "role:carried-answer")
 			repeatPath := "/api/v1/messages/" + root + "/reply"
 			input := apitest.SessionAnswerOf("ses_carried_answer", "An old answer.")

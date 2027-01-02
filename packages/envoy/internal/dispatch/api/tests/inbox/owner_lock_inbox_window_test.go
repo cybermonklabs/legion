@@ -39,7 +39,7 @@ type inboxWindow struct {
 func newInboxWindow(t *testing.T, away bool) inboxWindow {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: apitest.ItemRowSessionListener(t, "btw").URL, InboxStatementBound: apitest.PastTheRun,
+		Envoy: apitest.ItemRowSessionListener(t, "btw"), InboxStatementBound: apitest.PastTheRun,
 	})
 	window := inboxWindow{handler: handler, database: database, deps: deps}
 	leftIssue := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key

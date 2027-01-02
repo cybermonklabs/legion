@@ -49,7 +49,7 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
 			testcleanup.Add(t, release)
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 			served.Rosters.Ttl = aheadTTL
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "role:sre"), "ses-asks", "Routed question?")
 			seedStoredAnswer(t, served, withinTheLead)
@@ -93,7 +93,7 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 			t.Parallel()
 			roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
 			roster.Set("s1")
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(), Tracer: snapshot})
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: clocktest.Held(), Tracer: snapshot})
 			served.Rosters.Ttl = apitest.PastTheRun
 			other, _ := secondRouteStatusServer(t, served)
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")

@@ -32,7 +32,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Store: database})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Store: database})
 	sent := apitest.PostAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice", "press-1")
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("alice's keyed send: status=%d body=%s", sent.Code, sent.Body.String())

@@ -18,18 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func AgentsHandler(t *testing.T, envoyURL string) http.Handler {
+func AgentsHandler(t *testing.T, stand *envoytest.Envoy) http.Handler {
 	t.Helper()
-	return AgentsHandlerWithStore(t, envoyURL, storetest.Open(t))
+	return AgentsHandlerWithStore(t, stand, storetest.Open(t))
 }
 
-func AgentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store) http.Handler {
+func AgentsHandlerWithStore(t *testing.T, stand *envoytest.Envoy, database *store.Store) http.Handler {
 	t.Helper()
 	deps := core.Deps{
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       DirectoryAt(t, envoyURL),
+		Envoy:       DirectoryAt(t, stand),
 	}
 	mux := http.NewServeMux()
 	served := app.MountForTest(mux, t.Context(), deps)

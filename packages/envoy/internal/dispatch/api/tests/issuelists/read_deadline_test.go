@@ -62,7 +62,7 @@ func TestAStreamedListingTakesLongerThanTheDefaultForItsRosterAndAgainForItsFirs
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-read-bounds", "read-bounds")
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements, EnvoyURL: roster.On(t).URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements, Envoy: roster.On(t)})
 	const issues, slow = 12, 25 * time.Second
 	seedSmallStreamIssues(t, database, "RDL", issues)
 	apitest.SeedExec(t, database, "route the issues", `update issues set route = 'role:read-bounds' where project_key = 'RDL'`)

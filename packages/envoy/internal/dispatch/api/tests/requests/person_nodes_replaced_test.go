@@ -530,7 +530,7 @@ func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
 // row would show in any page that still came from there.
 func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	t.Parallel()
-	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}
+	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: testserver.NewIdentityListener(t)})}
 	issue := seedReplacedPersonNodes(t, rig.Handler, rig.Database)
 	replaced := replacedPersonNodesHandler(t, rig.Served)
 	same := func(reader, target string, trees bool) *httptest.ResponseRecorder {

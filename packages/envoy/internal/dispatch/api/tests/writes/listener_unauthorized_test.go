@@ -27,7 +27,7 @@ func TestAListenerRefusingTheTokenSettlesTheSendAtOnce(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionsAtListener: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true, SessionsAtListener: true})
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
 		map[string]any{"body": "Token refused", "delivery": "steer"}, "alice")

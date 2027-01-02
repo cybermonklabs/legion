@@ -935,7 +935,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	first := envoytest.Live("ses-first", "First fixture").SeenAt(seen)
 	second := envoytest.Live("ses-second", "Second fixture").SeenAt(seen.Add(-time.Second))
 	listener := envoytest.New(t, first, second)
-	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	socket, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1150,7 +1150,7 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				fillers[n] = fmt.Sprintf("ses-filler-%03d", n)
 				listener.Set(envoytest.Live(fillers[n], "").SeenAt(seen.Add(200 * time.Millisecond)))
 			}
-			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 			issue := testserver.CreateTestIssue(t, mux, "RSTR", "Fixture claim")
 			apitest.SeedExec(t, db, "the last session's claim", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, last)
@@ -1199,9 +1199,9 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
 	t.Parallel()
 	seen := time.Now().Add(-time.Minute)
-	envoyURL := envoytest.New(t, apitest.StatesSession("ses-a-older").SeenAt(seen), apitest.StatesSession("ses-b-newer").SeenAt(seen.Add(time.Second))).URL
+	stand := envoytest.New(t, apitest.StatesSession("ses-a-older").SeenAt(seen), apitest.StatesSession("ses-b-newer").SeenAt(seen.Add(time.Second)))
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
-	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, PodView: reader})
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: stand, PodView: reader})
 	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
 	}

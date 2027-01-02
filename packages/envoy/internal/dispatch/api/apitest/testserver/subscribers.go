@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func NewSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
+func NewSubscribersHandler(t *testing.T, database *store.Store, stand *envoytest.Envoy) http.Handler {
 	t.Helper()
-	return SubscribersHandlerOn(t, database, envoyURL, events.NewBroker())
+	return SubscribersHandlerOn(t, database, stand, events.NewBroker())
 }
 
-func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, broker *events.Broker) http.Handler {
+func SubscribersHandlerOn(t *testing.T, database *store.Store, stand *envoytest.Envoy, broker *events.Broker) http.Handler {
 	t.Helper()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: apitest.TestOrigins, Settle: 20 * time.Millisecond,
@@ -34,8 +34,8 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, 
 		ServerURL:      "https://dispatch.example",
 		Docs:           documentService,
 		Events:         broker,
-		EnvoyURL:       envoyURL,
-		EnvoyDirectory: directoryAt(t, envoyURL, nil, 0),
+		Envoy:       stand,
+		EnvoyDirectory: directoryAt(t, stand, nil, 0),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

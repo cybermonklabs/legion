@@ -606,7 +606,7 @@ func TestARefusalAndAWritesAnswerNameAHiddenAgentWithoutItsOrigin(t *testing.T) 
 	t.Parallel()
 	live := &apitest.LiveRegistry{}
 	live.Set(agentNamingPrivate)
-	rig := newOriginRig(t, testserver.TestServerOptions{EnvoyURL: apitest.ClaimListener(t, live, func(int) {}).URL})
+	rig := newOriginRig(t, testserver.TestServerOptions{Envoy: apitest.ClaimListener(t, live, func(int) {})})
 	require := func(what string, response *httptest.ResponseRecorder, status int, holder, member, session string, hidden bool) {
 		t.Helper()
 		apitest.RequireTaken(t, what, response, status)

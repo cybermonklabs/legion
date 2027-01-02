@@ -121,7 +121,7 @@ func TestClaimRefusalNamesTheHolderAndOnlyWhatTheRouteOffers(t *testing.T) {
 	live.Set("session-one")
 	lookups := make(chan int, 8)
 	listener := apitest.ClaimListener(t, live, func(lookup int) { lookups <- lookup })
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("human claim: status=%d body=%s", response.Code, response.Body.String())
@@ -655,7 +655,7 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 			<-held
 		}
 	})
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
 	first := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -715,7 +715,7 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 			<-held
 		}
 	})
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -782,7 +782,7 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 			<-held[lookup-1]
 		}
 	})
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	claim := func(id string) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{

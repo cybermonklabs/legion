@@ -14,12 +14,12 @@ const OtherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
-func WithdrawalListenerURL(t *testing.T) string {
+func WithdrawalListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
 	return NewQueueingListener(t, map[string]FakeSession{
 		InterruptTestSession:      {Title: "stop target", Capabilities: []string{"steer"}},
 		OtherInterruptTestSession: {Title: "other session", Capabilities: []string{"steer"}},
-	}).URL
+	}).Envoy
 }
 
 // RefuseKeptWithdrawals makes the database refuse each save of a Stop's withdrawals on its

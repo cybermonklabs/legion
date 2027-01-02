@@ -22,7 +22,7 @@ func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *test
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	created := apitest.PostAgentMessage(t, handler, recipient, map[string]any{
 		"body": "Take this as your turn.", "delivery": "aside",
 	}, "alice")
@@ -93,7 +93,7 @@ func TestAV2AcceptUnderAnotherKeySaysThatTheAttemptWasAccepted(t *testing.T) {
 	t.Parallel()
 	const recipient, command = "ses_v2_accept_command", "!deploy staging"
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	message, accept := commandTo(t, handler, recipient, command)
 
 	first := accept(recipient, "accept-one", nil)
@@ -143,7 +143,7 @@ func TestARepeatedV2AcceptIsAnsweredWithTheMessageUnlocked(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_unlocked"
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	message, accept := commandTo(t, handler, recipient, "!deploy staging")
 	if first := accept(recipient, "accept-one", nil); first.Code != http.StatusOK {
 		t.Fatalf("the first accept: status=%d body=%s, want 200", first.Code, first.Body.String())
@@ -168,7 +168,7 @@ func TestOneOfTwoV2AcceptsAtTheSameMomentIsTheFirst(t *testing.T) {
 	t.Parallel()
 	const recipient, command = "ses_v2_accept_race", "!deploy staging"
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	message, accept := commandTo(t, handler, recipient, command)
 
 	holder, err := database.Pool.Begin(t.Context())

@@ -215,7 +215,7 @@ func TestAListOfQuestionsNamesTheHolderOfARouteByTheGrantsOfItsOwnSnapshot(t *te
 			t.Parallel()
 			hook, roster := &apitest.AfterTheViewerRead{}, &apitest.FakeRoster{}
 			roster.Set("ses-private", "reviewer")
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, EnvoyURL: roster.On(t).URL})
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Envoy: roster.On(t)})
 			apitest.SeedSnapshotReader(t, rig.Database)
 			issue := rig.Issue(t, apitest.BrokerTestProject, "Routed to a session of another project", nil)
 			askTheReader(t, rig, issue)
@@ -523,7 +523,7 @@ func TestTheAskListsShowAStatusCommentByTheGrantsOfTheTryThatAnswers(t *testing.
 			t.Parallel()
 			firstTry := &testserver.HeldSnapshot{}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-				Tracer: firstTry, EnvoyURL: (&apitest.FakeRoster{}).On(t).URL,
+				Tracer: firstTry, Envoy: (&apitest.FakeRoster{}).On(t),
 			})
 			parent, hidden := seedTheIssuesOfAStatusChange(t, rig)
 			want := seedAStatusComment(t, rig, parent, hidden, "open", "ask_id", askTheReader(t, rig, parent))

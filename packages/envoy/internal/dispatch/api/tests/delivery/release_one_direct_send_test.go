@@ -35,7 +35,7 @@ import (
 func TestTheCommentRelayMarksAPersonsDirectSendOnly(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	direct := func(input map[string]any) string {
 		t.Helper()
 		created := apitest.PostAgentMessage(t, handler, "s1", input, "alice")

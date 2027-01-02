@@ -181,7 +181,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	t.Parallel()
 	const body = "Status, please: the **deploy** is held."
 	listener := envoytest.New(t, apitest.BroadcastSessions...)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	sent := apitest.PostBroadcast(t, handler, map[string]any{
 		"body": body, "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice")

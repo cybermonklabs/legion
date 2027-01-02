@@ -73,7 +73,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.PartyListener(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 			id := tc.post(t, handler)
 			if tc.onMessage {
 				if attempt := testserver.SettledMessageDelivery(t, database, id, 1); attempt.State != model.DeliveryStateSent {
@@ -141,7 +141,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 				}
 				return nil
 			})
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener, Relay: true})
 			id, retries := tc.post(t, handler, apitest.CreateInteractionIssue(t, handler, "TEST", "A retry", "before").Key)
 			for attempt, key := range tc.keys(id) {
 				if attempt > 0 {
@@ -204,7 +204,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				t.Parallel()
 				recorder := conversations.NewAgentPublishRecorder()
 				handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
-					EnvoyURL: apitest.StoppedAndLive(t).URL, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
+					Envoy: apitest.StoppedAndLive(t).Envoy, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
 				})
 				message := tc.post(t, handler)
 				if attempt := testserver.QueuedAttempt(t, database, message.ID); attempt.State != model.DeliveryStateQueued {

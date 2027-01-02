@@ -19,7 +19,7 @@ import (
 func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	t.Parallel()
 	listener := apitest.PartyListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited posts", "before")
 	program := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 	edit := func(t *testing.T, path, body string, byProgram bool) {

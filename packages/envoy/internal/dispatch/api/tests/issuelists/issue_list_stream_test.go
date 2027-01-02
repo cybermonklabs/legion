@@ -129,9 +129,9 @@ func (w *failingStreamWriter) FlushError() error {
 	return nil
 }
 
-func streamFakeListener(t *testing.T, roster *apitest.FakeRoster) string {
+func streamFakeListener(t *testing.T, roster *apitest.FakeRoster) *envoytest.Envoy {
 	t.Helper()
-	return roster.On(t).URL
+	return roster.On(t)
 }
 
 func seedSmallStreamIssues(t *testing.T, database *store.Store, project string, count int) []string {
@@ -548,7 +548,7 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 		return envoytest.Unavailable("listener restarting")
 	})
 	existence := &deadlineOfStatement{sql: lists.ListingTextNeedsRosterOfForTest(lists.ListingTextPairPickForTest(*lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest), false))}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: existence})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Tracer: existence})
 	const bound = 30 * time.Second
 	setIssueStreamBound(served, bound)
 	var ends time.Time
@@ -2759,10 +2759,10 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
-	listenerURL := streamFakeListener(t, roster)
+	stand := streamFakeListener(t, roster)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    sentDB,
-		EnvoyURL: listenerURL,
+		Envoy: stand,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
@@ -2977,10 +2977,10 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	sentDB := storetest.SentStore(t, rawDB, sent)
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
-	listenerURL := streamFakeListener(t, roster)
+	stand := streamFakeListener(t, roster)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    sentDB,
-		EnvoyURL: listenerURL,
+		Envoy: stand,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
@@ -3237,12 +3237,12 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	apitest.SeedSession(t, database, "ses-sre", corpus.PublicProject)
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
-	listenerURL := streamFakeListener(t, roster)
+	stand := streamFakeListener(t, roster)
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    database,
 		Tracer:   trace,
-		EnvoyURL: listenerURL,
+		Envoy: stand,
 		Identity: apitest.HeaderIdentity(database),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun

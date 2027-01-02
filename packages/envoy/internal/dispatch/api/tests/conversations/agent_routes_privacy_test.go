@@ -64,7 +64,7 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 			agent, word)))
 	}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, AgentStream: fixture.stream, Relay: true, Files: filestest.NewMemory(),
+		Envoy: listener, AgentStream: fixture.stream, Relay: true, Files: filestest.NewMemory(),
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
 			privateAgent: {Pod: "private-pod", Owner: apitest.SightControl}, publicAgent: {Pod: "public-pod"},
 		}},

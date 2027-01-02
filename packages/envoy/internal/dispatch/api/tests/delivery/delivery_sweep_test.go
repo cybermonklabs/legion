@@ -195,7 +195,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			start := clock.Now()
 			fresh := newRestampAtFirstRead("comment_deliveries")
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clock, Tracer: fresh, Relay: true,
+				Envoy: listener.Envoy, Clock: clock, Tracer: fresh, Relay: true,
 			})
 			(*api.ServerBroadcastResolveBudgetForTest(served)) = apitest.PastTheRun
 			issue := testserver.CreateTestIssue(t, handler, "SWEEP", "Swept deliveries")
@@ -339,7 +339,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				return nil
 			})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true,
+				Envoy: listener, Clock: clocktest.Held(), Relay: true,
 			})
 			issue := testserver.CreateTestIssue(t, handler, "GONE", "Clients that give up")
 			document := testserver.CreateProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
@@ -408,7 +408,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
 	at := newRestampAtFirstRead("comment_deliveries")
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: at})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held(), Tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -490,7 +490,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	testserver.CreateTestIssue(t, handler, "LOOP", "An owed side question")
 	document := testserver.CreateProjectDocument(t, handler, "LOOP", "Glossary", "# Glossary\n\nA word.\n").ID
 	id := testserver.SweepRig{T: t, Database: database}.StrandSideQuestions(document, 1, "30 seconds")[0]
@@ -537,7 +537,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	(*api.ServerSweepBatchForTest(served)) = 3
 	rig := testserver.SweepRig{T: t, Database: database}
@@ -798,7 +798,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL,
+		Envoy: listener.Envoy,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An overtaken attempt", "before")
 	comment := apitest.PostMentionOfS1(t, handler, issue.Key, "the overtaken one")
@@ -879,7 +879,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	strandedSideQuestionsOn(t, handler, rig, "RESUME", graph.DeliverySweepWorkersForTest+1, "30 seconds")
@@ -960,7 +960,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 			}
 			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+				Envoy: listener, Clock: clocktest.Held(), Tracer: trace,
 			})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "CUT", "Resume cutoff")
@@ -995,7 +995,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 		listener, started, release := stallingSweepListener(t)
 		defer release()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-			EnvoyURL: listener.URL, Clock: clocktest.Held(),
+			Envoy: listener, Clock: clocktest.Held(),
 		})
 		rig := testserver.SweepRig{T: t, Database: database}
 		strandedSideQuestionsOn(t, handler, rig, "FEED", conversationkit.DeliverySweepBatchForTest, "30 seconds")
@@ -1042,7 +1042,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				}
 				listener := envoytest.New(t, apitest.AgentSessions...)
 				handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-					EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+					Envoy: listener, Clock: clocktest.Held(), Tracer: trace,
 					RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 				})
 				rig := testserver.SweepRig{T: t, Database: database}
@@ -1137,7 +1137,7 @@ func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
 			}
 			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+				Envoy: listener, Clock: clocktest.Held(), Tracer: trace,
 				RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 			})
 			issue := testserver.CreateTestIssue(t, handler, "CUT", "Resume cutoff")
@@ -1202,7 +1202,7 @@ func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T
 			trace := &settlementLockTrace{t: t, wall: wall, result: lockResult}
 			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+				Envoy: listener, Clock: clocktest.Held(), Tracer: trace,
 			})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "LOCK", "Attempt held at the cutoff")
@@ -1287,7 +1287,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := envoytest.New(t, apitest.AgentSessions...)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "Owner held at the cutoff")
 			apitest.AwaitNoSettlementOwed(t, database)
@@ -1332,7 +1332,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 func TestTheTwoSettlementsOfASweepLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, apitest.AgentSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 	rig := testserver.SweepRig{T: t, Database: database}
 	unsendable := testserver.CreateTestIssue(t, handler, "CANNOT", "A busy issue with attempts that nothing can send")
 	overtaken := testserver.CreateTestIssue(t, handler, "LATER", "A busy issue with attempts that later ones replaced")
@@ -1362,7 +1362,7 @@ func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			listener := envoytest.New(t, apitest.AgentSessions...)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "A busy issue with an attempt to settle")
 			apitest.AwaitNoSettlementOwed(t, database)
@@ -1414,7 +1414,7 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "FIRST", "Side questions before the settle rounds")
@@ -1495,7 +1495,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	}
 	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+		Envoy: listener, Clock: clocktest.Held(), Tracer: trace,
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
@@ -1534,7 +1534,7 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	strandedSideQuestionsOn(t, handler, rig, "SEND", graph.DeliverySweepWorkersForTest+1, "30 seconds")
@@ -1569,7 +1569,7 @@ func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T
 	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	strandedSideQuestionsOn(t, handler, rig, "RECORD", 1, "30 seconds")
@@ -1599,7 +1599,7 @@ func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testin
 	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	ids := strandedSideQuestionsOn(t, handler, rig, "OWED", 12, "30 seconds")
@@ -1682,7 +1682,7 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 			}
 			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Clock: clocktest.Held(),
+				Envoy: listener, Clock: clocktest.Held(),
 			})
 			rig := testserver.SweepRig{T: t, Database: database}
 			ids := strandedSideQuestionsOn(t, handler, rig, "ENDED", graph.DeliverySweepWorkersForTest, "30 seconds")

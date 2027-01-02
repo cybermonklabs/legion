@@ -48,7 +48,7 @@ func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID
 func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A callback reply to an owed comment", "before")
 	body := "Can this ship?\n\nOr should it wait?"
 	mentioned := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -86,7 +86,7 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A session reply to an owed message", "before")
 	body := "Ship tonight?\n\nOr tomorrow?"
 	targeted := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{

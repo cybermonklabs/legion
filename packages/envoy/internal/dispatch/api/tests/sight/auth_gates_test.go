@@ -164,7 +164,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	)
 	listener := envoytest.New(t, apitest.StatesSession("ses-of-a-pod", "legion-"+strings.ToLower(apitest.PrivateTestProject)+"-tester"))
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Metrics: metrics.New(), Tracer: gates, EnvoyURL: listener.URL, PushPublicKey: apitest.PushTestPublicKey,
+		Metrics: metrics.New(), Tracer: gates, Envoy: listener, PushPublicKey: apitest.PushTestPublicKey,
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve,
 	}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)

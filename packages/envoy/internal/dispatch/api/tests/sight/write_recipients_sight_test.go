@@ -58,7 +58,7 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	}
 	w.envoy = listener
 	listener.AnswerEachRole(w.roleHolder)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Envoy: listener, NoAgentPublisher: true, Tracer: w.statements})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleHolders: w.roles, Sessions: w.roles}, ids)
 	}

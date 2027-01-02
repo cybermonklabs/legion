@@ -74,7 +74,7 @@ type longCommentList struct {
 func newLongCommentList(t *testing.T, key string) *longCommentList {
 	t.Helper()
 	list := &longCommentList{recorder: &apitest.ListReadStatements{}}
-	list.handler, list.database, _, list.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: list.recorder})
+	list.handler, list.database, _, list.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: apitest.NewAsOfListener(t), Tracer: list.recorder})
 	apitest.AsOfWrite(t, list.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Comment list costs"}, "alice")
 	list.world = &testserver.AsOfThreadWorld{Handler: list.handler, Served: list.served}
 	list.world.Issue = apitest.AsOfIssue(t, list.handler, map[string]any{"project": key, "title": "A long comment list"}).Key

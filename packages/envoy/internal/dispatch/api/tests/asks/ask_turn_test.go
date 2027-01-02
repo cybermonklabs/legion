@@ -275,7 +275,7 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			ctx := context.Background()
 			listener := apitest.SessionListener(t)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Racing replies", "spec")
 			askID := testserver.OpenTurnAsk(t, handler, issue.Key, "Which approach?")
 			other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Another thread", "spec")

@@ -213,7 +213,7 @@ func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
 func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	p := newSessionPersonRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Envoy: listener})
 	handler := p.rig.Handler
 	bob, alice := p.tokens(t, []string{model.ScopePerson})
 	asked := testserver.OpenAskAs(t, handler, p.key, "session-asking", "Follow?")
@@ -608,7 +608,7 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 
 func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{EnvoyURL: envoytest.New(t).URL})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Envoy: envoytest.New(t)})
 	const reader, quiet, missing = apitest.UnlistedPerson, "QUIET", "NOSUCH"
 	apitest.RequireTaken(t, "create "+quiet, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": quiet, "name": quiet}), http.StatusCreated)
 	daemon := func(project string) string { return core.LegionDaemonSessionPrefixForTest + project }

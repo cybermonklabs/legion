@@ -125,7 +125,7 @@ func TestAFirstPageOfExactlyItsLimitKeepsNothingAndOneMoreKeepsTheList(t *testin
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: clocktest.Held()})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: roster.On(t), Clock: clocktest.Held()})
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Scale(120))
 	if err != nil {
 		t.Fatalf("seed Scale(120): %v", err)

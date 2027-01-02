@@ -29,7 +29,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	listener := apitest.NewMentionListener(t)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second,
+		Envoy: listener.Envoy, EnvoyTimeout: 30 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A route that moves", "before")
 	route := func(to string) {

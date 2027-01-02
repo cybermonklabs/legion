@@ -63,7 +63,7 @@ func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	seen := time.Now().Add(-time.Minute)
 	listener := envoytest.New(t, apitest.StatesSession("session-condvone-first").SeenAt(seen))
 	rig := &v1ConditionalRig{listener: listener, seen: seen}
-	options := testserver.TestServerOptions{EnvoyURL: listener.URL, ListenerRosterUncached: true}
+	options := testserver.TestServerOptions{Envoy: listener, ListenerRosterUncached: true}
 	if withBroker {
 		rig.broker = apitest.NewTourSecretsBroker(t)
 		rig.broker.Answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []any{}})

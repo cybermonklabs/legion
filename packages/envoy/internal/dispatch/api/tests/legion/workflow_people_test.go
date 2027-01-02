@@ -651,7 +651,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
 			authorityReads := func() int { return len(listener.Each(envoytest.AskRole)) + len(listener.Each(envoytest.AskSuccessors)) }
-			brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: route == "successor"})
+			brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, Relay: route == "successor"})
 			issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Snapshot reply custody", "before")
 			rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database, Issue: issue.Key}
 			const original, receiver, other = "ses_snapshot_original", "ses_snapshot_receiving", "ses_snapshot_other"
@@ -825,7 +825,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
 		})
 	})
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Notice pin on a moved role", "before")
 	post := func(target, wantState string) string {
 		t.Helper()

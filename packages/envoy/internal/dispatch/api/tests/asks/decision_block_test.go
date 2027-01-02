@@ -87,7 +87,7 @@ type decisionFixture struct {
 func newDecisionFixture(t *testing.T) *decisionFixture {
 	t.Helper()
 	listener := envoytest.New(t, decisionSessions...)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "DECIDE", "Ask blocks", "before")
 	fixture := &decisionFixture{handler: handler, database: database, issue: issue.Key, spec: issue.PrimaryArtifactID}
 

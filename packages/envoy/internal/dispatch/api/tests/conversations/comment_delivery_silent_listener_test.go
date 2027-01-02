@@ -55,7 +55,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			})
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Clock: clock})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A silent listener", "before")
 			if tc.route != "" {
 				if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{

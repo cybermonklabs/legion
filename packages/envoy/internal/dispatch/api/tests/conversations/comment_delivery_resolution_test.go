@@ -55,7 +55,7 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Envoy: listener, Clock: clocktest.Held(),
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Initial capability race", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -102,7 +102,7 @@ func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention while the bus is silent", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Does this reach you?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -124,30 +124,20 @@ func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *
 	}
 }
 
-// A role whose holder missed its heartbeats still has that holder: the
-// listener keeps the claim and answers the lookup with holder_state unresponsive, so the
-// delivery resolves to that session and its frame is stored for it until it answers again.
-// Asked without the selector, the same listener answers 404 holder_lapsed - the answer that
-// used to drop the message - so this also pins the selector every lookup must send.
+// A role whose holder missed its heartbeats still has that holder, and a post for the role names it.
 //
 // A session that Envoy itself calls gone is the other half: an answer about it is not a live
 // session, and its state says which.
 func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	t.Parallel()
-	listener := envoytest.New(t, envoytest.Session{
-		ID: "s2", Title: "retired", Capabilities: []string{"steer"}, Unrecorded: true, LastSeen: 1600000000000, Probe: listenerwire.ResolvedGone,
-	})
-	listener.AnswerRole("reviewer", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("include") != "unresponsive" {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"role reviewer holder s1 lapsed","reason":"holder_lapsed","holder":"s1"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"reviewer","holder_state":"unresponsive",` +
-			`"last_seen":1700000000000,"capabilities":["steer"]}`))
-	})
 	held := clocktest.Held()
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct(envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
+	listener := envoytest.New(t,
+		envoytest.Away("s1", "reviewer", held.Now().Add(-10*time.Minute), "steer"),
+		envoytest.Session{
+			ID: "s2", Title: "retired", Capabilities: []string{"steer"}, Unrecorded: true, LastSeen: 1600000000000, Probe: listenerwire.ResolvedGone,
+		})
+	listener.Hold("reviewer", "s1")
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Directory(held, nil), Clock: held}, Lifetime: context.Background()})
 
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",
@@ -186,7 +176,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 	var calls apitest.ListenerCalls
 	calls.On(fake)
 	listener := reviewedByS1(t, &calls)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, fake)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, fake)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pending role mention", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -262,7 +252,7 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 		}
 		return nil
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stranded resend during a listener outage", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Attempt 1 goes out fine.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -322,7 +312,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 	var calls apitest.ListenerCalls
 	calls.On(clock)
 	listener := reviewedByS1(t, &calls)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Role mention outlives a listener outage", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -386,7 +376,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 func TestAResentMentionRechecksCapabilityAgainstCurrentRegistration(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pending mention capability drift", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Created while steer was advertised.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
@@ -420,7 +410,7 @@ func TestAResentMentionRechecksCapabilityAgainstCurrentRegistration(t *testing.T
 func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pending unresolved mention", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Keep the original resolution error.", "mentions": []map[string]any{{"target": "role:reviewer"}},

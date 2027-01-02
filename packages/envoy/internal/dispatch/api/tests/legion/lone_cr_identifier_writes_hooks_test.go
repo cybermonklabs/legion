@@ -19,7 +19,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}}})
-	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.URL, Relay: true})
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{AgentStream: stream, Envoy: listener.Envoy, Relay: true})
 	handler, database := rig.Handler, rig.Database
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix+" turn_id", func(t *testing.T) {

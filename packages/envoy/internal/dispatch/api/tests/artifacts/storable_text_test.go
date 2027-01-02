@@ -131,7 +131,7 @@ func nulListener(t *testing.T) *envoytest.Envoy {
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: nulListener(t).URL, Settle: time.Hour,
+		Envoy: nulListener(t), Settle: time.Hour,
 	})
 	f := newNulFixture(t, handler)
 	testserver.SettledCommentDeliveries(t, database, f.mention)

@@ -62,7 +62,7 @@ func strandStoredAttempt(t *testing.T, database *store.Store, id, claimed, creat
 func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stranded and urgent", "before")
 	stranded := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Stranded, and urgent", "target": "session:s1", "delivery": "steer", "urgency": "high",
@@ -86,7 +86,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 func TestARetryOfAnUrgentAttemptCarriesNoUrgency(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Urgent retries", "before")
 	urgent := func(body string) model.Message {
 		t.Helper()

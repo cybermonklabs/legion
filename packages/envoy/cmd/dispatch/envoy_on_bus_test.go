@@ -98,7 +98,7 @@ func (b *busEnvoy) keepRecords() {
 }
 
 func (b *busEnvoy) env() map[string]string {
-	return map[string]string{"ENVOY_URL": b.URL, sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: busMachine}
+	return map[string]string{"ENVOY_URL": b.Envoy, sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: busMachine}
 }
 
 // Set is envoytest's, with the presence records of sessions.

@@ -60,7 +60,7 @@ func readyRetryOfAnEditedMention(t *testing.T, base testserver.RouteFixture) api
 	t.Helper()
 	listener, frames := apitest.RecordingSessionListener(t, "steer")
 	base.Options.Relay = true
-	return testserver.MentionRetryWrite(t, base, listener.URL, "The mention whose text an edit replaces.",
+	return testserver.MentionRetryWrite(t, base, listener, "The mention whose text an edit replaces.",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[apitest.CommentDeliveryRead](t, answer).Attempt != 2 {
 				t.Fatalf("retry the edited mention: status=%d body=%s, want 201 and attempt 2", answer.Code, answer.Body.String())
@@ -79,7 +79,7 @@ func readyRetryOfAnEditedMention(t *testing.T, base testserver.RouteFixture) api
 func readyRetryOfAnEditedMessage(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	listener, frames := apitest.RecordingSessionListener(t, "btw")
-	return testserver.MessageRetryWrite(t, base, listener.URL, "The message whose text an edit replaces.",
+	return testserver.MessageRetryWrite(t, base, listener, "The message whose text an edit replaces.",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[model.MessageDelivery](t, answer).Attempt != 2 {
 				t.Fatalf("retry the edited message: status=%d body=%s, want 201 and attempt 2", answer.Code, answer.Body.String())

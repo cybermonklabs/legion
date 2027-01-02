@@ -84,7 +84,7 @@ func sendFrame(t *testing.T, send envoytest.Send) (string, *model.ReplyBlock) {
 func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply blocks", "before")
 	x := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	xRef := "dispatch://" + issue.Key + "/comment/" + x.ID
@@ -253,7 +253,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
 	listener := apitest.SessionListener(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message reply blocks", "before")
 
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
