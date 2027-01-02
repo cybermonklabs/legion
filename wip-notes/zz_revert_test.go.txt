@@ -1,0 +1,46 @@
+//go:build twobuild
+
+package main
+
+import (
+	"os"
+	"testing"
+)
+
+func TestTheRevertServesWhereTheDeletionRan(t *testing.T) {
+	for _, name := range []string{"OG_DSN_NEVER", "OG_DSN_WHOLE", "OG_DSN_FIRST"} {
+		t.Run(name, func(t *testing.T) {
+			database := openReleaseDB(t, os.Getenv(name))
+			b := &twoBuilds{dispatchPair: newPairOn(t, database), executable: currentTwoBuildExecutable(t)}
+			b.migrateLane(t, b.executable)
+			p := b.startCurrent(t, nil)
+			t.Logf("the table decision_keeps stands: %t; the view answer_agreements stands: %t", hasTable(t, database, "decision_keeps"),
+				migrateRead[bool](t, database, `select to_regclass('public.answer_agreements') is not null`))
+			s := newAgreementScene(t, b, p, "one", "two")
+			ada, bela := s.person("ada"), s.person("bela")
+			agent := s.agentOf(t, p, "cleo")
+			ask := s.question(t, p, "Does the lane ship?")
+			s.requireShown(t, "before the first agreement", p)
+			s.agree(t, p, ada, "one", postKeep)
+			s.requireShown(t, "after ada agreed", p)
+			s.takeBack(t, "ada", "one")
+			s.requireShown(t, "after ada took it back", p)
+			s.agree(t, p, ada, "one", putState)
+			s.requireShown(t, "after ada agreed again", p)
+			s.agree(t, p, bela, "one", postKeep)
+			s.agree(t, p, agent, "two", postKeep)
+			s.requireShown(t, "after bela and an agent agreed", p)
+			for _, agreed := range []bool{true, false, true} {
+				s.mark(t, p, ada, ask, agreed)
+				s.requireShown(t, "after ada marked the answer", p)
+			}
+			s.reword(t, "one", "alpha", "beta", p)
+			s.agree(t, p, ada, "one", postKeep)
+			s.requireShown(t, "after new words and a new agreement", p)
+			stop(t, p)
+			p = b.startCurrent(t, nil)
+			s.requireShown(t, "after a restart", p)
+			t.Logf("%d agreements stand", len(s.log))
+		})
+	}
+}

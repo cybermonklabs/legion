@@ -1,0 +1,7 @@
+chore: join the branch's start, which #20481 merged, to the deletion (INFRA-10514)
+
+Legion started this branch on an earlier head of #20481. main holds that work as c1d2d269b0fa, so the tree is the one of the
+first parent.
+
+Omp-Session: 01a2d44d-2b4f-79fd-bb12-dc47f620970b
+Legion-Role: implementer

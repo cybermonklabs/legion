@@ -1,0 +1,221 @@
+# An agreement with an answer or a decision has one record
+
+## Summary
+
+Dispatch stores a person's agreement in two tables, one link and one value of the graph. After this issue, one table holds it: `agreements`. Each person has one agreement for each answer, and one for each text of a decision. A second person's agreement no longer takes the first one away. Two releases do this. The first one makes the new table from the old table of answers in place, so no agreement with an answer is copied. The second one deletes what older builds needed. No page changes, and the API keeps its field names.
+
+## Problem
+
+- **An agreement is lost.** `decision_keeps` has one row for a decision. When a second person agrees, `keepDecisionNode` overwrites that row and takes back the first person's link.
+- **One fact has four records.** An agreement with an answer stands in `answer_agreements`. One with a decision stands in `decision_keeps`, in the link `kept_by` and in the value `kept_text_sum`. The reader `decisionread` takes the person from the link, the words from the value and the version from the table.
+- **Who agreed for the person is hard to find.** For a decision, only the link and the event `decision.kept` name the session or the token.
+
+On 1 January 2027, production had 2 agreements with an answer and none with a decision ([the counts](dispatch://INFRA-10505/comment/e9693bb8-a623-4c8d-aefc-07fd2fe833b6)). So nothing is lost yet.
+
+## Goals and non-goals
+
+**In scope:** the records of agreements, each program that writes or reads them, and their deletion.
+
+**Not in scope:**
+
+- The route that takes an agreement with a decision back, and the event that says so. dispatch://INFRA-10469 adds both over this package. Here, the package can take it back, and no program calls that for a decision yet.
+- The list of all people who agree with one decision. The API answers one of them in `kept`, as today.
+- The old form of decisions as headings. dispatch://INFRA-8072 deletes it.
+
+## Requirements
+
+This issue carries [R1](dispatch://INFRA-10505/spec#b-r-agreement) of INFRA-10505 (version 5), and [R5](dispatch://INFRA-10505/spec#b-r-nothing-lost) for these values. The four requirements below divide these two. They add no requirement.
+
+:::requirement{#r-one-record}
+**R1. One table holds each agreement.** A person has one agreement for each answer, and one for each text of a decision. The record names the person, the time, and the answer or the words. It also names the session or the token that agreed for the person. If it names neither, the person agreed themselves.
+
+Reason: a reader must know one record, not four. From: [R1 of INFRA-10505](dispatch://INFRA-10505/spec#b-r-agreement).
+:::
+
+:::requirement{#r-stands}
+**R2. An agreement stands until its person takes it back.** Another person's agreement does not change it. An agent does not replace or take back an agreement that the person made themselves. It can take back one that an agent made for that person. A decision counts as agreed while one agreement or more with its present words stands.
+
+Reason: today, a second agreement deletes the first one. From: [R1 of INFRA-10505](dispatch://INFRA-10505/spec#b-r-agreement).
+:::
+
+:::requirement{#r-old-gone}
+**R3. The old records are gone at the end.** `answer_agreements`, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` do not exist. Production holds no stored link and no stored value of these kinds.
+
+Reason: an old record that stays is a second answer to the same question. From: [R1 of INFRA-10505](dispatch://INFRA-10505/spec#b-r-agreement).
+:::
+
+:::requirement{#r-nothing-lost}
+**R4. No agreement is lost, and nobody stops work.** Each agreement of today stands in the new record with the same person, time, session and token, and with the same answer or words. During a release, and after a return to an older build, each build keeps the agreements that the other one wrote. No write is refused, and none waits over 3 seconds. No program keeps two copies equal; triggers do that while an older build can run.
+
+Reason: a merge must not cost what people stored. From: [R5 of INFRA-10505](dispatch://INFRA-10505/spec#b-r-nothing-lost).
+:::
+
+## Verification
+
+The checks are in [the Verification document](dispatch://INFRA-10514/artifact/verification-md).
+
+## Design
+
+In this text, an *older build* is a build before the first release of this issue that production can still return to. `ROLLBACK_FLOOR_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names the oldest one. When the floor is the first release, no older build is left.
+
+### The table
+
+INFRA-10505, INFRA-10469 and INFRA-10496 agreed on these columns ([the columns](dispatch://INFRA-10505/comment/e1f5408d-473b-4e97-9f53-ae3b7fa8c894), [the yes](dispatch://INFRA-10505/comment/0387d54c-5a28-4eeb-a0e3-0f0684f26e96)).
+
+| Part | Columns | Unique |
+| --- | --- | --- |
+| Each agreement | `id`, `login`, `agreed_at`, `token_id`, `session` | `id` (primary key) |
+| With an answer | `ask_id`, `answer_event_id`, `answer_at` | `login`, `answer_event_id` |
+| With a decision | `artifact_id`, `block_id`, `text_sha256`, `changed_version` | `artifact_id`, `block_id`, `text_sha256`, `login` |
+
+The column `id` came after that agreement: the order in which a write takes several rows must end with the primary key (`KeyOrder` in `store/row_security_classes.go`). The database gives the `id`, because an older build's insert names none. The unique key on `login` and `answer_event_id` has no condition, because an older build's `on conflict` names none.
+
+A check of the database lets exactly one of the two groups stand, each as a whole. This answers the outside reader, who warned that empty columns can hide two different things in one table. Foreign keys delete an agreement with its question or its document, as today. The class for row access is `RowSecurityOwned`, with the question or the document as the parent and the person as the owner. Where the question or the document has a project, the same people can read an agreement as today. Where a question has no project, the person can now read their own agreement too. Nothing else changes in who reads an agreement. INFRA-10019's architect agreed to this ([the answer](dispatch://INFRA-10514/comment/0ee1000f-4d82-4387-841c-3452f729f768)).
+
+`text_sha256` is empty where nobody knows the words. Only an older build makes such a row, when it restores a decision whose text had changed (`writeFacts` in `docs/decision_restore.go`). That agreement stands, but it never counts for the present words.
+
+### The components
+
+| Component | Responsibility | Depends on |
+| --- | --- | --- |
+| `agreements` (new, `packages/envoy/internal/dispatch/agreements`) | The one writer of the table. It agrees and takes back, for an answer and for a decision, in the caller's transaction, and it says what changed. It also gives the select that other readers join. | `store`, `model` |
+| `asks` | It checks that the answer still stands. Its lists join questions and events with that select. | `agreements` |
+| `api/issues` | It checks that the words of the decision still stand, and it appends the event `decision.kept` as today: the POST route at each act, and the PUT route only if the agreement changed. `agreements` says if it changed. | `agreements` |
+| `decisionread` | It says if a decision counts as agreed, and which agreement the field `kept` names. | `agreements` |
+| `docs` | It carries each agreement over when it restores a decision, as long as that code exists. An agreement with other words keeps the sum of those words, so two agreements of one person stay apart. It writes the agreement that `kept` names last. | `agreements` |
+| `graphcensus` | It accepts the node of each person whom an agreement or an event `decision.kept` names. Today, the link `kept_by` tells it that, also after it was taken back. | `agreements` |
+
+No other component names the table. `agreements` imports none of the other five. A new kind of thing that people agree with is a new group of columns. Nothing registers kinds: the outside reader advised against a framework, and two kinds need none.
+
+### The rules
+
+- **A person and an agent.** If an agent agreed first and the person then agrees, the record takes the person and the new time. If the person agreed first, an agent changes nothing. This holds on each route: today, `putDecisionStateV2` skips the person's own act after the one of their agent. Gerrit does the same with a vote that somebody gives for another ([`PostReviewOp`](https://github.com/GerritCodeReview/gerrit/blob/master/java/com/google/gerrit/server/restapi/change/PostReviewOp.java)).
+- **The command bar.** It acts on a person's order. If it uses no token, the agreement counts as the person's own, as it does today for an answer.
+- **A repeat.** If the same person, session or token agrees again, the agreement stays as it is. If another agent of the same person agrees, the record takes that agent and keeps the first time, as today for an answer.
+- **What `kept` names:** the newest agreement with the present words, or the newest one if none has them.
+- **A text returns to earlier words.** The agreements with those words count again. This is so today for one person. GitLab can delete approvals when the code changes, but R2 forbids that here.
+- **Taking back a decision covers each text of it** ([why](#b-d-take-back)). An agent removes only the agreements that an agent made. The package says what it removed, so that the caller can append an event.
+
+### Answers: the old table becomes the new one
+
+The migration of the first release renames `answer_agreements` to `agreements` and adds the columns for decisions. It can be more than one file, because each file locks as few tables as it can. The rename and the view stand in one file, and so do the copy of `decision_keeps` and the triggers. So no write finds a name missing or falls between two files. The view has the old name and shows the rows with an answer. The view has `security_invoker`, so a role that reads it also needs the right to each column of `agreements` that the view names, in its condition too. Each role that could read the old table can read the same columns of the view, `dispatch_reader` too. An older build reads and writes that view, and PostgreSQL passes each statement on to the table ([updatable views](https://www.postgresql.org/docs/18/sql-createview.html#SQL-CREATEVIEW-UPDATABLE-VIEWS)). So no row is copied, no trigger runs, and the two names cannot differ.
+
+INFRA-10505's Design has copies here, with triggers on both sides. The outside reader said that the record that stays should normally be one that exists. An earlier objection was that an older build's `insert … on conflict` fails on a view. That is true for a view with `INSTEAD OF` triggers. It is not true for this plain view.
+
+Shown on PostgreSQL 18.7, on the schema of `main`, as the server's role `dispatch_app`:
+
+- A session prepared the statement of `asks.Agree` before the migration, and it ran the same statement after it.
+- Taking back, `for update` and the deletion with the question also worked. The planner repeated this ([the run](dispatch://INFRA-10514/comment/4b44fe31-066c-4e6e-9afc-c128b1060066)).
+
+No real older server has run on the view yet. The check `c-two-builds` does that before the merge.
+
+### Decisions: the old places are computed from the new table
+
+A view cannot serve here. An older build writes one row for each decision, and the new table can hold several. So the old places stay until the second release.
+
+The migration also makes one agreement from each row that `decision_keeps` holds. If a second link `kept_by` stands on the same decision, that link becomes an agreement too. Its words come from the value `kept_text_sum` of the same moment, and its version from its event `decision.kept`. Today, no decision has two. The migration takes the session or the token from the link of the same moment, or from the event `decision.kept` where there is none. It also counts the acts that an older build may have lost. For each row of `decision_keeps`, it reads the events `decision.kept` of that issue. It counts an event if its person has no agreement with that version of the decision, or if the person agreed themselves and the agreement names an agent. If the person agreed with the same words at another version, nothing was lost. On 1 January there was no such event. If an act was lost, dispatch://INFRA-7182 decides if it comes back, and the second release waits for that.
+
+From then on, triggers carry each change:
+
+- **From new to old.** When an agreement with a decision changes, a trigger picks one agreement: the newest one with the words of that write, or the newest of all if none has them. Whoever agrees has just read the present words, because both builds check that before they write. After a take-back, or a write without known words, the words are those of the old row. For a decision, the package writes the row also when the agreement already stands. Otherwise no trigger runs when a text returned to earlier words and the same person agrees again. The second release removes this extra write. From this one agreement, the trigger sets the row of `decision_keeps`, the link `kept_by` and the value `kept_text_sum`. If no agreement is left, it deletes the row and takes back the link and the value. If the person has no node in the graph yet, it makes one, as the program does today.
+- **From old to new.** When an older build writes `decision_keeps`, a trigger adds that one person's agreement and leaves all others. It runs at the commit, because the older build writes the link and the event after the row. It finds the session or the token as the migration does. It does not run for a write of the first trigger: that trigger sets a mark in the transaction, and PostgreSQL tests the mark when the row is written. Then the first trigger sets the old places once more, also when this act changed no agreement. So if A agrees, then B, then A again with the same words, both builds name B, because a repeat keeps the first time. Only where A's first agreement was their agent's does A's own agreement take the new time, and then both builds name A. Migration `0120_artifact_reviews_event_seq` already waits for the commit in the same way.
+
+The reader of reference systems found that [pgroll](https://github.com/xataio/pgroll) and [Reshape](https://github.com/fabianlindfors/reshape) compute the old form from the new one in this way. A plain copy has no answer when one old row stands for several new ones.
+
+The first trigger writes the graph, and only the package `graphstore` does that today. This lasts for one release. The older builds read the person from the link, and R4 forbids that a program keeps the copy. The trigger writes each link and value with `source_event` 0. The unique indexes of `graph_tuples` leave such rows out, so a link that comes back is not refused.
+
+In races on the schema of `main`, 8 connections made the SQL writes of both builds on the same few decisions. The writes were copied by hand. `c-two-builds` runs the real servers.
+
+- **This form, without the new node of a person:** 6,801 writes and no deadlock. No agreement was lost or wrong, and the old places named the agreement that `kept` names ([the runs](dispatch://INFRA-10514/artifact/race-recompute-md)).
+- **Without the words in the first trigger:** 4 decisions were agreed on the new build and waiting on the older one.
+- **Broken forms:** the planner's tests found each of six, five in a race and one by single acts in a row ([the run](dispatch://INFRA-10514/comment/96c3cc00-d5b1-4430-8aac-b1aa09c0f1aa)).
+
+Each writer of agreements holds the lock of the issue's owner, in both builds. One kind of write can come without it: a row's project key, which goes from a document to its agreements. No statement of the server moves a question or a document to another project. But once a key fill has started, each update of a document without a key passes one on.
+
+- **While an older build can run,** such writes can deadlock: 8 in 203 writes. So no key fill may run in that time (see "The key fill" below).
+- **After that,** every writer takes `agreements` first and then `decision_keeps`: 8,795 writes gave no deadlock.
+
+### What an older build shows in the meantime
+
+After each agreement, on either build, both builds name the same person and the same words. If A agreed, then B, and then A again on the older build, both name B, and A's first time stays. The builds can differ in two cases, until somebody agrees again. Both begin with a change of the text, and a trigger cannot know the present words, because the program makes them from the document.
+
+| Case | New build | Older build |
+| --- | --- | --- |
+| The text returns to words that only an older agreement has. | agreed | waiting |
+| Nobody agreed with the present words. | waiting | waiting, but it can name another person |
+
+All agreements stand in these cases, and no build says "agreed" when nobody agreed with the present words.
+
+One more case exists only for decisions in the old form, as headings. If production returns to an older build and that build converts such a document, it carries over one person's agreement. The others stay in `agreements`, under the old heading. Production has no such document. The step that converts them found none left on 19 December 2026 ([#10962](https://github.com/cybermonklabs/legion/pull/10962)), and the API takes no new one.
+
+### The two releases
+
+1. **The first release** has the migration, the triggers and the new package. Its program reads and writes no old place. Only lists still name them, such as the key fill, the block schema and `PersonLinkKinds`. Production's agreements are saved right before the merge and compared after the release.
+2. **The second release** deletes the view, `decision_keeps`, the triggers, the two kinds, and in small steps the stored links and values. The API's fields `kept`, `kept_by` and `kept_text_sum` stay, and come from `agreements`. The release waits until no older build is left, and until no job of the deployment, no job outside the repository and no login that reads through `dispatch_reader` names the view or `decision_keeps`. Before it reaches production, and again in its migration, the two places are compared: each old row must equal the newest agreement with its words, and each decision with an agreement must have its old row. The migration stops at a difference. To delete `decision_keeps` or its foreign key, PostgreSQL also locks `artifacts`, against readers too. I saw this lock on PostgreSQL 18.7. So two migrations do this. The first one takes `agreements`, `decision_keeps` and the view with `nowait`, and does not lock `artifacts`. It compares them and deletes the triggers and the view in one transaction. So no reader of a document waits for the comparison, and no agreement of a running server falls between the comparison and the end of the triggers. After it, nothing writes `decision_keeps`. The second one only drops that table. It waits for `artifacts` alone, as its first lock and for at most one second, and then takes `decision_keeps` with `nowait`. I ran both on the draft of the first release.
+
+The second release also removes the attributes `kept_by` and `kept_text_sum` of the block `decision` from the block schema. A server refuses a document with an attribute that it does not know. No program writes these two into a document. Before that release, a read of production must show that no stored block has one. The migration makes this change without closing open documents (`quietTypeMigrations` in `store/quiet_types.go`).
+
+INFRA-10505 plans three releases. The release between these two would stop all writes to the old places. Here, the program of the first release does not write them, so that release has nothing to do.
+
+**The key fill.** It gives each row the key of its project. Two things go wrong if it runs beside an older build: that build's fill stops on a view, because it reads `ctid`, and its agreements can deadlock with the writes of the fill. So three rules hold:
+
+- A fill can start before the merge. So the migration that renames the table refuses to run, unless no fill has begun a step, or the five steps that can write into these tables have ended: `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`. A fill has begun a step if its row has a `started_at` and its `done_at` is empty or differs from it. A migration can set both to the same moment, for a table that needs no fill. That is no beginning. A step has ended if its row has a `done_at`, and a step without a row has not ended. A pause alone is no start. A step with a `started_at` and no `done_at` is open, also while the fill is paused. The step of `asks` can write keys into `answer_agreements`, the step of `artifacts` into both tables, and the step of `artifact_versions` into `artifacts`. While an older build can come back, nobody starts an ended step again. If these five have ended, no later fill visits the old agreements. So the migration then gives them their keys itself, also the person as the owner where the question has no project. Do not merge if a fill has begun and one of these five has not ended. Read `key_fills` right before the merge: after it, no paused fill goes on, so that step would never end, and the migration would refuse for ever. Other steps can be open. They wait until no older build is left. No step had started on 1 January ([INFRA-10019's rule](dispatch://INFRA-10019/artifact/key-fill-runbook-md)).
+- From the merge of the first release, no fill starts until no older build is left. It is not enough that every server runs the release, because production can then still return to an older build. INFRA-10019's architect agreed, for production and for staging ([the answer](dispatch://INFRA-10514/comment/7cf178b2-c9f3-42bb-9263-c664753d59ad)).
+- The second release follows [INFRA-10019's general rule](dispatch://INFRA-10019/artifact/key-fill-runbook-md): no fill runs from its merge until every server runs it. If production then returns to the first release, the fill of that build pauses itself. It locks every table that takes keys from the one it fills (`guardKeyFill`), and `decision_keeps` is gone. It writes nothing wrong, and it costs only time.
+
+The list `key_fills` has a row for each table. A row without a `done_at` of a table that is gone keeps the fill from ever being done (`keyFillsLeft`). So the migration of the first release copies the row `answer_agreements` to a row `agreements`, and then sets `done_at` in the old one. The old row stays, because an older server adds each name that has no row when it starts. The second release marks `decision_keeps` in the same way. INFRA-10019's architect proposed this mark ([the answer](dispatch://INFRA-10514/comment/7478ca0c-6d08-47c9-9ece-0fc3b5b77dd1)).
+
+**Other work on the same tables.** INFRA-10469's piece A and this release merge in either order, and the second adapts to the first. The route that takes an agreement with a decision back comes after both ([agreed](dispatch://INFRA-10514/comment/0593aabd-df11-463c-825d-a7c98891a3e0)). [#16209](https://github.com/cybermonklabs/legion/pull/16209) and [#16287](https://github.com/cybermonklabs/legion/pull/16287) (INFRA-2897) add the column `proved_maker` to `answer_agreements`. If they merge first, the rename takes the column along, and the view names it. If they merge later, they put this change of `agreements` into a migration with a higher version than this release's. `alter table` fails on a view, and an empty database runs the files in the order of their versions ([asked](dispatch://INFRA-10514/comment/c95e2a3c-518b-441f-9a17-31cbfc674758)).
+
+[#17190](https://github.com/cybermonklabs/legion/pull/17190) (INFRA-10019) gives `answer_agreements` rules for who reads a row. `main` has none today. It should merge first. This release does not wait for it, and the one that merges second adapts:
+
+- **This release is second:** its migration replaces those rules with the ones for `agreements`, and it gives the view an entry and rights of its own ([INFRA-10019's list](dispatch://INFRA-10514/comment/0ee1000f-4d82-4387-841c-3452f729f768)).
+- **#17190 is second:** it puts the rules for `agreements` into a migration with a higher version than this release's, because such a rule cannot stand on a view.
+
+### The lenses, and what this design does not take
+
+| Lens | What it found | Taken |
+| --- | --- | --- |
+| A solution from outside | Keep a record that exists. Two writable copies are the expensive way. Use no framework. | For answers, yes: the rename, and no second copy. For decisions, older builds still write `decision_keeps` until the second release, because a view cannot serve there. |
+| The standard answer | Expand, move, contract ([Fowler](https://martinfowler.com/bliki/ParallelChange.html), [Stripe](https://stripe.com/blog/online-migrations)). The new program writes both places, and a trigger serves only the older build. | The steps, yes. Not the second write by the program: R4 forbids it. |
+| Reference systems | Compute the old row, do not mirror it. Gerrit has the same rule for agents. | Yes, both |
+| World class | It named failures of a trigger that writes the graph, such as a link that comes back and is refused ([the report](dispatch://INFRA-10514/artifact/lenses-md)). It proposed one more release before, in which the reader needs no link. | The failures, yes: the rules above and `c-two-builds` cover them. Not the release: it delays R2 by one more rise of the floor. |
+
+## Decisions
+
+:::decision{#d-rename replaced="false"}
+The table `answer_agreements` is renamed to `agreements`, and a plain view serves older builds. No agreement with an answer is copied.
+:::
+
+:::decision{#d-computed replaced="false"}
+While an older build can run, triggers compute `decision_keeps`, the link and the value from one agreement: the newest one with the words of the last act, or the newest of all if none has them. They are not kept as equal copies.
+:::
+
+:::decision{#d-two-releases replaced="false"}
+Two releases make the merge, not three.
+:::
+
+:::decision{#d-take-back replaced="false"}
+When a person takes back their agreement with a decision, their agreements with each text of it go. The other way is to remove only the one with the present words. Then `kept` can still name the person who just took back, and a return to the earlier words makes the decision count as agreed again.
+:::
+
+:::decision{#d-store-rules replaced="false"}
+Four rules in `store/README.md` get an exception.
+
+1. A view may take the name of a table that running builds write and lock, if it is a plain view and a test runs a real older build on it.
+2. An old place may go in the release after the first one, if three things hold: production cannot go back behind the first release, the program of the first release does not read or write the place, and no job or login outside the server names it. Its key fill may list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
+3. A migration that deletes a table may take the lock on a busy parent table that this needs. It waits for the busy table alone, as its first lock and for at most one second. Then it takes the table that goes with `nowait`. INFRA-10507's change writes this exception ([the rule](dispatch://INFRA-10496/artifact/merging-two-tables-md)).
+4. A release that takes a table out of the key fill marks its row in `key_fills` as ended and leaves it, if an older build can still add the name. Today's rule deletes the row.
+:::
+
+## The repository's documents
+
+The same pull request changes these:
+
+- `packages/envoy/ARCHITECTURE.md` says where an agreement stands and who writes it.
+- `.dispatch/architecture/` gets a note for the new package. The notes of the packages with new imports change.
+- `packages/envoy/internal/dispatch/store/README.md` gets the first two exceptions of [d-store-rules](#b-d-store-rules). It gets the fourth too, unless INFRA-10019's correction of that line is on `main` by then. INFRA-10507 writes the third. It also gets the cases of "What an older build shows in the meantime".
+
+
+Document token: sha256:0ffe63a47a9f82f207378fd91c8e2b6238268b53868c37a4174815aad7d10ad4
+Delete count: 0

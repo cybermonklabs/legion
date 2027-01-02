@@ -449,7 +449,7 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
+		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "decision_keeps"))
 	if err != nil {
 		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
 	}

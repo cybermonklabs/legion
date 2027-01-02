@@ -1,0 +1,740 @@
+# Plan
+
+:::plan_task{#agreements serves="dispatch://INFRA-10505/spec#b-r-agreement dispatch://INFRA-10505/spec#b-r-nothing-lost" steps="planner implementer tester reviewer acceptance:owner" size="580"}
+Make the table `agreements` from `answer_agreements`, move decisions into it, and let every reader and writer use it. This task is the first of the two releases of [the spec](dispatch://INFRA-10514/spec#b-d-two-releases), which says what the triggers compute and why. The second release is the next change of this issue. It starts when `ROLLBACK_FLOOR_COMMIT` (`packages/envoy/scripts/dispatch-build-pins.txt`) is this release or a later one; raise it as soon as production has run this release without a return. **The second release also deletes the stored links `kept_by` and the stored values `kept_text_sum`,** in small steps, because the trigger writes both until then. Write its migration beside this one, so that the end of the old places is known from the start.
+
+**Start on `main`, and read INFRA-10469's piece A first** (branch `scratch/INFRA-10469-marks-wip`). It changes `asks.WithdrawAgreement` to return `(kept *time.Time, removed bool, err error)` and adds `Asks.AgreeIn` in `usecases/asking/marks.go`. Give your functions the same results, for an answer and for a decision: agree, take back, and a refusal when the words have changed. Taking back an agreement with a decision removes the person's rows with its `artifact_id` and `block_id`, whatever their words. It answers what it removed, and also whether the person's own agreement with the present words stayed, and its time (`kept`, as `asks.WithdrawAgreement` does for an answer). So the caller gives it the sum of the present words. An own agreement with earlier words alone is not named there ([INFRA-10469's answer](dispatch://INFRA-10514/comment/d21b3e09-8927-4d67-a818-0c67ff03b8f7)). The route that takes back an agreement with a decision, and its event, come with INFRA-10469's last step, after this release ([decided](dispatch://INFRA-10514/comment/161ca97f-b02a-4bf9-a97a-604ba50e4403)). Piece A and this release merge in either order, and neither waits for the other ([decided](dispatch://INFRA-10514/comment/5da130e0-d0af-4c3b-9ca8-a4fe65125850)). Do not merge its branch into yours.
+
+**The table.** `id` (the primary key, which `KeyOrder` in `RowSecurityClasses` needs), `login`, `agreed_at`, `token_id`, `session`; for an answer `ask_id`, `answer_event_id`, `answer_at`; for a decision `artifact_id`, `block_id`, `text_sha256`, `changed_version`. A check lets exactly one of the two groups stand, each as a whole. Unique on (`login`, `answer_event_id`) and on (`artifact_id`, `block_id`, `text_sha256`, `login`), in this order, because the reader starts from the decision. Foreign keys as the old tables have them. `text_sha256` is empty only where an older build restored a decision without its words (`writeFacts` in `docs/decision_restore.go`). Your restore keeps the sum of the old words where they do not match, so the key does not refuse a person's second agreement. It writes the agreement that `kept` names last, because the first trigger follows the last write.
+
+**Another team changes `answer_agreements` now:** #16209 and #16287 (INFRA-2897) add the column `proved_maker` with a trigger: which session or token the credential proved. Their architect knows about `agreements` ([asked](dispatch://INFRA-10514/comment/c95e2a3c-518b-441f-9a17-31cbfc674758)). If their change is on `main` first, `agreements` has the column and the trigger too. If not, they add it to `agreements`, in a migration with a higher version than yours: an empty database runs the files by version. The same holds for the policies of #17190.
+
+**The package** `packages/envoy/internal/dispatch/agreements` owns the rows: it alone writes them, and it gives a select that others join. It depends on `store` and `model` alone, and works inside the caller's transaction. The lists that join questions, events and the rules of access stay where they are (`asks/agreements.go`), and use that select. `asks`, the decision code in `api/issues` and `docs` check their own side and call it.
+
+**Every other place that names the old records:** `decisionread/decisions.go`, `headingKeep` in `api/issues/decisions.go`, `docs/decision_convert.go` and `docs/decision_restore.go` (with the form `decisions-step`), `graphcensus/census_authors.go`, the block schema attributes `decision/kept_by` and `decision/kept_text_sum`, and the classes of row access in `store/row_security_classes.go`.
+
+**The migration and its traps.** It can be several files. Each file commits by itself, so the rename and the view stand in one file, and the copy of `decision_keeps` and its triggers stand in one file. A prototype of it ran on the schema of `main` ([the SQL](dispatch://INFRA-10514/artifact/prototype-release1-sql)). It is no code to copy: it shows the order and the rules.
+
+It waits for no lock: `lock_timeout`, then `lock table … nowait` for all tables that it locks.
+
+The unique key on (`login`, `answer_event_id`) covers the whole table. A partial one refuses the `on conflict` of an older build.
+
+The view is `security_invoker`, names its columns, and has the rights of the old table for `dispatch_app` and `dispatch_reader`. `dispatch_reader` reads by column: grant it each column of the view, and the new columns of `agreements` (`id`, `artifact_id`, `block_id`, `text_sha256`, `changed_version`), by name. Without this it reads nothing through the view. `dispatch_reader_test.go` in `store` finds a column that is missing.
+
+It makes the agreements from the rows of `decision_keeps` after the view exists and before the triggers do. Before that, the stamp of `answer_agreements` fails, because it names the old table as a type.
+
+`agreements` gets a stamp of its own for row access, with the question and the document as parents. With today's stamp, an agreement with a decision has no `project_key`.
+
+Once #17190 is on `main`: the policies of `answer_agreements` move with the rename, so replace them with those that the generator writes for `agreements`. The view has an entry of its own in `RowSecurityClasses` (`View: true`) and the same rights for `dispatch_app` and `dispatch_open` ([INFRA-10019's list](dispatch://INFRA-10514/comment/0ee1000f-4d82-4387-841c-3452f729f768)).
+
+It counts the acts that an older build lost, and writes the count to the log. It compares the events `decision.kept` of each row of `decision_keeps` with the new record (`changed_version` is in the payload), and reaches them through the issue: no index of `events` serves the type, and the table is large. The same words at another version are no loss. It does not search `graph_tuples` by kind, because that did not end in 30 seconds.
+
+It runs only if no fill has begun a step, or if these five steps have a `done_at`: `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`. A step without a row counts as not ended. A fill has begun a step if its row has a `started_at` and its `done_at` is empty or differs from it: a migration can set both to the same moment, as the one of `check_ins` does. Only these five can write keys into these tables: `asks` into `answer_agreements`, `artifacts` into `asks`, `decision_keeps` and `artifact_versions`, and `artifact_versions` into `artifacts`. Do not ask for every row: `20270101140100_direct_posts_fill` adds the step `direct_posts` with no `done_at` and opens ended steps again, and the release before cannot end that step. **The same condition also stands in a file of its own, `20270101135900`, before the files of #20947.** One `migrate` can apply those files and ours together. After them, a server from before #20947 stops its fill at the step `artifacts`, because the keys of that step reach `comments`, and that server does not know the new trigger there. So the refusal must come before them, or nobody can end the fill. In production the file runs late and passes, because no step has begun there. The guard of the rename stays, because a fill can begin in between. The text of the refusal names the steps of the five that have not ended. It copies the row `answer_agreements` to a row `agreements`, then sets `done_at` in the old one and leaves its `started_at` as it is. It inserts the old row where there is none. Delete no row: an older server adds each name that has no row at its start (`NameKeyFillSteps`). If these five have ended, no later fill visits the old agreements. So the migration then gives them their keys itself, also the person as the owner where the question has no project. The hold of the fill begins at your merge, so one can start before it: read `key_fills` right before the merge.
+
+The trigger on `agreements` names its value columns. It runs also for a change that came from the trigger on `decision_keeps`; only the other direction stops at the mark.
+
+The trigger on `decision_keeps` is a constraint trigger, deferred to the commit. Test the mark "this write came from the other trigger" in its `when`: PostgreSQL tests that at once, and the mark is gone at the commit. In the function, read the row again by its key, because the row that the trigger gets can be old.
+
+After a write of an older build, the old places are set again, also when `agreements` did not change. They take the newest agreement with the words of the write, or the newest of all if none has them. After a take-back, or where the written words are empty, the words are those of the old row. The package writes the row also when the agreement already stands, or this trigger does not run: 5 decisions then stayed "waiting" on the older build in a race of the new build alone. So `putDecisionStateV2` may not skip the call to the package ([why](dispatch://INFRA-10514/comment/035ff033-e515-49f3-a2e7-94b489a947c8), [the runs and the SQL](dispatch://INFRA-10514/artifact/race-recompute-md)).
+
+The links and values have `source_event` 0. Where the words are unknown, the value is taken back.
+
+The person's node exists, or the trigger makes it. `graphcensus` expects one for each link `kept_by`.
+
+**Break it before you build it.** Put the writes of both builds into a race as [merge-race.py](dispatch://INFRA-10496/artifact/merge-race-py) does, with the cases of the table "What an older build shows in the meantime". Both builds take the owner's lock first (`LockOwners`; for answers `store.LockOwnerAndRead`).
+
+**`PUT …/decisions/{block_id}/state` skips a write that changes nothing.** It compares the one `kept` with the caller (`putDecisionStateV2` in `api/issues/v2_issues.go`). With several people, it must look at the caller's own agreement. Also where that agreement stands, call the package, which writes the row again. Append no event then. #19050 moves this code.
+
+**Only for the second release:** deleting `decision_keeps` or its foreign key also locks `artifacts`, against readers too (measured), and `artifacts` is seldom free. So it has three parts. A first migration takes `agreements`, `decision_keeps` and the view `answer_agreements` in access exclusive mode with `nowait`, in one statement and as its first command, and compares: each old row equals the newest agreement with its words, and each decision with an agreement has its row. In the same transaction it deletes the triggers on both tables that carry an agreement from one to the other, the stamps of `decision_keeps`, and the view, because servers of the first release still write between two files. It also makes `artifacts_row_security_propagate` new without `decision_keeps`, or no document could move to another project afterwards, and drops `agreements_state_old_decision`, `decision_keeps_make_agreement` and `decision_keeps_row_security_stamp`. After it, nothing writes `decision_keeps`. A second migration drops that table and does nothing else: `set local lock_timeout = '1s'`, then `lock table artifacts in access exclusive mode`, then `lock table decision_keeps in access exclusive mode nowait`, then the drop. The links and the values go after it. Do not drop the foreign key in a migration of its own: the lock test of INFRA-10507 (fcf7a3ae1c, #20221) admits the wait for a busy table only where the migration drops every other table that it locks. I ran both orders in that test.
+
+Also for the second release: removing the two attributes from the block schema is a change that closes each open document, unless the migration stands in `quietTypeMigrations` (`store/quiet_types.go`). `graph_tuples` holds about 106 million rows, and no index starts with the kind. Find the links from the persons' nodes (`graph_tuples_as_of_in`), and the values from each node of a decision, a removed one too. A restore writes the value at the new block, which no event names. Before you remove the two attributes, read production: no stored block may have one, or its document answers `DOC_NEWER_CONTENT`. `PersonLinkKinds` loses `kept_by` in the same change. Move `PREVIOUS_RELEASE_COMMIT` as `store/README.md` asks for a removal.
+
+**The fallback.** If this change is not on `main` a day after this issue starts, open a small pull request first. It deletes the loop over `earlier` in `keepDecisionNode` (`api/issues/issuekit/decisions.go`), so a second agreement no longer takes back the first person's link. Each reader of the link can take two people. INFRA-6722's architect asked for this ([why](dispatch://INFRA-10496/comment/30ecc9b0-16a4-4f5d-8c9c-7144a86e4c12)).
+
+**Run at the head of the pull request,** if piece A is on `main`: the tests of agreements with answers that piece A brings, and point 12 of `c-kept` in [INFRA-10469's checks](dispatch://INFRA-10469/artifact/verification-md).
+
+**Documents in the same pull request:** a note `.dispatch/architecture/` for the new package, the notes of the packages with new imports, `packages/envoy/ARCHITECTURE.md`, and `store/README.md` with the first two exceptions of [d-store-rules](dispatch://INFRA-10514/spec#b-d-store-rules), the fourth unless INFRA-10019 has written it by then, and the cases in which an older build shows something else.
+
+**The key fill of Dispatch walks `answer_agreements` and `decision_keeps`**. Read its list again right before each merge: `select table_name from key_fills` in production, and `keyFills()` in `store/key_fill.go`. The mark `Unkeyed: true` in `store/row_security_classes.go` says nothing, because `init` in `store/row_security_content.go` clears it. **Do not merge if a fill has begun and one of the five steps of the migration's condition has not ended.** Read `key_fills` in production right before the merge (staging needs no reading: no real work is in it, and the migration checks for itself): no row has a `started_at` that differs from its `done_at`, or `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps` each have a `done_at`. `key_fill_control.paused` is true, because a fill that is not paused starts by itself. After the merge nobody may continue a paused fill, so that step would never end, and the migration would refuse for ever and hold up every release.
+
+A migration may replace such a table with a view only if no step of the fill has ever started, or if every step that can write into the table has ended. Then the same change takes `answer_agreements` out of the fill and puts `agreements` in. An older server's fill stops on the view, because it reads `ctid`. So no fill starts from this merge until `ROLLBACK_FLOOR_COMMIT` is this release ([the rule](dispatch://INFRA-10019/artifact/key-fill-runbook-md)).
+
+No fill starts before INFRA-10495 is done. INFRA-10019's architect agreed to the hold ([the answer](dispatch://INFRA-10514/comment/7cf178b2-c9f3-42bb-9263-c664753d59ad)). Tell them when this merges and when the floor is this release. Write to them too if the floor is not raised by the day on which the tables of INFRA-10495 are gone. Ask again before the second release.
+
+**The order of the locks:** a change of a project key updates the tables by their `LockOrder` in `RowSecurityClasses`, and those without one come last, by name (`place` in `store/row_security_propagation.go`). If that order is not the order of every other write, the two wait for each other ([the rule](dispatch://INFRA-10496/artifact/merging-two-tables-md)). Give `agreements` a lower number than `decision_keeps`. Then the key writes take the two in the order of every writer of this release, because the first trigger writes `decision_keeps` after `agreements`. The package takes no lock on the old row: a statement that names `decision_keeps` would fail when the second release deletes it ([the races](dispatch://INFRA-10514/artifact/race-recompute-md)).
+
+This order is the reverse of an older build's, which writes `decision_keeps` first. So while an older build can run, a key write without the owner's lock can deadlock. Such writes exist only after a key fill has started: `zz_row_security_stamp_unfilled` then gives a document its first key at any update. The migration refuses in that case (see above). Test this with the real propagation trigger, because the races used a copy of its writes in SQL.
+
+Each trigger of the merge on a table with keys names its value columns (`update of …`). A move of the question or the document to another project and the fill change only the key columns. A trigger that refuses every update refuses these writes too ([shown](dispatch://INFRA-10505/artifact/refuse-keys-sql)), and one that copies at every update can stop the fill (`key_fill_guard.go`).
+
+**Some tests start an older build on an empty database, where the fill is not paused, and then migrate.** They use `unmigratedPair` (`cmd/dispatch/twobuild_step_test.go` and `twobuild_migrate_step_test.go`), for example `TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe`. The server starts the fill by itself (`RunKeyFill`), so the refusal of the migration can stop these tests, depending on how far the fill is. The older build migrates the empty database first, the test then pauses the fill, and then the older build starts. Put this into what these tests share (task `table`, step 5). Do not weaken the refusal. Nobody has run them with this migration yet.
+
+**The merge waits for no other change** ([decided](dispatch://INFRA-10505/comment/8dd7fcd2-a199-49ec-ae82-0d51b91db9bc)). It needs its own checks, `c-two-builds` with the real older servers among them, no open step in `key_fills`, and the agreements of production saved right before it.
+
+**Before a table goes,** search its name at the head of each open pull request that touches `packages/envoy`, and again right before the merge.
+
+**In the pod:** run no Bazel query over `//...` (`rdeps` took 19 GB of the shared disk). Give Bazel one small target at a time.
+
+**Agents:** the planner is a fresh agent, because the cases above need somebody who tries to break them before any code exists. The implementer is fresh and gets the plan. The tester and the reviewer are fresh and do not read the implementer's reasoning, because they must find the reader or the write that the implementer missed.
+
+**From earlier plans:** one task with one pull request went well in this tree. Several pull requests in one task kept the tester waiting for days (INFRA-10423, INFRA-7369). So each release is one change.
+
+Skills: `skill://test-driven-development`, `skill://systematic-debugging`, `skill://receiving-code-review`, `skill://verification-before-completion`, `skill://requesting-code-review`, `skill://running-heavy-jobs`
+
+Docs: `AGENTS.md`, `CONTRIBUTING.md`, `docs/testing.md`, `packages/envoy/AGENTS.md`, `packages/envoy/ARCHITECTURE.md`, `packages/envoy/cmd/dispatch/AGENTS.md`, `packages/envoy/internal/dispatch/store/README.md`
+:::
+
+:::plan_task{#old-gone serves="dispatch://INFRA-10514/spec#b-r-old-gone dispatch://INFRA-10505/spec#b-r-agreement dispatch://INFRA-10505/spec#b-r-nothing-lost" needs="dispatch://INFRA-10514/artifact/plan-md#b-agreements" steps="implementer tester reviewer acceptance:owner" size="240"}
+**Release 2: delete the old places of an agreement.** Gone at the end: the view `answer_agreements`, the table `decision_keeps`, the triggers that keep both in step with `agreements`, the stored links `kept_by` and the stored values `kept_text_sum`. Release 1 is on `main` since 2 January, 02:24:09Z ([#20481](https://github.com/cybermonklabs/legion/pull/20481), `c1d2d269b0fa`). Its program reads and writes `agreements` alone, and only its triggers still fill the old places. The goal stands in R3 of [the spec](dispatch://INFRA-10514/spec#b-r-old-gone), the design in [its two releases](dispatch://INFRA-10514/spec#b-d-two-releases). Where the task `agreements` above and this task differ about release 2, this task applies.
+
+**One small pull request comes before this one, and it waits for no release.** `legion/INFRA-10514-fill-out` takes `decision_keeps` out of the key fill while the table still stands, changes no answer and deletes nothing. It stands on INFRA-10513's [#22160](https://github.com/cybermonklabs/legion/pull/22160), branch `INFRA-10513-leave-the-key-fill`, which brings the code for a table that leaves the fill ([INFRA-10505's architect](dispatch://INFRA-10505/comment/4232ad8f-24c8-4f0e-ad99-1b38c4fecef1) asked us for that code first, and INFRA-10513 had it pushed sooner). Who is ready first lands first. It lands as soon as it is reviewed and green, also before production runs release 1: it keeps the table's class, key triggers, policies and rights, which is what an older server needs that still writes the table. The implementer of release 1 builds it, because they ran the real fill on these tables on 2 January, and the reviewer of release 1 reviews it. Build this task's change on top of it, and leave its parts to it. Until it exists, start from `main`.
+
+**Build, test and review now. Only the merge waits, and for three things alone.** After this release, production cannot go back to a build before release 1. The architect writes the three on the issue before the merge. Nobody else's word is needed for any of them:
+
+(1) Every server process of production and of staging runs a release that holds the small pull request, and no older build runs beside it. Read that yourself: the commit in `/healthz`, and `envoyImage` with `previousEnvoyImage` in agent-infra's `dispatch/Pulumi.prod.yaml`. This release then needs no pause of the key fill and may merge while the fill runs ([the guide](dispatch://INFRA-10019/artifact/key-fill-runbook-md), "If two releases do it"). So each of its migration files must also pass while a fill runs: test that with the real fill.
+
+(2) On production, the old places and `agreements` say the same. Each row of `decision_keeps` equals the newest agreement with its words, and each decision with an agreement has its row. No stored block has one of the two attributes. The warning of release 1's third migration does not hold the merge: it counts events `decision.kept`, and those stay. If it is not 0, INFRA-7182's architect gets the number.
+
+(3) No job of the deployment, no job outside the repository and no login that reads through `dispatch_reader` names the view or `decision_keeps`. Look now, not at the merge, and change what you find, in whatever repository it stands.
+
+**This change raises the rollback floor of this repository** to the release that holds the small pull request: `ROLLBACK_FLOOR_COMMIT` and, if it is still older, `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt`, `rollbackFloorRelease`, and the floor in `running-dispatch.md`. Production itself goes back only to the release before the running one, so no pull request in agent-infra is needed (INFRA-8862's architect, 2 January, 02:39Z). If production goes back to an older release before the merge, this release does not merge.
+
+**The aim** is production's check by Sunday, 3 January, 07:00Z, and tonight at about 18:00Z if nothing fails. No wait of days is left in it.
+
+**Another pull request that names an old place is no reason to wait.** Who is ready first lands first. Search `main` for the names again in the last merge of `main`, and change what came in.
+
+**The approval may come early, because the train holds the pull request.** The merge train lands an approved pull request as soon as its `ci` is green. So the architect first has it held at the train, and nobody else sends `READY`. The reviewer approves as soon as the change is right, but not before the architect wrote that the train recorded the hold. This repository keeps an approval over later pushes. The architect sends `READY` when the three points are true. Mark the pull request ready when it is complete, because `ci` runs nothing on a draft.
+
+**Start from the draft.** `second-release.sql` and `second-release.sh` stand in [agreements-race.sh](dispatch://INFRA-10514/artifact/agreements-race-sh). The draft ran on the database that release 1's files leave. It is no code to copy: the schema of `main` has moved since.
+
+**The migration has three parts, each a file of its own:**
+
+(a) **Compare, then cut the connection.** The first command takes `agreements`, `decision_keeps` and the view in access exclusive mode with `nowait`, in one statement. The file then compares as in point (2), and stops at a difference with a text that names how many rows differ. In the same transaction it deletes the triggers that carry an agreement from one place to the other, with their functions `agreements_state_old_decision` and `decision_keeps_make_agreement`, the stamps of `decision_keeps` with `decision_keeps_row_security_stamp`, and the view. It makes `artifacts_row_security_propagate` again without `decision_keeps`, or no document can move to another project. It sets `done_at` in the row `decision_keeps` of `key_fills` where that is empty, and deletes no row there. It takes no lock on `artifacts`: read `pg_locks` before its commit.
+
+(b) **Drop `decision_keeps`, and nothing else.** The drop also locks `artifacts`, against readers too. So: `set local lock_timeout = '1s'`, then `lock table artifacts in access exclusive mode`, then `lock table decision_keeps in access exclusive mode nowait`, then the drop. The lock test of INFRA-10507 admits this order only where the file drops every other table that it locks. Put no drop of the foreign key into a file of its own.
+
+(c) **Then the stored links and values, in small steps.** `graph_tuples` held about 106 million rows, and no index starts with the kind. Find the links from the persons' nodes (`graph_tuples_as_of_in`), and the values from each node of a decision, a removed one too: a restore writes the value at the new block, which no event names. No step may hold up a write for more than a second. Choose between a migration and the background job by what `store/README.md` says about large tables, and say in the pull request why.
+
+**The code.** Delete the two attributes from the block schema (`pmdoc/schema/blocks.json`). A migration that does this must stand in `quietTypeMigrations` (`store/quiet_types.go`), or it closes each open document. `TupleKeptBy` and `LinkKeptBy` (`graphstore/kinds.go`) go. The older text names `PersonLinkKinds`, which `main` no longer has. Take both old names out of the classes of row access, the list of the key fill, `contentRelations`, the one-plan lists, `table_statements.txt`, `ask_transition_lock_steps.go` and the generated lists. **These stay:** the API's fields `kept`, `kept_by` and `kept_text_sum` with their answers, and the event `decision.kept`. Older migration files and the stored answers in `testdata` stay as they are. The `keep` names in `cmd/listener` and `internal/bus` are something else.
+
+**Tests that go:** those of the triggers between the two places, the two that cross release 1's migration, and `TestAnEndedKeyFillOfThePreviousReleaseStaysEnded`. Seven of the reviewer's smaller comments go with them.
+
+**Test first, at these points:**
+
+After the three parts, neither name exists, no function, view or policy names one, no link and no value stands, and each row of `agreements` is as before.
+
+One old row changed by hand, with its trigger switched off: part (a) stops, and nothing has changed.
+
+A server of release 1 runs while the three parts run. Two people agree, take back and agree again through both builds, and no write is refused or waits over 3 seconds.
+
+A document moves to another project, and its agreements get the new key.
+
+A document that is open in a browser stays open.
+
+The answers of the routes that show a decision's agreement are the same before and after.
+
+**Take along,** because the code stays: these five comments of the release 1 review ([sorted](dispatch://INFRA-10514/comment/6423fdd1-02e6-401d-a07c-905b9ce7d875)), where the lines still stand after the deletions: the chain of older registries around `beforeAgreements`, the store tests' copies of `Agree` and `TakeBack`, the last value of a row in `TakeBack`, the first comment of the third migration file, and the name `pauseKeyFillBeforeFirstStart`. The migration file has run by then, so leave its comment if a rule forbids a change of a run file. The fault in the keys of a file that gets its project during a fill is INFRA-10019's, not yours.
+
+**Documents, in the same change:** `packages/envoy/ARCHITECTURE.md` (one record, no copies), `store/README.md` (the rows about the old places and the triggers go), `docs/site/src/content/docs/dispatch/server/backfills.md`, the note in `.dispatch/architecture/`, and a changelog fragment that tells an operator what a return to a build before release 1 would break.
+
+**What release 1 taught, and this task follows:**
+
+**`main` overtook eight heads in one night.** So merge `main` once, when the three points are about to be true, and start every test on the merge commit before it is pushed. Before the push only the compile must be done. The rest ends beside `ci`, and the architect's word waits for all of it.
+
+**Keep the change small in the lists that everybody edits** (`row_security_*.go`, `content_surface_test.go`, `ARCHITECTURE.md`). Each of them gave a conflict. Deleted lines conflict as well. When `main` conflicts with this change, merge it at once. Ask no owner of another pull request to wait.
+
+**GitHub reads a conflict where `main` moved a file that you edit,** although git merges it. Switching to draft and back tests the old `main` again. `CONTRIBUTING.md` says what renews the merge commit.
+
+**`store_test` leaves out 31 targets of its package.** Run both after a merge that touches the store's code.
+
+**First, before any change:** read the list of places that name the old records on the newest `main`, tests included, and put it on the issue with what becomes of each. If one needs a decision that is not here, ask the architect then.
+
+**The checks:** the tester runs `c-agree` and `c-two-builds` at the head, the second beside the release that holds `c1d2d269b0fa`, and the lookups of `c-old-gone` on a test database after the three parts, with the control that all four places stand before them. On production, `c-old-gone` is the production check after the merge. An implementer's pass is no independent result.
+
+**Agents:** no planner step, because the design is decided and its draft has run. The best implementer would be the one of release 1, who wrote the triggers and the draft. Legion cannot start that agent for this task, because its step has no key, and a finished task cannot get one. So Legion starts a new one on the branch `legion/INFRA-10514.old-gone`, and the implementer of release 1 answers questions on `notifications.role.legion-infra-infra-10514-implementer`. The tester and the reviewer are new on purpose: they must find the reader of an old place that the implementer missed. The tester and the reviewer of release 1 answer how to run the checks, on the same topic with `-tester` and `-reviewer`.
+
+**From earlier plans:** one task with one pull request went well for release 1. INFRA-10513 builds its second release the same way while the floor is not raised yet.
+
+Skills: `skill://test-driven-development`, `skill://systematic-debugging`, `skill://receiving-code-review`, `skill://verification-before-completion`, `skill://requesting-code-review`, `skill://running-heavy-jobs`
+
+Docs: `AGENTS.md`, `CONTRIBUTING.md`, `docs/testing.md`, `packages/envoy/AGENTS.md`, `packages/envoy/ARCHITECTURE.md`, `packages/envoy/cmd/dispatch/AGENTS.md`, `packages/envoy/internal/dispatch/store/README.md`, `packages/envoy/internal/dispatch/store/background-index-builds.md`
+:::
+
+## Plan of release 1
+
+**Goal:** each agreement of a person, with an answer or with a decision, is one row of `agreements` that only that person or their agent takes back, while servers of the build before run beside the new one.
+
+**Architecture:** The first of three migration files renames `answer_agreements` to `agreements`, adds the columns of a decision, and leaves a plain view under the old name. So answers have no second copy. `decision_keeps`, the link `kept_by` and the value `kept_text_sum` become a computed copy for the older build: two triggers at the commit keep them, and the new build neither reads nor writes them. One Go package, `agreements`, writes the rows. The answers, the decisions and the restore call it.
+
+**Tech stack:** Go, PostgreSQL 18, pgx, Bazel, jj.
+
+**Spec:** [INFRA-10514](dispatch://INFRA-10514/spec@v10), version 10 ([approved](dispatch://INFRA-10514/comment/a90cc266-eca8-445c-bad1-1023c23fd305)), with version 3 of its [checks](dispatch://INFRA-10514/artifact/verification-md@v3) ([approved](dispatch://INFRA-10514/comment/717e8e40-db6d-4aa2-92e3-25a7b6a6c7d1)).
+
+**The draft of the migration is written and was raced.** It is `migrate.sql` in [agreements-race.sh](dispatch://INFRA-10514/artifact/agreements-race-sh), version 12. Start from it: it holds the three files, one after another. Run `mkhead.sh` first: it makes the database `p10514_head`, which the other scripts copy. They end with an error when an invariant fails, except `carry.sh` and `take-back-keys.sh`, which only print what happened. `MIGRATE="<file> <file> <file>"`, with absolute paths, runs each of them on the repository's files in place of the draft. It ran on the whole schema of `main` with Dispatch's own row triggers, and the writes of the older build were copied by hand. On the three files of version 6, the old Go code of cce9e182 passes 451 of the 453 tests of `api/tests/asks` that ran. The other two switch on row security in `answer_agreements`, which is then a view (`personal_token_rls_test.go`, task `table`). On version 8, 47 of its 48 tests about agreements, decisions and personal tokens pass, and the 48th is one of those two. The lock probe of `store/migration_lock_forms_test.go` passes each file of version 8. All of this ran with `go test -overlay <file.json>`, which adds a migration or a test without a change of the tree. [The results](dispatch://INFRA-10514/artifact/race-recompute-md) are by INFRA-10514's architect. The archive also has `generator.patch`: the classes and the generator of the task `table`, step 3, and the older tests of `store` that they change. Its tests ran green with the three files that it renders. It is a prototype: take from it what you need, and write your own tests first.
+
+### Global constraints
+
+- One pull request. Start from `main` at cce9e182 or later: at d4542014, `go test` of `api/tests/asks` does not compile. INFRA-10469's piece A and this release merge in either order, and neither waits for the other. Only the task `answers` meets it: write that task against what is on `main` when you start it. Never merge the branch of piece A into yours, because this pull request would then carry its code. If piece A lands while this pull request is open, merge `main`, adapt its caller as `answers`, step 3, says, and run the end run of `answers` once more, with the tests of piece A.
+- The names, the columns and the keys of `agreements` are given by the task above. Do not change them.
+- After this release, no Go code of the server writes or reads `decision_keeps`, `answer_agreements`, a link `kept_by` or a value `kept_text_sum`. The lists that name every table of the schema, the census of the graph and the block schema still name them. One command still reads `decision_keeps`: the growth report, `census --store --sizing`, until INFRA-7175 deletes it.
+- The person's own agreement replaces one that their agent made, and it then has the new time. An agent changes nothing in the person's own agreement. A second agent replaces the first one as the maker, and the first time stays. Of two own agreements, the earlier one stays. This holds for each writer: the package, the trigger and the restore.
+- `kept` names the newest agreement with the present words, or the newest of all if none has them.
+- Taking back an agreement with a decision removes the person's agreements with each text of it. An agent removes only those that an agent made.
+- Nobody builds a route or an event for taking back an agreement with a decision here: [INFRA-10469 does](dispatch://INFRA-10514/comment/66a8900a-ebb7-4530-a3c7-8b2c74337f4f).
+- **Never run `bazel query` with `rdeps(//...)` in the pod.** It loads every external repository, 19 GB, and fills the disk that all roles share. Count test packages with `go list -tags testhooks -test -f '{{.ImportPath}} {{.Deps}}' ./...` in `packages/envoy`.
+- **PostgreSQL 17 is supported** (`running-dispatch.md`), and the pod has 18. So no `returning old.…` and nothing else that only 18 has.
+- **Tests in the pod:** `export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"` first. Without it, tests against PostgreSQL skip, and `go test` prints `ok`.
+- Every task is one commit that ends with its named tests green, run with `go test` in the pod. Before the commit, run `bazel run //:gazelle` with the resource bounds of the pod: some `BUILD.bazel` files list the test files by name, so the heavy route does not compile a new one without it. Push the branch of the pull request once, when the work is whole. The heavy route needs a pushed commit, so its runs come after that push, all together (task `documents`, step 9). Some run earlier on that route: the tests with a shipped server (`table`, step 5, `old-places`, step 4, and `two-builds`), `deadcode_test` at the end of `carriers`, the targets of `package` if the pod cannot run them, and some whole targets at the end of `table` and of `old-places`, because reading the code does not show each test that this migration reaches. For these, push to `scratch/INFRA-10514-two-builds`, which has no pull request and starts no CI.
+
+### Review focus
+
+Five ways in which this can fail without any older test turning red. Each has a test below.
+
+1. An older server and a new one write on one decision in the same moment, and an agreement, its maker or the old row is wrong: `TestTwoBuildsAgreeAtOnce` (task `old-places`) and `TestThePreviousReleaseAndThisOneAgreeOverHTTPAtOnce` (task `two-builds`).
+2. A statement that an older server prepared before the migration fails after it, or a write waits too long or ends in a deadlock while the migration runs: `TestTheOlderBuildsAnswerStatementsRunOnTheView` (task `table`) and `TestThePreviousReleaseAgreesAcrossTheMigration` (task `old-places`).
+3. An agent's agreement turns into the person's own on its way through the old row: `TestAnOlderBuildsAgreementWithADecisionBecomesARow` (task `old-places`).
+4. The text goes A, B, A, and one of the builds asks again for an agreement that stands: `TestTheOldPlacesFollowTheWordsLastAgreedWith` (task `old-places`) and `TestKeptNamesTheNewestAgreementWithThePresentWords` (task `decisions`).
+5. A person who may not read a private project reads an agreement of it through the view: `TestAnAgreementIsReadByThoseWhoMayReadItsThing` (task `table`).
+
+### Which task makes each check pass
+
+| Check | Tasks | What this release leaves open |
+| --- | --- | --- |
+| [c-agree](dispatch://INFRA-10514/artifact/verification-md#b-c-agree) | `decisions`, `answers`, and the rules below both in `package` | Nothing. The cases that take back an agreement with a decision call the package |
+| [c-two-builds](dispatch://INFRA-10514/artifact/verification-md#b-c-two-builds) | `old-places` and `two-builds` | Nothing. The second release runs it once more, with a crossing test of its own in place of the three that then skip |
+| [c-old-gone](dispatch://INFRA-10514/artifact/verification-md#b-c-old-gone) | None | It is for the second release, the next change of this issue. So no task here serves [R3](dispatch://INFRA-10514/spec#b-r-old-gone). The task `documents` drafts that release's migration |
+
+Each check is recorded once in a round, at the head that is handed over. INFRA-10514's architect compares production's agreements after the release with the list from right before the merge.
+
+### How many tests the change reaches
+
+Of 216 test packages under `packages/envoy`, 148 depend on `store`, 85 on `asks`, 78 on `docs`, 79 on `decisionread`, 80 on `graphcensus` and 41 on `issuekit` (counted with `go list` at d4542014). A migration reaches the 148 in any form, so splitting the pull request saves no run. But CI tests only the packages whose files the pull request changes: their small tests in the required run, and their medium tests in `Full CI`, which starts when the pull request is opened as ready, and in the merge train. So a break in a test package that this change does not edit shows only after the merge. Five of those call the changed routes or the changed drives, and run on the heavy route at the pushed head: `routes`, `documents` and `access` under `api/tests` whole, and `issues` and `rest` with three named tests (task `documents`, step 9). `store_test`, `docs_test`, `asks_test` and `graphcensus_test` are only the first of several shards. With `--test-arg '-test.run=^(<names>)$'`, the first target runs the named tests of the whole package. A target as a whole needs the label of each shard (`store_test`, `store_test_shard_2` and so on), because the launcher takes exact labels alone. One call gives its `--test-arg` to each of its labels, so make one call for each set of arguments.
+
+## Departures from the spec
+
+There is none from version 5 of the spec. The draft differs from the text of the task above in three places. INFRA-10514's architect agreed to them, and the Design says nothing against them:
+
+- **The first file waits up to 1.5 s for its one table,** where the text asks for `nowait`. The lock probe (`store/migration_lock_forms_test.go`) passes this form. `store/README.md` asks for `nowait` only of a migration that locks several tables, and the two other files do that.
+- **Most agreements with a decision come from the trigger, after it exists.** The file writes each old row once more, so a stored row and a row of an older build take one path, and the tests of that path cover both. Only the agreements of a second link come before the triggers, because the first trigger takes such a link back.
+- **The trigger on `decision_keeps` uses the row that it gets,** and does not read it again. Two writes of one decision in one transaction then give two agreements. With a second read, the first person's would be lost. An old row does no harm: after both, the first trigger sets the old places from `agreements`.
+
+## Before the merge, and after it
+
+The merger does not read this plan. So INFRA-10514's architect sends the merger these points when the issue enters `merging`, and checks them at acceptance. **The merge waits for no other change** ([decided](dispatch://INFRA-10505/comment/8dd7fcd2-a199-49ec-ae82-0d51b91db9bc)). It needs its own checks, no open step in `key_fills` (point 1), and the saved agreements of production (point 3). When this pull request goes up for landing, INFRA-10514's architect tells INFRA-10469's architect.
+
+1. **`select table_name, started_at, done_at from key_fills` in production and in staging.** Merge only if no row has a `started_at` that differs from its `done_at`, or if every row has `done_at`: an open step of `asks` or `artifacts` writes keys into these tables too. The migration refuses it otherwise. After the merge nobody may continue a paused fill, so an open step would never end, and the refusal would hold up every release. At the same time, run `select count(*) from asks a join artifacts f on f.id = a.artifact_id where f.session_id is not null` in production. 0 is expected, because no route asks a question on a session's file. If it is not 0, tell INFRA-10019's architect: an agreement with such a question does not follow it into a project before the fill, and its keys need a look after the fill.
+2. **The versions of the migration files.** They must be higher than each one on `main`, and a pull request that changes `agreements` after this one needs a higher version still, because an empty database runs the files by version. #16209, #16287 and #17190 have lower ones today.
+3. **All agreements of production, saved right before the merge.** INFRA-10514's architect reads each agreement with an answer and with a decision: the person, the time, the session, the token, and the sum of the words or the event of the answer. They attach the list to this issue. INFRA-10514's architect compares them after the release, and nobody can make up for the list after the merge. The list has ids, event ids, times and `text_sha256`, and not the words or the answers, because a private project's agreements are among them.
+4. **Search the head of each open pull request that touches `packages/envoy`** for `answer_agreements`, `decision_keeps`, `kept_by` and `kept_text_sum`, drafts included. Then check that `TestASecondKeepLeavesTheFirstPersonsLink` is not in this branch (see "The fallback"). Known today:
+
+| Pull request | If it is on `main` first | If this change is first |
+| --- | --- | --- |
+| [#17190](https://github.com/cybermonklabs/legion/pull/17190), policies for private projects | Its architect wants this order. The migration replaces the three policies that the rename carries along with those of the new class, and the view gets its own entry | That pull request renders the policies of `agreements` and of the view. Tell INFRA-10019's architect |
+| [#16209](https://github.com/cybermonklabs/legion/pull/16209) and [#16287](https://github.com/cybermonklabs/legion/pull/16287), `proved_maker` | The rename carries the column and its trigger. The view names the column. `Maker` gets it | They change `agreements`, and make the view again |
+| INFRA-10469's piece A (`scratch/INFRA-10469-marks-wip`) | The task `answers` changes its one caller, the function `agree` in `usecases/asking/marks.go` | Piece A calls `Agree` and `TakeBack` in place of its own functions |
+| [#19050](https://github.com/cybermonklabs/legion/pull/19050), reads of an issue | `headingKeep` stands in `api/core/decisions.go`, and the caller is `KeepDecisionV2` | It moves the new code |
+| [#10962](https://github.com/cybermonklabs/legion/pull/10962), no more decisions documents | The parts about headings, conversion and restore fall away | It deletes them |
+
+5. **The warning of the third migration file in production's log.** It names how many agreements an older build lost. If it is not 0, tell INFRA-7182's architect: that issue decides if they come back, and the second release waits for it.
+6. **The two moments for INFRA-10019's architect**, who [holds the fill between them](dispatch://INFRA-10514/comment/7cf178b2-c9f3-42bb-9263-c664753d59ad): the merge, and the time when `ROLLBACK_FLOOR_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` is this release or a later one. Between them no key fill starts, and no paused one goes on: an older server beside the new one then deadlocks with the writes of a fill (8 in 203 acts). Write to them as well if the floor is not raised by the day on which the tables of INFRA-10495 are gone.
+
+**The fallback.** If this change is not on `main` by 2 January 2027, 03:44 UTC, a small pull request goes first. INFRA-10514's architect watches the time, and has the implementer open it from a branch of its own, in whatever phase this issue is. It deletes the loop over `earlier` in `keepDecisionNode` (`api/issues/issuekit/decisions.go`), so a second agreement no longer takes back the first person's link. Its test is `TestASecondKeepLeavesTheFirstPersonsLink` in `api/tests/asks/decision_keep_test.go`: two people agree, and both links stand. Run it with `-run 'ASecondKeep|AKeep'`. The third migration file makes an agreement of each such link, so the two changes fit in either order. After that file only one link stands, so the test fails where both are in one tree. The commit that brings the two together deletes it: the one of the task `old-places` if the fallback is on `main` by then, and otherwise the merge that takes `main` into this branch.
+
+**The second release** is in [the Design](dispatch://INFRA-10514/spec#b-d-two-releases), and the task `documents` drafts its migration. It waits until no older build is left, until the growth report (`graphcensus/sizing*.go`) is gone or reads `agreements`, and until no job and no login that reads through `dispatch_reader` names `answer_agreements` or `decision_keeps`.
+
+:::plan_task{#table serves="dispatch://INFRA-10514/spec#b-r-one-record dispatch://INFRA-10514/spec#b-r-nothing-lost" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="90"}
+**The table `agreements` and the view under the old name.** At the end of this task the Go code is still the old one, and it is the best test of the older build: the tests of agreements with answers pass on the new schema with no change to the code.
+
+Its files, interfaces, tests and steps are in the section "Steps of `table`" right below this block.
+
+**Fast loop:** `go test -tags testhooks -count=1 -run '^TestTheOlderBuildsAnswerStatements' ./internal/dispatch/store/`.
+
+**Run once at the end, in the pod:** the tests named above, the tests of each test file that this task changes, by name, and `-run 'AgreeMark' ./internal/dispatch/api/tests/asks/` with the old Go code. Then, by name with `go test`, the small tests of `store` that read the schema: the lists `_TABLE_CLASSES` and `_GENERATED_SQL`, those for the down files in `store/BUILD.bazel`, and the three tests that use `openLockOrderStore`. Then Squawk, with the commands below.
+
+**Then early on the heavy route, while you go on:** `//packages/envoy/internal/dispatch/store:store_test` with all its 30 shards and without names; `//packages/envoy/internal/dispatch/api/tests/search:search_test` with the names of its two tests in step 3; and `//packages/envoy/cmd/dispatch:dispatch_multiprocess_test` with `TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne` and `TestAWorkerAloneDoesTheWorkOfEachLoop`, which the pod's `go test` leaves out without a word, because their file has the build tag `multiprocess`. Reading the code does not show each test that a new class, a new row of `key_fills` or the refusal of a started fill reaches: runs of the prototype found several that nobody had named, and it ran only a part of `store`. A failure there is part of this task.
+
+Skills: `skill://test-driven-development`, `skill://systematic-debugging`, `skill://running-heavy-jobs`
+
+Docs: `packages/envoy/internal/dispatch/store/README.md` ("Rolling releases", row access, Squawk), `docs/testing.md`, `packages/envoy/cmd/dispatch/AGENTS.md`, [the order of a table merge](dispatch://INFRA-10496/artifact/merging-two-tables-md), [the key fill](dispatch://INFRA-10019/artifact/key-fill-runbook-md)
+:::
+
+## Steps of `table`
+
+**Files**, under `packages/envoy/internal/dispatch/store`:
+
+- Create the first two migration files, `migrations/<UTC time>_agreements.up.sql` and `<the next second>_agreements_documents.up.sql`, each with its `.down.sql`, and `row_security_agreements.go` (renders the keys, as `row_security_document_rooms.go` does), `agreements_test.go`.
+- Change `row_security_document_rooms.go`, `row_security_row_orders_test.go`, `row_security_classes.go`, `row_security_content.go` (`contentRelations`, and the registries of older files in `init`), `row_security_one_plan.go`, `table_classes.txt`, and with `go generate ./internal/dispatch/store` `sqlfunctions_generated.go`.
+- Change the tests that list tables: `dispatch_reader_test.go`, `row_security_awaited_session_test.go`, `row_security_missing_sources_table_test.go`, `row_security_stamp_columns_test.go`, those of the table "The older tests that change" in step 3, and `api/tests/asks/personal_token_rls_test.go`: its two tests switch on row security in `answer_agreements`, which PostgreSQL refuses on a view, so they take `agreements`.
+- Change `startDispatchProcessWith` in `packages/envoy/cmd/dispatch/shutdown_test.go`, `packages/dispatch/e2e/build-cross-build-postgres.sh` and `packages/envoy/scripts/dispatch-build-test.sh` (step 5).
+
+**Interfaces.** It gives the later tasks: the table `agreements`; the view `answer_agreements` with the eight columns of today; the constraints `agreements_answer` unique (`login`, `answer_event_id`) and `agreements_decision` unique (`artifact_id`, `block_id`, `text_sha256`, `login`). The task `old-places` adds a third file.
+
+**1\. Write the tests first, and see them fail.** In `agreements_test.go`, on `openMigratedTestStore(t, <version before>)` and then the two files:
+
+| Test | What it asserts |
+| --- | --- |
+| `TestAnAgreementHoldsOneThingAsAWhole` | Each group with one column missing, and both groups together: refused (23514). The same person and answer twice, and the same person, decision and words twice: refused (23505). Two people with one decision, and one person with two texts of it: both stand |
+| `TestTheOlderBuildsAnswerStatementsRunOnTheView` | The statements of `asks/agreements.go` at `PREVIOUS_RELEASE` (the upsert, the list, both statements of the take-back, `for update`), prepared on one connection before the migration and run on it after. The rows are in `agreements`. The cascade from `asks` still deletes them |
+| `TestTheRenameKeepsEachAgreementWithAnAnswer` | Stored before it: an agreement by the person, by a token and by a session. After it: the same rows with the same values, each with the key of its question's project |
+| `TestTheMigrationRefusesAStartedFill` | It runs if no fill has begun a step, also where a row has the same `started_at` and `done_at` from its migration, and if the five steps of the condition have ended, also where `direct_posts` is open and `comments` is open again. It raises if a fill has begun one step and one of the five is open or has no row. One case for each of the five has only that step open, and the text of the refusal names it. In each of them, `answer_agreements` is then still a table, and nothing else has changed. `20270101135900` has the same two outcomes on a schema at main's newest version: it runs without a begun step, and it refuses a begun fill with one of the five open. After it, the row `agreements` has the marks that `answer_agreements` had, and the old row has a `done_at` and the `started_at` of before. Without an old row, one stands with `done_at` |
+| `TestTheKeysOfAnAgreementFollowItsQuestion` | The six questions of `keys.sh`: on an issue, with its key; on a session's document that has no project and has its keys (begin the fill as `beginKeyFills` does, store the document, and then delete those rows of `key_fills`, because the first file refuses an open step; for the run after an ended fill, give them a `done_at` instead); on an issue and on a project's document, both without a key yet, as each old question in production; on a session's document that has a project (`subject_project`, no owner); and on a session's document without any keys. Each has an agreement that was stored before the migration, one that is written after it through the table, and one through the view. The first and the fifth have the project and no owner. The second has no project, and its person is the owner, at once. The third, the fourth and the sixth stay without keys, also after an `update` of the row. `FillKeys` then gives the third and the fourth the project and no owner, and the sixth its person. Once where no fill ever started, and the first two once more after a fill that ended, because no later fill visits them then. The same for an agreement with a decision, on a project's document without its key and on a session's document. Last, after `FillKeys`, the file of the fifth question leaves its project: a person without a project writes its next version, as in `content_surface_test.go`. The stored agreement then has its person as the owner, and no project |
+| `TestAnAgreementIsReadByThoseWhoMayReadItsThing` | In the role of a limited viewer, from the table and from the view. In a private project, one agreement with an answer and one with a decision: a member finds both in the table and the first in the view, and a person from outside finds none. An agreement with an answer to a question without a project: the person who agreed finds it, and another person does not. The one with the question without a project is written as an agent whose credential names another project (`SetViewer` with `HeldTo`): it gets no project. If #17190 is not on `main`, no rule hides a row yet: then the test puts a policy on `agreements` that hides every row from that role, and a read through the view finds none. In both cases it compares the keys: a row whose question or document has a project has that project and no owner, and only the one of the question without a project has its person as the owner. |
+| The lock forms | Both files stand in `testdata/lock_form_migrations.txt`. `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` runs each beside a holder of each table that it locks |
+
+**2\. The two files,** from the draft. Why there are two: `README.md` lets a migration that locks several tables lock them only with `nowait` and in its first statement, and the rename and the foreign key to `artifacts` need two different modes. The first file locks `agreements` alone and waits at most 1.5 s. The second locks `agreements` and `artifacts` in `share row exclusive` with `nowait`. Nobody writes an agreement with a decision between them. What the draft does not have yet:
+
+- The key columns of the class Owned without a writer (`owner`, `parties`), the stamp `agreements_row_security_stamp()` in place of `answer_agreements_row_security_stamp()`, and `asks_row_security_propagate` (first file) and `artifacts_row_security_propagate` (second file) rendered again. Take the two functions alone, without their triggers, as `RowSecurityDocumentRoomsSQL` does: the triggers do not change, and making the one of `asks` again locks a second table in the first file.
+- **The keys of the stored rows.** `answer_agreements` has no owner today. After a fill that ended, the new row of `key_fills` keeps the `done_at`, so no later fill visits these rows. So the first file runs `update agreements set project_key = project_key` after the new stamp, in each case. A row whose question has no key yet stays without keys, and the fill gives them later.
+- The text of the refusal says what to do: let the servers of the release before end the key fill, and run `migrate` again. An install whose fill somebody stopped needs that release for it.
+- The right of `dispatch_reader` to read the new key columns. The draft gives it the view and the other new columns, and `dispatch_app` gets its rights from the defaults of the schema. Without them, one missing column closes the whole view to that role. `dispatch_reader_test.go` covers both relations.
+- The names stay as the draft gives them. It renames the constraint to `agreements_ask_id_fkey` in place, which locks `agreements` alone; a foreign key that is dropped and made again locks `asks` too. The `.down.sql` renames it back.
+- The Squawk waivers, each with a shipped release whose statements the view serves, as `README.md` says. The adding of the keys without `concurrently` names the two rows of production as its reason.
+- After #17190: `drop policy` for the three that the rename carries, and those that `rowSecurityPolicies` renders for `agreements`.
+
+**3\. The classes:**
+
+```go
+"agreements":        {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectAskOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 2700, MeetsInOneRow: "<why>"},
+"answer_agreements": {/* the entry of a view: View: true */},
+"decision_keeps": {/* as today */ LockOrder: 2800},
+```
+
+Both numbers are free, and above the one of `asks`. `MeetsInOneRow` says why a take-back, which deletes several rows of a person, and a propagation never wait for each other: the take-back locks the document first, and a propagation runs in the write that holds that lock. `statementOrders` in `row_security_row_orders_test.go` gets `agreements` with `id`. No test finds these two when they are missing.
+
+**`projectAskOf`** is new and stands beside `projectDocumentOf`. It leaves out a question that has no project, which is one on a document that has an owner:
+
+```go
+rowOf("asks", "p.id = t."+column+" and (p.issue_key is not null or p.project_key is not null or exists (select from public.artifacts place where place.id = p.artifact_id and place.owner is null))")
+```
+
+- The stamp takes the first parent that it finds, also one with empty keys. So with `askOf`, an agreement with an answer to a question without a project would have neither a project nor an owner.
+- `asks.project_key` is itself the key that the fill writes. So the condition `p.project_key is not null` alone takes a question without its key for one without a project. The person becomes the owner, the row counts as filled, and no later fill repairs it. In production no fill has started, so most old questions are in this state.
+- Each question has an issue or a document (`asks_one_owner`), and an issue always has a project. So the place of the question says it, and no key is needed to find a project. A document has either a project or an owner, and a session's document can have a project (`subject_project`). So the condition asks for the owner, and not for the session. A session's document that no fill has visited has neither yet: its agreements stay without keys too, and the fill gives them their person.
+- The question's own key stands in the condition for one case: its file leaves the project and gets an owner. The generator then passes the change on by the question as it was before, and the agreement loses the project too. Without it, the agreement keeps a project that its question has left, and no later fill visits it.
+- `keys-stamp.sql` in the draft's archive is the stamp that the repository's generator renders for this class, and `keys.sh` ran it for the six questions of the test above, stored and written through the table and the view. All have the right keys before and after the fill, and after the fifth one left its project. `keys.sh "<condition>"` shows what a wrong one does: each of the three parts is needed.
+
+**No `Writer: true`.** With it, a row that no parent places takes the project of the credential that wrote it, before the owner is asked. An agreement with an answer to a question without a project would then belong to the project of the agent's credential. Nothing in the spec asks for that.
+
+**The files that have shipped keep their text.** The generator renders them from today's classes, and `TestContentRowSecurityMigrationMatchesRegistry` compares each byte. Never use `-update-content-row-security` on a shipped file. This test needs no database, so run it after each change of a class.
+
+- `beforeAgreements(source)`, in the form of `beforeNodeChanged`, gives a copy with the old classes: `answer_agreements` is a table with its class of today, `decision_keeps` has no `LockOrder`, and `agreements` has the class `RowSecurityOpen`. It must stand in the copy: the renderers read `contentRelations`, which now names it, and refuse a name without a class.
+- In the copy, `answer_agreements` also keeps `onePlan`, which its shipped stamp has.
+- It wraps `contentMigrationRegistry` in `init`, and not `contentInstalledRegistry`: the renderer of the new files and the tests of the newest schema read the second one.
+- Two renderers of shipped files read today's classes, so each of them wraps them itself: `primaryKeyReadStatements`, both registries that it reads, and `RowSecurityDocumentRoomsSQL`, with `contentOnlyRegistry(beforeAgreements(contentInstalledRegistry))`.
+- `firstOnePlanFunctions` stays as it is. `onePlanFunctions` gets `agreements_row_security_stamp()` and loses the dropped one. The new stamp is rendered with `onePlan` set.
+
+**The older tests that change.** The prototype made the changes of the first six rows, and these tests then pass:
+
+| Test | The change |
+| --- | --- |
+| `TestTheDatabaseHoldsWhatTheGeneratorRenders`, `TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection` (`row_security_generated_functions_test.go`) | `generatedStatements` leaves out the statements of the dropped stamp and renders the new functions last. The list `direct_project_assignments` loses `answer_agreements` |
+| `TestSessionTuplesHistoricalContentStageNeedsNoMarks` | It applies an old file to the newest schema. Its database now ends before the first new file (`openMigratedTestStore`) |
+| The tests with the fixtures of `content_surface_test.go`, such as `TestTheKeyFillFillsEveryStoredRowPart1` to `…Part4` and `TestTheKeyFillChangesNothingElsePart1` to `…Part4` | `agreements` takes the place of `answer_agreements` in `fixed-post-parents` and in `contentOldAssignments`. `contentSeedOverrides` gives it a row with an answer alone, or the check refuses the seed |
+| `TestEveryKeyFillIsTimedByOneRoot` | The fills of posts are now 17, so they need the root `TestKeyFillsFinishBlocksAndDearestRowsPost3`. In `keyFillFixtureOf`, the copies of an agreement differ in their `login`: without that, the fixture gives them a `block_id`, and the check refuses them |
+| `TestTheKeyFillGetsPastAResultThatALaterRuleForbids` | It starts a fill and then migrates to the newest version, which this migration refuses. Migrate to `checkResultsOlderThanRoleRuleVersion+1`, where its rule is validated |
+| `TestAPausedKeyFillStartsNothing` | It counts the rows of `key_fills` and finds the new one. It leaves out `answer_agreements` |
+| `TestTheMigrationsFunctionListIsTheMigrations` | `go generate ./internal/dispatch/store` |
+| `TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch`, `TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote` (`api/tests/search/key_fill_integration_test.go`) | `keyFillsFirstWait` counts each `done_at`: it leaves out `answer_agreements` |
+| The two selects over all rows of `key_fills` in `cmd/dispatch/roles_multiprocess_test.go` | The same, in both |
+
+In the pod, `TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow`, `TestAKeyFillRefusesAPostgresThatCountsNothing` and `TestTheKeyFillRunsNoFunctionThatNobodyJudged` fail with "permission denied to set parameter", because its database role may not set what they need. They run on the heavy route. All tests of the key fill together take longer there than the ten minutes of one `go test`, so run them by name.
+
+`agreements` gets the lower number: the new build writes it first, and its trigger writes `decision_keeps` after it. In `table_classes.txt`: `agreements owned content`, `answer_agreements asker content`.
+
+**Squawk,** from the root of the repository:
+
+```sh
+base=$(git merge-base HEAD origin/main)
+snapshots=$(mktemp -d)
+python3 bazel/stage-change-base.py "$base" "$snapshots/base"
+LEGION_BASE_SHA="$base" LEGION_BASE_SNAPSHOTS="$snapshots/base" bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //packages/envoy:squawk_migrations
+```
+
+**4\. The way back.** An older image needs no step: it runs on the new schema. The `.down.sql` files are for the operator alone. Together they drop the view and the foreign key, delete the agreements with decisions (`decision_keeps` still holds the newest of each), and give the table its old name, key and policies. The header of the first says what it deletes. `TestEveryDownFileRestoresTheSchemaBeforeItsUp` holds the schema part.
+
+**5\. The tests that start an older build and then migrate.** An older server starts the key fill by itself on an empty database. So the refusal can stop these tests, or not, depending on how far the fill is. Nobody has run them with this migration yet. They are more than those with `unmigratedPair`: each database of `newTwoBuilds` comes from such a start (`soloMigrationTemplate`), and so do `TestForwardRepairTransitionThroughBrokerCallout`, `TestAnAnswerIsHeldOnceOnTheAskNode` and `TestTheStoreCensusReadsZeroDifferences`.
+
+All of them start the older server through one function, `startDispatchProcessWith` in `shutdown_test.go`, with `EarlierBuild: true`. So repair it there, for each test of today and of later:
+
+- If the build is an earlier one, and the database has no table `schema_migrations`, run `migrate` of that build first. Then pause its fill with `update key_fill_control set paused = true`. Only then start the server. Its fill never starts, as in production before the merge.
+- Do this only for a build that has the pause. Its binary then holds the name `20261229080302_key_fill_control`, and `issue_rls_previous_build_test.go` shows how to look for such a name. The builds of `ROLLBACK_FLOOR_COMMIT` and `BASE_COMMIT` do not have it, and they start no fill. `BASE_COMMIT` has no command `migrate` either.
+- `build-cross-build-postgres.sh` in `packages/dispatch/e2e` starts the previous release on an empty database too, for the browser tests `e2e_cross_build_previous*`. Do the same there, before the server starts.
+
+Do not weaken the refusal for these tests. Push the commit to `scratch/INFRA-10514-two-builds`, and run these early, while you go on with the next tasks:
+
+- `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` with `--test-arg '-test.run=^(TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe|TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated|TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair|TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest|TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen|TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild|TestForwardRepairTransitionThroughBrokerCallout|TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike)$'`
+- `//packages/envoy/cmd/dispatch:dispatch_one_answer_test`, `:dispatch_store_census_test`, `:dispatch_previous_schema_test` and `//packages/dispatch:e2e_cross_build_previous`
+
+**How a named run stays small.** Eleven shards of `dispatch_twobuild_previous_test` are each for one long case (`DISPATCH_TWOBUILD_DEDICATED_TESTS`). With a name filter, each of them runs all the named tests too, in one process, and has 120 seconds for them. Repair that first in `packages/envoy/scripts/dispatch-build-test.sh`: where an argument is `-test.run`, the list does not count. Right before the `if` that reads the list:
+
+```sh
+[[ " $* " != *" -test.run"[=\ ]* ]] || dedicated=
+```
+
+Then each named test runs once, in one of the 24 shards, at any commit and with no change of the list. Without a name filter, nothing changes. A try with four shards and a list of two showed both. See it once more in the first of these runs: the `test.xml` files of its `artifacts.tar.gz` name each test one time. **A shard without a named test passes, and so does a test that skips.** So read there that each named test ran and was not skipped; the colour alone does not say it.
+
+:::plan_task{#old-places serves="dispatch://INFRA-10514/spec#b-r-stands dispatch://INFRA-10514/spec#b-r-nothing-lost" needs="dispatch://INFRA-10514/artifact/plan-md#b-table" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="80"}
+**Two triggers: what an older build writes becomes an agreement, and what it reads follows `agreements`.** At the end of this task the tests of agreements with decisions pass on the new schema with the old Go code.
+
+Its files, interfaces, tests and steps are in the section "Steps of `old-places`" right below this block.
+
+**Fast loop:** `MIGRATE="<the three files>" seq.sh` for the SQL alone, which needs half a minute, then `go test -tags testhooks -count=1 -run '^TestTheOldPlacesFollow' ./internal/dispatch/store/`.
+
+**Run once at the end, in the pod:** the tests named above, `-run 'AKeep|HeadingKeep|IsKeptUntil' ./internal/dispatch/api/tests/asks/` and `-run 'TheConversionWritesAKeep|TheConversionCarriesAKeep' ./internal/dispatch/docs/` with the old Go code, the tests of each changed test file, and the small tests of `store` and Squawk as at the end of `table`.
+
+**Then early on the heavy route, while you go on,** with the old Go code and without names: `//packages/envoy/internal/dispatch/store:store_test`, `//packages/envoy/internal/dispatch/api/tests/asks:asks_test` and `//packages/envoy/internal/dispatch/graphcensus:graphcensus_test`, each with all its shards. They say what the triggers change for the writes of today, in the counts of the graph too.
+
+Skills: `skill://test-driven-development`, `skill://systematic-debugging`, `skill://running-heavy-jobs`
+
+Docs: `packages/envoy/internal/dispatch/store/README.md` ("Rolling releases"), [the runs and the rule](dispatch://INFRA-10514/artifact/race-recompute-md), [the order of a table merge](dispatch://INFRA-10496/artifact/merging-two-tables-md), `docs/testing/a-writer-a-test-holds.md`, `docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md`
+:::
+
+## Steps of `old-places`
+
+**Files:** create the third migration file, `migrations/<the second after the two others>_agreements_decisions.up.sql` with its `.down.sql`, `store/agreements_decisions_test.go`, and `packages/envoy/cmd/dispatch/twobuild_agreements_test.go` with its first test. Change `store/testdata/lock_form_migrations.txt`, and with `go generate ./internal/dispatch/store` again `sqlfunctions_generated.go`. If the fallback is on `main`, take `main` into the branch now and delete its test `TestASecondKeepLeavesTheFirstPersonsLink`: from this commit on, one link stands for each decision, and both agreements are rows. If it comes later, the merge that brings it deletes the test.
+
+**Interfaces.** It gives the later tasks the functions `agreements_state_old_decision()` and `decision_keeps_make_agreement()`. Each write of a row of `agreements` with a decision sets the row of `decision_keeps`, the one link `kept_by` and the value `kept_text_sum` at the commit. It also makes the node of the person in the graph if there is none. A caller does nothing for any of this.
+
+**1\. Write the tests first, and see them fail:**
+
+| Test | What it asserts |
+| --- | --- |
+| `TestAnOlderBuildsAgreementWithADecisionBecomesARow` | The statements of `keepDecisionNode` and `keepDecisionHeading`, in their order, in one transaction. The person; an agent with a token; an agent with a session; an agent after the person (the person's stays); the person after an agent (the maker and the time change) |
+| `TestTheOldPlacesFollowTheWordsLastAgreedWith` | One act after another, as in `seq.sh`, with the old row, the links and the value after each: two people; each take-back, down to nobody; p1 with A, then B, then A again, on the older build and on the new one (the old row names A each time); p1 and p2, then p1 again (it names p2); two people with A and one with B, and one of the first two takes A back (it still names B); an agent of p1, then p2, then p1 themselves, all with the same words, in each order of the two builds (it names p1, because their own agreement takes the new time), and after that an agent of p1 once more (nothing changes); a row without words that is older than one with the present words (the old row stays with the present words); a row without words alone (no value stands); a heading (no link is written); a person without a node in the graph (the trigger makes one, and it has the values that `graphstore.PersonNode` gives: write them out, because a test of `store` cannot import that package); a person who agreed with two texts and takes them back in one statement; a deleted document |
+| `TestTwoBuildsAgreeAtOnce` | 8 connections, 400 acts from a logged seed, on 2 decisions and 2 headings, under the owner's lock: once older and newer acts, once the newer alone, because a fault of the newer alone did not show beside the older. After every 50 acts: no deadlock, and each invariant of the view `wrong` in `acts.sql` holds |
+| `TestTheMigrationCarriesEachStoredAgreement` | Stored before it: a decision's row with its link, by the person and by a session; a heading's row with its event alone; a restored row without words; a row with neither link nor event; **two people whose links both stand on one decision, as the fallback leaves them, with one text and with two**. After it: one agreement each, with the same person, maker, time and words, and the project's key. The last row becomes none, and the database warns. No old row and no value differs, and the link that `kept` names stands |
+| `TestOnlyFourFunctionsNameTheOldTable` | After the three files, `pg_proc` has exactly four functions in `public` whose text names `decision_keeps`: `agreements_state_old_decision`, `decision_keeps_make_agreement`, `decision_keeps_row_security_stamp` and `artifacts_row_security_propagate`. None names `answer_agreements`, and no view names either table. In `pg_policies`, only the policies on `decision_keeps` itself name that table, and #17190 brings those. The second release takes the list down to none |
+| `TestTheMigrationCountsTheAgreementsLostBefore` | Two people on one decision, and on another a person and then their own agent: the warning says 2. The same with both links standing: 1. One person who agreed with the same words at two versions: 0. No event: 0 |
+| `TestADocumentGoesInTheTransactionOfAnAgreement` | One transaction agrees with a decision and then deletes the document, with the statements of the older build and with those of the new one. The commit succeeds, and no agreement, old row, link or value is left. The draft passes this |
+| `TestAKeyWriteAndATakeBackDoNotDeadlock` | With a row of `key_fills` started after the migration and a document without keys: an update of the document runs the real `artifacts_row_security_propagate` beside an agreement of the new build, and beside a take-back that leaves another person's agreement. Each pair ends, in both orders. The take-back locks the row of the document first, as `TakeBack` does |
+
+The draft's scripts have shown that these races find the broken forms (`c4-at-once.sql`, `c9-newer-skips.sql`, and `take-back-keys.sh` with a take-back that does not lock the document). Exchanged `LockOrder` numbers break nothing in this release: each side locks the document before it writes either table. The order of the numbers is for a write that does not.
+
+**2\. The triggers and the carry,** from the draft. The old places show the newest agreement with the words that were agreed with last, or the newest of all if none has them. After a take-back, or a write with empty words, those words are the ones of the old row. Each write of the older build sets the old places again, also if it changes no agreement. The draft does all three. If one goes, `c7-words-last.sql` or `c8-no-touch.sql` shows what breaks.
+
+**3\. What the third file does besides, as the draft has it:**
+
+- It locks `agreements` and `decision_keeps` in `share row exclusive` with `nowait`, and then the rows of their documents `for key share nowait`. The removal of a document locks its row first and `decision_keeps` after it, so a wait here could end in a deadlock.
+- It says in a `raise warning` how many agreements an older build lost already. It counts after the agreements stand (`set constraints all immediate`). An event `decision.kept` counts if its person has no agreement with that version or those words, or if the person agreed themselves and the agreement names an agent. It reaches the events through the issue of each document in `decision_keeps`, because no index of `events` serves the type.
+- It makes an agreement of each link that stands beside the one of the old row, with the words of `kept_text_sum` and the version of the event of that moment. Only the fallback leaves such links. This comes before the triggers exist, because the first trigger takes such a link back.
+- It writes each old row once more, so the trigger makes its agreement.
+
+**4\. One early run of the shipped older server.** Until here, its writes are copies of its statements. `TestThePreviousReleaseAgreesAcrossTheMigration`, in `packages/envoy/cmd/dispatch/twobuild_agreements_test.go`, with the harness that the task `two-builds` names. Its body is a helper that takes the build, because `two-builds` adds the same test for the rollback floor:
+
+- It opens its build with `openReleaseBeforeBuild`, so it skips in `dispatch_twobuild_same_test`, which has one build alone. The helper also skips, with the reason, if `hasTable(t, database, "agreements")` is true after the older server's first start, as `TestDeliveryStorageCutoverServesThePreviousBuild` does: each release moves the pin of the older build, and one that has this migration cannot cross it. It starts from `unmigratedPair`, whose fill is paused (task `table`, step 5). The server runs on the older schema, with as many agreements as production has and 100 more of each kind. People and agents agree with answers and with decisions. Over `POST …/keep`, two people agree with one decision, and a person and then their agent with another.
+- Then one client writes an agreement with an answer and one with a decision through it without a pause, while `migrate` of this tree runs. **No write is refused, and the longest wait is at most 3 seconds.**
+- After it, each agreement of the old records has the same person, time, session, token, answer, `text_sha256` and `changed_version`. The migration counts 2 lost acts, or 1 if that build keeps both links.
+- Over the same connections, both people agree again, and one takes an answer's agreement back. Each row of `agreements` has the person, and the session of the agent. The server starts again on the new schema and answers the same.
+
+Push the commit to `scratch/INFRA-10514-two-builds` and run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test --test-arg '-test.run=^TestThePreviousReleaseAgreesAcrossTheMigration$'`. Run `:dispatch_previous_schema_test` beside it. The older server needs its web build too, so this run is not for the pod. Go on with the next tasks while it runs.
+
+:::plan_task{#package serves="dispatch://INFRA-10514/spec#b-r-one-record dispatch://INFRA-10514/spec#b-r-stands" needs="dispatch://INFRA-10514/artifact/plan-md#b-table" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="30"}
+**The package `agreements`, the one writer.**
+
+Its files, interfaces, tests and steps are in the section "Steps of `package`" right below this block.
+
+**Fast loop:** `go test -count=1 ./internal/dispatch/agreements/`.
+
+**Run once at the end:** the two Bazel targets of the package, in the pod or, where its services do not start there, early on the heavy route. The import order is checked at the end of `carriers`, when each caller imports the package. The last green fast loop on the final files is the end run of the package's own tests. If #10962 is on `main`, leave out `CarryDecision` and its test: nothing would call it.
+
+Skills: `skill://test-driven-development`
+
+Docs: `ARCHITECTURE.md` ("Component notes"), `packages/envoy/ARCHITECTURE.md` (the order of the subjects), the header of `checks/subject-order/depguard.yml`
+:::
+
+## Steps of `package`
+
+**Files:** create `packages/envoy/internal/dispatch/agreements/agreements.go`, `standing.go`, `agreements_test.go`, and the note `.dispatch/architecture/dispatch-agreements.md`. Change `packages/envoy/checks/subject-order/depguard.yml`: the package stands above `store` and below each subject that calls it. It gets a rule of its own that allows `store` and `model` alone (the rule of `asks/rows` also allows `access` and `graphstore`), and the rule of each lower subject gets the two lines that deny it. The rule `shared` gets a `!` line for its folder: without it, `shared` refuses the import of `store`.
+
+**Interfaces:**
+
+```go
+package agreements
+
+// Thing is what a person agrees with: an Answer or a Decision.
+type Thing interface{ row() row }
+
+type Answer struct {
+	AskID   string
+	EventID int64
+	At      string
+}
+
+// Decision is a decision with the text that the person agrees with. The sum is empty where nobody knows the text.
+type Decision struct {
+	ArtifactID, BlockID string
+	TextSHA256          string
+	ChangedVersion      int
+}
+
+// Maker is the token or the session through which an agent agrees for the person. The zero Maker is the person.
+type Maker struct{ TokenID, Session *string }
+
+func MakerOf(who model.Actor) Maker
+
+type Agreement struct {
+	Login          string    `json:"login"`
+	TokenID        *string   `json:"token_id"`
+	Session        *string   `json:"session"`
+	At             time.Time `json:"at"`
+	TextSHA256     string    `json:"text_sha256"`
+	ChangedVersion int       `json:"changed_version"`
+}
+
+func Agree(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Maker) (agreement Agreement, changed bool, err error)
+func TakeBack(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Maker) (removed []Agreement, kept *time.Time, err error)
+func CarryDecision(ctx context.Context, tx pgx.Tx, login string, decision Decision, maker Maker, at time.Time) error
+
+// OnAnswers is the relation of the agreements with answers, for a from clause.
+const OnAnswers = "(select … from agreements where ask_id is not null)"
+
+// OnDecisions is the relation of the agreements with decisions, for a from clause.
+const OnDecisions = "(select … from agreements where artifact_id is not null)"
+
+// Standing is the agreements with a decision as one JSON value, the newest first. Its arguments are SQL expressions.
+func Standing(artifact, block string) string
+
+// Kept is the newest agreement with the words of that sum, or the newest of all.
+func Kept(standing []Agreement, textSHA256 string) *Agreement
+```
+
+- **One function for both things, and no exported function that only a decision's take-back would call.** Release 1 has no route that takes back an agreement with a decision, so nothing but tests would call it, and `deadcode_test` refuses such a function. `TakeBack` is in use through the answers. `row()` is not exported, so no other package can add a thing: it gives the columns of the thing and the name of its constraint.
+- `Agree` takes its time from `clock_timestamp()`, which runs after the owner's lock is held. `now()` is the start of the transaction, so somebody who waited for the lock would look earlier than they are. It refuses a decision with an empty sum: only `CarryDecision` takes one.
+- `Agree` has the four rules of `asks.Agree`, in one statement: own over own changes nothing, own over an agent's takes the maker and the time, an agent's over another agent's takes the maker, an agent's over the person's own changes nothing.
+- **`Agree` always writes the row, also with the same values** (`do update` without `where`, as in `newer_agree` of `acts.sql`). Else no trigger runs when the text went A, B, A and the same person agrees with A again, and the older build stays at "waiting". `changed` compares the row after with the row before, which the statement reads in its `with`: nobody else writes it, because the caller holds the owner's lock. PostgreSQL 17 has no `returning old.…`. The statement is `agree.sql` in the draft's archive, and it ran for each rule.
+- `TakeBack` of a decision removes the person's agreements with each text of it, and an agent's request only those that an agent made. Its `TextSHA256` is the sum of the present words: `kept` is the time of the person's own agreement with these, if an agent's request left it. An own agreement with earlier words alone is not named. Before the delete it takes the row of the document `for key share`, as the stamp does on a write, through `store.ExecLockWait`, because this statement can wait (`store/README.md`, "Statement bounds"). Without that, a take-back and the first key write of that document end in a deadlock (`take-back-keys.sh` in the draft's archive shows it, and `take-back-keys.sh locked` the repair). For an answer `TakeBack` gives the same two results for that one answer. INFRA-10469's route appends its event from `removed`, and answers from `kept` ([what it needs](dispatch://INFRA-10514/comment/d21b3e09-8927-4d67-a818-0c67ff03b8f7)).
+- `MakerOf` takes the token and the session of `Act`. An act of the command bar without a token names neither, so the agreement is the person's own, as today for an answer.
+- `CarryDecision` writes a stored agreement with its own time and maker under the same rules. The decision holds the words that the person agreed with, not the present ones. The restore calls it.
+- The refusal when the words have changed stays with the caller, as `asks.AnswerStands` and `keepDecisionNode` make it today: only the caller can read the present words, and the package depends on `store` and `model` alone.
+- A caller holds the owner's lock. The package takes no other lock than that of the document, and does not name `decision_keeps`.
+
+**1\. Tests first** in `agreements_test.go`, the first two for an answer and for a decision:
+
+- `TestAgreeKeepsThePersonsOwn`: the four rules, with the row, `changed` and the time. A repeated agreement gives `changed` false, and its row has a new `xmin`.
+- `TestTakeBackTakesThePersonsAgreements`: own, an agent's, an agent against the person's own, nobody. For a decision also: two texts of one person (both go); the own one with the earlier text and the agent's with the present one (an agent's request removes the second, and `kept` is nil); both own (an agent's request removes none, and `kept` is the time of the present one). The agreements of a second person stay, and so does one with the same block id in another document.
+- `TestKeptPicksThePresentWords`: no agreement, one, the newest with other words, two with the present words, unknown words (never the present ones).
+- `TestStandingListsEachAgreementOfADecision`: two people and two texts, in the order of time. None gives an empty list, and not an error.
+- `TestCarryKeepsTheTimeAndTheMaker`: and two stored rows that meet on one key: an own one before an agent's; of two own ones, the earlier; of two by agents, the earlier time with the maker of the later one.
+
+**2\. Implement,** then `bazel run //:gazelle`, which writes the target `agreements_test` without a database. Give it `size = "small"`, `timeout = "short"` and `deadline = 60`, because CI refuses a new test target that is not small and short. Give it also `services = ["postgres_dispatch"]` and `shared_inner = True`, as `graphstore_test` has them: its tests need the first. Add `agreements_postgres17_test`, a `go_test_part` with `services = ["postgres17"]`, `shared = True` and the five tests, in the form of `delivery_postgres17_test`. Both are small, so the pull request's CI runs them.
+
+:::plan_task{#answers serves="dispatch://INFRA-10514/spec#b-r-one-record dispatch://INFRA-10514/spec#b-r-stands" needs="dispatch://INFRA-10514/artifact/plan-md#b-package" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="25"}
+**The agreements with answers use the package.** Nothing that a person or an agent sees changes, so the tests of today are the proof, with one more for a second agent.
+
+Its files, interfaces, tests and steps are in the section "Steps of `answers`" right below this block.
+
+**Fast loop:** `go test -tags testhooks -count=1 -run 'AgreeMark|IsNoneWithAnAnswer|SecondAgents' ./internal/dispatch/api/tests/asks/`.
+
+**Run once at the end:** if piece A is on `main`, its tests once more on the new code: `answer_marks_test.go`, `marks_*_test.go` in `api/tests/inbox`, and `marks_callers_test.go`, `marks_lists_callers_test.go` and `v2_marks_race_test.go` in `api/tests/routes`, each by the names of its tests; and point 12 of `c-kept` in [INFRA-10469's checks](dispatch://INFRA-10469/artifact/verification-md), its part about answers. If it is not, INFRA-10469 runs all of these. In both cases: `TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter` in `api/tests/routes`; `go test ./cmd/dispatch-side-by-side/`. `access_test` uses the same drives, and runs at the pushed head (task `documents`, step 9).
+
+Skills: `skill://test-driven-development`
+
+Docs: `packages/envoy/AGENTS.md`, [INFRA-10469's answer about piece A](dispatch://INFRA-10514/comment/66a8900a-ebb7-4530-a3c7-8b2c74337f4f)
+:::
+
+## Steps of `answers`
+
+**Files:** `asks/agreements.go`, `usecases/asking/marks.go`, `api/apitest/testserver/private_project_ask_writes.go`, `api/apitest/testserver/read_class_drive.go` under `packages/envoy/internal/dispatch`, and `packages/envoy/cmd/dispatch-side-by-side/db.go`.
+
+**1\. See the tests of piece A pass** on the schema of the task `table`, if it is on `main`: `answer_marks_test.go`, and `marks_*_test.go` in `api/tests/inbox`. If it is not, go on with step 2: the tests `AgreeMark` of today ran at the end of `table`.
+
+**2\. Two new tests first,** in `answer_agreements_test.go`:
+
+- `TestAnAgreementWithADecisionIsNoneWithAnAnswer`. A person agrees with one answer over the route, and with one decision through `agreements.Agree`. `GET /api/v1/me/agreements` lists the answer alone, and its count is 1.
+- `TestASecondAgentsAgreementWithAnAnswerNamesThatAgent`, over the route. One agent of alice agrees, then another session of alice: the row names the second one, with the first time. Then alice agrees: it names no agent, and it has the new time. After that, neither agent can take it back. This rule stands today, so the test is green before the change, and holds it through the move into the package.
+
+**3\. Delete `asks.Agree` and `asks.WithdrawAgreement`.** Their one caller is in `usecases/asking/marks.go`: on `main` the method `(a *Asks) Agree`, and with piece A its function `agree`. It calls `agreements.Agree` and `agreements.TakeBack` with an `Answer`, and keeps the name of the token, which the package does not know. If piece A is on `main`, this is its caller: take over its two functions and its tests as they stand there, and the results of the package give what its `(kept, removed)` gives. If not, change the caller of today.
+
+**4\. The lists of `asks/agreements.go`** read `from ` + `agreements.OnAnswers` + ` g`. They stay in `asks`, because they join questions, events and the rules of access. `TestTheListOfOnePersonUsesItsIndex` in `agreements/agreements_test.go`, run with `go test -count=1 -run UsesItsIndex ./internal/dispatch/agreements/`, explains the select of the package and the one of the view with `enable_seqscan` off: both use `agreements_login_agreed`.
+
+**5\. The drives** name `agreements` in place of `answer_agreements`.
+
+:::plan_task{#decisions serves="dispatch://INFRA-10514/spec#b-r-one-record dispatch://INFRA-10514/spec#b-r-stands" needs="dispatch://INFRA-10514/artifact/plan-md#b-answers dispatch://INFRA-10514/artifact/plan-md#b-old-places" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="50"}
+**The agreements with decisions: several people, each with their own.** Here the behaviour changes.
+
+Its files, interfaces, tests and steps are in the section "Steps of `decisions`" right below this block.
+
+**Fast loop:** `go test -tags testhooks -count=1 -run 'SecondPersons|KeptNames|ThatStandsAppends|AgentsAgreement|AgreeWithAHeading|AKeep|HeadingKeep|AndKeepTakes|IsKeptUntil' ./internal/dispatch/api/tests/asks/`.
+
+**Run once at the end, in the pod:** `TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter` and `TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange` in `api/tests/routes`; `TestAnApproveOnlyTokenKeepsADecisionOnBothVersions` in `api/tests/documents`; `-run '^TestDecisionKeepKindsCommitNothing'` in `api/tests/checks`; the tests of each other changed test file, by name; and `go run -tags testhooks ./cmd/dispatch openapi --check`. The last green fast loop on the final files counts as its end run.
+
+Skills: `skill://test-driven-development`, `skill://systematic-debugging`
+
+Docs: `packages/envoy/ARCHITECTURE.md` (decisions, the order of the store's locks), `packages/envoy/AGENTS.md`
+:::
+
+## Steps of `decisions`
+
+**Files,** under `packages/envoy/internal/dispatch`: `api/issues/issuekit/decisions.go`, `api/issues/decisions.go` (`headingKeep`), `api/issues/v2_issues.go` (`putDecisionStateV2`), `decisionread/decisions.go`, the texts of the two routes (`route_api_v2_issues_{key}_decisions_{block_id}_state+put.go`, `route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go`), `api/apitest/testserver/ask_transition_lock_steps.go`, `api/apitest/testserver/read_class_drive.go`, `graphstore/graphstoretest/sites.go`, and `graphcensus/imported_ask_drives_test.go`, whose drive of `keepDecisionNode` changes with that list. The tests that compare the two are in `graphcensus_test`, which `Full CI` runs.
+
+**1\. Tests first,** in `api/tests/asks/decision_keep_test.go`, each over both routes (`POST …/keep` and `PUT …/state`):
+
+| Test | What it asserts |
+| --- | --- |
+| `TestASecondPersonsAgreementLeavesTheFirst` | alice and bob agree: two rows, `kept` names bob, `waiting_review` is false. `agreements.TakeBack` for bob: one row, `kept` names alice, still false. Then for alice: none, true |
+| `TestKeptNamesTheNewestAgreementWithThePresentWords` | alice agrees with A. The text becomes B: waiting. alice agrees: two rows, `kept` has B. The text goes back to A: `kept` has A, and it is not waiting. alice agrees with A again: still two rows, `PUT …/state` appends no event, and the older build's places name A too. alice takes it back: both rows are gone |
+| `TestAnAgreementThatStandsAppendsAnEventOnOneRoute` | The same person and words twice. `PUT …/state`: 200 with the same body, one `decision.kept`, and the issue's `last_seq` stands. `POST …/keep`: the same row, and a second `decision.kept`, as today |
+| `TestAnAgentsAgreementLeavesThePersonsOwn` | alice, then an agent of alice: the row names alice alone, with the first time, and the agent's take-back leaves it. The agent first: the row names its session or its token. A second agent: that one, with the first time. Then alice: no agent, and the new time. An agent agrees and takes it back: gone. Once more while alice's agreement stands, with bob and an agent of bob: the one of alice does not change |
+| `TestTwoPeopleAgreeWithAHeading` | As the first, for a heading of a decisions document |
+
+**Which are red before the change:** `TestKeptNames…` on both routes, and `TestAnAgentsAgreement…` on `PUT …/state` alone. The triggers of `old-places` already keep each person's row, so the other three are guards.
+
+A helper `requireOldPlaces` runs after each agreement and each take-back of the first two tests: the row of `decision_keeps`, the one link and the value name what `kept` names. It does not run right after the text goes back to A: nobody writes then, so the old places still name B until the next agreement. `TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects` keeps its name and every other check that it has: 409 `DECISION_CHANGED`, 403 for a session, 404 for a replaced decision, and the version after an edit of the reading. Only its part about the two appends of the keep goes, in favour of the helper. The tests that wait behind another write stay as they are. `decisions_test.go` and `api/tests/checks/direct_schema_decisions_results_test.go` count rows of `agreements`.
+
+**2\. `keepDecisionNode` and `keepDecisionHeading`.** After their checks of today: `agreements.Agree` with a `Decision`, then `decision.kept`. The POST route appends it at each act, and the PUT route only if the agreement changed. So `WriteDecisionKeep` takes from its caller which of the two it is. They write no link, no value, no old row and no node of a person, and the loop over `earlier` goes. `WriteDecisionKeep` publishes only an event that was appended. The answer is the agreement of the caller, as the route gives it today.
+
+**3\. `putDecisionStateV2`** loses its own test for "changes nothing" (`kept.KeptBy`), and always calls `WriteDecisionKeep`. The test compares one person only, and a skipped call would leave the older build at "waiting" (see `Agree` in the task `package`). It also skips the person's own act after the one of their agent.
+
+**4\. `decisionread`.** `nodesRead` takes `agreements.Standing("doc.id", "place.block_id")` in place of the select on `decision_keeps`. `factKinds` loses `TupleKeptBy` and `ValueKeptTextSum`. `Kept` comes from `agreements.Kept(standing, decision.TextSHA256)`, and `WaitingReview` keeps its words. `headingKeep` uses the same two. The fields of the API do not change.
+
+**5\. The texts of the two routes** say that each person's agreement stands until they take it back, and that a repeated one leaves it as it is. Render what is made from them with the commands that the failing test names.
+
+**6\. The drives.** In the lock steps of `keepDecisionNode`, the row is the one of `agreements`. The old row and the links come at the commit.
+
+:::plan_task{#carriers serves="dispatch://INFRA-10514/spec#b-r-nothing-lost" needs="dispatch://INFRA-10514/artifact/plan-md#b-decisions" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="35"}
+**The conversion, the restore and the census know each person's agreement.** If #10962 is on `main`, only step 3 is left.
+
+Its files, interfaces, tests and steps are in the section "Steps of `carriers`" right below this block.
+
+**Fast loop:** `go test -tags testhooks -count=1 -run 'TestARestoreCarriesTheAgreementOfEachPerson' ./internal/dispatch/docs/` for steps 1 and 2, and `-run 'TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed' ./internal/dispatch/graphcensus/` for step 3.
+
+**Run once at the end, in the pod:** the tests of each changed test file, by name. Then `//packages/envoy/checks/subject-order:subject_order_test` and `:subject_order_test_files_test`, which can run in the pod. Then push the commit to `scratch/INFRA-10514-two-builds` and run `//packages/envoy/checks/dead-code:deadcode_test` on the heavy route, because it needs more memory than the pod has. This is the first commit at which a program reaches each function of `agreements`: before it, the check names `CarryDecision`. Go on while it runs.
+
+Skills: `skill://test-driven-development`
+
+Docs: `packages/envoy/ARCHITECTURE.md` (the decisions step)
+:::
+
+## Steps of `carriers`
+
+**Files,** under `packages/envoy/internal/dispatch`: `docs/decision_convert.go` (`sectionKeeps`), `docs/decision_restore.go` (`writeFacts`), `graphcensus/census_authors.go` (`writtenHistory`), and the tests `docs/decision_restore_test.go`, `docs/decision_step_lock_steps_test.go`, `docs/version_schema_admission_test.go`, `graphcensus/census_decisions_test.go`, and in `graphcensus/imported_ask_drives_test.go` the drives of the restore.
+
+**Outside that directory:** `scripts/e2e/leading-mark-reads.sh` inserts a row into `decision_keeps` with no link and no event, so the trigger makes no agreement of it, and the new build then shows none. Let it insert into `agreements`: the trigger makes the old row, which the script reads later. Its part `decision-cuts` also takes a stored sum of 64 characters as a match, and after step 2 the restore keeps the old sum where the words differ. So let `matched` be true where the decision has a `kept` and its `waiting_review` is false. No CI runs this script. Run it once, as its own text says, where the machine has what it needs. If you could not, say so in the pull request.
+
+**1\. Test first:** `TestARestoreCarriesTheAgreementOfEachPerson` in `docs/decision_restore_test.go`. On one heading: alice agreed in person with the present words, bob's agent with them through a session, and carol with earlier words. After the restore, the decision has three agreements, with their times and makers. Carol's agreement keeps the sum of the earlier words, so a second text of one person stands beside the first. `kept` names the newer of alice and bob, and the row of `decision_keeps` names the same one. A second restore changes nothing.
+
+**2\. `sectionKeeps`** reads `agreements.Standing` for the document's headings, and gives a list for each heading. The maker comes from the row, so the select on `decision.kept` goes. `matches` and `keptAcrossRenderers` work on each agreement. **`writeFacts`** calls `agreements.CarryDecision` for each, with the present sum where the words match and the old sum where they do not. It carries the one that `kept` names last, because the old places follow the words last written. It writes no link, no value, no old row and no node for them: the trigger does.
+
+**3\. The census.** `writtenHistory` accepts the node of each person whom an agreement with a decision or an event `decision.kept` names, in place of those whom a link `kept_by` ever named. It reads `agreements.OnDecisions`, because no other package names the table. Its test is `TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed` in `census_decisions_test.go`: a person whose only act is an agreement takes it back, and the census finds no difference about that person's node.
+
+**The growth report** (`graphcensus/sizing*.go`) stays as it is: INFRA-7175's architect deletes it. If those files are still on `main` and one of their tests fails through this change, make the smallest edit with which it passes.
+
+:::plan_task{#two-builds serves="dispatch://INFRA-10514/spec#b-r-nothing-lost" needs="dispatch://INFRA-10514/artifact/plan-md#b-answers dispatch://INFRA-10514/artifact/plan-md#b-decisions dispatch://INFRA-10514/artifact/plan-md#b-carriers" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="90"}
+**A shipped server beside the new one, on one database.** The task `old-places` ran the older server alone across the migration. Here both builds serve at once, with the new Go code.
+
+Its files, interfaces, tests and steps are in the section "Steps of `two-builds`" right below this block.
+
+**Why it takes longer than minutes:** the tests need two shipped servers, each with its web build, and that is too much for the pod. Without `DISPATCH_PREVIOUS_BUILD` they skip, and `go test` prints `ok`. So use the heavy route with one test by name from `scratch/INFRA-10514-two-builds` until each passes. For a fault in the order of two writes, `TestTwoBuildsAgreeAtOnce` in `store` is the smaller case: it runs in the pod, with the statements of the older build.
+
+**At the pushed head,** `Full CI` and the merge group run the whole of `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`, and nobody runs them by hand. The tester runs the command for `c-two-builds` below at the head that is handed over. If production runs a later release than `PREVIOUS_RELEASE_COMMIT` on that day, the implementer runs the same command once with `--two-builds-previous <its full commit>` and names that result in the pull request, as `store/README.md` asks.
+
+Skills: `skill://test-driven-development`, `skill://running-heavy-jobs`
+
+Docs: `docs/testing.md`, `packages/envoy/cmd/dispatch/AGENTS.md`, `packages/envoy/scripts/dispatch-build-pins.txt`
+:::
+
+## Steps of `two-builds`
+
+**Files:** `packages/envoy/cmd/dispatch/twobuild_agreements_test.go`. `cmd/dispatch/BUILD.bazel` changes only if a shard comes near its limit (step 2). Reuse `keepAt`, `keepsEntries` and `keepsUpload` of `twobuild_decision_keeps_test.go`, and `newTwoBuildsOf`, `openReleaseBeforeBuild`, `unmigratedPair`, `migrateLane`, `startPrevious` and `startCurrent`.
+
+Every older server of these tests starts with a paused fill (task `table`, step 5).
+
+**1\. `TestAgreementsOfTwoBuildsStandBesideEachOther`,** for `PREVIOUS_RELEASE` and for `ROLLBACK_FLOOR`:
+
+- It starts from `newTwoBuildsOf`: both servers stand on the new schema. The crossing itself is the matter of `TestThePreviousReleaseAgreesAcrossTheMigration`. Add `TestTheRollbackFloorAgreesAcrossTheMigration` over the same helper, with `openRollbackFloorBuild`, so no test does it twice.
+- Each build agrees, and takes answers back, over its own routes. After each agreement, the older build shows the person and the words that `kept` names on the new one, and both give the same list of answers.
+- A person who agreed first agrees again on the older build. A person agrees with A, then with B, the text returns to A, and they agree again: on one decision with the last act on the older build, on another one on the new build. The older build shows both as agreed.
+- An agent agrees with a decision on the older build: the row of `agreements` names its session or its token.
+- Two people agree with one decision. The test calls `agreements.TakeBack` for the newer one, then the other: the older build shows the other person, and then nobody.
+- Both servers stop, and the older one starts alone on the new schema: it shows and stores agreements. The new one starts again and has them all.
+
+If the two builds together come near the 60 seconds of a case, give each build a test of its own, as in step 2.
+
+**2\. The same over HTTP at once,** in a test of its own for each build, because one Go case may take at most 60 seconds with its subtests: `TestThePreviousReleaseAndThisOneAgreeOverHTTPAtOnce` and `TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce`. 8 clients send agreements to both servers, and take answers back, on 2 decisions and 2 answers that have an agreement and on as many that have none. At the end:
+
+- No request failed or took over 3 seconds, and `deadlocks` in `pg_stat_database` has not moved.
+- The rows of `agreements` are those that the log of the writes gives.
+- Each row of `decision_keeps` equals the newest agreement with its words, and each decision with an agreement has its row. One `select` says so. The second release compares production with the same statement.
+
+The load lasts 5 seconds. Each of these tests is short, so none goes into a list of long cases, and the `shard_count` of `dispatch_twobuild_previous_test` stays 24. Read the times of its shards in `Full CI` at the pushed head. If one comes near its limit of 120 seconds, put the two tests of this step into that target's list in `cmd/dispatch/BUILD.bazel`, and not into `_TWOBUILD_LONG_CASES`: `dispatch_twobuild_same_test` uses that list too, and there they skip.
+
+**3\. `TestAnEndedKeyFillOfThePreviousReleaseStaysEnded`**, with `PREVIOUS_RELEASE` alone, which it opens with `openReleaseBeforeBuild`. It skips as the helper of `old-places`, step 4, does, once that build has the table `agreements`. Start the server with `DISPATCH_TEST_LEASE_INTERVAL=2s`, as the rig of `seedKeyFill` does: without it, a server looks at a paused fill again only after five minutes.
+
+- Somebody agrees with an answer to a question without a project, on the older server. No route makes such a question, so insert it as `FileAsk` in `api/apitest/testserver/private_project_ask_writes.go` does, and answer it before anybody agrees.
+- The row `asks` of `key_fills` gets a `started_at` and no `done_at`. `migrate` fails, and `answer_agreements` is still a table.
+- The test sets `duty = 1, paused = false` in `key_fill_control`, and waits until each of the five steps of the condition has a `done_at`, as `seedKeyFill` and its check in `roles_multiprocess_test.go` do. Now `migrate` ends, and the stored agreement has its person as the owner.
+- That server starts again, and its fill makes one pass. Each of the five steps still has a `done_at`, and `key_fill_control` has no `stopped_because`.
+
+**4\. The case of the byte order mark** in `twobuild_decision_keeps_test.go` reads `agreements` for the new build.
+
+**5\. The command for `c-two-builds`:**
+
+```sh
+"$LEGION_REMOTE_TEST" --ref "$commit" --bazel //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test \
+  --test-arg '-test.run=^(TestThePreviousReleaseAgreesAcrossTheMigration|TestTheRollbackFloorAgreesAcrossTheMigration|TestAgreementsOfTwoBuildsStandBesideEachOther|TestThePreviousReleaseAndThisOneAgreeOverHTTPAtOnce|TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce|TestAnEndedKeyFillOfThePreviousReleaseStaysEnded)$'
+```
+
+| Part of the check | Test |
+| --- | --- |
+| Stored agreements stand after the migration, and no write fails or waits over 3 seconds | the two `…AgreesAcrossTheMigration` |
+| Both builds write at once | the two `…OverHTTPAtOnce` |
+| The older server runs alone, and the head returns | `TestAgreementsOfTwoBuildsStandBesideEachOther` |
+
+The command needs no scratch commit, because of the repair of `dispatch-build-test.sh` (task `table`, step 5): each test runs once, in one of the 24 shards. A test may take at most 60 seconds, and a shard has 120, with the start of its services. If a shard runs out of time, run its names in separate calls. So its result counts for the head itself. The tester opens the `test.xml` files in the run's `artifacts.tar.gz`, whose address the log prints. Each of the six names must stand there once, and not as skipped.
+
+:::plan_task{#documents serves="dispatch://INFRA-10514/spec#b-r-one-record dispatch://INFRA-10514/spec#b-r-nothing-lost" needs="dispatch://INFRA-10514/artifact/plan-md#b-two-builds" parent="dispatch://INFRA-10514/artifact/plan-md#b-agreements" size="50"}
+**The documents, the last search and the pull request.**
+
+Its files, interfaces, tests and steps are in the section "Steps of `documents`" right below this block.
+
+Skills: `skill://verification-before-completion`, `skill://requesting-code-review`, `skill://plain-words`, `skill://running-heavy-jobs`
+
+Docs: `CONTRIBUTING.md`, `docs/testing/a-dispatch-of-your-own-branch.md`, `packages/envoy/ARCHITECTURE.md`
+:::
+
+## Steps of `documents`
+
+**1\. `packages/envoy/ARCHITECTURE.md`:** one record for both kinds of agreement, who may take it back, the one writer, and which copies exist until the second release and why nothing of the new build reads them. The notes in `.dispatch/architecture/`: `depends_on` of `dispatch-asks`, `dispatch-usecases`, `dispatch-graph`, `dispatch-api` and `dispatch-docs` gains `dispatch-agreements`. The packages under `api/issues` belong to `dispatch-api`.
+
+**2\. `store/README.md`.** Its line on the registry of older files, which leaves `doc_room_state` and `issue_role_holder_revisions` open, names `agreements` too. It gets the first two exceptions of [d-store-rules](dispatch://INFRA-10514/spec#b-d-store-rules), each beside the rule that it narrows, the first with the name of the test that proves it (the second is about the second release, so no test proves it yet), and the two cases of [what an older build shows in the meantime](dispatch://INFRA-10514/spec). INFRA-10507's change writes the third, in this file and in `migration_lock_forms_test.go`, so write neither. INFRA-10019's architect corrects the line on `key_fills`, which is the fourth: write it only if their change is not on `main` by then.
+
+**3\. One changie fragment** for `packages/envoy`, for a reader of the product: when a second person agrees with a decision, the first person's agreement stays; the person's own agreement replaces one that their agent made; and an operator starts or continues no key fill until they will not return to a release before this one. It is not enough that every server runs this release. It also tells the operator of an install whose key fill has begun and not ended to let it end with the release before, because `migrate` refuses it otherwise. Both sentences about the fill go into `docs/site/src/content/docs/dispatch/server/backfills.md` too.
+
+**4\. Draft the migration of the second release,** so that the end of the old places is known from the start. It is `second-release.sql` beside `migrate.sql` in the archive of the draft, and not a file of the repository, because a file in `migrations/` runs. It does what the task above lists under "Only for the second release" and "Also for the second release", in the three parts that stand there: the comparison with the deletes of the triggers and the view in one transaction, then the drop of `decision_keeps`, and then the links and the values in small steps. That release also deletes three tests that always skip by then: the two that cross this migration, and `TestAnEndedKeyFillOfThePreviousReleaseStaysEnded`. Run the draft after `seq.sh`, on the database that this leaves:
+
+- The view, `decision_keeps`, the triggers and their functions are gone. No link `kept_by` and no value `kept_text_sum` stands. Each row of `agreements` is as before.
+- The first part takes no lock on `artifacts`: read `pg_locks` before its commit. It also sets `done_at` in the row `decision_keeps` of `key_fills` where that is empty, and keeps the row, because a server of this release adds it again at its start.
+- A document moves to another project, and its agreements get the new key. No function, view or policy names `decision_keeps` or `answer_agreements`.
+- Once more, with one old row changed by hand while its trigger is disabled: the first part stops, and nothing has changed.
+
+Upload the archive as a new version of [agreements-race.sh](dispatch://INFRA-10514/artifact/agreements-race-sh). The next change of this issue starts from it.
+
+**5\. Search the tree** for `answer_agreements`, `decision_keeps`, `kept_by` and `kept_text_sum` outside migrations. What is left is one of these: a list of every table, the census of the graph, the growth report, the block schema, a test of an older build, a document that says what the second release deletes.
+
+**6\. Run in the pod:** `bazel run //:gazelle`, `gofmt -l`, `tools/uncomment`, `scripts/semantic-line-breaks.ts` on the guides, and Squawk as at the end of `table`.
+
+**7\. Try it on running servers:** `packages/envoy/scripts/dev-stack-pod.sh up <name>`. Two people agree with one decision in the browser, the text changes, and one agrees again. The page shows what `kept` says.
+
+**8\. Push once, and open the pull request as ready right after it.** Before the push, merge `main` if the commit that production runs is not in the history of the branch: the run with `--two-builds-previous` refuses it otherwise. Opening the pull request starts two runs at this head. The required one runs the small tests, `deadcode_test`, `dispatch_previous_schema_test` and the browser tests `e2e_cross_build_previous*` among them. `Full CI` runs the medium tests of each package that this change edits: `store`, `docs`, `graphcensus`, `agreements`, `api/tests/asks`, `api/tests/checks`, `api/tests/search` and `cmd/dispatch` with its suites of two builds. A later push does not start it again: add the label `full-ci` for one whole round of fixes. Nothing requires `Full CI`, so read its result yourself (`docs/testing/which-tests-a-ci-job-ran.md`). Do not run its tests on the heavy route too, with one exception: where a target of `Full CI` is red or has no result, run that target alone there at the same head, because in one measured run of that workflow 322 of 343 failed cases were waits that ran out of time ([the run](dispatch://INFRA-10377/comment/75c0f199-04dc-4725-946f-6e492823e1e8)). If it passes, name both results in the pull request. If it fails too, fix it. The text of the pull request has: the draft's race and its limits, the table of other pull requests above with what you found on that day, and the answer of `key_fills`.
+
+**9\. At the same time, run on the heavy route at that head** only what neither run covers:
+
+- `//packages/envoy/internal/dispatch/api/tests/routes:routes_test`, `…/documents:documents_test` and `…/access:access_test`, each with the label of each of its shards (4, 4 and 2) and without names. This change does not edit these packages, but their tests use its routes and its drives.
+- In one call, `…/issues:issues_test` and `…/rest:rest_test` with `--test-arg '-test.run=^(TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart1|TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart2|TestTheVisualShotReadsWriteOnlyTheirCaches)$'`. They call the changed routes too.
+- Only if production runs a later release than `PREVIOUS_RELEASE_COMMIT`: the command for `c-two-builds` with `--two-builds-previous` (task `two-builds`).
+
+Add each result with its head to the text of the pull request. A failure is fixed, and only its targets run again.
+
+
+Document token: sha256:49b5b967ce299748d7290dfc4de019a66b8570e274da6761c76d1bde6b27b4cf
+Delete count: 0
+Approval: approved v10 by plan review (01a2cf5a-a1a6-70ab-b98a-184996275684), changed since (now v24) - a plan review of this version records a new approval with dispatch plan-approve, content sha256:20430c69cbf5dc42b51be97c61bff8fa54f62e2f6d8f042841e7d9432decda07
+
+Open anchored threads:
+
+comment f363d4e9-6f43-4c24-bf32-62eafb6ab417 · session 01a2cf5a-a1a6-70ab-b98a-184996275684 · 2027-01-01T06:33:11.457467Z
+> Make the table agreements from answer_agreements
+Body: **Two findings of the third review do not change the plan.** All others are in the plan.
+
+1. **An agreement does not follow its question into a project before the key fill of `agreements` has begun.** True, and I ran it with `keys.sh`. Such an agreement has an owner and no project, so every full member may read it, also one from outside a private project that the question joins. But the question must be on a session's file, and no route makes such a question (`packages/envoy/internal/dispatch/api/core/owner.go`). The one route that lists agreements shows each person only their own. So the code does not change. INFRA-10514's architect counts such questions in production before the merge (point 1 of "Before the merge, and after it"). The opposite move, out of a project, is repaired (`table`, step 3).
+2. **An older server on the new schema can walk the view with its key fill,** on an install where no fill has started. The row `answer_agreements` then has a `done_at` and no `started_at`, and that release skips a step only when it has both. But the fill starts paused on each database that already holds data (`20261229080302_key_fill_control.up.sql`), so an operator must first start it. In production the hold of the fill covers this. The changelog and `backfills.md` tell every other operator to start or continue no fill until they will not return to an older release (task `documents`, step 3).

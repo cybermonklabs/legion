@@ -1,0 +1,8 @@
+- **Outcome:** Dispatch says in one place alone who agreed with an answer or a decision: the table `agreements`. The older copies are gone from the database.
+- **Why:** since `legion-envoy-v102.7.0` the server reads and writes `agreements` alone, and triggers filled the older places for the release before it (INFRA-10514, requirement R3). Once every server of production runs the release that holds #22250, none goes back to that older one, and a copy that nobody reads can only become wrong.
+- **Change:**
+  - `migrate` deletes the view `answer_agreements`, the table `decision_keeps`, the triggers and functions between them and `agreements`, and the stored links `kept_by` and values `kept_text_sum`. It first compares the two places, and stops with nothing changed where they differ. Its message says for how many decisions.
+  - The API answers as before: the fields `kept`, `kept_by` and `kept_text_sum` and the event `decision.kept` stay.
+  - An agreement that changes nothing writes no row.
+  - After a data-only restore the key fill ends the steps of `embedding_issue_sources` and `search_coverage_issues`, which a server drops. Before, it stopped there with `42P01`.
+  - An operator runs the release that holds #22250 on every server before this one, and cannot go back to an earlier release afterwards. The rollback floor of this repository and its pinned previous release move there.
