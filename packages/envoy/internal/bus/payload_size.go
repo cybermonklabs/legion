@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 
@@ -98,7 +99,7 @@ func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep K
 
 // AutomaticFirstCopyTooLarge is FirstCopyTooLarge for a first copy that PublishAutomaticEnvelope stores
 // for a recipient at epoch. It also counts the headers that the automatic publish adds to the copy: the
-// recipient's epoch, the expected stream and the three headers of its batch.
+// recipient's epoch, the expected stream and the two headers that hold it to its permit's seal.
 func (c *Client) AutomaticFirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep, epoch uint64) error {
 	if !needsOriginRoom(item) {
 		return c.FirstCopyTooLarge(item, msgID, keep)
@@ -121,17 +122,11 @@ func automaticCopyHeader(header nats.Header, item contracts.Envelope, epoch uint
 	}
 	text := strconv.FormatUint(epoch, 10)
 	header.Set(ControllerDeliveryEpochHeader, text)
-	staged := "2"
-	if messageID := header.Get(nats.MsgIdHdr); messageID != "" {
-		staged = "3"
-		if item.ControllerDelivery == ControllerDeliveryArchitect {
-			header.Set(nats.MsgIdHdr, messageID+":epoch:"+text)
-		}
+	if messageID := header.Get(nats.MsgIdHdr); messageID != "" && item.ControllerDelivery == ControllerDeliveryArchitect {
+		header.Set(nats.MsgIdHdr, messageID+":epoch:"+text)
 	}
 	header.Set(nats.ExpectedStreamHdr, Stream)
-	header.Set(batchID, uuid.Nil.String())
-	header.Set(batchSequence, staged)
-	header.Set(batchCommit, "1")
+	underSeal(header, ControllerDeliveryPermits+uuid.Nil.String(), math.MaxUint64)
 	return header
 }
 

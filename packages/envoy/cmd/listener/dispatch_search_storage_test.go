@@ -83,7 +83,7 @@ func newSearchListenerRig(t *testing.T, gate bool) *searchListenerRig {
 	require.NoError(t, err)
 	info, err := stream.Info(ctx)
 	require.NoError(t, err)
-	info.Config.AllowAtomicPublish = true
+	info.Config.AllowAtomicPublish = false
 	_, err = js.UpdateStream(ctx, info.Config)
 	require.NoError(t, err)
 	authority := controllerdeliverytest.New()

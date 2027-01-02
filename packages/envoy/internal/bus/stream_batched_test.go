@@ -265,10 +265,9 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 // generation 11 wrote, with the private wake subject (PrivateLegionWakeSubjects) and no allow_atomic,
 // or with allow_atomic and no wake subject, at limits or interest retention, to this build's stream
 // after a start with the controller delivery gate on, and at interest retention the step that takes
-// the retention durable on (HoldRetention): every carried subject, allow_batched and allow_atomic
-// on, and a generation past 11. A build of generation 11 leaves only a stream of a higher
-// generation alone (newerBuild), and its write drops the change that the other build of generation
-// 11 made.
+// the retention durable on (HoldRetention): every carried subject, allow_batched on, allow_atomic
+// off, and a generation past 11. The stream takes no atomic batches. A build of generation 11 leaves
+// only a stream of a higher generation alone (newerBuild).
 func TestAStreamEitherGenerationElevenBuildWroteTakesBothChanges(t *testing.T) {
 	t.Parallel()
 	const priorGeneration = 11
@@ -295,7 +294,7 @@ func TestAStreamEitherGenerationElevenBuildWroteTakesBothChanges(t *testing.T) {
 				StreamIDMetadataKey: "made-at-generation-11",
 			}
 			if row.atomic {
-				before.Metadata[controllerDeliveryAtomicMetadata] = "1"
+				before.Metadata["dispatch.controller-delivery-atomic"] = "1"
 			}
 			if _, err := js.AddStream(&before); err != nil {
 				t.Fatalf("make the stream as a build of generation %d wrote it: %v", priorGeneration, err)
@@ -318,9 +317,9 @@ func TestAStreamEitherGenerationElevenBuildWroteTakesBothChanges(t *testing.T) {
 			if want := slices.Sorted(slices.Values(streamCarriedSubjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
 				t.Fatalf("after the upgrade the stream carries %v, want %v", got.Subjects, want)
 			}
-			if !got.AllowBatchPublish || !got.AllowAtomicPublish || got.Metadata[controllerDeliveryAtomicMetadata] != "1" {
-				t.Fatalf("after the upgrade the stream serves allow_batched %t and allow_atomic %t with the atomic mark %q, want both on and the mark 1",
-					got.AllowBatchPublish, got.AllowAtomicPublish, got.Metadata[controllerDeliveryAtomicMetadata])
+			if !got.AllowBatchPublish || got.AllowAtomicPublish {
+				t.Fatalf("after the upgrade the stream serves allow_batched %t and allow_atomic %t, want allow_batched on and allow_atomic off",
+					got.AllowBatchPublish, got.AllowAtomicPublish)
 			}
 			if interest {
 				if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
