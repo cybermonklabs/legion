@@ -106,17 +106,17 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	restore()
 
 	reader, stopReader := testserver.VersionBlocksProcess(t, database)
-	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	versions := "/api/v2/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"task": value}
-	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?include=blocks"), "pull_request", pmdoc.BlockAttributeString, want)
 
 	testserver.UploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withPullRequest, "Update the dependency.", "Review the update.", 1))
-	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?include=blocks"), "pull_request", pmdoc.BlockAttributeString, want)
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", withPullRequest)
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`)
-	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
 	}
 
@@ -127,10 +127,10 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?include=blocks", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "pull_request"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
-	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
+	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, "/api/v2/artifacts/"+notes.ID+"/versions/1?include=blocks"),
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
 
@@ -173,15 +173,15 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreReader)
 	reader, stopReader := testserver.VersionBlocksProcess(t, database)
-	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	versions := "/api/v2/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
-	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+	apitest.RequireTaskAttribute(t, "writer's version", apitest.ReadVersionBlocks(t, reader, versions+"1?include=blocks"), "attests", pmdoc.BlockAttributeBlockList, want)
 	testserver.UploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withTarget(localTask), "Review the parser.", "Review the parser and the tests.", 1))
-	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
+	apitest.RequireTaskAttribute(t, "reader's prose edit", apitest.ReadVersionBlocks(t, reader, versions+"2?include=blocks"), "attests", pmdoc.BlockAttributeBlockList, want)
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
-	notesVersions := "/api/v1/artifacts/" + notes.ID + "/versions/"
-	apitest.RequireTaskAttribute(t, "plain plan", apitest.ReadVersionBlocks(t, reader, notesVersions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList,
+	notesVersions := "/api/v2/artifacts/" + notes.ID + "/versions/"
+	apitest.RequireTaskAttribute(t, "plain plan", apitest.ReadVersionBlocks(t, reader, notesVersions+"1?include=blocks"), "attests", pmdoc.BlockAttributeBlockList,
 		map[string]string{"build": "", "verify": ""})
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", withTarget("dispatch://"+issue+"/artifact/"+notes.Slug+"#b-build"))
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "attests" of typed block "plan_task" but cannot write it yet`)
@@ -197,10 +197,10 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, versions+"1?include=blocks", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "attests"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
-	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, notesVersions+"1?blocks=true"),
+	apitest.RequireTaskAttribute(t, "earlier reader's existing plan", apitest.ReadVersionBlocks(t, older, notesVersions+"1?include=blocks"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
