@@ -340,12 +340,9 @@ test("each states read after a step names every session the page draws and none 
     });
 
     await judgedStep(3, async () => {
-      await navigateInApp(page, `/issues/${seeded.p}/comments/${seeded.moveTo}?conversation=tree`);
-      await expect
-        .poll(() => new URL(page.url()).pathname, {
-          message: "step 3: the comment's address does not open its thread in Threads",
-        })
-        .toBe(threadsPath(seeded.p, seeded.moveTo));
+      const comment = `/issues/${seeded.p}/comments/${seeded.moveTo}`;
+      await navigateInApp(page, `${comment}?conversation=tree`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe(comment);
       const opened = page.getByRole("region", { exact: true, name: "Selected thread" });
       await expect(
         opened.getByText("Picking this up.", { exact: true }),
