@@ -87,7 +87,8 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 
 // At implements History for a mark whose LogID is the log's present identity. A mark without a list asks
 // for the session's entry too. An entry whose own number is mark.LogSeq is left to the reading that starts
-// there, which compares it with the one before it. A name without any entry is left out, and the names whose
+// there, which compares it with the one before it. A mark's own list comes without a stored time, so that it
+// does not end while its session is owed older mail. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
 	leads, unreadLeads := w.stores.Leads(ctx, session)
@@ -122,16 +123,13 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			if err != nil {
 				return nil, err
 			}
-			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
-				return nil, err
-			}
-			if entry.StoredAt, err = v.markedAt(ctx, mark); errors.Is(err, ErrListAged) {
-				if unread.Names[name] = err; v.above != nil {
-					unread.Next = &v.above.Entry
+			if entry.Kind != route.EntryList {
+				if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+					return nil, err
 				}
-				continue
-			} else if err != nil {
-				return nil, err
+				if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
+					entry.StoredAt = v.known[i].Entry.StoredAt
+				}
 			}
 			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
@@ -183,7 +181,13 @@ func (w *walk) find(ctx context.Context) (*route.ListEntry, error) {
 	if err := w.readKnown(ctx); err != nil {
 		return nil, err
 	}
-	if w.nearest(); w.above == nil {
+	for i := range w.known {
+		if w.counts(w.known[i]) {
+			break
+		}
+		w.above = &w.known[i]
+	}
+	if w.above == nil {
 		if len(w.known) == 0 {
 			return nil, nil
 		}
@@ -206,47 +210,6 @@ func (w *walk) find(ctx context.Context) (*route.ListEntry, error) {
 		}
 		w.above = before
 	}
-}
-
-func (w *walk) nearest() {
-	for i := range w.known {
-		if w.counts(w.known[i]) {
-			return
-		}
-		w.above = &w.known[i]
-	}
-}
-
-func (w *walk) markedAt(ctx context.Context, mark native.FanoutBehind) (int64, error) {
-	if i := slices.IndexFunc(w.known, func(e Listed) bool { return e.Entry.WriteID == mark.ListWriteID }); i >= 0 {
-		return w.known[i].Entry.StoredAt, nil
-	}
-	entry, err := w.stores.Entry(ctx, mark.ListLogSeq)
-	if err == nil && entry.Entry.WriteID == mark.ListWriteID {
-		return entry.Entry.StoredAt, nil
-	}
-	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, err
-	}
-	for _, named := range []*native.FanoutListEntry{w.row.List, w.row.PreviousList} {
-		if named != nil && named.WriteID == mark.ListWriteID {
-			return named.StoredAt, nil
-		}
-	}
-	for w.nearest(); w.above != nil; {
-		if w.above.Entry.WriteBefore == mark.ListWriteID {
-			return 0, nil
-		}
-		before, err := w.before(ctx, *w.above)
-		switch {
-		case errors.Is(err, ErrListAged), errors.Is(err, ErrListUnreadable), err == nil && before == nil, err == nil && w.counts(*before):
-			return 0, ErrListAged
-		case err != nil:
-			return 0, err
-		}
-		w.above = before
-	}
-	return 0, ErrListAged
 }
 
 func (w *walk) readKnown(ctx context.Context) error {

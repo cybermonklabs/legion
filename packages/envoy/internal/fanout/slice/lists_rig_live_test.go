@@ -71,8 +71,9 @@ func (s rigStores) Leads(_ context.Context, session string) ([]string, error) {
 
 func (s rigStores) Marked(session string, mark native.FanoutBehind) (route.ListEntry, error) {
 	for _, list := range s.r.entriesNow() {
-		if list.Entry.Session == session && list.Entry.WriteID == mark.ListWriteID {
-			return list.Entry, nil
+		if entry := list.Entry; entry.Session == session && entry.WriteID == mark.ListWriteID {
+			entry.StoredAt = 0
+			return entry, nil
 		}
 	}
 	return route.ListEntry{}, errors.New("no such list")
