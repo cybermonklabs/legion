@@ -67,6 +67,10 @@ if os.environ.get('TESTER_LISTENER_LINES') == '1':
               [ -f "$log" ] || continue
               { grep -h -i -E 'session_id|missing|expir|consumer|deliver|intent|warn|error' "$log" || true; } | sed -E 's/eyJ[A-Za-z0-9_.-]+/<token>/g; s/([Bb]earer )[^" ]+/\\1<token>/g; s/(token|secret|password|credential)([a-z_]*"?[=:] ?"?)[^", ]+/\\1\\2<masked>/gi' > "$d/$(basename "$log").lines" || status=1
             done
+            for log in "$d"/stack/logs/build-*.log; do
+              [ -s "$log" ] || continue
+              { grep -v 'go: downloading' "$log" || true; } | tail -40 | cut -c1-400 > "$d/$(basename "$log").tail"
+            done
 """ + rm_stack)
 qualifier = os.environ.get('TESTER_RUNNER_QUALIFIER')
 if qualifier:

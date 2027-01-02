@@ -23,7 +23,7 @@ for b in sorted(glob.glob(f'/legion/scratch/tmp/tester/cfinal/run-{run}/tester-p
     for z in open(d+'/final-native-journal.jsonl'):
         e=json.loads(z)
         if e.get('type')!='custom_message': continue
-        for w in re.findall(r'[\w-]*in-order[\w-]*?-r\d+-n\d{4}-t\d+',json.dumps(e.get('content'))): G.setdefault(w,iso(e['timestamp']))
+        for w in set(re.findall(r'HOST-RECORDS-in-order-[0-9a-f]+-r\d\d-n\d{4}-t\d+',json.dumps(e.get('content')))): G.setdefault(w,iso(e['timestamp']))
     af=d+'/native-answers.jsonl'; A=[json.loads(z) for z in open(af)] if glob.glob(af) else []
     call={a.get('id'):a for a in A if str(a.get('what','')).startswith('call-')}
     ans={a.get('id'):a for a in reversed(A) if a.get('what')=='answer'}; lost=[a for a in A if a.get('what')=='watcher']
