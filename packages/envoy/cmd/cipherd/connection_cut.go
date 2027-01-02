@@ -24,6 +24,7 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -388,10 +389,10 @@ func (l *cutLooks) tell(cut closer.Cut) {
 type connectionCut struct {
 	looks   *cutLooks
 	closers []*closer.Closer
-	login   *loginDatabase
+	login   *natslogin.Database
 }
 
-func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
+func newConnectionCut(cfg config.NATSCallout, login *natslogin.Database, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
 		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		clock: clock.Real(), metrics: newCutMetrics(registry),
@@ -434,11 +435,11 @@ func (c *connectionCut) run(ctx context.Context) {
 		holding.Go(func() { hub.Run(ctx) })
 	}
 	select {
-	case <-c.login.ready:
+	case <-c.login.Ready():
 	case <-ctx.Done():
 		return
 	}
-	c.looks.label, _ = c.login.connectionLabel()
+	c.looks.label, _ = c.login.Label()
 	on, failing := c.looks.clock, false
 	for {
 		next := on.Now().Add(lookEvery)
@@ -460,7 +461,7 @@ func (c *connectionCut) run(ctx context.Context) {
 	}
 }
 
-func endRoutes(cfg config.NATSCallout, login *loginDatabase) api.NATSEnds {
+func endRoutes(cfg config.NATSCallout, login *natslogin.Database) api.NATSEnds {
 	return api.NATSEnds{
 		Store: ends.Store{Pool: login.Pool, Schema: login.Schema}, On: cfg.ServerNames != nil,
 		Account: func(text string) (identity.Account, bool, error) {

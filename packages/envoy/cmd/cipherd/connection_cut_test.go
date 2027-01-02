@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -40,7 +41,7 @@ type looksRig struct {
 func newLooksRig(t *testing.T) *looksRig {
 	t.Helper()
 	st := storetest.Open(t)
-	schema, err := migratedSchema(t.Context(), st)
+	schema, err := natslogin.MigratedSchema(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}

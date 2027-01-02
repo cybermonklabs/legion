@@ -17,6 +17,7 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -470,7 +471,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
 			t.Fatalf("the boot built pod verifier %#v and %d NATS verifiers, want both", identities.Pods, len(tokens.Verifiers))
 		}
-		hold := holdRoutes(cfg, &loginDatabase{Database: &logindb.Database{}}, cfg.NATS.Services, tokens, identities.Registry.Callers(identity.UseAPI), nil)
+		hold := holdRoutes(cfg, &natslogin.Database{Database: &logindb.Database{}}, cfg.NATS.Services, tokens, identities.Registry.Callers(identity.UseAPI), nil)
 		if hold.OperatorToken == nil || hold.OperatorAccount.Address != operatorAccount {
 			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount.Address, hold.OperatorToken != nil, operatorAccount)
 		}
