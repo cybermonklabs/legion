@@ -23,15 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const upkeepFixtureProject = "UPKP"
 
 const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
 
@@ -366,23 +363,6 @@ func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, t
 	if len(differences) != 0 {
 		t.Fatalf("owners whose windows the operation changed:\n%s", strings.Join(differences, "\n"))
 	}
-}
-
-func prepareUpkeepProjectWithoutGate(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
-}
-
-func createUpkeepIssue(t *testing.T, p *dispatchProcess, title string) model.Issue {
-	t.Helper()
-	var issue model.Issue
-	body, err := json.Marshal(map[string]any{"project": upkeepFixtureProject, "title": title, "spec": "The first specification.", "force": true})
-	upkeepRequire(t, err)
-	upkeepRequire(t, json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/issues", string(body), http.StatusCreated), &issue))
-	if issue.Key == "" {
-		t.Fatal("create issue returned no issue key")
-	}
-	return issue
 }
 
 func upkeepTitle(t *testing.T, p *dispatchProcess, key, title string) {
