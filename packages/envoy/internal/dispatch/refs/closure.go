@@ -126,9 +126,8 @@ const declaredTargets = `declared_targets (type, name, seq, targets) as material
 
 func declaredPointerTargets(alias, address string) string {
 	return `(
-				select declared.targets from document_blocks source
+				select declared.targets from ` + store.RowByKey(`document_blocks`, `source`, `node_id`, address) + `
 				join declared_targets declared on declared.type = source.type and declared.name = ` + alias + `.kind
-				where source.node_id = ` + address + `
 				order by declared.seq desc
 				limit 1
 			)`
@@ -326,6 +325,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 				left join lateral (
 					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id = l.from_id` + documentAccess("a", viewer) + ` limit 1
 				) src on true
+				offset 0
 			) r (node_kind, node_id, kind, via, created_at)
 			where r.node_id is not null` + readable + `
 		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
