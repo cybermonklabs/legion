@@ -286,10 +286,11 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 	}
 }
 
-func TestAWriteThatAnAgentRefusesDoesNotTellThatTheAgentIsThere(t *testing.T) {
+func TestAWriteThatAnAgentRefusesDoesNotNameTheAgent(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
 	asTwin := strings.NewReplacer(agentOfHidden, agentOfNobody, roleOfHidden, roleOfNoProject, roleHeld, roleUnheld)
+	const kept, failed = `"state":"queued","kept":true`, `"state":"failed","kept":false`
 	comment := func(target string) map[string]model.WriteRecipients {
 		return w.commentedTwice(t, "", target, func() {})
 	}
@@ -308,8 +309,14 @@ func TestAWriteThatAnAgentRefusesDoesNotTellThatTheAgentIsThere(t *testing.T) {
 		twins := row.send(row.twin)
 		for what, named := range row.send(row.target) {
 			got, want := asJSON(t, named), asJSON(t, twins[what])
+			if row.target == "role:"+roleHeld && what == "again" {
+				if !strings.Contains(want, kept) {
+					t.Errorf("%s: one to nobody reads %s, want it kept for the role's next holder", row.name, want)
+				}
+				want = strings.Replace(want, kept, failed, 1)
+			}
 			if !strings.Contains(got, `"target":"`+row.target+`"`) || asTwin.Replace(got) != want {
-				t.Errorf("%s, %s: an outsider reads %s, want what one to nobody reads: %s", row.name, what, got, want)
+				t.Errorf("%s, %s: an outsider reads %s, want %s", row.name, what, got, want)
 			}
 			if strings.Contains(got, `"session_id":"`+agentOfHidden) {
 				t.Errorf("%s, %s: an outsider reads %s, want no session_id of the private project's agent", row.name, what, got)
@@ -446,7 +453,7 @@ func TestAWriteTellsAnAgentWhatOfItReachedItself(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
 	const role = "legion-hidden-planner"
-	w.roles.Hold(role, agentOfSeen)
+	w.hold(role, agentOfSeen)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-of-the-agent-that-holds-the-role"
 	says := apitest.LiveNamedToken(caller.Jkt)
