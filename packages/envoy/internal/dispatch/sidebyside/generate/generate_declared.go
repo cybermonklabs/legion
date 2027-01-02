@@ -31,6 +31,7 @@ type Declared struct {
 	Headers         map[string][]string
 	Samples, NoItem map[string]string
 	NoItemReason    string
+	NoMatchReason   string
 	OddTexts        map[string]string
 }
 
