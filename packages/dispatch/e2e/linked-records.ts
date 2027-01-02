@@ -20,7 +20,11 @@ export function missingIssueAnswered(page: Page, key: string): Promise<Response>
 }
 
 export function readsLinkedDocument(key: string, address: string): (read: URL) => boolean {
-  return (read) =>
+  const reads = (read: URL): boolean =>
     apiPath(read.pathname) === `issues/${key}/artifacts` &&
     read.searchParams.get("slug") === address;
+  return (read) =>
+    apiPath(read.pathname) === "reference-reads"
+      ? read.searchParams.getAll("read").some((member) => reads(new URL(member, read)))
+      : reads(read);
 }

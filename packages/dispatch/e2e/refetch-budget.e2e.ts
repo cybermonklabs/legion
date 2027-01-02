@@ -371,7 +371,7 @@ function linkReads(gets: readonly string[], issues: readonly { key: string }[]):
     .filter((keys) => keys.length > 0);
 }
 
-const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 67;
+const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 18;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.

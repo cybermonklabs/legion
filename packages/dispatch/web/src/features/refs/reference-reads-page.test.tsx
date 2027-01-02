@@ -788,7 +788,9 @@ test("the links of a text that no part of the page gathers go in one list of iss
   const getReferenceReads = spyOn(api, "getReferenceReads");
   const markdown = keys
     .map((key) =>
-      [key, ...names.map((name) => `[${key} ${name}](dispatch://${key}/artifact/${name})`)].join(" ")
+      [key, ...names.map((name) => `[${key} ${name}](dispatch://${key}/artifact/${name})`)].join(
+        " "
+      )
     )
     .join("\n\n");
   try {
@@ -808,8 +810,8 @@ test("the links of a text that no part of the page gathers go in one list of iss
       }
     });
     expect(getLinkedIssues.mock.calls).toEqual([[keys]]);
-    expect(getReferenceReads.mock.calls.map(([reads]) => reads.toSorted())).toEqual([
-      keys.flatMap((key) => names.map((name) => issueDocumentRead(key, name))).toSorted(),
+    expect(getReferenceReads.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
+      keys.flatMap((key) => names.map((name) => issueDocumentRead(key, name))).sort(),
     ]);
     expect(getLinkedDocument).not.toHaveBeenCalled();
   } finally {
