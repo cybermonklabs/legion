@@ -147,9 +147,17 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			issues++
 		}
 	}
+	if deadline, ok := t.Deadline(); ok {
+		diagNote("test begins; t.Deadline in %s", time.Until(deadline).Round(time.Millisecond))
+	}
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
+	diagNote("newLiveProof done")
 	l := newOwnerStepsClientLive(t, proof, issues, runs("planned"))
+	diagNote("newOwnerStepsClientLive done")
+	if deadline, ok := testwait.Context(t).Deadline(); ok {
+		diagNote("testwait.Context ends in %s", time.Until(deadline).Round(time.Millisecond))
+	}
 	key := func(name string) string { return l.issues[first[name]].key }
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
@@ -450,13 +458,16 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 
 func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identified bool) *ownerStepsClientLive {
 	t.Helper()
+	diagNote("setup begins")
 	root := liveCLICheckout(t)
+	diagNote("liveCLICheckout done")
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
 	r := newTasksPodRig(t, &proof, false)
+	diagNote("newTasksPodRig done")
 	if identified {
 		r.repo.Identify(attestationRepositoryID)
 	}
@@ -465,7 +476,9 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
 	board := startScratchDispatchOn(t, options)
+	diagNote("startScratchDispatchOn done")
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
+	diagNote("seededOwnerStepsRig done")
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	l := &ownerStepsClientLive{tasksRig: r, reads: typedPlanDispatchClient(t, r.cfg), root: root, bun: bun, home: home,
@@ -486,9 +499,12 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 		l.fixture.Run(dir, "jj", "new", branch+"@origin")
 		l.workspaces[issue.key], l.heads[issue.key] = dir, head
 		l.note("%s's working copy %s stands on %s at %s@origin", issue.key, dir, head, branch)
+		diagNote("working copy %s done", issue.key)
 	}
 	r.boot()
+	diagNote("boot done")
 	r.registerArchitects()
+	diagNote("registerArchitects done")
 	// The daemon launches each issue's planner task after it boots. The rig meets each planner
 	// before any plan registers: a registered plan takes the planner's launch back, and the rig
 	// cannot register a claim it first meets after that, since its launch is gone.
@@ -502,6 +518,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identifi
 		}
 		return planners == len(r.issues)
 	})
+	diagNote("planners launched")
 	return l
 }
 
@@ -1064,7 +1081,9 @@ func (l *ownerStepsClientLive) drive(driver, tree string, c *stepClaimant, call 
 	}, env...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	began := time.Now()
 	out, err := cmd.Output()
+	diagNote("bun %s %s took %.3fs", filepath.Base(driver), call, time.Since(began).Seconds())
 	if err != nil {
 		t.Fatalf("bun %s %s (client of %s): %v (testwait.Context: %v); stdout %q; stderr %q", driver, call, tree, err, ctx.Err(), out, stderr.String())
 	}
