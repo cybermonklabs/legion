@@ -2147,6 +2147,11 @@ func directorySyncs(t *testing.T, file string) *[]string {
 		if named, err := os.Stat(which); err != nil || !os.SameFile(got, named) {
 			which = "a directory that is not " + which
 		}
+		if rel, err := filepath.Rel(directory.Name(), file); err != nil || !filepath.IsLocal(rel) {
+			which += " off the path"
+		} else if _, err := os.Lstat(filepath.Join(directory.Name(), strings.Split(rel, string(filepath.Separator))[0])); err != nil {
+			which += " before the next entry on the path existed"
+		}
 		body, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			body = []byte("no file")

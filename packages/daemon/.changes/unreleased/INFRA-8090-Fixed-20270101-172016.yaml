@@ -15,24 +15,29 @@ body: |-
   rename that puts the restored file in place, it opens the file's directory, so a directory it cannot
   open leaves the older file, and it syncs each directory that holds a directory on the path, the root
   included. After the rename it syncs the file's own directory. When the file already begins with its
-  saved bytes, or a newer local file is kept, it renames nothing but syncs the same directories,
-  because an earlier start can have put that file in place and failed before its syncs finished. A
-  restore that cannot open or sync one of these directories fails the start.
+  saved bytes, or a newer local file is kept, it syncs the same directories, because an earlier start
+  can have put that file in place and failed before its syncs finished; it renames only where it cuts
+  a torn last line from the newer local file. A restore that cannot open or sync one of these
+  directories fails the start.
 
-  Three limits remain. First, when the root, or a directory above it, was already there when the
+  Four limits remain. First, when the root, or a directory above it, was already there when the
   restore ran, the restore does not sync the directory that holds it. An earlier start can have made
   that directory and then failed, or been killed, before its syncs ran. Until the kernel writes the
   holding directory back on its own, a power loss can drop that directory, and with it every session
   file below it, host records that the session confirmed after the later restore included. Second, the
-  launcher takes no lock on the path. The syncs of the directories above the file's directory look
-  each one up by its path, apart from the one descriptor of the file's directory that the rename and
-  the last sync use. The keeper restores before the launcher starts the generation's agent and the
-  keeper's save loop, so no process of the session writes in those directories then. If another
-  process renamed or replaced a directory on the path after the restore synced the directory that
-  holds it, that new entry would not be synced, and a power loss could lose the path to the restored
-  file. Third, as before, a restore of the transcript removes its local source list before it writes
-  the transcript. A restore that then fails, now also when it cannot open or sync a directory, leaves
-  the older transcript without its list, and the start fails.
+  launcher takes no lock on the path. The rename and the last sync reach the file's directory through
+  one walk of the path, but every other sync looks its directory up by path again. The keeper restores
+  before the launcher starts the generation's agent and the keeper's save loop, so no process of the
+  session writes in those directories then. If another process renamed or replaced a directory on the
+  path after the restore synced the directory that holds it, that new entry would not be synced, and a
+  power loss could lose the path to the restored file. Third, as before, a restore of the transcript
+  removes its local source list before it writes the transcript. A restore that then fails before its
+  rename, now also when it cannot open or sync a directory, leaves the older transcript without its
+  list; one that fails at the last sync leaves the restored transcript without it. Either way the
+  start fails. Fourth, the restore syncs the directories of a file that it keeps, not the file's
+  bytes. The keeper's own restores sync the bytes that they write, and the host-record writer syncs
+  the file before it uses the records it read from it, so a kept phase reminder or transcript is as
+  durable as its writer made it, as before.
 
   A restore with a claim syncs no directories: that launch confirms each record against the session
   database. A launch with a claim whose CLAUDE_CONFIG_DIR is / fails as before, when it restores its
