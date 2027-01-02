@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -641,6 +643,102 @@ func TestTheStatementsOfTheCopyFindWhatStopsTheMerge(t *testing.T) {
 	oneRowExec(t, pool, "try a message as an old build did", `update delivery_intents set first_tried_at = now(), comment_relay_first_tried_at = null,
 		state = 'pending', settled_at = null where dedupe_id = 'second'`)
 	requireAnswers(t, pool, "a message that an old build tried", triedMessagesSQL, `(1,`+older+`)`)
+}
+
+const readyForOneRowFile = "20270102101900_attempt_in_one_row_ready.up.sql"
+
+func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T) {
+	t.Parallel()
+	const session = "session:one"
+	w := openOneRow(t)
+	step := readMigrationText(t, readyForOneRowFile)
+	after := func(name, stopsWith string, write func(t *testing.T, tx pgx.Tx)) {
+		t.Run(name, func(t *testing.T) {
+			tx, _ := w.begin(t)
+			write(t, tx)
+			_, err := tx.Exec(t.Context(), step)
+			switch {
+			case stopsWith == "" && err != nil:
+				t.Errorf("the step stops with %v, want it to pass", err)
+			case stopsWith != "" && (err == nil || !strings.Contains(err.Error(), stopsWith)):
+				t.Errorf("the step answers %v, want it to stop and to name %q", err, stopsWith)
+			}
+		})
+	}
+	queued := func(t *testing.T, tx pgx.Tx, kinds ...string) string {
+		t.Helper()
+		comment := attemptWithoutKey(t, tx, session)
+		for i, kind := range kinds {
+			olderQueues(t, tx, kind, comment, session, kind)
+			oneRowExec(t, tx, "give the row its place among the rows", `update delivery_intents set created_at = now() + $2 * interval '1 second'
+				where post_id = $1 and post_kind = $3`, comment, i, kind)
+		}
+		return comment
+	}
+	ends := func(t *testing.T, tx pgx.Tx, comment, kind string) {
+		t.Helper()
+		oneRowExec(t, tx, "end a row", `update delivery_intents set state = 'sent', settled_at = now() where post_id = $1 and post_kind = $2`, comment, kind)
+	}
+	triedAsMessage := func(t *testing.T, tx pgx.Tx, post string) {
+		t.Helper()
+		oneRowExec(t, tx, "try the message as an old build did", `update delivery_intents set first_tried_at = now(), comment_relay_first_tried_at = null where post_id = $1`, post)
+	}
+
+	after("a whole database", "", func(*testing.T, pgx.Tx) {})
+	for _, index := range []string{"comment_deliveries_send_due", "comment_deliveries_send_event", "comment_deliveries_send_key",
+		"comment_deliveries_send_target", "comment_deliveries_queued_no_session"} {
+		after("without "+index, index, func(t *testing.T, tx pgx.Tx) { oneRowExec(t, tx, "drop the index", `drop index `+index) })
+		after(index+" is not valid", index, func(t *testing.T, tx pgx.Tx) {
+			oneRowExec(t, tx, "leave the index not valid", `update pg_index set indisvalid = false where indexrelid = $1::text::regclass`, index)
+		})
+	}
+	after("the copy of the messages goes on", "moved-posts-copy", func(t *testing.T, tx pgx.Tx) {
+		oneRowExec(t, tx, "open the copy again", `update moved_posts_copy set done = false`)
+	})
+	after("two rows of one attempt wait", "earlier row", func(t *testing.T, tx pgx.Tx) { queued(t, tx, "comment", "message") })
+	after("the later of two rows waits", "earlier row", func(t *testing.T, tx pgx.Tx) { ends(t, tx, queued(t, tx, "comment", "message"), "comment") })
+	after("the earlier of two rows waits", "", func(t *testing.T, tx pgx.Tx) { ends(t, tx, queued(t, tx, "comment", "message"), "message") })
+	after("an old build tried a message that waits", "as a message", func(t *testing.T, tx pgx.Tx) { triedAsMessage(t, tx, queued(t, tx, "message")) })
+	after("the build before tried that message as a comment", "", func(t *testing.T, tx pgx.Tx) {
+		comment := queued(t, tx, "message")
+		triedAsMessage(t, tx, comment)
+		oneRowExec(t, tx, "try it as a comment", `update delivery_intents set comment_relay_first_tried_at = now() where post_id = $1`, comment)
+	})
+	after("that message ended", "", func(t *testing.T, tx pgx.Tx) {
+		comment := queued(t, tx, "message")
+		triedAsMessage(t, tx, comment)
+		ends(t, tx, comment, "message")
+	})
+	after("rows whose attempt is gone", "", func(t *testing.T, tx pgx.Tx) {
+		gone := uuid.NewString()
+		olderQueues(t, tx, "comment", gone, session, "gone")
+		olderQueues(t, tx, "message", gone, session, "gone too")
+		triedAsMessage(t, tx, gone)
+	})
+}
+
+func TestARunThatStopsAtTheFirstStepOfTheOneRowChangesNothing(t *testing.T) {
+	t.Parallel()
+	digits, _, _ := strings.Cut(readyForOneRowFile, "_")
+	version, err := strconv.Atoi(digits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := adminDatabaseURL(t)
+	template := migratedTemplates.template(t, admin, migrationBefore(t, version))
+	database := storeWithPool(t, copyOfTemplate(t, admin, template), func(*pgxpool.Config) {})
+	changed := `select (select count(*) from schema_migrations where version >= ` + digits + `), to_regprocedure('public.delivery_intents_to_attempt()')`
+
+	oneRowExec(t, database.Pool, "open the copy of the messages again", `update moved_posts_copy set done = false`)
+	if err := database.Migrate(t.Context()); err == nil || !strings.Contains(err.Error(), "moved-posts-copy") {
+		t.Errorf("the run answers %v, want it to stop and to name the copy", err)
+	}
+	requireAnswers(t, database.Pool, "after the run that stopped", changed, "(0,)")
+
+	oneRowExec(t, database.Pool, "end the copy", `update moved_posts_copy set done = true`)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("the run after the copy ended: %v", err)
+	}
 }
 
 func TestTheUpgradeAfterTheWayBackCopiesWhatTheBuildBeforeDidMeanwhile(t *testing.T) {
