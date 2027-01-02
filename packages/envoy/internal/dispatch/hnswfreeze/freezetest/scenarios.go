@@ -622,6 +622,13 @@ func (h Harness) pinPage(ctx context.Context, table string) (func() error, error
 	}, nil
 }
 
+const proofState = `select format('old query=%s new query=%s; worker %s: %s; progress on %s; workers of this database: %s',
+	exists(select from pg_stat_activity where pid=$1),
+	exists(select from pg_stat_progress_vacuum where pid=$1 and relid='freeze_proof.first'::regclass),
+	$1::int, coalesce((select query from pg_stat_activity where pid=$1), 'gone'),
+	coalesce((select relid::regclass::text from pg_stat_progress_vacuum where pid=$1), 'no table'),
+	(select count(*) from pg_stat_activity where backend_type='autovacuum worker' and datname=current_database()))`
+
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
 	if err = h.exec(ctx, `drop table freeze_proof.first`); err != nil {
 		return err
@@ -643,7 +650,36 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		}
 		defer func() { err = errors.Join(err, unpin()) }()
 	}
-	if err = h.exec(ctx, `alter table freeze_proof.first set (`+options+`)`, `select pg_stat_force_next_flush()`); err != nil {
+	if which == "c" {
+		if err = h.makeTable(ctx, "second", false, 4000); err != nil {
+			return err
+		}
+		if err = h.exec(ctx, `alter system set autovacuum_max_workers = 1`, `select pg_reload_conf()`); err != nil {
+			return err
+		}
+		block := `do $$ begin
+			alter table freeze_proof.first set (`+options+`);
+			for i in 1..5000 loop
+				alter table freeze_proof.second set (`+options+`);
+				if (select s.ctid > f.ctid from pg_class s, pg_class f where s.oid = 'freeze_proof.second'::regclass and f.oid = 'freeze_proof.first'::regclass) then
+					return;
+				end if;
+			end loop;
+			raise exception 'proof fixture: second stays before first in pg_class';
+		end $$`
+		if err = h.DB.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+			_, err := conn.Exec(ctx, block)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if which == "d" {
+		if err = h.exec(ctx, `alter table freeze_proof.first set (`+options+`)`); err != nil {
+			return err
+		}
+	}
+	if err = h.exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		return err
 	}
 	var pid int
@@ -665,6 +701,15 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.DB.Pool.QueryRow(ctx, `select autovacuum_count from pg_stat_all_tables where relid='freeze_proof.first'::regclass`).Scan(&completedBefore); err != nil {
 		return err
 	}
+	if which == "c" {
+		var state string
+		if err = h.DB.Pool.QueryRow(ctx, proofState, pid).Scan(&state); err != nil {
+			return err
+		}
+		if err = h.record("PROOF before the freeze", state); err != nil {
+			return err
+		}
+	}
 	p, err := h.start(ctx, which, h.Threshold, time.Second)
 	if err != nil {
 		return err
@@ -684,6 +729,13 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		var alive bool
 		var completedAfter int64
 		if err = h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1), (select autovacuum_count from pg_stat_all_tables where relid='freeze_proof.first'::regclass)`, pid).Scan(&alive, &completedAfter); err != nil {
+			return err
+		}
+		var state string
+		if err = h.DB.Pool.QueryRow(ctx, proofState, pid).Scan(&state); err != nil {
+			return err
+		}
+		if err = h.record("PROOF at the check", fmt.Sprintf("%s; asserted=%t; completions %d -> %d", state, alive, completedBefore, completedAfter)); err != nil {
 			return err
 		}
 		if alive || completedBefore != completedAfter {
