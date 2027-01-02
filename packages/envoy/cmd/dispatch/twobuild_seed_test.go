@@ -78,7 +78,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 	seedAgentCall(t, p, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+seedFollower, map[string]any{
 		"actor": seedSession(seedFollower),
 	}, http.StatusNoContent)
-	notes := seedProjectDocument(t, p, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
+	notes := seedProjectDocument(t, p, seedProject, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/comments",
 		jsonBody(t, map[string]string{"body": "A comment a person wrote on the project's own document."}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
@@ -171,9 +171,9 @@ func seedAgentCall(t *testing.T, p *dispatchProcess, method, path string, body a
 	return answer.body
 }
 
-func seedProjectDocument(t *testing.T, p *dispatchProcess, name, markdown string) string {
+func seedProjectDocument(t *testing.T, p *dispatchProcess, project, name, markdown string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+seedProject+"/artifacts",
+	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 		jsonBody(t, map[string]string{"name": name, "content": markdown}), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {

@@ -79,7 +79,9 @@ func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 
 func (rig TaskWorkflowRig) RequestFor(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
 	t.Helper()
-	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	request.Header.Set(report.TaskReturnModeHeader, report.GroupedTaskReturnMode)
+	return request
 }
 
 func (rig TaskWorkflowRig) Call(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {

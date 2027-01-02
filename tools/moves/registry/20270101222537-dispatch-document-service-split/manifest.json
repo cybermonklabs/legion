@@ -1,0 +1,39 @@
+{
+  "id": "20270101222537-dispatch-document-service-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/docs/service.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/docs/issue_closed_rooms.go",
+    "packages/envoy/internal/dispatch/docs/room_close.go",
+    "packages/envoy/internal/dispatch/docs/room_figures.go",
+    "packages/envoy/internal/dispatch/docs/room_recovery.go",
+    "packages/envoy/internal/dispatch/docs/settlement_timer.go",
+    "packages/envoy/internal/dispatch/docs/settlement_version_credit.go",
+    "packages/envoy/internal/dispatch/docs/settlement_write.go",
+    "packages/envoy/internal/dispatch/docs/shutdown.go",
+    "packages/envoy/internal/dispatch/docs/suppress_slot.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/service.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/service.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/docs/service.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel",
+    "docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/docs/service.go",
+    "packages/envoy/internal/dispatch/docs/issue_closed_rooms.go",
+    "packages/envoy/internal/dispatch/docs/room_close.go",
+    "packages/envoy/internal/dispatch/docs/room_figures.go",
+    "packages/envoy/internal/dispatch/docs/room_recovery.go",
+    "packages/envoy/internal/dispatch/docs/settlement_timer.go",
+    "packages/envoy/internal/dispatch/docs/settlement_version_credit.go",
+    "packages/envoy/internal/dispatch/docs/settlement_write.go",
+    "packages/envoy/internal/dispatch/docs/shutdown.go",
+    "packages/envoy/internal/dispatch/docs/suppress_slot.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel",
+    "docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "20d504533fdd77e33edf09be6220499aaaa71be8"
+}

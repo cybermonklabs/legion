@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -246,8 +245,9 @@ func (p *Pool) TurnLimits() TurnLimits {
 //
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
-// LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesShared,
-// LockAdvisoryTimed, LockDependencyGraph, LockDependencyTrees, LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
+// LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesAndRead,
+// LockAdvisoriesShared, LockRegistered, LockAdvisoriesLast, LockDependencyGraph, LockDependencyTrees,
+// LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
 // BeginInTurn rolls the transaction back, waits with no connection, and runs opening again in a new
 // one. So opening does nothing outside its transaction, and returns the error of a lock as it got
 // it, wrapped or not.
@@ -256,7 +256,9 @@ func (p *Pool) TurnLimits() TurnLimits {
 // system pool in one order. A writer waits for each earlier one that needs a lock of its own, and
 // for each that is at work on one. Only when no writer of this process stands before it and another
 // process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
-// places are taken, or the busy lock is a row's, it tries again from time to time. A step of the
+// places are taken, it tries again after pauses that grow to 200 ms, and the writer that has waited
+// longest gets a place as soon as one is free. When the busy lock is a row's, it tries again every 10
+// to 30 ms. A step of the
 // server (Pool.InBackground) that waits for one of its locks can go before a try that comes after a
 // busy row. In Postgres it waits for issue trees, then documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the
@@ -274,6 +276,11 @@ func (p *Pool) TurnLimits() TurnLimits {
 // between the two transactions (KeepPlaceForRepeat).
 func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	return p.beginInTurn(ctx, turnWriter{opening: opening})
+}
+
+// BeginInTurnAt is BeginInTurn for a write that names the isolation level of its transactions.
+func (p *Pool) BeginInTurnAt(ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return p.beginInTurn(ctx, turnWriter{options: pgx.TxOptions{IsoLevel: level}, opening: opening})
 }
 
 func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
@@ -387,8 +394,6 @@ func turnOutcome(granted bool, err error) string {
 	return turnExpired
 }
 
-func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*time.Millisecond) }
-
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if w.step != nil {
 		return w.awaitStep(ctx, elsewhere)
@@ -419,15 +424,21 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		return true, nil
 	}
-	pause := time.NewTimer(elsewherePause())
+	pause := time.NewTimer(w.queue.pauseBeforeNextTry(w.turn, !elsewhere.rows))
 	defer pause.Stop()
-	select {
-	case <-pause.C:
-		return false, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	case <-expired:
-		return false, w.expired(elsewhere)
+	for {
+		select {
+		case <-w.turn.wake:
+			if !elsewhere.rows && w.queue.mayStand(w.turn) {
+				return true, nil
+			}
+		case <-pause.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-expired:
+			return false, w.expired(elsewhere)
+		}
 	}
 }
 
@@ -502,7 +513,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 		if granted {
 			return
 		}
-		if w.step != nil && !w.step.limit.stop() {
+		if w.step != nil && !w.step.limit.stop() && err != nil {
 			err = fmt.Errorf("%w: %s", errHoldEnded, err.Error())
 		}
 		if tx != nil {
@@ -543,12 +554,6 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 			return nil, turnLock{}, err
 		}
 		defer release()
-		within = bounded
-	}
-	if w.step != nil {
-		bounded, end := context.WithCancelCause(within)
-		defer end(nil)
-		w.step.limit = &holdLimit{end: end}
 		within = bounded
 	}
 	if err := w.takeKnown(within, tx, known, inLine, busy); err != nil {
@@ -610,6 +615,33 @@ func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) 
 	return err
 }
 
+// lineClientCheckBefore keeps the client_connection_check_interval in force before the line
+// statement, transaction-local, for restoreLineClientCheck.
+const lineClientCheckBefore = "dispatch.client_connection_check_interval_before"
+
+// The line statement of standFor runs with a client_connection_check_interval of 1s where none is
+// in force: saveLineClientCheck keeps the interval in force, setLineClientCheck sets 1s where that
+// is 0 and leaves a shorter or longer one of the session as it is, and restoreLineClientCheck sets
+// the kept one again for the statements after the line. A request that ends while its line
+// statement waits has pgx close the connection, and pgx sends one cancel as it closes (pgconn's
+// asyncClose). PostgreSQL drops a cancel that reaches the backend between two statements of the
+// pipeline, and one that is lost on the way does not reach it at all. Without the check, the
+// backend then takes the locks of the line before the busy one, waits for that one with its client
+// gone, and holds up every write of the locks it took until the busy one is free. With it, the
+// backend sees within a second of the close that its client is gone and ends, which gives back its
+// locks. Postgres arms the check as a statement starts, from the setting then, so the set is a
+// statement of its own before the line. The three are set_config(…, true), so none outlasts the
+// transaction, which a failed line rolls back (try).
+const (
+	saveLineClientCheck = `select pg_catalog.set_config('` + lineClientCheckBefore + `', ` +
+		`pg_catalog.current_setting('client_connection_check_interval'), true)`
+	setLineClientCheck = `select pg_catalog.set_config('client_connection_check_interval', ` +
+		`case when pg_catalog.current_setting('` + lineClientCheckBefore + `') OPERATOR(pg_catalog.=) '0' ` +
+		`then '1s' else pg_catalog.current_setting('` + lineClientCheckBefore + `') end, true)`
+	restoreLineClientCheck = `select pg_catalog.set_config('client_connection_check_interval', ` +
+		`pg_catalog.current_setting('` + lineClientCheckBefore + `'), true)`
+)
+
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
 	left, limited := w.lineLeft(len(wants))
 	if limited && left <= 0 {
@@ -620,6 +652,8 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		statement, args = lineStatement(wants)
 	}
 	batch := &LockBatch{}
+	batch.Queue(saveLineClientCheck)
+	batch.Queue(setLineClientCheck)
 	var line *pgx.QueuedQuery
 	if limited {
 		restore := QueueStatementTimeout(&batch.batch, left)
@@ -628,6 +662,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	} else {
 		line = QueueLockWait(batch, "", statement, args...)
 	}
+	batch.Queue(restoreLineClientCheck)
 	var names []string
 	if len(wants) > 1 {
 		line.Query(func(rows pgx.Rows) error {
@@ -682,22 +717,41 @@ func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
 	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
 }
 
+// LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.
+func LockAdvisoryShared(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
+	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnShared, false)
+}
+
 // LockAdvisories takes the lock of each of args under one key, as LockAdvisory takes one. Those that
 // it waits for, it takes in the order of their keys.
 func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnExclusive, true)
+	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnExclusive, true)
+}
+
+// LockAdvisoriesAndRead takes the locks as LockAdvisories does and then scans the one row of read into
+// dest. While BeginInTurn opens the transaction, both go in one round trip.
+func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, key string, args []string, read string, readArgs []any, dest ...any) error {
+	locks := advisoriesOf(AdvisoryLock{Key: key}, args)
+	if turn := openingTurn(tx); turn != nil && len(locks) != 0 {
+		return turn.take(ctx, tx, locks, turnExclusive, true, &guardedRead{sql: read, args: readArgs, dest: dest})
+	}
+	if err := lockAdvisories(ctx, tx, locks, turnExclusive, true); err != nil {
+		return err
+	}
+	return tx.QueryRow(ctx, read, readArgs...).Scan(dest...)
 }
 
 // LockAdvisoriesShared takes the locks as LockAdvisories does, and stands beside each other write that
 // shares them.
 func LockAdvisoriesShared(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnShared, true)
+	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnShared, true)
 }
 
-func advisoriesOf(key string, args []string) []turnLock {
+func advisoriesOf(lock AdvisoryLock, args []string) []turnLock {
 	locks := make([]turnLock, len(args))
 	for index, arg := range args {
-		locks[index] = turnLock{advisory: AdvisoryLock{Key: key, Arg: arg}}
+		lock.Arg = arg
+		locks[index] = turnLock{advisory: lock}
 	}
 	return locks
 }

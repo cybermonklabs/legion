@@ -36,6 +36,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
 			return err
 		}
+		if err := recordTaskEndsToldFrom(ctx, tx, w.dispatchProject, startedAt); err != nil {
+			return err
+		}
 		version, err := st.SchemaVersionTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the schema version of the boot event: %w", err)

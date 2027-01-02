@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import type { Comment, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
@@ -153,7 +154,7 @@ test("without turn actions the thread draws the markup it drew before the prop e
 
 test("the pane hands its turn actions to the thread it draws", async () => {
   serveThread();
-  render(
+  const { container } = render(
     <MemoryRouter>
       <QueryClientProvider client={client()}>
         <ThreadPane thread={THREAD} turnActions={(turn) => <span>Pin {turn.id}</span>} />
@@ -161,6 +162,14 @@ test("the pane hands its turn actions to the thread it draws", async () => {
     </MemoryRouter>
   );
 
+  const line = await waitFor(() => {
+    const drawnLine = container.querySelector<HTMLElement>(
+      '[data-foot-conversation="line"] [data-foot-line]'
+    );
+    if (drawnLine === null) throw new Error("the pane draws no closed conversation line");
+    return drawnLine;
+  });
+  await userEvent.setup().click(line);
   expect(await screen.findByText("Pin comment-2")).toBeTruthy();
   expect(screen.getByText("Pin comment-1").closest("[data-inbox-turn-actions]")).not.toBeNull();
 });

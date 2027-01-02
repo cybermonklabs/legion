@@ -32,7 +32,10 @@ func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.Cl
 		return false, fmt.Errorf("read the task custody of claim %s: %w", c.Token, err)
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
+	// session leaves it so on a done issue, and reports it (supervise's endReportsOver).
+	over := state == supervise.StateQueued && c.Over
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
