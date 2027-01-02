@@ -20,22 +20,35 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
+const WHOLE = "?limit=200&offset=0";
+
+function rows(items: object[]): object {
+  return { items, limit: 200, offset: 0, total: items.length };
+}
+
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
 }
 
 async function copy(
-  source: { asks?: object[]; comments?: object[]; firstAskLeaves?: boolean },
+  source: { asks?: object[]; comments?: object[]; firstAskLeaves?: boolean; reads?: object },
   failEdit = false
 ): Promise<{ calls: Call[]; tally: Tally }> {
   const dir = mkdtempSync(join(tmpdir(), "preview-copy-"));
   dirs.push(dir);
   const asks = source.asks ?? [];
   const reads: Record<string, unknown> = {
-    "/api/v1/projects": [{ key: "DEMO", name: "Demo" }],
-    [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
-    [`/api/v1/issues/${KEY}/artifacts`]: [],
-    [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
+    [`/api/v2/projects${WHOLE}`]: rows([{ key: "DEMO", name: "Demo" }]),
+    [`/api/v2/issues/${KEY}?include=children`]: {
+      created_by: SESSION,
+      key: KEY,
+      primary_artifact_id: "spec",
+      status: "triage",
+      title: "Demo",
+    },
+    [`/api/v2/issues/${KEY}/artifacts${WHOLE}`]: rows([]),
+    [`/api/v2/issues/${KEY}/comments${WHOLE}`]: rows(source.comments ?? []),
+    ...source.reads,
   };
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));
   writeFileSync(
@@ -112,6 +125,10 @@ async function copy(
           });
         case `POST /api/v1/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
+        case `GET /api/v1/issues/${KEY}/artifacts`:
+          return json([]);
+        case `POST /api/v1/issues/${KEY}/artifacts`:
+          return json({ artifact: { id: "spec-copy", slug: "spec" } });
       }
       return json({ code: "NO_STAND_IN" }, 404);
     },
@@ -251,5 +268,27 @@ test("a resolved comment counts its resolution as copied", async () => {
   const { calls, tally } = await copy({ comments: [comment] });
   expect(calls.some((c) => c.path === "/api/v1/comments/comment-copy/resolve")).toBe(true);
   expect(tally.copied).toMatchObject({ comment: 1, "comment resolution": 1 });
+  expect(tally.refused).toEqual([]);
+});
+
+test("a document is copied as the author of its newest version", async () => {
+  const spec = {
+    created_at: "2026-01-01T00:00:01Z",
+    created_by: PERSON,
+    id: "spec",
+    kind: "doc",
+    name: "spec.md",
+    slug: "spec",
+  };
+  const { calls, tally } = await copy({
+    reads: {
+      [`/api/v2/issues/${KEY}/artifacts${WHOLE}`]: rows([spec]),
+      "/api/v2/artifacts/spec?include=text": { ...spec, markdown: "# Launch\n" },
+      "/api/v2/artifacts/spec/versions?sort=-number&limit=1": rows([{ authors: [SESSION] }]),
+    },
+  });
+  const upload = calls.find((c) => c.method === "POST" && c.path.endsWith("/artifacts"));
+  expect(upload?.body).toMatchObject({ actor: SESSION, content: "# Launch\n", name: "spec.md" });
+  expect(tally.copied).toMatchObject({ document: 1 });
   expect(tally.refused).toEqual([]);
 });

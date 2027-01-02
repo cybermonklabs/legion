@@ -1,22 +1,22 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
-import { everyRow } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import type { Result } from "../../web/src/api/paths";
 
 type Scope = { public_projects: string[]; issues: string[] };
 type Writer = { login: string } | { as: "agent"; actor: Actor };
 
-type Row<T> = Extract<T, readonly unknown[]>[number];
-type Issue = Result<"/api/v1/issues/{key}", "get">;
-type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
+type Row<T extends { items: readonly unknown[] | null }> = NonNullable<T["items"]>[number];
+type Issue = Result<"/api/v2/issues/{key}", "get">;
+type Comment = Row<Result<"/api/v2/issues/{key}/comments", "get">>;
 type AskPage = Result<"/api/v2/issues/{key}/asks", "get">;
 type Ask = Awaited<ReturnType<typeof prodAsks>>[number];
-type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
-type Checks = Result<"/api/v1/issues/{key}/results", "get">;
-type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
-type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
-type Projects = Result<"/api/v1/projects", "get">;
+type Artifact = Row<Result<"/api/v2/issues/{key}/artifacts", "get">>;
+type DocumentRead = Result<"/api/v2/artifacts/{id}", "get">;
+type Versions = Result<"/api/v2/artifacts/{id}/versions", "get">;
+type Check = Row<Result<"/api/v2/issues/{key}/checks", "get">>;
+type Project = Row<Result<"/api/v2/projects", "get">>;
 
 const LOADER: Writer = {
   actor: {
@@ -66,11 +66,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
+async function prod<T>(path: string): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v2/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -85,10 +85,17 @@ async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+function prodRows<T>(path: string, keyOf: (row: T) => string): Promise<T[]> {
+  return everyRow(
+    ({ limit, offset }) => prod<ListPage<T>>(`${path}?limit=${limit}&offset=${offset}`),
+    keyOf,
+    `production GET ${path}: the list kept changing while it was read`
+  );
+}
+
 async function prodAsks(key: string) {
   const asks = await everyRow(
-    ({ offset }) =>
-      prod<AskPage>(`issues/${key}/asks?include=thread&limit=20&offset=${offset}`, "v2"),
+    ({ offset }) => prod<AskPage>(`issues/${key}/asks?include=thread&limit=20&offset=${offset}`),
     (ask) => ask.id,
     `the asks of ${key} kept changing while they were read`
   );
@@ -189,7 +196,8 @@ function fitted(text: string): string {
 }
 
 async function ensureProject(project: string): Promise<void> {
-  const row = (await prod<Projects>("projects")).find((p) => p.key === project);
+  const projects = await prodRows<Project>("projects", ({ key }) => key);
+  const row = projects.find((p) => p.key === project);
   const body = { default_assignee: "preview-copy", key: project, name: row?.name ?? project };
   try {
     await written(project, "project", body, PERSON, (b, w) => api.createProject(b, w));
@@ -243,8 +251,10 @@ async function anchorOn(
     places.push(at);
   if (places.length === 0) return undefined;
   if (places.length === 1) return { artifact: copyDocument, quote };
-  const blocks = await prod<Blocks>(`artifacts/${source.anchor?.artifact_id}/blocks`);
-  const kind = blocks.find((block) => block.id === source.anchor?.block_id)?.type;
+  const { blocks } = await prod<DocumentRead>(
+    `artifacts/${source.anchor?.artifact_id}?include=blocks`
+  );
+  const kind = blocks?.find((block) => block.id === source.anchor?.block_id)?.type;
   const heading = (at: number) =>
     /^#{1,6}\s/.test(markdown.slice(markdown.lastIndexOf("\n", at) + 1));
   const fitting = places
@@ -259,14 +269,14 @@ async function anchorOn(
 
 async function copyIssue(key: string): Promise<void> {
   const t = tally(key);
-  const issue = await prod<Issue>(`issues/${key}`);
+  const issue = await prod<Issue>(`issues/${key}?include=children`);
   const [comments, asks, artifacts] = await Promise.all([
-    prod<Comment[]>(`issues/${key}/comments`),
+    prodRows<Comment>(`issues/${key}/comments`, ({ id }) => id),
     prodAsks(key),
-    prod<Artifact[]>(`issues/${key}/artifacts`),
+    prodRows<Artifact>(`issues/${key}/artifacts`, ({ id }) => id),
   ]);
-  const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
-    ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
+  const checks = issue.verification_artifact_id
+    ? await prodRows<Check>(`issues/${key}/checks`, ({ block_id }) => block_id)
     : [];
   const documents = artifacts.filter(
     (a) =>
@@ -276,11 +286,14 @@ async function copyIssue(key: string): Promise<void> {
     if (!documents.includes(artifact)) count(t.left_out, `artifact ${artifact.kind}`);
   if (issue.children?.length) t.left_out.children = issue.children.length;
   const texts = new Map<string, string>();
-  for (const doc of documents)
-    texts.set(
-      doc.id,
-      (await prod<DocumentText>(`issues/${key}/artifacts/${doc.slug}/text`)).markdown
-    );
+  const writers = new Map<Artifact, Writer>();
+  for (const doc of documents) {
+    const { markdown } = await prod<DocumentRead>(`artifacts/${doc.id}?include=text`);
+    if (markdown === undefined) throw new Error(`the read of ${key}'s ${doc.slug} holds no text`);
+    texts.set(doc.id, markdown);
+    const { items } = await prod<Versions>(`artifacts/${doc.id}/versions?sort=-number&limit=1`);
+    writers.set(doc, writerOf(items?.[0]?.authors?.[0] ?? doc.created_by));
+  }
   const copied = new Set(documents.map((doc) => doc.id));
 
   const { project, number } = keyParts(key);
@@ -312,8 +325,7 @@ async function copyIssue(key: string): Promise<void> {
     Boolean(ask.block_id) &&
     copied.has(ask.block_artifact?.id ?? "") &&
     (texts.get(ask.block_artifact?.id ?? "") ?? "").includes(`{#${ask.block_id}`);
-  for (const doc of documents) {
-    const writer = writerOf(doc.versions?.at(-1)?.authors?.[0] ?? doc.created_by);
+  for (const [doc, writer] of writers) {
     at(doc.created_at, `document ${doc.slug}`, async () => {
       if (!admitted(key, "document", doc)) return;
       const same = (await api.listIssueArtifacts(key, LOADER)).find((a) => a.name === doc.name);
