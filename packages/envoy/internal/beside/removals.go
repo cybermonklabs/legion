@@ -112,7 +112,11 @@ func (l *link) removalAsked(r removalRequest) error {
 			if !isBase || slices.Contains(a.OptedOut, base) {
 				continue
 			}
-			if !slices.Contains(a.Topics, base) && !slices.Contains(a.Topics, base+".>") {
+			if !slices.Contains(a.Topics, base) && !slices.Contains(a.Topics, base+".>") &&
+				!slices.ContainsFunc(a.Topics, func(follow string) bool {
+					derived, part := pullRequestBase(follow)
+					return part && derived == base && a.followedAfter(follow, r.At)
+				}) {
 				a.OptedOut = append(a.OptedOut, base)
 			}
 		}

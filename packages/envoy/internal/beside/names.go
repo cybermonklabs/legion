@@ -27,7 +27,7 @@ type names struct {
 	mu      sync.Mutex
 	known   map[string]string
 	closing map[string][]string
-	shown   map[string]bool
+	shown   remembered[struct{}]
 }
 
 type named struct {
@@ -39,7 +39,7 @@ type named struct {
 }
 
 func openNames(file string, log *slog.Logger) *names {
-	n := &names{file: file, log: log, known: map[string]string{}, closing: map[string][]string{}, shown: map[string]bool{}}
+	n := &names{file: file, log: log, known: map[string]string{}, closing: map[string][]string{}}
 	if file == "" {
 		return n
 	}
@@ -66,7 +66,7 @@ func openNames(file string, log *slog.Logger) *names {
 			n.closing[one.ID] = one.CloseFollows
 		}
 		if one.Shown {
-			n.shown[one.ID] = true
+			n.shown.put(one.ID, struct{}{})
 		}
 	}
 	if kept.Len() == len(data) {
@@ -129,13 +129,14 @@ func (n *names) closeFollows(id string, topics []string) ([]string, error) {
 func (n *names) settlementShown(id string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.shown[id]
+	_, shown := n.shown.get(id)
+	return shown
 }
 
 func (n *names) confirmSettlement(id string) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.shown[id] {
+	if _, shown := n.shown.get(id); shown {
 		return false, nil
 	}
 	if n.file != "" {
@@ -143,7 +144,7 @@ func (n *names) confirmSettlement(id string) (bool, error) {
 			return false, err
 		}
 	}
-	n.shown[id] = true
+	n.shown.put(id, struct{}{})
 	return true, nil
 }
 

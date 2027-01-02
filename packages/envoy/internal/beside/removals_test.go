@@ -334,6 +334,26 @@ func TestDispatchCanRemoveABaseDerivedFromAPartFollow(t *testing.T) {
 	require.ElementsMatch(t, []string{pullTopic, checksTopic}, sent)
 }
 
+func TestARefollowOfChecksClearsABaseOptOut(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		if path == "/v1/interests/subscribe" {
+			var topics []string
+			for _, topic := range body["topics"].([]any) {
+				topics = append(topics, topic.(string))
+			}
+			return http.StatusOK, registeredAnswer(topics...)
+		}
+		return http.StatusOK, listenerwire.UnsubscribeResponse{}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{checksTopic} }))
+	require.NoError(t, l.removalAsked(removalRequest{Topics: []string{pullTopic, checksTopic}}))
+	require.NotContains(t, l.wants().topicForms(), pullTopic)
+	_, err := l.subscribe(t.Context(), []string{checksTopic})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{pullTopic, checksTopic}, l.wants().topicForms())
+}
+
 func TestOnlyDispatchsCodeForAnUnknownRequestEndsAReport(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
