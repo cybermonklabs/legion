@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +69,10 @@ func v2MessageIDs() *core.IdRoute {
 }
 
 type commentReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	core.AsOfQuery  `dispatch:"private"`
+	Include         []string `query:"include,comma" enum:"blocks"`
+	DeliveryTarget  string   `query:"delivery_target"`
+	DeliveryAttempt int      `query:"delivery_attempt"`
 }
 
 type commentThreadV2 struct {
@@ -83,6 +87,7 @@ func commentThreadOf(read conversationkit.CommentRead) commentThreadV2 {
 type commentReadV2 struct {
 	commentThreadV2
 	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	ReplacedSession    string                   `json:"replaced_session,omitempty" description:"The session that the attempt named by delivery_target and delivery_attempt went to, where the caller's own session has taken over the role from it, or the session of a direct post that the caller's session has replaced."`
 	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
 }
 
@@ -102,12 +107,14 @@ type ResolveCommentStateInput struct {
 }
 
 type issueCommentsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Artifact       string `query:"artifact"`
 }
 
 type messageReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks"`
 }
 
 type messageThreadV2 struct {
@@ -121,10 +128,12 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 
 type messageReadV2 struct {
 	messageThreadV2
-	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	Blocks          *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	ReplacedSession string                   `json:"replaced_session,omitempty"`
 }
 
 type postCorrectionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	After          *string `query:"after"`
 	Before         *string `query:"before"`
@@ -159,6 +168,7 @@ type MessageRepliesV2Query struct {
 }
 
 type issueMessagesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 }
 
@@ -200,7 +210,8 @@ func (s *Server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.AdmitsDirectPostRead(w, r) {
+	direct, ok := s.admitsDirectPostReadAs(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -208,9 +219,14 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	query := core.V2Query[commentReadV2Query](r)
+	includeBlocks := slices.Contains(query.Include, "blocks")
+	if core.RefuseAtCut(w, r, refuseBlocksAtCut(r.Context(), includeBlocks)) {
+		return
+	}
 	decision := new(suggestionDecisionRead)
-	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
+	who := s.RequestReader(r)
+	read, blocks, err := s.readCommentThread(r.Context(), who, id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
 		suggestionDecision: decision,
 	})
@@ -218,12 +234,25 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	replaced, err := s.commentDeliveryPredecessor(r, who, read.Comment, core.RequestSession(r), query.DeliveryTarget, query.DeliveryAttempt)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if direct != "" {
+		replaced = direct
+	}
 	if decision.At == "" {
 		decision = nil
 	}
 	routing.WriteJSON(w, http.StatusOK, commentReadV2{
-		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, ReplacedSession: replaced, SuggestionDecision: decision,
 	})
+}
+
+func refuseBlocksAtCut(ctx context.Context, included bool) error {
+	return apiform.RefuseFormAtCut(ctx, included, "include=blocks",
+		"the blocks of a comment and of a message keep no past state")
 }
 
 func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment model.Comment, decision *suggestionDecisionRead) {
@@ -541,6 +570,32 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	trees := texttrees.Wanted(r)
+	read := func() (any, error) {
+		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := conversationkit.Of(s.Server).CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees); err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query.PageQuery), nil
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		if !s.RequireIssueV2(w, r, key) {
+			return
+		}
+		past, err := read()
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.WritePastListAnswer(w, r, cut, past, trees)
+		return
+	}
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -550,18 +605,8 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
-		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-		if err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query.PageQuery), nil
-	})
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, read)
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
@@ -574,20 +619,25 @@ func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request, re
 
 func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	r = conversationkit.AsMessageRoute(r, true)
-	if !s.AdmitsDirectPostRead(w, r) {
+	replaced, ok := s.admitsDirectPostReadAs(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
+	includeBlocks := slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks")
+	if core.RefuseAtCut(w, r, refuseBlocksAtCut(r.Context(), includeBlocks)) {
+		return
+	}
 	if !conversationkit.Of(s.Server).RequireMessageV2(w, r, id) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, core.ErrMessageMissing, texttrees.Wanted(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, core.ErrMessageMissing, "", texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
-	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
+	answer := messageReadV2{messageThreadV2: messageThreadOf(read), ReplacedSession: replaced}
+	if includeBlocks {
 		who, err := s.postGraphReader(r.Context(), s.RequestReader(r), id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -703,6 +753,7 @@ func (s *Server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	messagesAtTheCut(r.Context(), reads, asof.ElementsOf("/items"), "", texttrees.Wanted(r))
 	items := make([]messageThreadV2, len(reads))
 	for index, read := range reads {
 		items[index] = messageThreadOf(read)

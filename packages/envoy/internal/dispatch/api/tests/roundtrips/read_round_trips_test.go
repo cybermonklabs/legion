@@ -279,12 +279,20 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-// refusesACut reports a read of /api/v2, which declares no as_of: it refuses a cut as it refuses any
-// query key it does not declare, before it reads a row.
-func (r roundTripRoute) refusesACut() bool { return strings.HasPrefix(r.pattern, "/api/v2/") }
+// refusesACut reports a read of an /api/v2 route that declares no as_of: it refuses a cut as it
+// refuses any query key it does not declare, before it reads a row.
+func (r roundTripRoute) refusesACut() bool {
+	return strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != apitest.V2CommentRoute
+}
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
+	case r.pattern == apitest.V2CommentRoute && r.query == "include=blocks":
+		stages = slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
+		for _, stage := range commentGuardStages {
+			stages = append(stages, apitest.ReadStage{apitest.BeginRead}, stage, apitest.ReadStage{apitest.RollbackRead})
+		}
+		return http.StatusBadRequest, "AS_OF_NOT_SERVED", stages
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
 	case r.query == activityForm:

@@ -465,10 +465,10 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	reads = append(reads, summary)
 
 	v2Comment := strings.Replace(reads[0], "/api/v1/", "/api/v2/", 1)
-	if single := rig.Read(t, token, v2Comment, false); single.Status != http.StatusForbidden ||
-		!strings.Contains(string(single.Body), contracts.DispatchAsOfTokenNotServed) {
-		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", v2Comment, single.Status, apitest.AbbreviateAnswer(single.Body),
-			contracts.DispatchAsOfTokenNotServed)
+	if single := rig.Read(t, token, v2Comment, false); single.Status != http.StatusOK ||
+		single.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+		t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s", v2Comment, single.Status,
+			apitest.AbbreviateAnswer(single.Body), contracts.DispatchAsOfHeader, single.Header.Get(contracts.DispatchAsOfHeader), cut)
 	}
 
 	for version, reads := range map[string][]string{"v1": reads, "v2": append(slices.Clone(reads), v2Comment)} {
