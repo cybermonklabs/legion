@@ -462,6 +462,7 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
+	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)

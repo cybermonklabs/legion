@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -250,21 +251,41 @@ func TestTheKeyFillNamesNoRowOfATableThatItCannotReach(t *testing.T) {
 	contentWant(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`, "nothing")
 }
 
-func TestAPauseIsAtLeastAsLongAsItsBatch(t *testing.T) {
+func TestAPauseIsAtLeastAThirdOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	changeRow(t, database, `update key_fill_control set duty = 1`)
 	start := time.Unix(0, 0)
 	clock := clocktest.New(start)
 	clock.MoveAtEachArm(t)
 	around := database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 })
 	if _, err := around(t.Context(), func() (bool, error) {
-		clock.Advance(2 * time.Second)
+		clock.Advance(3 * time.Second)
 		return true, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if passed := clock.Now().Sub(start); passed != 4*time.Second {
-		t.Errorf("a batch of 2s and its pause take %s at full pace, want 4s", passed)
+		t.Errorf("a batch of 3s and its pause take %s at full pace, want 4s", passed)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `select pg_sleep(0.3)`); err != nil {
+			return err
+		}
+		if err := endBatchTurn(t.Context(), tx, database.keyFillTurn(), walkedBlocks{}); err != nil {
+			return err
+		}
+		var third bool
+		if err := tx.QueryRow(t.Context(), `select rest_until between transaction_timestamp() + interval '0.4 seconds'
+			and clock_timestamp() + (clock_timestamp() - transaction_timestamp()) / 2 from key_fill_control`).Scan(&third); err != nil {
+			return err
+		}
+		if !third {
+			t.Error("at full pace a batch of 0.3s leaves a rest of less than a third or more than half of its time")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

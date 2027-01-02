@@ -1142,7 +1142,7 @@ When the session database or a folder cannot be read, the daemon keeps the conve
 
 A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
-In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+Where that program is Claude Code and the pod's launcher is too old for it, the role's agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
 The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
@@ -1493,7 +1493,9 @@ The rest of the prompt follows as for Legion's roles: the sentence that says whi
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, such a role on Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
-An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
+The pod also has sixteen free places, each with a launcher and a role Secret of its own.
+An agent that the plan names only after the pod was built starts in one of them, and its claim then has the name of the place, such as `place-1`.
+An issue pod from a release before the free places runs such an agent once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.

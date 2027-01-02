@@ -2448,6 +2448,12 @@ func (r *Runtime) lockPod(ctx context.Context, sandbox string) (func(), error) {
 	return r.takeTurn(ctx, r.podTurns, sandbox)
 }
 
+func (r *Runtime) turnHeld(sandbox string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.podTurns[sandbox]) != 0
+}
+
 func (r *Runtime) tryLockPod(sandbox string) (func(), bool) {
 	turn := r.turnOf(r.podTurns, sandbox)
 	select {

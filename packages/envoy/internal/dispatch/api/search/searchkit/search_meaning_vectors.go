@@ -85,14 +85,14 @@ var meaningVectorCommentReads = `
 func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
      and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", seen) + `
+     and ` + refs.VisibleKindGated("artifact", "a.ref_key", seen) + `
      and ` + searchOwnWindowDocument.blocksSeen("e", "a", seen)
 }
 
 func meaningVectorCommentLive(seen string) string {
 	return `c.deleted_at is null and ` + meaningVectorTestNeutral("not "+refs.StatusCommentAuthorSQL("c.author")) + `
      and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
+     and ` + refs.VisibleKindGated("comment", "c.id::text", seen) + `
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
