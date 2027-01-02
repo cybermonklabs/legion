@@ -242,18 +242,22 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if read.PriorityProvided || input.Advances != nil || parentChanged {
 		feed.Changed = []string{key}
 	}
+	var boards []string
+	if input.Rank != nil {
+		boards = w.locks.rankPlan.RankProjects
+	} else if w.locks.restoresRank {
+		boards = []string{w.locks.project}
+	}
+	if len(boards) > 0 {
+		if err := boardrank.Lock(ctx, tx, boards...); err != nil {
+			return err
+		}
+	}
 	if read.Closes || reopens || call.Comment != nil {
 		w.owners.feed = feed
-	} else if err := feed.LockProjects(ctx, tx); err != nil {
-		return err
+		return nil
 	}
-	if input.Rank != nil {
-		return boardrank.Lock(ctx, tx, w.locks.rankPlan.RankProjects...)
-	}
-	if w.locks.restoresRank {
-		return boardrank.Lock(ctx, tx, w.locks.project)
-	}
-	return nil
+	return feed.LockProjects(ctx, tx)
 }
 
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
@@ -451,7 +455,11 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		w.changing.sets = append(w.changing.sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
 	if w.locks.restoresRank {
-		set("rank", *core.GoingMutation(ctx).Rank)
+		rank, err := boardrank.Restore(ctx, tx, before.Project, key, *core.GoingMutation(ctx).Rank)
+		if err != nil {
+			return nil, err
+		}
+		set("rank", rank)
 	} else if input.Rank != nil {
 		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
 			return nil, err

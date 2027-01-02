@@ -1,4 +1,6 @@
-// Package rank makes keys that sort between two others, byte by byte. Keys and bounds are made of
+// Package rank gives the rows of an ordered list their ranks: Place puts a row of a project's board
+// (boardrank) or of the priority list (prioritystore) beside the ranks its list holds. Between, which
+// Place ends in, makes a key that sorts between two others, byte by byte. Keys and bounds are made of
 // the 62 characters of alphabet, in their byte order; a bound with another character is outside
 // what the package answers for. Between bounds that do not end in '0' it makes a key that does not
 // end in '0' either, so there is always room for another key below it. A bound made elsewhere may

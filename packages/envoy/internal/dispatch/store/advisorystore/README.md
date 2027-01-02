@@ -31,6 +31,7 @@ A try never waits, so it adds no edge into what it took.
 A create and a board move only try the `issue-rank` key of each of their projects, after their last owner lock (`boardrank.Lock`).
 When another write holds such a key, they give every lock back, wait for the keys alone, keep them, and then only try their other locks.
 So they never wait for the key while they hold an owner lock, nor for an owner lock while they hold the key.
+They take it before the first row that they lock, the rows of the projects whose feeds they number among them.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -66,6 +67,8 @@ A round that finds a tree it does not hold gives its tree locks back at its save
 
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
+
+A write of a priority's place takes `priority-rank` as the first lock of its transaction, before that priority's row (`prioritystore.LockRanks`).
 
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
