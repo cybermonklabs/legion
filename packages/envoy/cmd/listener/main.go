@@ -1415,7 +1415,7 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
-	if !cfg.HostListener {
+	if edge == nil && !cfg.HostListener {
 		recordFreedRoles(registry, deliveryConfig)
 	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
