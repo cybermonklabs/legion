@@ -20,6 +20,9 @@
 //   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
 //     once it holds messages. The mirror of a store whose messages live for less than 12 hours gets them only
 //     at the switch, since its first message can be gone before the copies agree on it.
+//   - The servers of a cluster take the window for message ids off every mirror, whatever its maker asks for, and a
+//     store that was one reads the ids of its messages only when its server starts. So the new servers are restarted
+//     after the switch. A server alone leaves the window on, so a trial on one server shows no repeated message.
 //   - A mirror with a limit of its own on messages or bytes stores other messages under the numbers of those that
 //     the limit refused, so it has neither until the switch. It keeps the store's limit on their age, so a message
 //     ends on both sides.

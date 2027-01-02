@@ -4,6 +4,7 @@ package logmove
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -417,6 +418,55 @@ func logOf(t *testing.T, s *scene, m *Move) []*pair {
 	pairs, err := m.look(t.Context())
 	require.NoError(t, err)
 	return slices.DeleteFunc(pairs, func(p *pair) bool { return p.Stream != s.name("LOG") })
+}
+
+// A sender that got no answer sends its message again, under the same id. Once the new servers were restarted one
+// by one, as the switch says at its end, each of them knows the ids from before it, whichever leads the log.
+func TestAMessageSentAgainAfterTheRestartIsStoredOnce(t *testing.T) {
+	h := startHubs(t)
+	s := h.scene(t)
+	s.fill(100)
+	m, log, subject := s.move(&life{}), s.name("LOG"), "log."+s.tag+".again"
+	type stored struct {
+		Seq       uint64 `json:"seq"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	send := func(at Conn, id string) (is stored) {
+		asked, cancel := context.WithTimeout(t.Context(), askWait)
+		defer cancel()
+		answer, err := at.RequestMsgWithContext(asked, &nats.Msg{Subject: subject, Data: []byte(id), Header: nats.Header{nats.MsgIdHdr: {id}}})
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(answer.Data, &is))
+		require.Positive(t, is.Seq, "%s", answer.Data)
+		return is
+	}
+	first := map[string]uint64{"before the copy": send(s.oldAt, "before the copy").Seq}
+	require.NoError(t, m.Copy(t.Context(), ""))
+	first["after the copy"] = send(s.oldAt, "after the copy").Seq
+	require.NoError(t, m.Switch(t.Context()))
+	for _, server := range h.new.Servers {
+		server.Stop(t)
+		server.Start(t)
+		testwait.Until(t, "the log to be whole after the restart of "+server.Name(), func() (string, bool) {
+			is, err := readStream(t.Context(), s.newAt, log)
+			return fmt.Sprintf("%+v %v", is, err), err == nil && is.Cluster.whole(3)
+		})
+	}
+	for _, server := range h.new.Servers {
+		testwait.Until(t, server.Name()+" to lead the log", func() (string, bool) {
+			is, err := readStream(t.Context(), s.newAt, log)
+			if err != nil {
+				return err.Error(), false
+			}
+			if is.Cluster.Leader != "" && is.Cluster.Leader != server.Name() {
+				_ = call(t.Context(), s.newAt, "STREAM.LEADER.STEPDOWN."+log, settings{"placement": settings{"preferred": server.Name()}}, nil)
+			}
+			return is.Cluster.Leader, is.Cluster.Leader == server.Name()
+		})
+		for id, seq := range first {
+			require.Equal(t, stored{seq, true}, send(s.newAt, id), "%s, sent again to %s", id, server.Name())
+		}
+	}
 }
 
 // The command dies after each of its changes in turn. Started again, it ends the switch, or it goes back where
