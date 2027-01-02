@@ -11,9 +11,11 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
