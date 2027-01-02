@@ -49,6 +49,7 @@ go_test(
     embed = [":logmove"],
     shards = 1,  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",

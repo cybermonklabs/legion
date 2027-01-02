@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,24 +28,24 @@ import (
 // what natsgrant.LogMoveSource and natsgrant.LogMoveTarget permit and no more.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	h := startHubs(t)
-	declared := map[string]topology.Store{}
+	declared := map[string]nats.StreamConfig{bus.Stream: bus.StreamConfig()}
+	consumers := map[string][]topology.Consumer{}
 	for _, store := range topology.Declared() {
-		declared[store.Name()] = store
+		declared[store.Name()], consumers[store.Name()] = store.Config(), store.Consumers
 	}
 	streams, err := options{}.chosen()
 	require.NoError(t, err)
 	before := map[string]*streamInfo{}
 	stand := map[string][]reader{}
 	for _, name := range streams {
-		store, known := declared[name]
-		require.True(t, known, "the topology declares %s", name)
-		config := store.Config()
+		config, known := declared[name]
+		require.True(t, known, "%s is declared", name)
 		raw, err := json.Marshal(config)
 		require.NoError(t, err)
 		var made settings
 		require.NoError(t, json.Unmarshal(raw, &made))
 		require.NoError(t, createStream(t.Context(), h.oldAt, made))
-		for _, consumer := range store.Consumers {
+		for _, consumer := range consumers[name] {
 			require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+name+"."+consumer.Config.Durable, map[string]any{"stream_name": name, "config": consumer.Config}, nil))
 		}
 		for n := range 20 {

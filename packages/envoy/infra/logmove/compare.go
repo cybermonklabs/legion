@@ -86,7 +86,7 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 		defer func() { _ = call(context.WithoutCancel(ctx), at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil) }()
 		var delivered uint64
 		for {
-			messages, err := at.Fetch(ctx, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, batch), batch)
+			messages, err := fetch(ctx, at, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, batch), batch)
 			if err != nil {
 				c.failed = err
 				return
@@ -121,6 +121,15 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 		}
 	}()
 	return c
+}
+
+func fetch(ctx context.Context, at Asker, subject string, body []byte, n int) ([]*nats.Msg, error) {
+	for end := time.Now().Add(askWait); ; {
+		messages, err := at.Fetch(ctx, subject, body, n)
+		if !errors.Is(err, nats.ErrNoResponders) || time.Now().After(end) || pause(ctx, askPause) != nil {
+			return messages, err
+		}
+	}
 }
 
 // Compare reads each store on both sides at once, on each of the new servers, and compares each message's

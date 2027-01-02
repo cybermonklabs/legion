@@ -45,9 +45,11 @@ func (c Conn) Ask(ctx context.Context, subject string, body []byte) ([]byte, err
 	return answer.Data, nil
 }
 
-// Fetch asks for n messages, and waits 5 seconds at most for each.
+// Fetch asks for n messages, and waits 5 seconds at most for each. It listens outside the inbox in which the
+// connection gets the answers to its requests: a stored message arrives under its own subject, and there the
+// client gives one to the only request that waits.
 func (c Conn) Fetch(ctx context.Context, subject string, body []byte, n int) ([]*nats.Msg, error) {
-	inbox := c.NewRespInbox()
+	inbox := c.NewInbox()
 	arriving, err := c.SubscribeSync(inbox)
 	if err != nil {
 		return nil, err

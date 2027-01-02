@@ -28,6 +28,7 @@
 //   - The server sets a reader to a number, except one that started at the newest message. That one is made
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
 //   - A server that just died never answers, so the first try of a request waits for half a second alone.
+//   - A reader just made is not known to the other servers yet, so a request to it that nobody takes is sent again.
 //   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
 //   - A program that connects again can be given the old address by a name server that keeps an answer for 30
 //     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own

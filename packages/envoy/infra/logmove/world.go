@@ -146,7 +146,7 @@ type listed struct {
 }
 
 func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
-	arriving, err := c.System.SubscribeSync(c.System.NewRespInbox())
+	arriving, err := c.System.SubscribeSync(c.System.NewInbox())
 	if err != nil {
 		return nil, err
 	}

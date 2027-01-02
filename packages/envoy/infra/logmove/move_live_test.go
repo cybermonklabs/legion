@@ -3,15 +3,19 @@
 package logmove
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -108,6 +112,67 @@ func (s *scene) requireOnTheOldServers() {
 		require.Contains(s.t, []place{absent, mirror}, p.at(), p.Stream)
 	}
 	s.requireWhole()
+}
+
+// While one request waits for its answer, a message that Fetch gets from a store is not taken for that answer.
+func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
+	_, url := testnats.Start(t)
+	at := Conn{testnats.Connect(t, url)}
+	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
+	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
+	require.NoError(t, err)
+	name, _, err := makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	asked := make(chan *nats.Msg, 1)
+	_, err = at.ChanSubscribe("slow", asked)
+	require.NoError(t, err)
+	type result struct {
+		answer []byte
+		err    error
+	}
+	got := make(chan result, 1)
+	go func() {
+		answer, err := at.Ask(t.Context(), "slow", nil)
+		got <- result{answer, err}
+	}()
+	request := <-asked
+	messages, err := at.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT.STORED."+name, []byte(`{"batch":2,"no_wait":true}`), 2)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.NoError(t, request.Respond([]byte("the answer")))
+	is := <-got
+	require.NoError(t, is.err)
+	require.Equal(t, "the answer", string(is.answer))
+}
+
+type late struct {
+	Conn
+	fetches *atomic.Int64
+}
+
+func (l late) Fetch(ctx context.Context, subject string, body []byte, n int) ([]*nats.Msg, error) {
+	if l.fetches.Add(1) == 1 {
+		subject += ".nobody"
+	}
+	return l.Conn.Fetch(ctx, subject, body, n)
+}
+
+// A reader that its server has just made is not known to the other servers yet. It is asked again.
+func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
+	_, url := testnats.Start(t)
+	at := late{Conn{testnats.Connect(t, url)}, &atomic.Int64{}}
+	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
+	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
+	require.NoError(t, err)
+	name, server, err := makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	c := follow(t.Context(), at, "STORED", name, server, 1)
+	one, going := c.next()
+	require.True(t, going, "the reader's message, after: %v", c.failed)
+	require.Equal(t, uint64(1), one.seq)
+	_, going = c.next()
+	require.False(t, going)
+	require.NoError(t, c.failed)
 }
 
 // A log moves while programs write to it and read from it. Each message is there once under its own number,
