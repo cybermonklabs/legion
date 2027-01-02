@@ -59,9 +59,9 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if _, won, err := Claim(ctx, requests, repository, "file"); err != nil || won {
 		t.Fatalf("a second claim of a held read: %t %v", won, err)
 	}
-	stored := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
+	stored := File{RepositoryID: 3130, Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
 	published, err := Publish(ctx, requests, claim, Publication{
-		RepositoryID: 3130,
+		RepositoryID: stored.RepositoryID,
 		Decision:     &Decision{Visibility: Private, DecidedAt: claim.StartedAt},
 		Reader:       &reader.Key, Proof: &Proof{Granted: true, MadeAt: claim.StartedAt},
 		Files: []File{stored}, Blob: blob, ResolvedAt: claim.StartedAt,
