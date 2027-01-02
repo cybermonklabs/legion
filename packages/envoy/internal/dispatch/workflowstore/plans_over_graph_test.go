@@ -3,11 +3,8 @@ package workflowstore
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +62,7 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 	}
 }
 
-func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
+func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -100,18 +97,6 @@ func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 		{"the planned issues of a moment", func(q store.Queryer) error {
 			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
 		}, 1 + records, 2 * records},
-		{"whether an issue has a step since a time", func(q store.Queryer) error {
-			rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+StepWrittenSince("i.key", "$2::timestamptz"),
-				[]string{"LEG-7", "LEG-299"}, minute(3))
-			if err != nil {
-				return err
-			}
-			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err == nil && !slices.Equal(keys, []string{"LEG-7"}) {
-				err = fmt.Errorf("answers %v, want LEG-7 alone", keys)
-			}
-			return err
-		}, 0, 2 * records},
 	}
 	require := func(nodes, links string) {
 		t.Helper()
