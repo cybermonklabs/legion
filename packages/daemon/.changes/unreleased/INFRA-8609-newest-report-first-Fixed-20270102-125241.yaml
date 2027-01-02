@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   After an outage of Dispatch, the launcher now sends the newest saved report of a launch first, and an
-  older report of that launch only after the newer one has its final answer. Before, it sent the reports
-  in the order in which the agent saved them. Dispatch keeps the first report of a launch that it takes,
+  older report of that launch only after Dispatch has answered the newer one. Before, it sent the
+  reports in the order in which the agent saved them. Dispatch keeps the first report of a launch that it takes,
   so the report that the agent had corrected counted, and the correction got a conflict of which the
   agent heard nothing.
 

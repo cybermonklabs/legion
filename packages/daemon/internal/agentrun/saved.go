@@ -319,21 +319,23 @@ func (r *runner) holdsBack(key string) bool {
 func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
-	for i, request := range requests {
+	var held []savedRequest
+	for _, request := range slices.Backward(requests) {
 		if request.wait() != waits || request.kept || request.earlier || request.over != "" {
 			continue
 		}
-		newer := func(later savedRequest) bool {
-			return later.report() && later.unsent() && later.issue == request.issue &&
-				later.attempt == request.attempt && later.launch == request.launch
-		}
-		if request.report() && slices.ContainsFunc(requests[i+1:], newer) {
+		if slices.ContainsFunc(held, func(newer savedRequest) bool {
+			return newer.issue == request.issue && newer.attempt == request.attempt && newer.launch == request.launch
+		}) {
 			left = true
 			continue
 		}
 		if _, err := r.forward(ctx, request); err != nil {
 			r.log.Warn("a saved request has no final answer yet", "key", request.key, "error", err)
 			left = true
+			if request.report() && r.holdsBack(request.key) {
+				held = append(held, request)
+			}
 		}
 	}
 	return left
