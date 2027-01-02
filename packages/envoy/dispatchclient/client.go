@@ -110,14 +110,14 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 	if body.contentType != "" {
 		req.Header.Set("Content-Type", body.contentType)
 	}
-	if !isRead(method) && input.Key != "" {
+	if !input.Keyless && !isRead(method) && input.Key != "" {
 		key := input.Key
 		if len(key) < 2 || key[0] != '"' || key[len(key)-1] != '"' {
 			key = strconv.Quote(key)
 		}
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	if input.Invocation != nil {
+	if !input.Keyless && input.Invocation != nil {
 		req.Header.Set(contracts.DispatchInvocationIDHeader, input.Invocation.ID)
 		req.Header.Set(contracts.DispatchInvocationDigestHeader, input.Invocation.Digest)
 	}

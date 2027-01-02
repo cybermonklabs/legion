@@ -50,13 +50,14 @@ type Invocation struct {
 // Request is one request of a declared step. Route comes from the step's declaration. Path fills
 // the route's {name} parameters and Query holds the query keys. Body takes Multipart, *Multipart,
 // a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
-// Invocation adds the invocation headers when the mode is Invocations.
+// Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
 type Request struct {
 	Route      tools.Route
 	Path       map[string]string
 	Query      url.Values
 	Body       any
 	Key        string
+	Keyless    bool
 	Invocation *Invocation
 }
 

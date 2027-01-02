@@ -48,9 +48,7 @@ func TestSendKeylessWritesOnce(t *testing.T) {
 			req.Route.Document = tools.Unlisted
 			req.Key = key
 			req.Invocation = &Invocation{ID: "call-1", Digest: "digest"}
-			if keyless := reflect.ValueOf(&req).Elem().FieldByName("Keyless"); keyless.IsValid() {
-				keyless.SetBool(true)
-			}
+			req.Keyless = true
 			answer, err := New(Options{BaseURL: server.URL, Doer: server.Client(), Clock: clock}).Send(ctx, req, nil)
 			requireClientError(t, err, "HTTP_ERROR", Unknown, true)
 			if answer.Status != http.StatusServiceUnavailable || attempts.Load() != 1 || len(clock.pauses) != 0 {
