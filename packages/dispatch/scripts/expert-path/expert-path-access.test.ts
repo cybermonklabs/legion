@@ -61,8 +61,10 @@ test("expert-path reads a structured stderr line through the file scanner projec
 });
 
 test("expert-path names the issue of every question on every page of an issue's list", async () => {
-  const issue = "CORE-1";
-  const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
+  const asks = Array.from({ length: 202 }, (_, index) => ({
+    id: crypto.randomUUID(),
+    issue_key: index < 201 ? "CORE-1" : "CORE-2",
+  }));
   const sent: string[] = [];
   const server = Bun.serve({
     fetch: (asked) => {
@@ -70,21 +72,26 @@ test("expert-path names the issue of every question on every page of an issue's 
       sent.push(`${url.pathname} ${url.searchParams.get("state")}`);
       const limit = Number(url.searchParams.get("limit"));
       const offset = Number(url.searchParams.get("offset"));
+      const listed = asks.filter(({ issue_key }) => url.pathname.includes(`/${issue_key}/`));
       return Response.json({
-        items: ids.slice(offset, offset + limit).map((id) => ({ id, issue_key: issue })),
+        items: listed.slice(offset, offset + limit),
         limit,
         offset,
-        total: ids.length,
+        total: listed.length,
       });
     },
     port: 0,
   });
   try {
     const queries: string[] = [];
-    const read = await readAskIssues(server.url.origin, [issue], {}, queries);
-    expect([...read]).toEqual(ids.map((id) => [id, issue]));
-    expect(sent).toEqual(Array(2).fill(`/api/v2/issues/${issue}/asks all`));
-    expect(queries).toHaveLength(2);
+    const read = await readAskIssues(server.url.origin, ["CORE-1", "CORE-2"], {}, queries);
+    expect([...read]).toEqual(asks.map(({ id, issue_key }) => [id, issue_key]));
+    expect(sent).toEqual([
+      "/api/v2/issues/CORE-1/asks all",
+      "/api/v2/issues/CORE-1/asks all",
+      "/api/v2/issues/CORE-2/asks all",
+    ]);
+    expect(queries).toHaveLength(3);
   } finally {
     await server.stop(true);
   }

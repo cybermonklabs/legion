@@ -805,6 +805,20 @@ test("the asks read lists an issue's questions oldest first, in pages, each last
   expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
 });
 
+test.each([
+  "state=closed",
+  "document=019a2c01-0000-7000-8000-00000000c021",
+  "include_issue_open=1",
+  "thread=1",
+  "limit=201",
+  "offset=-1",
+])("the asks read answers no list to ?%s, which Dispatch refuses", async (query) => {
+  const running = twoQuestions();
+  const read = await call(running, "GET", `/api/v2/issues/CORE-21/asks?${query}`);
+  expect(read.status).toBe(501);
+  expect((await report(running)).unanswered).toHaveLength(1);
+});
+
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
 const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
 const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";

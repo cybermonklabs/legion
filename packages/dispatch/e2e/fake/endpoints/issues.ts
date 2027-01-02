@@ -36,7 +36,7 @@ import {
   signedIn,
   stateOf,
 } from "../issue-state";
-import { type AskThread, type Issue, type World } from "../world";
+import type { AskThread, Issue, World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
@@ -487,6 +487,8 @@ const ASK_STATES = ["all", "answered", "open"];
 
 const ASKS_PER_PAGE = 50;
 
+const ASKS_PER_PAGE_MAX = 200;
+
 const issueAsks: Endpoint = getEndpoint(
   "/api/v2/issues/{key}/asks",
   (world, ask) => {
@@ -497,6 +499,12 @@ const issueAsks: Endpoint = getEndpoint(
     if (!ASK_STATES.includes(state)) throw new UnmodelledQuery(`state ${state} is not modelled`);
     const limit = Number(singleQuery(ask, "limit") ?? ASKS_PER_PAGE);
     const offset = Number(singleQuery(ask, "offset") ?? 0);
+    if (!Number.isInteger(limit) || limit < 1 || limit > ASKS_PER_PAGE_MAX) {
+      throw new UnmodelledQuery(`limit must be 1 to ${ASKS_PER_PAGE_MAX}`);
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new UnmodelledQuery("offset must be 0 or more");
+    }
     const rows = threadsOf(world, key)
       .map((thread) => issueAskRow(thread, world))
       .filter((row) => state === "all" || row.state === state);
@@ -512,7 +520,7 @@ const issueAsks: Endpoint = getEndpoint(
       limit,
       offset,
       total: rows.length,
-    };
+    } as Result<"/api/v2/issues/{key}/asks", "get">;
   },
   ["limit", "offset", "state"]
 );
