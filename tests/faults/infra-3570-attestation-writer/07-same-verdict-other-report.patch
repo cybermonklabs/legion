@@ -1,0 +1,24 @@
+Fault: Use another accepted report of the same issue that has the same verdict.
+Expect: v2_named/issue_daemon_publication rejects the other report’s handoff reference.
+
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -91,6 +91,18 @@
+ 	}
+ 	defer tx.Rollback(r.Context())
+ 	write.Project = project
++	if write.Report != "" {
++		var substitute string
++		if err := tx.QueryRow(r.Context(), `
++			select handoff_id::text from workflow_run_reports
++			where issue_key = $1 and verdict = $2 and handoff_id is not null and handoff_id::text <> $3
++			  and run_id::text <> $4 and state in ('accepted', 'applied')
++			order by seq desc limit 1`, key, write.Verdict, write.Report, write.Step).Scan(&substitute); err != nil {
++			s.WriteHandlerError(w, r, err)
++			return
++		}
++		write.Report = substitute
++	}
+ 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
+ 	switch {
+ 	case errors.Is(err, workflowstore.ErrAttestationInput):

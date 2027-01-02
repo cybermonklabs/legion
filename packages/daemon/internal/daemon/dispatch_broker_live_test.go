@@ -2669,7 +2669,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 	report := r.report("K4: a role writes every kind with its own token")
 	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
-	report.say("The control's OutageJoin, OutageEnd and PostRoleFailure are refused 403 PROJECT_SCOPE: each project's outage endpoint, and the role-failures route of each issue, takes that project's token.")
+	report.say("The control's OutageJoin, OutageEnd, PostRoleFailure and PutAttestation are refused 403 PROJECT_SCOPE. Each of these writes takes a token of the project that owns its target.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
@@ -2722,7 +2722,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
-		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
+		"PutAttestation":       {"PROJECT_SCOPE", fmt.Sprintf("the attestation of a %s issue takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 		"PutDesignGates":       {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes the design gates of %s's issues, and %s is no daemon's session", rigP, rigP, other.session)},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},

@@ -240,7 +240,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		GithubAPIBase:            githubURL,
 		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		AgentSecretsURL:          secrets.Server.URL,
-		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
+		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens, apitest.ServeDelegationForTest),
 		Oidc:                     serviceTokens.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
