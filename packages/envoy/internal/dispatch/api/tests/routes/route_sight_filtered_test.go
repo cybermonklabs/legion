@@ -37,6 +37,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/workflow-changes":                    filteredBefore,
 	"POST /api/v2/delivery-rank":                      filteredBefore,
 	"POST /api/v2/going-requests":                     filteredBefore,
+	"POST /api/v2/issues":                             "the body names the project, the parent and the blockers, and the handler refuses each that they do not see as one that does not exist",
 	"POST /api/v2/search-records/{id}/opened-hits":    filteredBefore,
 }
 
