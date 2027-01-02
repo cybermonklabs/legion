@@ -369,13 +369,24 @@ func fetchMissingBlobs(ids []string) error {
 		return nil
 	}
 	for _, remote := range remotes {
-		var stderr bytes.Buffer
+		var stderr lastBytes
 		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin", "--end-of-options", remote)
 		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), &stderr
-		if fetch.Run() == nil {
+		err := fetch.Run()
+		if err == nil {
 			break
 		}
-		fmt.Fprintf(os.Stderr, "git fetch of the missing previous blobs from promisor remote %q failed:\n%s", remote, stderr.Bytes())
+		fmt.Fprintf(os.Stderr, "git fetch of the missing previous blobs from promisor remote %q failed (%v):\n%s", remote, err, stderr)
 	}
 	return nil
+}
+
+type lastBytes []byte
+
+func (b *lastBytes) Write(p []byte) (int, error) {
+	*b = append(*b, p...)
+	if extra := len(*b) - 64<<10; extra > 0 {
+		*b = (*b)[extra:]
+	}
+	return len(p), nil
 }
