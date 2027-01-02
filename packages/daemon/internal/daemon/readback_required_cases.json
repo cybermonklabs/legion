@@ -23,6 +23,9 @@
   "//packages/daemon/internal/daemon:daemon_readback_dependency_earlier_test": [
     "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_pre_v62_8_test": [
+    "TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_dependency_source_test": [
     "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
     "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/current",

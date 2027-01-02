@@ -202,14 +202,25 @@ _READBACK_DEPENDENCY = {
     "daemon_readback_dependency_earlier_test": "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask",
     "daemon_readback_dependency_current_test": "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask",
     "daemon_readback_dependency_source_test": "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
+    "daemon_readback_dependency_pre_v62_8_test": "TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask",
 }
 
-_READBACK_DEPENDENCY_EARLIER = [
-    "daemon_readback_dependency_earlier_test",
-    "daemon_readback_dependency_source_test",
-]
+_READBACK_DEPENDENCY_UNLISTED = {
+    "daemon_readback_dependency_earlier_seq_omitted_test": "TestTheEarlierDispatchsDependencyNoticeOmitsTheSequence",
+}
 
-_EARLIER_DEPENDENCY_DISPATCH = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
+_RELEASE_ONE_DISPATCH = {
+    "LEGION_TEST_RELEASE_ONE_DISPATCH": "//packages/envoy/scripts:dispatch_release_one_base_release",
+}
+
+_READBACK_DEPENDENCY_BUILDS = {
+    "daemon_readback_dependency_earlier_seq_omitted_test": _RELEASE_ONE_DISPATCH,
+    "daemon_readback_dependency_earlier_test": _RELEASE_ONE_DISPATCH,
+    "daemon_readback_dependency_pre_v62_8_test": {
+        "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release",
+    },
+    "daemon_readback_dependency_source_test": _RELEASE_ONE_DISPATCH,
+}
 
 _READBACK_ROLE_WAKE = {
     "daemon_readback_role_wake_current_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener",
@@ -268,6 +279,7 @@ PART_TESTS = (
     + sorted(_READBACK_INTAKE.values())
     + sorted(_READBACK_CLOSE_RANK.values())
     + sorted(_READBACK_DEPENDENCY.values())
+    + sorted(_READBACK_DEPENDENCY_UNLISTED.values())
     + sorted(_READBACK_ROLE_WAKE.values())
     + sorted(_READBACK_ROLE_WAKE_UNLISTED.values())
     + sorted(_READBACK_BACKLOG.values())
@@ -827,23 +839,27 @@ def daemon_test_parts(daemon_test_env):
             ],
         )
 
-    for name, test in _READBACK_DEPENDENCY.items():
+    for name, test in dict(_READBACK_DEPENDENCY, **_READBACK_DEPENDENCY_UNLISTED).items():
+        builds = _READBACK_DEPENDENCY_BUILDS.get(name, {})
         go_test_part(
             name = name,
             size = "small",
             timeout = "short",
             of = "daemon_test",
-            check = _READBACK_CASES_CHECK,
+            check = None if name in _READBACK_DEPENDENCY_UNLISTED else _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
                 "-test.v",
             ],
-            data = [_EARLIER_DEPENDENCY_DISPATCH] if name in _READBACK_DEPENDENCY_EARLIER else None,
+            data = builds.values() + [
+                "//packages/envoy/scripts:dispatch-build-pins.txt",
+            ] if builds else None,
             deadline = 60,
             env = daemon_test_env | {
-                "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "$(rlocationpath %s)" % _EARLIER_DEPENDENCY_DISPATCH,
-            } if name in _READBACK_DEPENDENCY_EARLIER else daemon_test_env,
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in builds.items()
+            },
             images = [],
             services = [
                 "nats_jetstream_pool",
@@ -853,7 +869,7 @@ def daemon_test_parts(daemon_test_env):
             tags = [
                 "cpu:4",
                 "x86_64",
-            ],
+            ] + (["manual"] if name in _READBACK_DEPENDENCY_UNLISTED else []),
             tools = [
                 "jj",
                 "tmux",
