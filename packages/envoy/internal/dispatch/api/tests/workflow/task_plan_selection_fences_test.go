@@ -366,8 +366,7 @@ func TestArchitectPlanWritersRefuseCyclesAndUnavailableQualifiedInputs(t *testin
 	target := testserver.NewDependencyPlanIssue(t, tour, "work")
 	private := testserver.NewDependencyPlanIssue(t, tour, "work")
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(private.Issue.Key))
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.WantStatus(t, "read the other plan's prose block",
-		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/artifacts/"+target.Issue.Document+"/blocks", nil, "alice"), http.StatusOK))
+	blocks := apitest.DocumentBlocks(t, tour.Handler, target.Issue.Document, "alice")
 	prose := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == "heading" })
 	if prose < 0 {
 		t.Fatal("the target plan has no ordinary heading to reference")
@@ -1087,9 +1086,10 @@ func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 	requireRunning("before the size edit", before)
 
 	edit := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + doc.ID + "/edits",
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/" + doc.ID + "/edits",
 	}}), testserver.TourRequest{As: architect, Body: map[string]any{
-		"ops": []map[string]any{{"op": "retype", "block": "work", "type": "plan_task", "attributes": map[string]any{"size": 90}}},
+		"ops":          []map[string]any{{"op": "retype", "block": "work", "type": "plan_task", "attributes": map[string]any{"size": 90}}},
+		"precondition": apitest.UploadBase(t, rig.Handler, doc.ID),
 	}}, "")
 	apitest.WantStatus(t, "change only the running task's size", rig.Serve(edit), http.StatusOK)
 	testserver.AwaitSettled(t, rig.Database, doc.ID)
