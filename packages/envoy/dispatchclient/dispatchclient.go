@@ -87,9 +87,11 @@ const (
 
 // Error is a failed request. Problem is the server's RFC 9457 problem, or one that the client
 // made, such as SERVER_LACKS_OPERATION after a fresh read of the document. Outcome says what a
-// write did. Sent is false when no byte of the request went out.
+// write did. Sent is false when no byte of the request went out. Body holds the server's refusal
+// bytes as sent, including any fields specific to the operation.
 type Error struct {
 	Problem dispatchwire.Problem
+	Body    []byte
 	Outcome Outcome
 	Sent    bool
 }

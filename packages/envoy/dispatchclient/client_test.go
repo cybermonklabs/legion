@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,11 +149,7 @@ func TestSendKeepsRefusalBody(t *testing.T) {
 	req.Route.Document = tools.Unlisted
 	_, err := New(Options{BaseURL: server.URL, Doer: server.Client()}).Send(t.Context(), req, nil)
 	refusal := requireClientError(t, err, "POSSIBLE_DUPLICATE", NotApplied, true)
-	raw := reflect.ValueOf(refusal).Elem().FieldByName("Body")
-	if !raw.IsValid() || raw.Type() != reflect.TypeFor[[]byte]() {
-		t.Fatal("refusal does not expose Body []byte")
-	}
-	if got := string(raw.Bytes()); got != body {
+	if got := string(refusal.Body); got != body {
 		t.Errorf("refusal body = %q, want exact server body %q", got, body)
 	}
 }

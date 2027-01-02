@@ -287,7 +287,7 @@ func problemOf(answer Answer, method string) *Error {
 	if problem.Error == "" {
 		problem.Error = problem.Detail
 	}
-	return &Error{Problem: problem, Outcome: problemOutcome(problem, answer.Status, method), Sent: true}
+	return &Error{Problem: problem, Body: answer.Body, Outcome: problemOutcome(problem, answer.Status, method), Sent: true}
 }
 
 func problemOutcome(p dispatchwire.Problem, status int, method string) Outcome {
