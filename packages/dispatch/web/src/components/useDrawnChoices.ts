@@ -54,7 +54,6 @@ export function useDrawnChoices({
 } {
   const long = values.length > MOST_CHOICES_DRAWN_WHOLE;
   const [row, setRow] = useState(MOUSE_ROW);
-  const measured = row !== MOUSE_ROW;
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const kept = [active, focused].flatMap((value) => {
     const at = value === undefined ? -1 : values.indexOf(value);
@@ -90,25 +89,23 @@ export function useDrawnChoices({
     const boxTop = box.getBoundingClientRect().top + box.clientTop;
     const next = {
       gap: Number.parseFloat(getComputedStyle(list.current).rowGap) || 0,
-      height: measured ? row.height : height,
+      height: row === MOUSE_ROW ? height : row.height,
       start: top - boxTop + box.scrollTop - (first.start - row.start),
     };
-    if (!measured || Math.abs(next.start - row.start) >= 1 || Math.abs(next.gap - row.gap) >= 1)
+    if (
+      row === MOUSE_ROW ||
+      Math.abs(next.start - row.start) >= 1 ||
+      Math.abs(next.gap - row.gap) >= 1
+    )
       setRow(next);
   });
 
-  const seen = useRef<{
-    active: string | undefined;
-    drawn: ReadonlySet<string>;
-    measured: boolean;
-  } | null>(null);
+  const seen = useRef<{ active: string | undefined; drawn: ReadonlySet<string> } | null>(null);
   useLayoutEffect(() => {
     const was = seen.current;
-    const drawn = new Set(items.map(({ index }) => values[index] ?? ""));
-    seen.current = { active, drawn, measured };
-    if (!long || was === null || active === undefined) return;
-    const moved = was.active !== active && !was.drawn.has(active);
-    if (moved || (measured && !was.measured)) show(active);
+    seen.current = { active, drawn: new Set(items.map(({ index }) => values[index] ?? "")) };
+    if (!long || was === null || active === undefined || was.active === active) return;
+    if (!was.drawn.has(active)) show(active);
   });
 
   const spaceBefore = (item: VirtualItem, at: number) => {
