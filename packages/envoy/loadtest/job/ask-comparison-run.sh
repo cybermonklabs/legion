@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | database today | database tenfold'
+usage='usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | 4 | database today | database tenfold'
 case ${1:-} in
   help | -h | --help)
     printf '%s\n\n' "$usage"
@@ -25,6 +25,10 @@ with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job
       455 questions at the head at 18 a minute on today's number, judged by the time of the search,
       how many comparisons are not made and how many refusals come in time
   3   the two after each other; as two Jobs, each with an ASK_RUN of its own, they run side by side
+  4   1,000 questions each at the head and the merge base, at 180 a minute on ten times that number,
+      each tried before it is created at both, judged by the time of the head's search with its wait
+      for a turn and by how many comparisons are not made. It fails where the merge base's search is
+      not slow
   help, -h, --help
       prints this help
 
@@ -46,7 +50,10 @@ Each database is kept twice under $ASK_BUCKET/databases/<name>-<merge base>/: be
 a server started on it, and after.tar from after the merge base's first start, once the database was
 quiet and owed its server nothing. Every part of a run starts from a fresh after.tar.
 Before that first start, the script empties the queues of texts to index for references, since the
-seed has indexed them: a server would index each one again, for hours on the larger database. Each
+seed has indexed them: a server would index each one again, for hours on the larger database. It also
+gives the questions of the largest project as many vectors as production's have
+(ask-comparison-pieces.sql), since the seed gives each one alone, and lets the server build each
+project's graphs, which the search walks. The copy is kept once all are built. Each
 Dispatch runs with DISPATCH_VERSION_PASS=off, so none packs the seeded document versions beside a
 measurement.
 
@@ -70,7 +77,7 @@ esac
 readonly embed_address=127.0.0.1:8443 model_address=127.0.0.1:8444 embed_deployment=example-embed
 readonly embedder=azure:$embed_address/$embed_deployment
 readonly block_most=500 first_start_seconds=10800 start_seconds=900
-readonly patch_name=ask-comparison-negative-control.patch
+readonly patch_name=ask-comparison-negative-control.patch pieces_name=ask-comparison-pieces.sql
 
 finished=false
 stand_ins=()
@@ -112,7 +119,7 @@ trap on_exit EXIT
 
 step=${1:-} database=${2:-}
 case "$#:$step:$database" in
-  1:[123]: | 2:3:today | 2:3:tenfold | 2:database:today | 2:database:tenfold) ;;
+  1:[1234]: | 2:3:today | 2:3:tenfold | 2:database:today | 2:database:tenfold) ;;
   *) fail "$usage" ;;
 esac
 
@@ -155,6 +162,7 @@ git -C "$src" fetch -q --depth 1 origin "${commits[@]}" || fail "could not fetch
 git -C "$src" -c advice.detachedHead=false checkout -q "$ASK_LOAD_COMMIT" || fail "could not check out $ASK_LOAD_COMMIT"
 lt=$src/packages/envoy/loadtest
 [ -x "$lt/stack.sh" ] || fail "$ASK_LOAD_COMMIT holds no loadtest/stack.sh"
+[ -f "$lt/job/$pieces_name" ] || fail "$ASK_LOAD_COMMIT holds no loadtest/job/$pieces_name"
 seed_tree=$(git -C "$src" rev-parse "$ASK_LOAD_COMMIT:packages/envoy/cmd/dispatch-seed") || fail "$ASK_LOAD_COMMIT holds no cmd/dispatch-seed"
 
 export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=${LOADTEST_PG_BINDIR:-/usr/lib/postgresql/18/bin} LOADTEST_SERVER_CPUS=0-15
@@ -163,6 +171,7 @@ unset LOADTEST_GENERATOR_CPUS LOADTEST_GOMAXPROCS LOADTEST_DISPATCH_COMMIT LOADT
 # shellcheck disable=SC1091
 source "$lt/common.sh"
 resolve_paths
+pieces=$(sha256_of "$lt/job/$pieces_name") || fail "could not read $pieces_name"
 
 check_cpu_pinning
 server_cpus=$(server_cpu_count)
@@ -246,6 +255,12 @@ forget_indexed_texts() {
     fail "could not empty the queues of the texts whose references the seed indexed"
 }
 
+give_the_questions_their_pieces() {
+  sql_dispatch -f "$lt/job/$pieces_name" >"$out/pieces-$1.log" 2>&1 ||
+    { tail -n 5 -- "$out/pieces-$1.log" >&2; fail "could not give the questions of the database $1 as many vectors as production's have (out/pieces-$1.log)"; }
+  sql_dispatch -c 'update public.meaning_vectors_fill set paused = false' >/dev/null || fail "could not let the server build the graphs of the database $1"
+}
+
 wait_until_nothing_is_owed() {
   local began=$SECONDS owed
   while ((SECONDS - began < first_start_seconds)); do
@@ -273,9 +288,9 @@ keep_database() {
   for kept in after before; do
     grep -qxF "$url/$kept.json" "$work/kept-databases.txt" || continue
     copy "$url/$kept.json" "$record"
-    jq -e --arg tree "$seed_tree" --arg embedder "$embedder" --arg root "$LOADTEST_ROOT" \
-      '.seed_tree == $tree and .embedder == $embedder and .root == $root' "$record" >/dev/null ||
-      fail "the database at $url was made by another cmd/dispatch-seed, for another embedder or under another directory: $(jq -c . "$record"). Give this one an ASK_BUCKET of its own, or remove that copy"
+    jq -e --arg tree "$seed_tree" --arg embedder "$embedder" --arg root "$LOADTEST_ROOT" --arg kept "$kept" --arg pieces "$pieces" \
+      '.seed_tree == $tree and .embedder == $embedder and .root == $root and ($kept == "before" or .pieces_sha256 == $pieces)' "$record" >/dev/null ||
+      fail "the database at $url was made by another cmd/dispatch-seed or another $pieces_name, for another embedder or under another directory: $(jq -c . "$record"). Give this one an ASK_BUCKET of its own, or remove that copy"
     [ "$kept" = before ] || return 0
     break
   done
@@ -301,6 +316,7 @@ keep_database() {
     logged stack start
   fi
   forget_indexed_texts
+  give_the_questions_their_pieces "$name"
   began=$SECONDS
   start_embedder
   start_dispatch_within "$first_start_seconds" "$work/base.env" "$out/first-start-$name.log"
@@ -313,8 +329,8 @@ keep_database() {
     fail "the database $name does not hold the $answered answered questions asked for, $largest of them in the largest project: $(jq -c . "$work/ready.json")"
   logged stack stop
   stop_stand_ins
-  jq --slurpfile ready "$work/ready.json" --argjson seconds "$seconds" --argjson bytes "$(du -sb -- "$LOADTEST_ROOT/pg/data" | cut -f1)" \
-    '. + $ready[0] + {first_start_seconds: $seconds, bytes: $bytes}' "$record" >"$record.new"
+  jq --slurpfile ready "$work/ready.json" --argjson seconds "$seconds" --argjson bytes "$(du -sb -- "$LOADTEST_ROOT/pg/data" | cut -f1)" --arg pieces "$pieces" \
+    '. + $ready[0] + {first_start_seconds: $seconds, bytes: $bytes, pieces_sha256: $pieces}' "$record" >"$record.new"
   mv -- "$record.new" "$record"
   keep_data "$url/after" "$record"
   say "the database $name is kept at $url: $(jq -c . "$record")"
@@ -348,7 +364,7 @@ if grep -qxF "$run_url/run.json" "$work/saved.txt"; then
     fail "the run $ASK_RUN belongs to other commits, another step or other input files, and its blocks count for those alone: $(jq -c . "$work/run-before.json"). Give this run a name of its own"
   say "going on with the run $ASK_RUN"
 fi
-[ "$step" = 2 ] || [ "$step:$database" = 3:today ] || commit_control
+[[ $step = [24] || $step:$database = 3:today ]] || commit_control
 grep -qxF "$run_url/run.json" "$work/saved.txt" || copy "$out/run.json" "$run_url/run.json"
 
 restored=
@@ -394,10 +410,13 @@ stop_sampling() {
 token_limit() { printf '%s\n' "$((325000 * part_rate / 18))"; }
 
 measure_block() {
-  local side=$1 pair=$2 creates=$3 of=$4 commit settings=$work/compare.env name=$1-$2 dir=$out/$part status=0 where
+  local side=$1 pair=$2 creates=$3 of=$4 commit settings=$work/compare.env name=$1-$2 dir=$out/$part status=0 where tries=()
   case $side in
     head) commit=$ASK_HEAD_COMMIT ;;
-    base) commit=$ASK_BASE_COMMIT settings=$work/base.env ;;
+    base)
+      commit=$ASK_BASE_COMMIT
+      if [ "$step" = 4 ]; then tries=(-try); else settings=$work/base.env; fi
+      ;;
     control) commit=$control_commit ;;
   esac
   prepare_part
@@ -407,7 +426,7 @@ measure_block() {
   start_dispatch_within "$start_seconds" "$settings" "$dir/$name.log"
   say "$part: block $name, $creates questions at $part_rate a minute"
   sample_waits "$dir/$name.waits"
-  stack loadgen ask-comparison block -side "$side" -build "$commit" -pair "$pair" -creates "$creates" -of "$of" -rate "$part_rate" \
+  stack loadgen ask-comparison block -side "$side" "${tries[@]}" -build "$commit" -pair "$pair" -creates "$creates" -of "$of" -rate "$part_rate" \
     -url "http://127.0.0.1:$(jq -er .ports.dispatch "$LOADTEST_ROOT/stack.json")" -pg-file "$work/pg-url" -token-file "$work/token" \
     -log "$dir/$name.log" -embedder "$embedder" -model-url "http://$model_address" -out "$dir/$name.json" >"$dir/$name.txt" 2>&1 || status=$?
   stop_sampling
@@ -498,6 +517,7 @@ case $step in
     fi
     [ "$database" = tenfold ] || measure_part today-18 today 18 455 0 0 false -judge
     ;;
+  4) measure_part search tenfold 180 1000 1 0 false -judge-search -need slow-base-search ;;
 esac
 [ "$outside" = false ] || finish 3 "at least one part is outside its bounds"
 finish 0 "every part of step $step${database:+ $database} passed"

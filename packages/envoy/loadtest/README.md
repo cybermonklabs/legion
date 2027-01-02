@@ -274,13 +274,16 @@ Give each commit a `LOADTEST_ROOT` of its own.
 ### The comparison of a new question
 
 `dispatch ask` can compare a new question with the answered ones before it creates it, and `loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
-A block asks questions of one Dispatch at a steady rate: at the head it first tries each question with `?dry_run=true`, for at most 15.5 seconds, and then creates it, and at the merge base and the negative control it sends the same creates alone.
+A block asks questions of one Dispatch at random moments with the rate as their mean, so that some meet, as questions of agents do; the same block of each side has the same moments.
+At the head it first tries each question with `?dry_run=true`, for at most 15.5 seconds, and then creates it, and at the merge base and the negative control it sends the same creates alone, unless `-try` has it try them there too.
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
 The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`, and the server's own work in a try is the line's time less its `embed_ms`, `search_ms` and `model_ms`.
 A try that Dispatch does not answer within those 15.5 seconds counts as a comparison not made, with the time of its line, whose status is 499.
 The report gives the embedder, the search and the model each the times of the tries that began that step, and says how many did; a try's wait for its turn to search counts as its search, also where no turn came.
+It also counts the tries by their `search_read`: `index`, `small` for a project too small to walk, or why the search compared every answered question of a large one.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
 With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
+`report -judge-search` holds the head's search, with its wait for a turn, to 1,000 ms at p95 and 2,500 ms at p99, and the comparisons not made to 1 in 100.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time
@@ -312,7 +315,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
 
-- `job/ask-comparison-job.yaml` runs `job/ask-comparison-run.sh`: one of the three runs of `loadgen ask-comparison`, on databases that `cmd/dispatch-seed` makes once and the script keeps.
+- `job/ask-comparison-job.yaml` runs `job/ask-comparison-run.sh`: one of the four runs of `loadgen ask-comparison`, on databases that `cmd/dispatch-seed` makes once and the script keeps.
   The script's `--help` gives its runs, its variables and its exits.
 
 The submitter fills the manifests' placeholders at render, the image and the bucket among them, which never go in this public repository.

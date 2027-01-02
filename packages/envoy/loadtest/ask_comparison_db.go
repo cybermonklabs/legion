@@ -104,9 +104,23 @@ func (d askComparisonDB) ready(ctx context.Context, embedder string) error {
 		return err
 	}
 	if !settled {
-		return errors.New("the meaning vectors have work left that the server would do during the block: a project without its partition, or a fill that is neither paused nor done")
+		return errors.New(askComparisonUnsettled + ", which the server would do during the block")
 	}
 	return nil
+}
+
+const askComparisonUnsettled = "the meaning vectors have work left: a project without its partition, a fill that is neither paused nor done, or a graph to build"
+
+func (d askComparisonDB) busy(ctx context.Context) ([]string, error) {
+	settled, err := d.settled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	active, err := continuationDB{conn: d.conn}.active(ctx)
+	if !settled {
+		active = append(active, askComparisonUnsettled)
+	}
+	return active, err
 }
 
 func counted(n int, one, more string) string {

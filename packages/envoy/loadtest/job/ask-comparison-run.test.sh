@@ -24,7 +24,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-parts=(first second third halves input)
+parts=(first second third halves fourth input)
 if [ $# = 0 ]; then
   for part in "${parts[@]}"; do
     bash "${BASH_SOURCE[0]}" "$part" >"$scratch/$part.said" 2>&1 &
@@ -110,7 +110,7 @@ case $1 in
             [ "$(value -build "$@")" = "$(built)" ] || { printf 'a block that names another build\n'; exit 1; }
             grep -q "the log of $side" "$(value -log "$@")" || { printf 'a block without its own log\n'; exit 1; }
             [ "$(<"$(value -token-file "$@")")" = synthetic-token ] || { printf 'no token\n'; exit 1; }
-            said "block $name creates $(value -creates "$@") of $(value -of "$@") rate $(value -rate "$@") on $(value --scale "${seeded[@]}") after $(head -n 1 "$data/history")"
+            said "block $name$([[ " $* " != *' -try '* ]] || printf ' tried') creates $(value -creates "$@") of $(value -of "$@") rate $(value -rate "$@") on $(value --scale "${seeded[@]}") after $(head -n 1 "$data/history")"
             jq -n --arg side "$side" '{side: $side}' >"$(value -out "$@")"
             printf 'the table of %s\n' "$name"
             [ "$name at $(value -rate "$@")" != "${TEST_FAIL_BLOCK:-}" ] || { printf 'HTTP 500\n'; exit 1; }
@@ -144,6 +144,11 @@ case $* in
     : >"$data/forgotten"
     printf 'forget the indexed texts\n' >>"$calls"
     ;;
+  *ask-comparison-pieces.sql)
+    [ -e "$data/forgotten" ] && [ ! -e "$data/history" ] || exit 1
+    printf 'add the pieces\n' >>"$calls"
+    ;;
+  *meaning_vectors_fill*paused*false*) printf 'let the graphs be built\n' >>"$calls" ;;
   *windows_owed_at*)
     [ -e "$data/forgotten" ] || exit 1
     [ -e "$data/settled" ] || printf 'embedding windows\n'
@@ -171,6 +176,7 @@ in_origin config uploadpack.allowAnySHA1InWant true
 mkdir -p -- "$origin/packages/envoy/loadtest/job" "$origin/packages/envoy/cmd/dispatch-seed"
 printf 'the create\nanswers at once\n' >"$origin/packages/envoy/server.txt"
 printf 'seed\n' >"$origin/packages/envoy/cmd/dispatch-seed/main.txt"
+printf 'select 1;\n' >"$origin/packages/envoy/loadtest/job/ask-comparison-pieces.sql"
 in_origin add -A
 in_origin commit -qm base
 base=$(in_origin rev-parse HEAD)
@@ -260,8 +266,8 @@ case_first() {
   said 'the box stayed busier'
   blocks_are 'head-1'
   called '^start base within 10800$'
-  [ "$(grep -E '^(forget|start base within 10800|read what)' "$ASK_WORK/calls" | paste -sd, -)" = 'forget the indexed texts,start base within 10800,read what is owed,read what is owed' ] ||
-    fail 'the first start did not follow the emptied queues, or the database was kept while it owed work'
+  [ "$(grep -E '^(forget|add|let|start base within 10800|read what)' "$ASK_WORK/calls" | paste -sd, -)" = 'forget the indexed texts,add the pieces,let the graphs be built,start base within 10800,read what is owed,read what is owed' ] ||
+    fail 'the first start did not follow the emptied queues and the added pieces, or the database was kept while it owed work'
   run_script 0 1
   blocks_are 'head-1 base-1 control-1'
   not_called '^start base within 10800$'
@@ -372,12 +378,26 @@ case_halves() {
   blocks_are ''
 }
 
+case_fourth() {
+  new_case fourth
+  ASK_LOAD_COMMIT=$unpatched run_script 0 4
+  blocks_are 'head-1 base-1 base-2 head-2'
+  called '^block head-2 creates 500 of 1000 rate 180 on 1 after base$'
+  called '^block base-2 tried creates 500 of 1000 rate 180 on 1 after base$'
+  grep -qx 'DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE=3250000' "$ASK_WORK"/env-base-3 || fail 'the merge base has no model to compare with'
+  called '^report .*-side head=1000 .*-side base=1000 -judge-search -need slow-base-search'
+  jq '.pieces_sha256 = "another"' "$TEST_BUCKET/example-build/out/databases/tenfold-$base/after.json" >"$scratch/after.json"
+  cp -- "$scratch/after.json" "$TEST_BUCKET/example-build/out/databases/tenfold-$base/after.json"
+  ASK_RUN=example-2 ASK_LOAD_COMMIT=$unpatched run_script 4 4
+  said 'or another ask-comparison-pieces.sql'
+}
+
 case_input() {
   new_case input
   ASK_HEAD_COMMIT=main run_script 4 1
   said "ASK_HEAD_COMMIT='main' is not a 40-hex commit"
-  run_script 4 4
-  said 'usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | database today | database tenfold'
+  run_script 4 5
+  said 'usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | 4 | database today | database tenfold'
   run_script 4 2 today
   said 'usage: ask-comparison-run.sh'
   printf '1800000 100000\n' >"$scratch/cgroup/cpu.max"

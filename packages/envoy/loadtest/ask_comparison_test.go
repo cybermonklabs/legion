@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,8 +187,10 @@ func (f *fakeAskComparisonDispatch) try(_ *http.Request, body map[string]any) fa
 	case "no turn to search":
 		said["outcome"], said["reason"] = "not_made", "time"
 		return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=600 search_ms=2300", body: said}
+	case "the search takes 0 ms":
+		return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=600 search_ms=0 model_ms=2300 search_read=graph_cold", body: said}
 	}
-	return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=600 search_ms=200 model_ms=2100", unlogged: act == "no line of its try", body: said}
+	return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=600 search_ms=200 model_ms=2100 search_read=index", unlogged: act == "no line of its try", body: said}
 }
 
 const fakeAskComparisonSearchMs = 40
@@ -252,18 +255,18 @@ type askComparisonTestRun struct {
 	block          askComparisonBlock
 }
 
-func (f askComparisonFixture) runBlock(t *testing.T, fake *fakeAskComparisonDispatch, run clock.Clock, side string, creates int) askComparisonTestRun {
+func (f askComparisonFixture) runBlock(t *testing.T, fake *fakeAskComparisonDispatch, run clock.Clock, side string, creates int, more ...string) askComparisonTestRun {
 	t.Helper()
-	return f.runBlockAt(t, fake, askComparisonClocks{run: run, question: func() clock.Clock { return clocktest.New(askComparisonTestStart) }}, side, creates)
+	return f.runBlockAt(t, fake, askComparisonClocks{run: run, question: func() clock.Clock { return clocktest.New(askComparisonTestStart) }}, side, creates, more...)
 }
 
-func (f askComparisonFixture) runBlockAt(t *testing.T, fake *fakeAskComparisonDispatch, clocks askComparisonClocks, side string, creates int) askComparisonTestRun {
+func (f askComparisonFixture) runBlockAt(t *testing.T, fake *fakeAskComparisonDispatch, clocks askComparisonClocks, side string, creates int, more ...string) askComparisonTestRun {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "block.json")
 	var stderr, stdout bytes.Buffer
-	opts, code := askComparisonBlockArgs([]string{"-side", side, "-build", "example-build", "-creates", strconv.Itoa(creates), "-rate", "180", "-url", fake.URL,
+	opts, code := askComparisonBlockArgs(append([]string{"-side", side, "-build", "example-build", "-creates", strconv.Itoa(creates), "-rate", "180", "-url", fake.URL,
 		"-pg-file", credentialFileAt(t, "pg", f.pg+"\n"), "-token-file", credentialFileAt(t, "token", "example-token\n"),
-		"-log", fake.log, "-embedder", askComparisonTestEmbedder, "-model-url", fake.URL, "-out", out}, io.Discard, &stderr)
+		"-log", fake.log, "-embedder", askComparisonTestEmbedder, "-model-url", fake.URL, "-out", out}, more...), io.Discard, &stderr)
 	if code >= 0 {
 		t.Fatalf("the arguments of a block exited %d: %s", code, stderr.String())
 	}
@@ -289,7 +292,7 @@ func movingClock(t *testing.T) *clocktest.Fake {
 func TestAskComparisonMeasuresABlockOfEachSide(t *testing.T) {
 	t.Parallel()
 	f := seedAskComparison(t)
-	head := startFakeAskComparisonDispatch(t, f, map[int]string{0: "repeat", 1: "repeat", 2: "the model fails", 3: "not made", 4: "named too late", 5: "waits for a connection", 6: "the embedder is late", 7: "no turn to search"})
+	head := startFakeAskComparisonDispatch(t, f, map[int]string{0: "repeat", 1: "repeat", 2: "the model fails", 3: "not made", 4: "named too late", 5: "waits for a connection", 6: "the embedder is late", 7: "no turn to search", 8: "the search takes 0 ms"})
 	const creates = 12
 	got := f.runBlock(t, head, movingClock(t), askComparisonHead, creates)
 	if got.code != 0 {
@@ -346,12 +349,15 @@ func TestAskComparisonMeasuresABlockOfEachSide(t *testing.T) {
 		times, want []int64
 	}{
 		{"embedder", b.TryEmbedMs, append(slices.Repeat([]int64{600}, creates-1), 2900)},
-		{"search", b.TrySearchMs, append(slices.Repeat([]int64{200}, creates-2), 2300)},
-		{"model", b.TryModelMs, slices.Repeat([]int64{2100}, creates-2)},
+		{"search", b.TrySearchMs, slices.Concat([]int64{0}, slices.Repeat([]int64{200}, creates-3), []int64{2300})},
+		{"model", b.TryModelMs, append(slices.Repeat([]int64{2100}, creates-3), 2300)},
 	} {
 		if got := slices.Sorted(slices.Values(step.times)); !slices.Equal(got, step.want) {
 			t.Errorf("the block holds the times %v of the %s, want %v: those of the tries that began it", got, step.name, step.want)
 		}
+	}
+	if want := map[string]int{"graph_cold": 1, "index": creates - 3}; !maps.Equal(b.TrySearchRead, want) {
+		t.Errorf("the block counts how the searches read as %v, want %v", b.TrySearchRead, want)
 	}
 
 	base := startFakeAskComparisonDispatch(t, f, nil)
@@ -374,6 +380,41 @@ func TestAskComparisonMeasuresABlockOfEachSide(t *testing.T) {
 	}
 }
 
+func TestAskComparisonTriesTheQuestionsOfAMergeBaseThatComparesThem(t *testing.T) {
+	t.Parallel()
+	f := seedAskComparison(t)
+	fake := startFakeAskComparisonDispatch(t, f, map[int]string{0: "repeat", 1: "no turn to search"})
+	got := f.runBlock(t, fake, movingClock(t), askComparisonBase, 6, "-try")
+	if b := got.block; got.code != 0 || b.Side != askComparisonBase || len(fake.tries) != 6 || b.Compared != 6 || b.Refusals != 1 || b.NotMade["time"] != 1 || len(b.TrySearchMs) != 6 {
+		t.Errorf("the block exited %d after %d tries and holds %d compared, %d refusals, not made %v and searches of %v; want 0, 6, 6, 1, one of time and 6: %s",
+			got.code, len(fake.tries), b.Compared, b.Refusals, b.NotMade, b.TrySearchMs, got.stderr)
+	}
+}
+
+func TestAskComparisonQuestionsStartAtRandomMomentsThatBothSidesShare(t *testing.T) {
+	t.Parallel()
+	const questions, mean = 500, 333 * time.Millisecond
+	starts := askComparisonStarts(1, questions, mean)
+	if !slices.Equal(starts, askComparisonStarts(1, questions, mean)) || slices.Equal(starts, askComparisonStarts(2, questions, mean)) {
+		t.Error("two blocks of a pair start their questions at other moments, or those of two pairs at the same")
+	}
+	if last := starts[questions-1]; starts[0] != 0 || (last-(questions-1)*mean).Abs() > time.Millisecond {
+		t.Errorf("the questions start from %s to %s, want from 0 to %s: the rate asked for", starts[0], last, (questions-1)*mean)
+	}
+	var close, far int
+	for at := 1; at < questions; at++ {
+		switch gap := starts[at] - starts[at-1]; {
+		case gap < mean/10:
+			close++
+		case gap > 2*mean:
+			far++
+		}
+	}
+	if close < 30 || close > 70 || far < 45 || far > 95 {
+		t.Errorf("%d of %d gaps are under a tenth of the mean and %d over twice the mean; independent questions leave about 48 and 68", close, questions-1, far)
+	}
+}
+
 type slowClock struct {
 	clock.Clock
 	least time.Duration
@@ -388,14 +429,14 @@ func TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate(t *testing.T) {
 	f := seedAskComparison(t)
 	fake := startFakeAskComparisonDispatch(t, f, nil)
 	got := f.runBlock(t, fake, slowClock{Clock: movingClock(t), least: 500 * time.Millisecond}, askComparisonBase, 20)
-	if got.code != 1 || !strings.Contains(got.stderr, "the driver did not keep its rate: 20 questions started more than 100ms late") {
-		t.Errorf("a driver held to 120 of 180 questions a minute exited %d: %s", got.code, got.stderr)
+	if got.code != 1 || got.block.Late < 15 || !strings.Contains(got.stderr, fmt.Sprintf("the driver did not keep its rate: %d questions started more than 100ms late", got.block.Late)) {
+		t.Errorf("a driver held to 120 of 180 questions a minute exited %d with %d late: %s", got.code, got.block.Late, got.stderr)
 	}
-	if got.block.Created != 20 || got.block.ReachedPerMinute < 119 || got.block.ReachedPerMinute > 121 {
-		t.Errorf("it created %d and reached %v a minute, want 20 and 120", got.block.Created, got.block.ReachedPerMinute)
+	if got.block.Created != 20 || got.block.ReachedPerMinute > 121 {
+		t.Errorf("it created %d and reached %v a minute, want 20 and no more than 120", got.block.Created, got.block.ReachedPerMinute)
 	}
-	if !strings.Contains(got.stdout, "| 20 / 20 | 180.0 | 120.0 |") {
-		t.Errorf("its table does not say the number and the rate it reached:\n%s", got.stdout)
+	if want := fmt.Sprintf("| 20 / 20 | 180.0 | %s |", num(got.block.ReachedPerMinute, 1)); !strings.Contains(got.stdout, want) {
+		t.Errorf("its table does not hold %q, the number and the rate it reached:\n%s", want, got.stdout)
 	}
 }
 
@@ -475,6 +516,18 @@ func TestAskComparisonSaysWhatAReadyDatabaseHolds(t *testing.T) {
 	f.exec(t, `insert into embedding_queue (kind, id, text_snapshot, content_hash) select kind, id, text_snapshot, content_hash from embeddings where kind = 'ask_part'`)
 	if code, said := ready(); code != 1 || !strings.Contains(said, "3 texts that no block wrote wait for a vector") {
 		t.Errorf("a database whose rows wait exited %d: %s", code, said)
+	}
+}
+
+func TestAskComparisonWaitsForTheGraphsOfADatabaseThatIsKept(t *testing.T) {
+	t.Parallel()
+	f := seedAskComparison(t)
+	f.exec(t, `update meaning_vectors_fill set paused = false, done = false`)
+	opts := askComparisonOptions{pg: f.pg, embedder: askComparisonTestEmbedder, out: filepath.Join(t.TempDir(), "ready.json"), quietWait: 40 * time.Second}
+	var stdout, stderr bytes.Buffer
+	code := runAskComparisonReady(t.Context(), opts, askComparisonClocks{run: movingClock(t)}, &stdout, &stderr)
+	if want := "this one 41 reads over 40 s, still active at its last read: `"; code != 1 || !strings.Contains(stderr.String(), want) || !strings.Contains(stderr.String(), askComparisonUnsettled) {
+		t.Errorf("it exited %d, want 1 after %q and that the meaning vectors have work left: %s", code, want, stderr.String())
 	}
 }
 
@@ -579,6 +632,7 @@ func askComparisonReportBlock(side string, pair int) askComparisonBlock {
 	if side == askComparisonHead {
 		b.Compared, b.Named, b.Refusals, b.NotMade = 100, 20, 20, map[string]int{}
 		b.TryMs, b.TryEmbedMs, b.TrySearchMs = slices.Repeat([]int64{4000}, 100), slices.Repeat([]int64{700}, 100), slices.Repeat([]int64{200}, 100)
+		b.TrySearchRead = map[string]int{"index": 99, "graph_cold": 1}
 		b.TryModelMs, b.TryOwnMs = slices.Repeat([]int64{3000}, 100), slices.Repeat([]int64{100}, 100)
 	}
 	if side == askComparisonControl {
@@ -603,6 +657,13 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 			b[i].RatePerMinute = askComparisonShareRate
 		}
 	}
+	slowBase := func(b []askComparisonBlock) {
+		for i := range 2 {
+			b[base+i].Compared = 100
+			b[base+i].TrySearchMs = slices.Concat(slices.Repeat([]int64{200}, 90), slices.Repeat([]int64{3000}, 10))
+		}
+		b[base].NotMade = map[string]int{"time": 101}
+	}
 	allNeeds := []string{"-need", "comparisons-made,refusal,slow-control-median,slow-control-p95"}
 	for _, c := range []struct {
 		name   string
@@ -613,6 +674,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 	}{
 		{"every bound holds", append([]string{"-judge"}, allNeeds...), nil, 0, "Result: pass, inside every bound"},
 		{"nothing is judged", nil, func(b []askComparisonBlock) { setLast(b[head].CreateAloneMs, 90, 9000) }, 0, "Result: pass; no bound was judged"},
+		{"how the searches read", nil, nil, 0, "head: tries whose search said how it read: 200; graph_cold: 2; index: 198.\n"},
 		{"at a bound", []string{"-judge"}, func(b []askComparisonBlock) {
 			setLast(b[head].CreateAloneMs, 90, 120)
 		}, 0, "Result: pass, inside every bound"},
@@ -656,6 +718,22 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		{"too few refusals in time", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); b[head].Refusals = 15 }, 3, "refusals that came in time: 35 of 40 (87.5%), under 9 in 10"},
 		{"fewer questions than asked for", nil, func(b []askComparisonBlock) { b[base].Created-- }, 1, "base: 199 of the 200 questions asked for were created"},
 		{"a side late as a whole", nil, func(b []askComparisonBlock) { b[head].Late, b[head+1].Late = 2, 1 }, 1, "head: the driver did not keep its rate: 3 questions started"},
+		{"a slow search, judged by its own bounds", []string{"-judge-search"}, func(b []askComparisonBlock) { setLast(b[head].TrySearchMs, 11, 1001) }, 3, "the search of a try took 1001 ms at p95, over 1000"},
+		{"a search and a share at the search's bounds", []string{"-judge-search"}, func(b []askComparisonBlock) {
+			setLast(b[head].TrySearchMs, 90, 1000)
+			setLast(b[head].TrySearchMs, 10, 2500)
+			b[head].NotMade["time"] = 2
+		}, 0, "Result: pass, inside every bound"},
+		{"a few very slow searches", []string{"-judge-search"}, func(b []askComparisonBlock) { setLast(b[head].TrySearchMs, 3, 2501) }, 3, "the search of a try took 2501 ms at p99, over 2500"},
+		{"a share over the search's bound", []string{"-judge-search"}, func(b []askComparisonBlock) { b[head].NotMade["time"] = 3 }, 3, "comparisons not made: 3 of 200 (1.5%), over 1 in 100"},
+		{"a merge base whose searches are slow", []string{"-need", "slow-base-search"}, func(b []askComparisonBlock) { slowBase(b) }, 0, "| the search and its wait for a turn | 200 | 200 | 3,000 | 3,000 | 3,000 |"},
+		{"a merge base whose searches are quicker", []string{"-need", "slow-base-search"}, func(b []askComparisonBlock) {
+			slowBase(b)
+			setLast(b[base].TrySearchMs, 100, 2999)
+			setLast(b[base+1].TrySearchMs, 100, 2999)
+		}, 1, "the search took 2999 ms at p95 at the merge base"},
+		{"a merge base that makes half of its comparisons", []string{"-need", "slow-base-search"}, func(b []askComparisonBlock) { slowBase(b); b[base].NotMade["time"] = 100 }, 1, "comparisons not made there are 100 of 200"},
+		{"a merge base that was never tried", []string{"-need", "slow-base-search"}, nil, 1, "no try began a search at the merge base"},
 		{"a comparison not made that must be", allNeeds, func(b []askComparisonBlock) { b[head].NotMade["time"] = 1 }, 1, "comparisons not made at the head: 1 of 200"},
 		{"a comparison not made for time, which may be", []string{"-need", "made-but-for-time"}, func(b []askComparisonBlock) { b[head].NotMade["time"], b[head].NotMade["unread"] = 1, 1 }, 0, "Result: pass"},
 		{"a comparison not made for another reason", []string{"-need", "made-but-for-time"}, func(b []askComparisonBlock) { b[head].NotMade["search"] = 1 }, 1, "for another reason than time: 1 of 200"},
@@ -732,7 +810,7 @@ func TestAskComparisonRefusesWrongArguments(t *testing.T) {
 		{block("-of", "10"), "-of no less than it"},
 		{block("-rate", "0"), "-rate must be more than 0"},
 		{block("-url", "https://dispatch.example.com"), "-url"},
-		{block("-model-url", ""), "-model-url is required at the head"},
+		{block("-model-url", ""), "-model-url is required where questions are tried"},
 		{block("-out", ""), "are required"},
 		{[]string{"report"}, "give each side as -side"},
 		{[]string{"report", "-side", "tail=1", pg}, "want one of head, base, control"},
