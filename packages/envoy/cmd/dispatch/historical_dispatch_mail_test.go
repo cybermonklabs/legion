@@ -1066,3 +1066,19 @@ func TestServeHistoricalMailCustodyOnly(t *testing.T) {
 		t.Fatal("custody command did not exit on cancellation")
 	}
 }
+
+func TestAHistoricalMailCommandPrintsWhyTheDatabaseDidNotOpen(t *testing.T) {
+	t.Parallel()
+	env := bootEnvironment(map[string]string{
+		"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/dispatch?pool_max_conns=5",
+		"NATS_URLS":    "nats://127.0.0.1:1",
+	})
+	for _, name := range []string{"deliver-historical-mail", "serve-historical-mail-custody"} {
+		var stderr bytes.Buffer
+		database, client, status := openHistoricalMailServices(t.Context(), env, name, &stderr)
+		require.Equal(t, 1, status, stderr.String())
+		require.Nil(t, database)
+		require.Nil(t, client)
+		require.Contains(t, stderr.String(), name+" could not open the Dispatch database: DATABASE_URL sets pool_max_conns")
+	}
+}
