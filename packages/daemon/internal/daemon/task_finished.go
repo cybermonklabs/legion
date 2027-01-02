@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -234,6 +235,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		mark         string
 		cancellation *record.NoticeCancellation
 		at           *time.Time
+		attempt      string
 	}
 	var ends []taskEnd
 	var unidentified []dispatch.WorkflowTaskSlot
@@ -266,7 +268,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			// Dispatch does not read the pass as the task's end yet: a task of the plan has still to
 			// attest it, or Dispatch holds the slot for a release.
 		case selected.Finished:
-			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: doneEndAt(snapshot, selected),
+			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: doneEndAt(snapshot, selected), attempt: selected.attempt,
 				mark: settledEndMark(snapshot.Issue, "done", selected.slot.Key, doneEndMarkSuffix(selected))})
 		case selected.slot.ClosedAt == nil:
 		default:
@@ -289,7 +291,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 				continue
 			}
 			if result := closedResultAttempt(passes, selected.slot); result != nil && taskWorkDone(selected.task, selected.slot, result) {
-				ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: selected.slot.ClosedAt,
+				ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: selected.slot.ClosedAt, attempt: result.ID,
 					mark: settledEndMark(snapshot.Issue, "done", selected.slot.Key, result.ID)})
 				continue
 			}
@@ -362,7 +364,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 					continue
 				}
 			}
-			if firstRead.silences(end.at) {
+			if firstRead.silences(end.ended, end.slot, end.attempt, end.at) {
 				silenced++
 				continue
 			}
@@ -392,11 +394,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindNotice)
 	}
 	if err == nil && silenced != 0 {
-		told := []any{"issue", snapshot.Issue, "ends", silenced, "told_from", firstRead.toldFrom}
-		if firstRead.importedAt != nil {
-			told = append(told, "imported_at", *firstRead.importedAt)
-		}
-		w.log.Info(taskEndsBeforeTakeOverLine, told...)
+		w.log.Info(taskEndsBeforeTakeOverLine, "issue", snapshot.Issue, "ends", silenced, "told_from", firstRead.toldFrom)
 	}
 	if err == nil && namedLate != 0 {
 		w.log.Info(taskCancellationNamedLateLine, "issue", snapshot.Issue, "ends", namedLate)
@@ -469,20 +467,43 @@ func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) 
 }
 
 type taskEndsFirstRead struct {
-	toldFrom   time.Time
-	importedAt *time.Time
+	toldFrom time.Time
+	imported *dispatch.TaskWorkflowImport
 }
 
-func (r *taskEndsFirstRead) silences(at *time.Time) bool {
-	return r != nil && (r.importedAt != nil || at == nil || !at.After(r.toldFrom))
+func (r *taskEndsFirstRead) silences(ended string, slot dispatch.WorkflowTaskSlot, attempt string, at *time.Time) bool {
+	switch carried := r.importedEnds(); {
+	case r == nil:
+		return false
+	case at == nil || !at.After(r.toldFrom):
+		return true
+	case carried == nil:
+		return false
+	case ended == "stopped":
+		return slices.Contains(carried.Stopped, slot.ID)
+	case attempt != "":
+		return slices.ContainsFunc(carried.Attempts, func(a dispatch.TaskImportAttempt) bool {
+			return strings.EqualFold(a.ID, attempt) && a.Report != nil
+		})
+	default:
+		return slot.CompletedWithoutCommit && slices.Contains(carried.CompletedWithoutCommit, slot.ID)
+	}
+}
+
+func (r *taskEndsFirstRead) importedEnds() *dispatch.TaskWorkflowImport {
+	if r == nil || r.imported == nil || r.imported.Plan == nil || r.imported.Plan.ID == "" {
+		return nil
+	}
+	return r.imported
 }
 
 func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*taskEndsFirstRead, error) {
 	var read taskEndsFirstRead
-	err := tx.QueryRow(ctx, `select p.processed_at, i.imported_at from processed_events p
-		left join task_workflow_imports i on i.issue = $3 and i.imported_at >= p.processed_at
+	var payload []byte
+	err := tx.QueryRow(ctx, `select p.processed_at, i.payload from processed_events p
+		left join task_workflow_imports i on i.issue = $3 and i.imported_at is not null and i.receipt is not null
 		where p.source = $1 and p.event_id = $2`,
-		taskEndsToldFromSource, w.dispatchProject, issue).Scan(&read.toldFrom, &read.importedAt)
+		taskEndsToldFromSource, w.dispatchProject, issue).Scan(&read.toldFrom, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -492,6 +513,12 @@ func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, is
 	first, err := w.records.MarkProcessed(ctx, tx, taskEndsFirstReadSource, issue)
 	if err != nil || !first {
 		return nil, err
+	}
+	if payload != nil {
+		read.imported = &dispatch.TaskWorkflowImport{}
+		if err := json.Unmarshal(payload, read.imported); err != nil {
+			return nil, fmt.Errorf("decode the task import of %s: %w", issue, err)
+		}
 	}
 	return &read, nil
 }
