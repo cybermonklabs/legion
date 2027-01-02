@@ -611,8 +611,9 @@ type standingNative struct {
 	worker standingWorker
 }
 
-// retry stops the worker through the operator route, retries it and attaches the launch the retry
-// starts. A retry that keeps the worker's session resumes it, so the runtime sees a Resume and no Spawn.
+// retry stops the worker through the operator route, closes the stopped process's stream as its exit
+// would, retries it and attaches the launch the retry starts. A retry that keeps the worker's session
+// resumes it, so the runtime sees a Resume and no Spawn.
 func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 	r.t.Helper()
 	token := w.request.ClaimToken
@@ -626,6 +627,7 @@ func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 		}
 		return found && c.State == supervise.StateQueued && c.StopHolds()
 	})
+	_ = w.shim.conn.Close()
 	launched := launchesOfToken(r.rt, token)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status != http.StatusAccepted {
 		r.t.Fatalf("the operator's retry of %s = %d; body %s, want 202", token, status, body)
