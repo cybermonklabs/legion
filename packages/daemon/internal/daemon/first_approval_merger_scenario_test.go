@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -119,9 +120,9 @@ func (arm firstApprovalArm) prove(t *testing.T) {
 func (s *firstApprovalScenario) boot() {
 	t := s.t
 	s.r, s.client = newObservedAttestationRig(t, func(r *tasksRig) {
-		r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
-		if s.arm.origin == "producer" {
-			r.cfg.Gates.Design = config.DesignGateOff.Steps()
+		r.cfg.Gates.Design = config.DesignGateOff.Steps()
+		if s.arm.origin == "opening" {
+			r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []plan.Step{{Role: "acceptance", Key: "owner"}}}
 		}
 		r.tune = func(o *overrides) {
 			issue, spec := r.key, r.specs[r.key]
@@ -188,23 +189,32 @@ func (s *firstApprovalScenario) bindOrigin() {
 		s.source, _, s.number, s.pullID, s.head = reportNativeProducer(t, r, client, s.requireFirstApproval)
 	} else {
 		s.checker = "acceptance"
-		takeRefusalPlanGrant(r, client)
-		artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
-			":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
-			fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, s.number)))
-		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-			t.Fatalf("origin-bound: the architect could not select the acceptance plan: HTTP %d %s", status, body)
-		}
-		selected := readTypedPlan(t, client, r.key)
-		if plan := selected.Plan; plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || *plan.ArtifactID != artifact ||
-			plan.Version == nil || *plan.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].Role != "acceptance" {
-			t.Fatalf("origin-bound: selected plan = %+v, want version 1 of the acceptance plan", plan)
-		}
+		var selected dispatch.WorkflowSnapshot
 		if s.arm.origin == "opening" {
+			testwait.Eventually(t, "origin-bound: the daemon to select its own plan for the pull that opened the issue", func() bool {
+				selected = readTypedPlan(t, client, r.key)
+				return selected.Plan != nil
+			})
+			if tasks := selected.Plan.Tasks; len(tasks) != 1 || tasks[0].ID != s.checker || tasks[0].PullRequest != s.number {
+				t.Fatalf("origin-bound: selected plan = %+v, want the owner's acceptance of the opening pull alone", selected.Plan)
+			}
 			origin := selected.OpeningPullRequest
 			if origin == nil || origin.Repository != liveRepo || origin.Number != s.number ||
 				origin.RepositoryID != attestationRepositoryID || origin.PullID != s.pullID {
 				t.Fatalf("origin-bound: the pull that opened the issue lost its exact identity: %+v", origin)
+			}
+		} else {
+			takeRefusalPlanGrant(r, client)
+			artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
+				":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+				fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, s.number)))
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("origin-bound: the architect could not select the acceptance plan: HTTP %d %s", status, body)
+			}
+			selected = readTypedPlan(t, client, r.key)
+			if plan := selected.Plan; plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || *plan.ArtifactID != artifact ||
+				plan.Version == nil || *plan.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].Role != "acceptance" {
+				t.Fatalf("origin-bound: selected plan = %+v, want version 1 of the acceptance plan", plan)
 			}
 		}
 		s.source = typedPlanSlot(t, selected, s.checker).Key

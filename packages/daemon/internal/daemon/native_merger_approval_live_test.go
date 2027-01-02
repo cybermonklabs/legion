@@ -383,12 +383,12 @@ func reportNativeProducer(t *testing.T, r *tasksRig, client *dispatch.HTTPClient
 		t.Fatalf("the produced pull has no exact provider observation: %+v", observed)
 	}
 	requireFirstApproval(r)
-	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head,
+	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, RepositoryID: attestationRepositoryID, PullID: observed.ID},
 	})
 	work.worker.endTurn()
 	check := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
-	check.submit(t, client, report.Facts{Summary: "Reviewed the produced change.", Verdict: "pass", Commit: head})
+	check.submit(t, client, report.Facts{Summary: "Reviewed the produced change.", Verdict: "pass", Commit: head, Body: "{}"})
 	check.worker.endTurn()
 	return typedPlanSlot(t, readTypedPlan(t, client, r.key), "work").Key, database, number, observed.ID, head
 }
