@@ -228,6 +228,9 @@ func TestJudge(t *testing.T) {
 	uncuttable := doubled(mentioning)
 	unreadable := issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`)
 	sent := plain(t, ownSubject, "agent")
+	sentBy := func(sender string) Copy {
+		return on(ownSubject, []byte(`{"topic":"`+ownSubject+`","source":"agent","payload":"a text","sender":`+sender+`}`))
+	}
 	github, slack, team := plain(t, githubLane, "github"), plain(t, slackLane, "slack"), plain(t, teamLane, "program")
 	meeting := plain(t, meetingLane, "ghostwispr")
 	about := func(topic string) Copy { return on(ownSubject, envelope(t, topic, "program", "a text")) }
@@ -267,6 +270,7 @@ func TestJudge(t *testing.T) {
 		copied Copy
 		want   Answer
 		err    error
+		anyErr bool
 		keeps  string
 		lacks  string
 	}{
@@ -478,6 +482,11 @@ func TestJudge(t *testing.T) {
 		{name: "limited-direct-message-under-the-name-of-a-session-not-known", reader: limitedSuccessor, list: listed,
 			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 
+		{name: "sender", reader: full("INFRA"), list: listed, copied: sentBy(`{"session_id":"ses_x","title":"a title"}`), want: Whole},
+		{name: "sender-limited", reader: limited("INFRA"), list: listed, copied: sentBy(`{"session_id":"ses_x","title":"a title"}`),
+			want: Cut, keeps: `"sender":{"session_id":"ses_x"}`, lacks: "a title"},
+		{name: "sender-unreadable", reader: full("INFRA"), list: listed, copied: sentBy(`7`), want: Whole},
+		{name: "sender-unreadable-limited", reader: limited("INFRA"), list: listed, copied: sentBy(`7`), want: Withheld, anyErr: true},
 		{name: "origin-unknown", reader: full("INFRA"), list: listed, copied: originUnknown(sent), want: Withheld},
 		{name: "origin-unknown-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: originUnknown(sent), want: Whole},
 		{name: "origin-unknown-no-project-private", reader: full("INFRA"), list: allPublic, copied: originUnknown(sent), want: Whole},
@@ -500,7 +509,7 @@ func TestJudge(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := Judge(row.reader, row.list, row.copied)
-			if got.Answer != row.want || !errors.Is(got.Err, row.err) {
+			if got.Answer != row.want || !errors.Is(got.Err, row.err) && !(row.anyErr && got.Err != nil) {
 				t.Fatalf("answer %d, error %v, want %d, %v", got.Answer, got.Err, row.want, row.err)
 			}
 			switch row.want {
