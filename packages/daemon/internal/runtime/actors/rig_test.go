@@ -193,6 +193,15 @@ type rig struct {
 	// actor resumes (running).
 	admit   runtime.AgentAdmitter
 	running map[claim.Token]uint64
+	// options are the runtime's options, which restart starts a new runtime with.
+	options Options
+	// exited holds each activation whose PID 1 exited at the owner's receipt of its answer: no PID 1
+	// of it says hello again.
+	exited map[string]bool
+	// resumes counts the runtime's ResumeActor calls; refuseResumeFrom, when set, has Agent Substrate
+	// refuse the call of that count and each call after it, as refuseResume refuses each call.
+	resumes          atomic.Int32
+	refuseResumeFrom atomic.Int32
 }
 
 func (g *rig) called(call string) {
@@ -285,7 +294,8 @@ func (c spyClient) UpdateActor(ctx context.Context, ref substrate.Ref, version, 
 
 func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	c.g.called("ResumeActor")
-	if c.g.refuseResume.Load() {
+	count := c.g.resumes.Add(1)
+	if from := c.g.refuseResumeFrom.Load(); c.g.refuseResume.Load() || from > 0 && count >= from {
 		if _, err := c.g.ate.Crash(&ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name}, ref.UID); err != nil {
 			return substrate.Actor{}, err
 		}
@@ -357,9 +367,9 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
-		endedTaken: map[string][]string{},
-		kills:      map[claim.Token]func(report <-chan struct{}){},
-		running:    map[claim.Token]uint64{},
+		endedTaken: map[string][]string{}, exited: map[string]bool{},
+		kills:   map[claim.Token]func(report <-chan struct{}){},
+		running: map[claim.Token]uint64{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -390,6 +400,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	for _, opt := range opts {
 		opt(&options)
 	}
+	g.options = options
 	g.r, err = New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -400,13 +411,46 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	return g
 }
 
+// restart stops the rig's runtime as a daemon that stops does, and starts a new one over the same
+// owner records, Agent Substrate and options: the old runtime's recoveries and failed-start watch
+// end, and so does each launcher link it serves, with no recovery of a closed link. No PID 1 says
+// hello to the new runtime until the test launches it.
+func (g *rig) restart() {
+	g.t.Helper()
+	old := g.r
+	old.linkGrace = time.Hour
+	old.recoveries.close()
+	old.stopFailedStarts()
+	for _, link := range old.links.All() {
+		link.Close()
+	}
+	for _, session := range old.launchers.Sessions() {
+		session.Close()
+	}
+	r, err := New(g.options)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(r.recoveries.close)
+	g.t.Cleanup(r.stopFailedStarts)
+	g.mu.Lock()
+	g.r, g.resolve = r, r.LauncherResolver()
+	for uid := range g.launched {
+		g.launched[uid] = false
+	}
+	g.mu.Unlock()
+}
+
 // hello runs a launcher hello through the runtime's resolver, as the worker stream does, and on
 // admission serves the connection; it returns the launcher's end, or the refusal.
 func (g *rig) hello(hello shimwire.LauncherHello) (net.Conn, string) {
 	if err := hello.Validate(); err != nil {
 		return nil, "malformed: " + err.Error()
 	}
-	handler, _, refusal := g.resolve(hello)
+	g.mu.Lock()
+	resolve := g.resolve
+	g.mu.Unlock()
+	handler, _, refusal := resolve(hello)
 	if refusal != "" {
 		return nil, refusal
 	}
@@ -419,10 +463,12 @@ func (g *rig) hello(hello shimwire.LauncherHello) (net.Conn, string) {
 // launch plays the resumed actor's PID 1: it says hello on the actor link, answers each adoption,
 // starts the role launchers of the first, and answers each saved-report list. Once it has ended the
 // other processes of its activation, it answers each later request to end them the same way, and
-// exits at the daemon's receipt of that answer.
+// exits at the daemon's receipt of that answer; no PID 1 of that activation says hello again. An
+// actor that booted afresh, whose restore holds its volumes alone, runs none of its earlier
+// processes: no role launcher of its earlier boot connects again.
 func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Lock()
-	if g.launched[actor.UID] {
+	if g.launched[actor.UID] || actor.ActivationUID != "" && g.exited[actor.ActivationUID] {
 		g.mu.Unlock()
 		return
 	}
@@ -441,6 +487,13 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Lock()
 	g.pid1[actor.UID] = writer
 	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
+	if snap, ok := actor.Restores(); ok && snap.Fidelity == substrate.FidelityVolumes && len(prior) > 0 {
+		last := prior[len(prior)-1]
+		for slot := range last.Roles {
+			delete(g.running, g.claimOf(last.Issue, claim.Agent(slot)))
+		}
+		reconnects = false
+	}
 	g.mu.Unlock()
 	adopted := false
 	if reconnects && len(prior) > 0 {
@@ -502,6 +555,9 @@ func (g *rig) launch(actor substrate.Actor) {
 			case shimwire.LauncherChildrenEndedTaken:
 				g.mu.Lock()
 				g.endedTaken[actor.UID] = append(g.endedTaken[actor.UID], frame.ActivationUID)
+				if frame.ActivationUID == actor.ActivationUID {
+					g.exited[actor.ActivationUID] = true
+				}
 				g.mu.Unlock()
 				if frame.ActivationUID == actor.ActivationUID {
 					_ = conn.Close()

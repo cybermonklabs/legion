@@ -26,6 +26,10 @@ type recoveryOwners struct {
 	recMu    sync.Mutex
 	recs     map[string]Recovery
 	onRecord func(Sleep, Recovery)
+	// failPhase fails the next write of a recovery whose sleep is in that phase, as a daemon cut
+	// before the write does; failed counts the writes it failed.
+	failPhase string
+	failed    int
 }
 
 func (o *recoveryOwners) Recovery(ctx context.Context, uid string) (Owner, Sleep, Recovery, error) {
@@ -49,6 +53,11 @@ func (o *recoveryOwners) Recovery(ctx context.Context, uid string) (Owner, Sleep
 func (o *recoveryOwners) RecordRecovery(ctx context.Context, uid string, revision int64, sleep Sleep, rec Recovery) (Owner, error) {
 	o.recMu.Lock()
 	defer o.recMu.Unlock()
+	if o.failPhase != "" && sleep.Phase == o.failPhase {
+		o.failPhase = ""
+		o.failed++
+		return Owner{}, errors.New("the owner store did not take the write")
+	}
 	owner, err := o.fakeOwners.RecordSleep(ctx, uid, revision, sleep)
 	if err != nil {
 		return Owner{}, err
@@ -86,6 +95,18 @@ func (o *recoveryOwners) put(uid string, sleep Sleep, change func(*Recovery)) {
 	change(&rec)
 	o.recs[uid] = rec
 	o.setSleep(uid, sleep)
+}
+
+func (o *recoveryOwners) failNext(phase string) {
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	o.failPhase = phase
+}
+
+func (o *recoveryOwners) failures() int {
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	return o.failed
 }
 
 func (o *recoveryOwners) watch(record func(Sleep, Recovery)) {
@@ -571,6 +592,7 @@ func TestADrainsSuspendEndsWithTheWorkersDrainAndTheActorRecovers(t *testing.T) 
 	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseDrain || !restart.Cold {
 		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseDrain)
 	}
+	noReads(t, g, actor, "the drain and its recovery")
 }
 
 // A daemon that starts while a record holds a drain's suspend finishes the suspend inside the
@@ -607,6 +629,9 @@ func TestADaemonThatStartsMidDrainSuspendsInsideTheDrainAndRecoversAfterIt(t *te
 		if slices.Contains(g.callLog()[from:], "SuspendActor") {
 			t.Fatalf("the owner called SuspendActor after the drain's end: %q", g.callLog()[from:])
 		}
+		if reads := g.reads.Load(); reads != 0 {
+			t.Fatalf("the drain read the actor's state %d times", reads)
+		}
 	})
 }
 
@@ -627,6 +652,9 @@ func untilRecovered(t *testing.T, g *rig, owners *recoveryOwners, actor Owner, f
 		t.Fatalf("the recovery called %q, want %q", got, want)
 	}
 	untilBootedOn(t, g, issueColdTemplate)
+	if reads := g.reads.Load(); reads != 0 {
+		t.Fatalf("the recovery read actor state %d times, want none", reads)
+	}
 }
 
 func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.T) {
@@ -777,6 +805,7 @@ func TestADrainSuspendsTheActorAndResumesTheSameProcess(t *testing.T) {
 		t.Fatalf("the drain of a saved actor started it cold: %q", calls)
 	}
 	untilBoots(t, g, 1)
+	noReads(t, g, actor, "the drain and its resume")
 }
 
 func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T) {
@@ -812,6 +841,7 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 		t.Fatalf("the actor's first boot was %q, not on %s", first, issueTemplate)
 	}
 	untilBootedOn(t, g, releasedTemplate)
+	noReads(t, g, actor, "the move and the wake")
 }
 
 // A suspended actor whose save is not confirmed and that a release moved resumes with ResumeActor
@@ -838,6 +868,7 @@ func TestAMovedActorWhoseSaveIsNotConfirmedResumesWithNoRevert(t *testing.T) {
 		t.Fatalf("after the wake the record holds %+v, want the actor on %s with a cold release restart and none owed", rec, releasedTemplate)
 	}
 	untilBootedOn(t, g, releasedTemplate)
+	noReads(t, g, actor, "the move and the wake")
 }
 
 // A release leaves a running actor on its template, and the actor's next suspend moves it to the
@@ -870,6 +901,7 @@ func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
 	}
 	untilBoots(t, g, 2)
 	untilBootedOn(t, g, releasedTemplate)
+	noReads(t, g, actor, "the suspend that moved the actor and the wake")
 }
 
 // A dead agent is gone, and its next generation starts, only once PID 1 itself reports that the old
@@ -1068,6 +1100,7 @@ func TestARefusedMoveLeavesTheActorSuspendedAndRevertsNothing(t *testing.T) {
 	if alerts := alertsOf(g, "actor-move-refused"); len(alerts) != 1 {
 		t.Fatalf("the refused move raised %d actor-move-refused alerts: %q", len(alerts), g.alerts.all())
 	}
+	noReads(t, g, actor, "the refused move")
 }
 
 // A cold start ends the roles of the actor's earlier boot: the probe of a role that started before
