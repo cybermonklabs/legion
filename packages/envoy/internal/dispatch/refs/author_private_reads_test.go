@@ -134,6 +134,8 @@ func TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAut
 	insertReference(t, tx, "artifact", privateDocument, "issue", "CORE-1")
 	reserveForAuthor(t, tx, "artifact", privateDocumentKey)
 
+	stateTheLinks(t, tx)
+
 	via := model.ReferenceVia{Kind: "issue", ID: "CORE-1"}
 	public := relatedSummary("artifact", publicDocument, "public-md", []string{"mentions"}, via)
 	if got, want := linkedFromOf(t, tx, privateReader), []string{public}; !slices.Equal(got, want) {
@@ -153,6 +155,7 @@ func TestTheReferencesReadAnswersALinkIntoAnIssueReservedForItsAuthorToThatAutho
 	publicDocument, _ := createReferenceArtifact(t, tx, "", "CORE", "public-md")
 	insertReference(t, tx, "artifact", publicDocument, "issue", "CORE-1")
 	reserveForAuthor(t, tx, "issue", "CORE-1")
+	stateTheLinks(t, tx)
 
 	if got := linkedFromOf(t, tx, privateReader); len(got) != 0 {
 		t.Errorf("another person's linked_from = %q; want nothing, since the issue CORE-1 they link into is reserved for its author", got)

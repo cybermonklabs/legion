@@ -257,6 +257,14 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	if _, err := tx.Exec(ctx, `update document_blocks set type = 'requirement' where artifact_id = $1::uuid and block_id = 'r1'`, targetListed); err != nil {
 		t.Fatalf("retype r1 to requirement: %v", err)
 	}
+	execFixture(t, tx, "give b1 and b2 a type whose serves points at requirements alone", `
+		with typed as (update document_blocks set type = 'serving-tag' where artifact_id = $1::uuid and block_id in ('b1', 'b2')),
+		declared as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('attribute', 'serving-tag/serves', 'attribute', 'project', 'live', '{"name": "serves", "targets": ["requirement"]}', now(), '{}', 0)
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('attribute', 'serving-tag/serves', 'attribute_of', 'supertag', 'serving-tag', now(), '{}', 0, true)`, doc)
 	targetUnlisted, targetUnlistedRef := createReferenceArtifact(t, tx, "", "CORE", "unlisted-md")
 	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
 	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
@@ -267,16 +275,15 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 
 	for _, row := range []struct {
 		block, kind, toKind, toID string
-		toTypes                   any
 	}{
-		{"b1", "serves", "block", targetListedRef + "#r1", "{requirement}"},
-		{"b2", "serves", "block", targetUnlistedRef + "#p1", "{requirement}"},
-		{"b3", "mentions", "artifact", targetHiddenRef, nil},
+		{"b1", "serves", "block", targetListedRef + "#r1"},
+		{"b2", "serves", "block", targetUnlistedRef + "#p1"},
+		{"b3", "mentions", "artifact", targetHiddenRef},
 	} {
 		if _, err := tx.Exec(ctx, `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, to_types)
-			values ($1::uuid, $2, $3, $4, $5, $6, 1, $7)
-		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind, row.toTypes); err != nil {
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			values ($1::uuid, $2, $3, $4, $5, $6, 1)
+		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind); err != nil {
 			t.Fatalf("insert block_refs for %s: %v", row.block, err)
 		}
 	}
