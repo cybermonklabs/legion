@@ -3383,6 +3383,54 @@ be empty. For each secret it names, run `agent-secrets secret retag NAME --proxy
 the guard, or remove the tag. After the rollback, every guarded secret is refused, so no session
 gets one until the broker is rolled forward again.
 
+## The role front
+
+An Envoy and Open Policy Agent front can stand before the broker and decide, from groups, what the
+account lists decide today. Four settings turn it on:
+
+- `BROKER_ROLE_FRONT`: `off` (the default when unset) or `enforce`. While it is off the broker
+  reads none of the front's headers, and a copy that a client sends changes nothing.
+- `BROKER_ROLE_GROUP`: the address of a role's group, with `{role}` where the role goes, such as
+  `access-broker-{role}@example.com`. Required under enforce.
+- `BROKER_ROLE_PRINCIPAL_PREFIX`: the start of every workload principal's name, such as `wp-`.
+  Required under enforce. Take it from the same constant that names the workload principals in
+  the deployment: never type it twice.
+- `BROKER_ROLE_FRONT_FAMILIES`: the families of decisions that the roles take, separated by
+  commas: `powers`, `registrars`, `services`, `exchange` and `vm`. Unset, it is every family. A
+  family it leaves out keeps its list and reads no header. An unknown or repeated name stops the
+  broker at start, so a misspelt family cannot stay on its list without notice. The broker reads it
+  only under enforce. It is temporary: the change that removes the last family's list removes it
+  too.
+
+The front removes every copy of `X-Theorem-Roles`, `X-Theorem-Principal`,
+`X-Theorem-Subject-Roles` and `X-Theorem-Subject-Principal` that a client sends. It sets the first
+two from the caller's own token. On `POST /v1/oauth/token`, `POST /v1/launcher-credentials/token`,
+`POST /v1/enrollments` and `POST /v1/oauth/exchange/pod-sessions` it also verifies the token in the
+body and sets the two subject headers from it.
+
+| Family | What the roles decide | List it replaces |
+| --- | --- | --- |
+| `powers` | the power of a named caller: `introspect`, `session-serve`, `decision-relay`, `grant-log`, `group-set`, `github-app`, `github-app-read` | `BROKER_API_ACCOUNTS` |
+| `registrars` | who registers a pod's session (`pod-register`), and that the pod holds one `exchange-<project>` role that the registrar holds too | `BROKER_POD_REGISTRARS` registrars (its pairs still hold) |
+| `services` | the service of a token login and of a service route (`service-<name>`); a pod's enrollment is held to its roles beside `BROKER_SERVICES` | `BROKER_SERVICE_LOGINS` |
+| `exchange` | a pod's token exchange: `read-only`, `jobs-<project>`, `exchange-<project>`, `issue-create`, `pod-register` | `BROKER_EXCHANGE_ACCOUNTS` and its siblings |
+| `vm` | a VM's token exchange is held to its `service-<name>` role beside its entry | `BROKER_VM_SERVICES` (still read) |
+
+A request that a family decides and that has no roles header, has it twice, or has an entry that
+is not a group address is `403 ROLE_HEADER_REFUSED`. A caller whose roles give nothing the request
+needs is `403 ROLE_REQUIRED`, and the exchange answers `403 access_denied`. The broker never falls
+back to a list.
+
+Under the exchange family a pod's session name comes from `X-Theorem-Subject-Principal`: the rest
+of the principal's name after `BROKER_ROLE_PRINCIPAL_PREFIX`, or the whole part before `@` for a
+principal outside that prefix. A `read-only` or `jobs-<project>` pod trades under that one session.
+A pod with `exchange-<project>` and `pod-register` is that project's daemon, `legion-daemon:<PROJECT>`.
+
+Under enforce, whatever the families, the broker refuses a Google-issued credential whose account
+is a workload principal: a VM's or a signing-in machine's token at the exchange, and an API or NATS
+caller's Google identity token. A workload principal acts only through the front's mapping of its
+projected Kubernetes token.
+
 ## Network and trust
 
 - Agents, their helpers and launchers, and Dispatch's server reach the broker at
