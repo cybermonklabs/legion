@@ -24,6 +24,8 @@ asks.EditAskV2Input options[].description none
 asks.EditAskV2Input options[].id none
 asks.EditAskV2Input options[].label none
 asks.EditAskV2Input question none
+asks.EditAskV2Input reason none
+asks.EditAskV2Input state none
 asks.EditAskV2Input urgency none
 asks.EditAskV2Input words_revision none
 documents.ApprovalRequestInput actor.act.agent none

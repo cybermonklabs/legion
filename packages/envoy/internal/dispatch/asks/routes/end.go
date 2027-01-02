@@ -350,7 +350,11 @@ func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 	case AnswerAskStateInput:
 		unchanged, ok = h.putAnswer(w, r, ask, body, written)
 	case ResolveAskStateInput:
-		unchanged, ok = h.putResolution(w, r, ask, body, written)
+		if err := h.putResolution(r, ask, body, written); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		ok = true
 	case DeclineAskStateInput:
 		unchanged, ok = h.putDecline(w, r, ask, body, written)
 	default:
@@ -417,18 +421,16 @@ func RepeatsAnswer(ask asks.Ask, body AnswerAskStateInput, person model.Actor, a
 	return apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID), nil
 }
 
-func (h *Routes) putResolution(w http.ResponseWriter, r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) (unchanged, ok bool) {
+func (h *Routes) putResolution(r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) error {
 	closer, err := h.closer(r, body.Actor, func() (model.Actor, error) { return ask.Author, nil })
-	if err == nil && ResolutionChangesNothing(ask, body, closer) {
-		return true, true
-	}
-	if err == nil {
-		_, err = h.resolve(r, closer, ask.ID, body.State, body.Reason, written.ReadBack)
-	}
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
+		return err
 	}
-	return false, err == nil
+	if ResolutionChangesNothing(ask, body, closer) {
+		return written.ReadBack(r.Context(), h.Asks.Reads, ask.ID)
+	}
+	_, err = h.resolve(r, closer, ask.ID, body.State, body.Reason, written.ReadBack)
+	return err
 }
 
 // ResolutionChangesNothing says that closer resolved the ask in the words of body already.
