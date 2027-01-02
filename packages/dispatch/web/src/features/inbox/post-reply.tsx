@@ -117,7 +117,7 @@ export function PostReplyBox<Root>({
   return (
     <div className="contents" ref={reply.box}>
       <ReplyQuoteInFoot value={reply.post !== undefined}>
-        {children(reply.post ?? root, reply.back)}
+        {children(reply.post ?? root, sentNowhere)}
       </ReplyQuoteInFoot>
     </div>
   );
