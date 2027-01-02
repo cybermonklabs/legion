@@ -52,6 +52,7 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     expect(packed.omp?.skills ?? []).toEqual([]);
     for (const member of [
       "preload/not-dumpable.ts",
+      "preload/launched-agent.ts",
       "agents/spec-reviewer.md",
       "agents/deep-worker.md",
     ]) {

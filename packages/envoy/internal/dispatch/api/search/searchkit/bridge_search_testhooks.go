@@ -197,6 +197,11 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 	return reads, keywordPages, meaningPages
 }
 
+func SearchReferencesTextsForTest() []string {
+	statements := searchReferencesByScope[searchOneProject]()
+	return []string{statements.issue, statements.items, searchReferencesPage}
+}
+
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
 var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
@@ -321,7 +326,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -361,11 +366,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -516,6 +517,8 @@ const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 const SearchStepNumnodeForTest = searchStepNumnode
 
 const SearchStepPostMarksForTest = searchStepPostMarks
+
+const SearchStepReferencesForTest = searchStepReferences
 
 const SearchStepStatementForTest = searchStepStatement
 
@@ -1052,8 +1055,6 @@ const MeaningVectorGraphsGateForTest = meaningVectorGraphsGate
 var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
-
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
 
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
 

@@ -94,7 +94,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	citing := map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}
 	cites := send(unlisted, "a run that cites a hidden issue", post, runs, runs, citing, false)
 	if writer.agent != nil {
-		byToken := sightCaller{who: writer.who, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)}
+		byToken := sightCaller{bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)}
 		cites = w.made(byToken, sightWrite{step: "a run of the agent's person", method: post, path: runs, headers: trees, body: citing})
 	}
 	stop(unlisted, cites, "")
@@ -154,7 +154,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		listing := map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}
 		made := ask("a token that lists a visible project", post, tokens, tokens, listing)
 		if writer.agent != nil {
-			made = w.made(sightCaller{who: writer.who, login: person}, sightWrite{step: "a token of the agent's person", method: post, path: tokens, body: listing})
+			made = w.made(sightCaller{login: person}, sightWrite{step: "a token of the agent's person", method: post, path: tokens, body: listing})
 		}
 		ends := func(whose, token string) {
 			if token == "" {
@@ -181,7 +181,7 @@ func (w *sightWalk) made(maker sightCaller, write sightWrite) *httptest.Response
 	w.t.Helper()
 	response := w.send(maker, write)
 	if sightMadeID(response) == "" {
-		w.t.Errorf("%s, for %s: %d %.300s, want it made", write.step, maker.who, response.Code, response.Body.String())
+		w.t.Errorf("%s, for %s: %d %.300s, want it made", write.step, cmp.Or(maker.who, maker.login, "a token"), response.Code, response.Body.String())
 	}
 	return response
 }

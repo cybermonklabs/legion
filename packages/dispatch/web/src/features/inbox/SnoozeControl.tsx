@@ -1,7 +1,7 @@
 import { Button, Icon } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
-import { ClockIcon, dsGhostControlOn } from "../../components/design-controls";
+import { dsGhostControlOn } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp, timeTitle } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -90,7 +90,7 @@ export function SnoozePick({
       >
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
-            <ClockIcon />
+            <Icon name="clock" />
             <span
               aria-hidden="true"
               className="max-md:sr-only @max-card-head-snooze-word/askhead:sr-only"
@@ -202,21 +202,23 @@ export function SnoozeControl({
         {status}
         {returnTime}
         {look === "design" ? (
-          // biome-ignore lint/plugin/native-control: the word gives way to the room in the card's head, and the clock has a second form for a snooze without an end; the design Button always draws its words and has no such clock
+          // biome-ignore lint/plugin/native-control: the word gives way to the room in the card's head; the design Button always draws its words
           <button
             {...unsnooze}
             className={`${dsGhostControlOn} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`}
             title={tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
             type="button"
           >
-            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
+            <Icon
+              name={snoozedUntil !== null && isIndefinite(snoozedUntil) ? "clock-paused" : "clock"}
+            />
             <span className="max-md:sr-only @max-card-head-snooze-word/askhead:sr-only">
               {pendingLabel ?? "Un-snooze"}
             </span>
           </button>
         ) : (
           <span className="inline-flex xl:any-pointer-coarse:my-2">
-            <Button {...unsnooze} pending={held} variant="secondary-compact">
+            <Button {...unsnooze} pending={held}>
               {pendingLabel ?? "Un-snooze"}
             </Button>
           </span>

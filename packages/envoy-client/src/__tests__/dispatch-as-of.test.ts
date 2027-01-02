@@ -136,7 +136,7 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
-const WHOAMI = "GET /api/v1/whoami";
+const WHOAMI = "GET /api/v2/me";
 
 function seen(run: Run) {
   return {
@@ -197,7 +197,7 @@ describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/issues/{key}/coverage",
+        "GET /api/v2/issues/{key}/coverage",
         "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",

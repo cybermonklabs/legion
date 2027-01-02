@@ -620,8 +620,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		{"merge_bot_branch_head", "the landing's and the staging access's read of the default branch's head (Bot.StagingGitHub.BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		}},
+		{"merge_bot_workflows_tree", "the staging access's read of a commit's workflows directory (Bot.StagingGitHub.WorkflowsTree)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.WorkflowsTree(t.Context(), "acme/bot-workflows-tree", fmt.Sprintf("%040d", 27))
 		}},
 		{"merge_bot_commit", "the landing's read of a commit's tree and parents (Bot.StagingGitHub's Commit)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).Commit(t.Context(), "acme/bot-commit", fmt.Sprintf("%040d", 28))

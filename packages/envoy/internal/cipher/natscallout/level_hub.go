@@ -208,6 +208,10 @@ type natsSub struct {
 
 func (h *natsHub) Subscribe(queue string) (levelSub, error) {
 	s := &natsSub{hub: h, requests: make(chan *nats.Msg, h.pending), ended: make(chan struct{})}
+	// arch: receives id=agent-broker-nats-admission at="Secrets broker"
+	// arch: receives id=daemon-broker-nats-admission at="Secrets broker"
+	// arch: receives id=dispatch-broker-nats-admission at="Secrets broker"
+	// arch: receives id=listener-broker-nats-admission at="Secrets broker"
 	sub, err := h.conn.ChanQueueSubscribe(authSubject, queue, s.requests)
 	if err != nil {
 		return nil, err

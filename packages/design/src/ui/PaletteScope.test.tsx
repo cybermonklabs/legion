@@ -5,8 +5,6 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
-  AlertDialog,
-  AlertDialogTrigger,
   Button,
   ButtonLink,
   Checkbox,
@@ -41,8 +39,6 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
-  MenuSub,
-  MenuSubTrigger,
   MenuTrigger,
   PaletteScope,
   PickerTrigger,
@@ -79,7 +75,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   [
     "Button in its own looks",
     <span key="looks">
-      <Button variant="secondary-compact">Compact</Button>
       <Button variant="secondary-small">Small</Button>
       <Button variant="link">Open</Button>
       <Button variant="link-danger">Revoke</Button>
@@ -185,7 +180,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     "PickerTrigger",
     <span key="picker">
       <PickerTrigger>Version 2</PickerTrigger>
-      <PickerTrigger look="compact">Labels</PickerTrigger>
+      <PickerTrigger look="button">Labels</PickerTrigger>
     </span>,
   ],
   [
@@ -202,9 +197,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
             <MenuRadioItem value="new">Newest</MenuRadioItem>
           </MenuRadioGroup>
         </MenuGroup>
-        <MenuSub>
-          <MenuSubTrigger>Move to</MenuSubTrigger>
-        </MenuSub>
       </MenuPopup>
     </Menu>,
   ],
@@ -227,12 +219,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         <DialogClose>Close</DialogClose>
       </DialogPopup>
     </Dialog>,
-  ],
-  [
-    "AlertDialog",
-    <AlertDialog key="alert">
-      <AlertDialogTrigger>Remove</AlertDialogTrigger>
-    </AlertDialog>,
   ],
   [
     "EarlyDialogPopup",
@@ -294,9 +280,6 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Dialog>
         <DialogTrigger render={<button type="button">Rename</button>} />
       </Dialog>
-      <AlertDialog>
-        <AlertDialogTrigger render={<button type="button">Remove</button>} />
-      </AlertDialog>
       <Dialog defaultOpen>
         <DialogPopup aria-label="New name">
           <DialogClose render={<button type="button">Close</button>} />
@@ -304,7 +287,7 @@ test("a trigger the caller draws carries no mark of its own", () => {
       </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);

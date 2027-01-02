@@ -524,7 +524,6 @@ const MOUNTS: readonly Mount[] = [
         />
         <ApprovalChip
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
-          size="compact"
           variant="header"
         />
         <ApprovalChip artifact={notesWith({ latest_version: 3, state: "approved", version: 3 })} />
@@ -2034,7 +2033,6 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
         <ApprovalChip artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })} />
         <ApprovalChip
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
-          size="compact"
           variant="header"
         />
       </>

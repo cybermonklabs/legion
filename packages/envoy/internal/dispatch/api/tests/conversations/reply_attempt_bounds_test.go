@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The attempt a reply names in its body is the caller's input, and comment_deliveries and
-// message_deliveries keep attempts in integer columns, so an attempt above their range names no
-// delivery any comment or message has. Each reply route answers it as it answers any attempt the
+// The attempt a reply names in its body is the caller's input, and comment_deliveries keeps
+// attempts in an integer column, so an attempt above its range names no delivery any comment or
+// message has. Each reply route answers it as it answers any attempt the
 // item does not have, 404 COMMENT_NOT_FOUND or 404 MESSAGE_NOT_FOUND. This is a regression test of
 // a 500. Since #4387, replyComment and replyMessage read the route of the attempt's role holder
 // (roleHolderReplyOf) before their transaction, with the body's attempt. pgx could not encode an

@@ -88,7 +88,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "MessageReplyResult.body",
   "MessageWithTrees.body",
   "MyAnswerReply.body",
-  "MyAnswerRow.question",
   "MyReplyReply.first_line",
   "MyReplyRow.subject",
   "MyReviewRow.reason",
@@ -129,6 +128,7 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "InboxRow.question",
   "IssueAskRow.question",
   "IssueOpenAsk.question",
+  "MyAnswerRow.question",
   "OpenAsk.question",
   "PostHistoryEntry.body",
   "PremortemLens.verdict",
@@ -140,6 +140,8 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
   "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
@@ -178,6 +180,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
+  "MyAnswerRowAnswer.question",
+  "MyAnswerRowReply.question",
   "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",

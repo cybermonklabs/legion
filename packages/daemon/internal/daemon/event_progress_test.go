@@ -203,6 +203,22 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 		t.Logf("observation rejected %s", tc.name)
 	}
 
+	early := watchEventProgress(&watch, worker)
+	_, earlyApplied := eventProgressTitle(r, r.key, "a reply before the event's effect")
+	earlyRead := testwait.Receive(t, "the early reply control's model totals request", early.started)
+	earlyFrame := testwait.Receive(t, "the worker to hold the early reply control's frame", early.frames)
+	worker.send(earlyFrame)
+	testwait.Receive(t, "the daemon transport to receive the early reply", early.responded)
+	afterReply, afterReplyApplied := eventProgressTitle(r, r.issues[1].key, "Another issue after a reply before its effect")
+	if _, err := observeEventProgress(r, early, earlyRead.ctx, afterReply); !errors.Is(err, errTotalsTransportReturned) {
+		t.Fatalf("a reply before the effect: held-read observation returned %v, want %v", err, errTotalsTransportReturned)
+	}
+	close(early.release)
+	testwait.Receive(t, "the early reply control's read to end", early.finished)
+	requireEventProgressApply(t, earlyApplied)
+	requireEventProgressApply(t, afterReplyApplied)
+	t.Logf("observation rejected a reply before the effect")
+
 	watch.Store(nil)
 	clock.fire(streamDrainBound)
 	r.d.stop()
@@ -557,12 +573,14 @@ func (h *eventProgressRequest) read(ctx context.Context, generation uint64, conn
 	return totals, err
 }
 
+var errTotalsTransportReturned = errors.New("the daemon's model totals transport returned")
+
 func (h *eventProgressRequest) pending(ctx context.Context) error {
 	if err := context.Cause(ctx); err != nil {
 		return fmt.Errorf("the daemon's model totals request ended: %w", err)
 	}
 	if h.returned.Load() {
-		return fmt.Errorf("the daemon's model totals transport returned")
+		return errTotalsTransportReturned
 	}
 	return nil
 }

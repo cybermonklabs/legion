@@ -36,6 +36,7 @@ import { PagePalette, usePageWords, useTooltips } from "../../components/tooltip
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { focusIsLoose } from "../../lib/roving";
 import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -52,7 +53,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
-import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
@@ -435,7 +435,6 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
-  size?: "compact" | "default";
   onReviewed?(): void;
 }
 
@@ -458,7 +457,6 @@ export function ApprovalChip({
   layout = "inline",
   onReviewed,
   pageVersion,
-  size = "default",
   variant = "list",
   showActions = variant === "header",
 }: ApprovalChipProps): ReactNode {
@@ -635,7 +633,6 @@ export function ApprovalChip({
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const buttonSize = size === "compact" ? "compact" : undefined;
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
   const clearChangeRequestRefusal = () => {
@@ -774,7 +771,6 @@ export function ApprovalChip({
                 pending={pending}
                 ref={approveButton}
                 refused={refused}
-                size={buttonSize}
                 variant="primary"
               >
                 {approveLabel}
@@ -795,7 +791,6 @@ export function ApprovalChip({
               pending={pending}
               ref={requestChangesButton}
               refused={refused}
-              size={buttonSize}
             >
               {requestChangesLabel}
             </Button>

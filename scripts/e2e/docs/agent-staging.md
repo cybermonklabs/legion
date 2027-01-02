@@ -38,8 +38,10 @@ A `hold` there cannot do that, because the daemon waits 10 seconds for the answe
 What a `late` fault holds goes on at each end of the fault: at `off`, also when a script breaks off, and after three hours.
 It is lost when the pass-through itself ends.
 
-The doors `daemon` and `store` take `count` and `refuse` alone.
+The doors `daemon` and `store` take `count`, `lose-answer` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
+A `lose-answer` there counts each connection, the open ones too, and lets through what the pod sends, but nothing of what the daemon answers.
+Those connections close at `off`, so that the launcher connects again.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
@@ -56,7 +58,20 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `agent` is the agent program of the role, `implementer` when none is named, without the processes that it started.
   The launcher is the first process of its container and gets no SIGKILL from inside, so it gets SIGABRT, which ends it without an orderly end.
 
+- `do ISSUE kill-after WRITE agent|envoy-agent|launcher|daemon [ROLE]` waits in the pod until the role's agent has a new write on its disk, then looks who runs, and kills that process at once.
+  The daemon runs in another pod, so its kill comes about a second later.
+  `WRITE` is `turn` (a turn is open), `message` (a message is in the conversation), `start` (a task is started), `wait`, `report` or `end` (the end of a turn).
+  A write that was there before counts for nothing, so the order must run before the write happens.
+  It prints the time `at` of the write, the `write` and the `pids` that it killed, and fails when nothing is written within 30 minutes.
+  Where no such process runs at the write, it kills the first one that comes within two minutes, and prints `late`.
+  The watch ends with the command that asked for it, and then kills nobody.
+
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
+
+- `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
+  It looks again until no process runs, and fails when one still runs after 5 seconds.
+  The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
+  Nothing lets the processes go on.
 
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
@@ -72,6 +87,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
 
 - `do ISSUE daemon stop|start|restart` acts on the daemon of the whole project, and returns when the daemon is gone or a new one serves.
+  A run that uses it must be the only one in the project.
+
+- `do ISSUE daemon kill` ends the daemon at once, without the time to end its work, and returns when a new one serves.
   A run that uses it must be the only one in the project.
 
 - `do ISSUE daemon pause|resume` pauses the whole project as its operator, and ends the pause.
@@ -117,6 +135,12 @@ Times are in Unix seconds.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
+- `pods`: each pod of the issue, also one that is ending, with what `pod` prints and `probe`, `unready` and `ending`.
+  `probe` has the `period` and the `failures` of the readiness probe of the launcher's container, or is null without one.
+  `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
+
+- `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
@@ -156,6 +180,8 @@ Times are in Unix seconds.
 - `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
 
+- `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
+
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
@@ -168,6 +194,10 @@ Times are in Unix seconds.
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
   `answer` is null while the report waits for Dispatch.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
+
+- `turns [ROLE]`: for each agent of the role, `agent`, the turn that is `open` now, or null, and the `ends` that its launcher saved.
+  An end has `turn`, its `number` in the conversation, `at`, `reason`, and `confirmed`, which says whether the launcher has the daemon's answer.
+  `silent` says that the agent left its task open without a report or a wait, and `last_try` that the turn used up the new tries after a model error.
 
 - `commit SHA`: whether a repository on the disk of the issue's pod has that commit, as `pod` and `held`.
   It looks in `/legion/repos` and `/legion/workspaces`, and fails when it finds no repository there.

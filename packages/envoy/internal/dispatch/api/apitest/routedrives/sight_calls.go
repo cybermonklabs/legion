@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -212,22 +214,19 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
-		session, key := "session-of-nobody", "id="
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
+		session := "session-of-nobody"
 		if of.Key == apitest.SightHidden {
 			session = f.HiddenSession
 		}
-		if pattern == "/api/v2/agents" {
-			key = "ids="
-		}
-		return []string{key + session}
+		return []string{"id=" + session}
 	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"):
-		return []string{url.Values{"q": {sightProjectNames[of.Key]}}.Encode()}
+		return []string{url.Values{"q": {sightProjectNames[of.Key]}, "limit": {strconv.Itoa(searchkit.SearchMaxLimit)}}.Encode()}
 	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
 		return []string{url.Values{"blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"}}.Encode()}
 	case strings.HasSuffix(pattern, "/design-gate-changes"):

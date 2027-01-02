@@ -221,7 +221,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		key := r.PathValue(keyPath)
 		input := V2Body[IssueCloseInput](r)
-		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key)) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -327,12 +327,16 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
-// daemon of the project that executes the task work the request names (OutsideTeam). Every other
-// caller, including a proven session that is no daemon, stays refused before anything is read.
+// daemon of the project that executes the task work the request names (OutsideTeam), or a proven
+// session of a project at the take, whose handler lets the current architect of a team take. Every
+// other caller stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
-	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
+	if project == "" || access.HidesIssue(ctx, issue) {
 		return false, nil
+	}
+	if !writer.ProvesProjectDaemon(project) {
+		return route.OutsideTeam == routing.OutsideTeamOfTake && writer.provesReportSession(), nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {

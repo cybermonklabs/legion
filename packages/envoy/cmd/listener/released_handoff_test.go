@@ -48,7 +48,7 @@ func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Sto
 
 func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	t.Helper()
-	d.wakes = newWakeReporter(newTestReportKeeper(t, heldBoundsToTheGiveUp(t)), d.client)
+	d.wakes = newWakeReporter(newTestReportKeeper(t, heldBoundsToTheGiveUp(t)), d.client, wakeStore{})
 	return subscribeWakes(t, d.client.Conn)
 }
 

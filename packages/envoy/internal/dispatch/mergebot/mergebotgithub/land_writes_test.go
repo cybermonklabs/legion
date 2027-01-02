@@ -146,6 +146,43 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	}
 }
 
+// TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit: the staging access compares the tree
+// object of .github/workflows at the staging's base with the one at the default branch's head, so
+// the read answers that object's id, read with one subtree read. A commit without the directory
+// answers no tree, and a read that GitHub fails is an error, not a tree.
+//
+// It fails where the read answers another object than the directory's, or takes a failed read for
+// a commit without the directory.
+func TestWorkflowsTreeReadsTheWorkflowsDirectoryAtACommit(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		tree   string
+		failed bool
+	}{
+		{"a commit that holds the directory", http.StatusOK, fmt.Sprintf(`{"sha":%q,"tree":[{"path":"ci.yaml","mode":"100644","type":"blob","sha":%q}],"truncated":false}`, other, head), other, false},
+		{"a commit without the directory", http.StatusNotFound, `{"message":"Not Found"}`, "", false},
+		{"a read GitHub fails", http.StatusConflict, `{"message":"Git Repository is empty."}`, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/git/trees/"+head+":.github/workflows" {
+					t.Errorf("unexpected %s", r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(row.status)
+				_, _ = fmt.Fprint(w, row.body)
+			})
+			tree, err := mergebotgithub.New(client).WorkflowsTree(t.Context(), repo, head)
+			if tree != row.tree || (err != nil) != row.failed {
+				t.Fatalf("tree = %q, %v; want %q and failed %t", tree, err, row.tree, row.failed)
+			}
+		})
+	}
+}
+
 func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()

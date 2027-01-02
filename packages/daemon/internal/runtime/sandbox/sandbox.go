@@ -245,6 +245,9 @@ func checkSupervision(opts Options) error {
 	if err := opts.RepositoryCache.check(opts.Pod); err != nil {
 		return refuse("%v", err)
 	}
+	if err := checkRecordedController(opts); err != nil {
+		return refuse("%v", err)
+	}
 	host, ok := strings.CutPrefix(opts.StreamURL, "tcp://")
 	if _, _, err := net.SplitHostPort(host); !ok || err != nil {
 		return refuse("stream URL %q is not tcp://host:port, which a pod can dial", opts.StreamURL)
