@@ -16,8 +16,18 @@ import (
 
 func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 	t.Parallel()
+	for name, byLookup := range map[string]bool{"recipients recorded at the write": false, "recipients looked up at the send": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAnswersReachNoOtherSession(t, byLookup)
+		})
+	}
+}
+
+func requireAnswersReachNoOtherSession(t *testing.T, byLookup bool) {
+	t.Helper()
 	published := &apitest.RecordingOutboxPublisher{}
-	f := testserver.NewAnswersFixtureThrough(t, published)
+	f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{OutboxPublisher: published, RecipientsByLookup: byLookup})
 	tokens := map[string]string{
 		apitest.AnswersSession: apitest.MintPersonalToken(t, f.Handler, "alice", "asker", []string{model.ScopePerson}).Token,
 		apitest.AnswersOther:   apitest.MintPersonalToken(t, f.Handler, "bob", "answerer", []string{model.ScopePerson}).Token,
@@ -75,7 +85,7 @@ func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 			root := send(t, apitest.AnswersSession, apitest.AnswersOther, asked, "")
 			wantPlaces(t, asked, answerer)
 			if question.author != "" {
-				apitest.SeedExec(t, f.Database, "name the asker as the author", `update messages set author = $2::jsonb where id = $1`, root, question.author)
+				apitest.SeedExec(t, f.Database, "name the asker as the author", `update comments set author = $2::jsonb where id = $1`, root, question.author)
 			}
 			first := reply(t, root, "", words("The answer"))
 			second := reply(t, root, "?follow_up=true", words("A second answer"))

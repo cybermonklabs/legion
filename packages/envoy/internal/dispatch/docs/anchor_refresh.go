@@ -539,16 +539,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		if len(commentIDs) > 0 {
 			b.Queue("update comments anchor", `
 				update comments as target
-				set anchor = jsonb_set(
-					jsonb_set(
-						jsonb_set(
-							jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
-							'{orphaned}', to_jsonb(refreshed.orphaned)),
-						'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
-					'{cleared_block_id}',
-					coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
-					refreshed.cleared is not null)
-					|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end
+				set anchor = `+store.RefreshedAnchor+`
 				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::text[])
 					as refreshed(id, quote, orphaned, block_id, cleared, torn)
 				where target.id = refreshed.id

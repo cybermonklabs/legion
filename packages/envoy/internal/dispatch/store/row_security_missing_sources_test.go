@@ -130,13 +130,8 @@ func TestAMarkThatTheServerWroteIntoACopyStays(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	facts.Exec(t, database.Pool, insert, older, nil, nil)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
-			update going_runs set project_key = null, owner = null, parties = null, target_project_keys = null, copied_project_keys = null`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	withoutTriggers(t, t.Context(), database,
+		`update going_runs set project_key = null, owner = null, parties = null, target_project_keys = null, copied_project_keys = null`)
 	facts.Exec(t, database.Pool, insert, run, older, []string{NobodyTarget})
 	for _, step := range []struct{ when, statement string }{
 		{"at its insert", ""},
@@ -164,6 +159,7 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 	const outbox = `{"kind":"system","id":"dispatch-outbox"}`
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
 	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)

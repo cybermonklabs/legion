@@ -35,7 +35,7 @@ var (
 
 var (
 	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask or a comment thread only for itself; acting for another session needs the person scope.")
-	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, or is over 1,024 bytes for a new follower.")
+	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, is over 1,024 bytes for a new follower, or is of an agent that what its limited writer says does not reach.")
 	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
 )
 

@@ -795,7 +795,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if chosen.claim != token {
 			continue
 		}
-		held, err := taskStopHeld(ctx, st, issue.Key, slot, attempt, marks, chosen.found || chosen.queued.ID != "")
+		held, err := taskStopHeld(ctx, st, issue.Key, slot, attempt, marks, chosen.found, chosen.queued.ID != "")
 		if err != nil {
 			return false, "", err
 		}
@@ -804,6 +804,22 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		}
 	}
 	return false, cmp.Or(unknown, reopened), nil
+}
+
+// taskStopHeld says whether a stop holds the chosen worker's start, by the roster's rule (taskgraph.StartLeft.StopBlocks).
+// The roster learns StopNewer when it lifts the stop (LiftStopBefore); the release forecast lifts nothing, so it reads
+// the take's position and asks what the lift compares (supervise.Claim.StopHoldsTake).
+func taskStopHeld(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, c supervise.Claim, found, imported bool) (bool, error) {
+	left := taskgraph.StartLeft{Found: found, Imported: imported, StopHolds: c.StopHolds()}
+	if left.StopHolds && !found && !imported {
+		position, err := st.TaskTakePosition(ctx, issue, slot.Key, attempt.TeamRun, attempt.ID)
+		if err != nil {
+			return false, err
+		}
+		left.StopNewer = c.StopHoldsTake(position)
+	}
+	return left.StopBlocks(), nil
 }
 
 func (r *outbox) bootReopensTaskGrant(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (string, error) {

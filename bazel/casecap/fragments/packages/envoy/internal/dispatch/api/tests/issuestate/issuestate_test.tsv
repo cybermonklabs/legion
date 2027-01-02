@@ -94,8 +94,6 @@
 ["TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone"]	300
 ["TestContendedClaimEndsTheCycleAtTheBound"]	300
 ["TestDesignGatePublicationDistinguishesMissingAndNullOpen"]	300
-["TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon"]	300
-["TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken"]	300
 ["TestDesignGateRecordDecidesTheSupersededApprovalAdvice"]	300
 ["TestEachChangeOfTheRoleHoldersIsOneIssueEvent"]	300
 ["TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere"]	300
@@ -109,7 +107,6 @@
 ["TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange"]	300
 ["TestNoLinkNamesAMissingIssue"]	300
 ["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300
-["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300
 ["TestOnlyTheDaemonsSessionPublishesRoleHolders"]	300
 ["TestReopenCommentsDoNotNameIssuesOfAnotherProject"]	300
 ["TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof"]	300

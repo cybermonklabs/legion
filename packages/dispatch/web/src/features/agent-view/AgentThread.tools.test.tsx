@@ -14,6 +14,7 @@ import { cleanup, type RenderResult, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import acpToolCalls from "../../../../../contracts/fixtures/acp-tool-calls.json";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -23,6 +24,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
+import { readRenderableFrame } from "./renderable-frame";
 import { ThreadTakesReplies } from "./tool-parts";
 
 beforeAll(async () => {
@@ -367,6 +369,34 @@ test("a changed line's number takes its line's own colour, since the muted colou
     ["removed", false],
     ["added", false],
   ]);
+});
+
+test("a diff that does not say where in the file it is draws its lines without numbers", async () => {
+  const user = userEvent.setup();
+  const lines = [
+    { kind: "context", text: "alpha" },
+    { kind: "removed", text: "beta" },
+    { kind: "added", text: "gamma" },
+  ] as const;
+  draw([
+    callFrame(1, [EDIT]),
+    resultFrame(2, {
+      isError: false,
+      output: "",
+      toolCallId: "edit-1",
+      view: {
+        diff: { files: [{ hunks: [{ lines, newStart: 0, oldStart: 0 }], path: "src/parser.ts" }] },
+        kind: "edit",
+      },
+    }),
+  ]);
+  const row = screen.getByTestId("agent-tool-call");
+  await user.click(within(row).getByTestId("agent-tool-header"));
+  expect(
+    within(row)
+      .getAllByTestId("agent-diff-line")
+      .map((line) => line.textContent)
+  ).toEqual([" alpha", "removed: −beta", "added: +gamma"]);
 });
 
 test("a diff whose line numbers are too large to count apart still draws only its own lines", async () => {
@@ -882,5 +912,176 @@ describe("rows drawn through tool-fallback, on a stopped clock", () => {
       "This question is answered only where the session runs."
     );
     expect(question.textContent).not.toContain("Delivery mode");
+  });
+});
+
+describe("the tool calls of programs that answer ACP", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(realClock);
+
+  const PAGES: Record<string, string[]> = {
+    "a command that a stop ended": [
+      "echo PART; echo OOPS >&2; exit 3 · incomplete · 0s",
+      "echo PART; echo OOPS >&2; exit 3Stopped before it ended.",
+    ],
+    "a to-do list that comes without a tool call": [
+      "To-do list: 0 of 2 done · done · 0s",
+      "Read the code: pending",
+      'To-do · "Reading the code" in progress',
+      'To-do · "Reading the code" done · "Write the test" in progress · "Run it" added',
+      'To-do · "Write the test" done · "Run it" removed',
+    ],
+    "a to-do list that goes on in the next turn": [
+      "To-do list: 0 of 2 done · done · 0s",
+      "Read the code: in progress",
+      "To-do list: 1 of 2 done · done · 0s",
+      "Read the code: completed",
+    ],
+    "an edit that adds a line in two places": [
+      "Edit list.txt · done · 0s",
+      "/work/list.txt+2 −0",
+      "1 one",
+      "added: 2+one and a half",
+      "3 two",
+      "10 nine",
+      "added: 11+nine and a half",
+      "12 ten",
+    ],
+    "Claude Code edits two places": [
+      "Edit shelf.js · done · 0s",
+      "/work/shelf.js+2 −2",
+      "removed: 1−// shelf.js: what stands on the shelf.",
+      "added: 1+// rack.js: what stands on the shelf.",
+      '2 export const place = "north";',
+      "3 export const limit = 12;",
+      "28   return first.length + second.length;",
+      "29 }",
+      "30 ",
+      "removed: 31−// end of shelf.js",
+      "added: 31+// end of rack.js",
+    ],
+    "Claude Code edits two places, read after a restart": [
+      "Edit shelf.js · done",
+      "/work/shelf.js+1 −1",
+      "removed: −shelf.js",
+      "added: +rack.js",
+    ],
+    "Claude Code fetches a page": [
+      "Fetch https://example.com/ · done · 0s",
+      "https://example.com/",
+      "Example Domain",
+    ],
+    "Claude Code makes a file": [
+      "Write shelf.js · done · 0s",
+      "/work/shelf.js+3 −0",
+      "added: 1+// shelf.js: what stands on the shelf.",
+      'added: 2+export const place = "north";',
+      "added: 3+export const limit = 12;",
+    ],
+    "Claude Code reads lines": [
+      "Read shelf.js (5 - 15) · done · 0s",
+      "/work/shelf.js",
+      "lines 5 to 15",
+      "5\texport const first = [",
+    ],
+    "Claude Code runs a command": [
+      "printf 'one\\ntwo\\nthree\\n'; echo FINE · done · 0s",
+      "printf 'one\\ntwo\\nthree\\n'; echo FINEone\ntwo\nthree\nFINE",
+    ],
+    "Claude Code runs a command that fails": [
+      "echo PART; echo OOPS >&2; exit 3 · failed · exit 3 · 0s",
+      "echo PART; echo OOPS >&2; exit 3Exit code 3\nPART\nOOPS",
+    ],
+    "Codex deletes a file": [
+      "/work/shelf.js · done · 0s",
+      "/work/shelf.js+0 −3",
+      "removed: 1−// rack.js: what stands on the shelf.",
+      'removed: 2−export const place = "north";',
+      "removed: 3−export const limit = 24;",
+    ],
+    "Codex edits two places": [
+      "/work/shelf.js · done · 0s",
+      "/work/shelf.js+2 −2",
+      "removed: −// shelf.js: what stands on the shelf.",
+      "added: +// rack.js: what stands on the shelf.",
+      ' export const place = "north";',
+      " ",
+      "removed: −// end of shelf.js",
+      "added: +// end of rack.js",
+    ],
+    "Codex makes a file": [
+      "/work/shelf.js · done · 0s",
+      "/work/shelf.js+3 −0",
+      "added: 1+// shelf.js: what stands on the shelf.",
+      'added: 2+export const place = "north";',
+      "added: 3+export const limit = 12;",
+    ],
+    "Codex reads a file": [
+      "Read file '/work/shelf.js' · done · 0s",
+      "/work/shelf.js",
+      "export const first = [",
+    ],
+    "Codex reads a file, read after a restart": [
+      "Read file '/work/shelf.js' · done",
+      "/work/shelf.js",
+      "export const first = [",
+    ],
+    "Codex runs a command that fails": [
+      "echo PART; echo OOPS >&2; exit 3 · failed · exit 3 · 0s",
+      "/work $ echo PART; echo OOPS >&2; exit 3PART\nOOPS\n",
+    ],
+    "Codex runs a command that fails, read after a restart": [
+      "echo PART; echo OOPS >&2; exit 3 · failed · exit 3",
+      "/work $ echo PART; echo OOPS >&2; exit 3PART\nOOPS\n",
+    ],
+    "Codex searches": ["Search for 'mango' in . · done · 0s", './shelf.js:11:  "mango",'],
+    "Oh My Pi changes its to-do list": [
+      "Initialize to-do list per user request · done · 0s",
+      "Remaining items (2):",
+      'To-do · "Start a subagent to run the exact shell command `echo CHILD$((6*7))`" done · "Wait for the subagent and return exactly its output" in progress',
+    ],
+    "Oh My Pi edits a file": [
+      "Adjust plan file heading format for validator · done · 0s",
+      "/work/plan.md+1 −1",
+      "removed: −# create-plan-txt",
+      "added: +## create-plan-txt",
+      " ",
+      " ## Context",
+      " Create `plan.txt` in the current working directory containing the single word `PLAN`.",
+    ],
+  };
+
+  async function page(row: HTMLElement): Promise<string[]> {
+    const plan = within(row).queryByTestId("agent-plan-line");
+    if (plan !== null) return [plan.parentElement?.textContent ?? ""];
+    const head = header(row).join(" · ");
+    const body = await opened(row);
+    const files = within(body).queryAllByTestId("agent-diff-file");
+    const terminal = within(body).queryByTestId("agent-terminal");
+    return [
+      head,
+      ...files.map((file) => file.firstElementChild?.textContent ?? ""),
+      ...within(body)
+        .queryAllByTestId("agent-diff-line")
+        .map((line) => line.textContent ?? ""),
+      ...(terminal === null ? [] : [terminal.textContent ?? ""]),
+      ...facts(row),
+      ...within(body)
+        .queryAllByTestId("agent-tool-result")
+        .map((result) => (result.textContent ?? "").split("\n", 1)[0] ?? ""),
+    ];
+  }
+
+  test.each(acpToolCalls.calls)("$name", async ({ frames, name }) => {
+    const read = frames.map(readRenderableFrame);
+    expect(read as unknown[]).toEqual(frames);
+    draw(read.filter((frame) => frame !== undefined));
+    const run = screen.queryByTestId("agent-tool-run-header");
+    if (run !== null) await press().click(run);
+    const shown: string[] = [];
+    for (const row of screen.getAllByTestId("agent-tool-call")) shown.push(...(await page(row)));
+    expect(shown).toEqual(PAGES[name] ?? []);
   });
 });

@@ -112,6 +112,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
 		"envoy-infra:aws:WebhookIntake",
 		"envoy-infra:aws:WebhookListener",
@@ -278,7 +279,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
-	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
+	for _, input := range []string{"streamsOperatorMade", "loginJudge"} {
+		require.Equal(t, "boolean", hub.InputProperties[input].Type, input)
+	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
@@ -614,13 +617,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "sharedAgentToken"} {
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "dispatchEndpoints", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery", "sessionDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

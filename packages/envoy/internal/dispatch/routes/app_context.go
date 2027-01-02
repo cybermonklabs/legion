@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -105,8 +106,10 @@ type AppContextOptions struct {
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
+	EnvoyDirectory           func(*envoy.Client) envoy.Directory
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -211,8 +214,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
+		EnvoyDirectory:           opts.EnvoyDirectory,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
+		AskCompare:               opts.AskCompare,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,

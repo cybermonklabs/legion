@@ -1,8 +1,8 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, ArtifactText } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
@@ -14,7 +14,6 @@ import {
 import { ApiError, api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactBlock, ArtifactText } from "../../api/types";
 import { DocumentPane } from "../inbox/PaneDocument";
 import { liveTextQueryOptions } from "./live-text";
 

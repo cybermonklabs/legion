@@ -1,5 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import type { ReactNode } from "react";
-import type { Actor } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
 

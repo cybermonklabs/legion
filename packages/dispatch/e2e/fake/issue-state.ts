@@ -1,7 +1,6 @@
+import type { Actor, IssueAskRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
-
 import type { Result } from "../../web/src/api/paths";
-import type { Actor, IssueAskRow } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { UnmodelledRequest } from "./endpoint";
 import { type AskThread, type Issue, issuesOf, type World } from "./world";

@@ -54,8 +54,8 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `away` | No heartbeat for 300 seconds. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
 | `replaced` | Mail goes to the session in `by`; run the report for it. Without `by`, the chain leads nowhere and mail remains here. With `record` in `unread`, a missing `by` says only that the chain could not be read. |
 | `old_path` | This session uses the listener's old delivery path. Use the listener's operating checks. |
-| `moving` | A move is open. The report can show it but this build cannot complete it. |
-| `move_unknown` | Its move record is unknown or missing despite a recorded move. Follow the deployment's move recovery procedure. |
+| `moving` | A move is open. [The command that moves a session](session-move.md) goes on with it. |
+| `move_unknown` | Its move record is unknown or missing despite a recorded move. Follow ["A record that cannot be repaired"](session-move.md#a-record-that-cannot-be-repaired). |
 | `no_list` | No topic list counts. `direct_mail` says whether direct mail is still copied. Check the session's sign-in and list requests. |
 | `list_writing` | Its list is being written or restored. After a loss, `log_behind` says how many messages the log must still store before the list can return; any stored message counts. Repeat the report after the service finishes. |
 | `fanout_still` | The slice says it stopped, or has not written its place for 60 seconds despite later mail. Without `why`, no owner runs or it hangs. Otherwise read `why` and check the slice's health and damage alarm. `mailboxes_full` calls for the store's capacity procedure. |
@@ -174,7 +174,7 @@ For a fleet alarm, use an affected session from the service's logs.
 | `reader_silent` | An old-mail request has no answer or its consumer is missing for 2 minutes. | Restore the old-mail reader and its consumer through their owner. |
 | `build_refused` | The service cannot accept or read the hub build for 1 minute. | Deploy a supported hub build. |
 | `store_settings` | The session-record store has undeclared settings for 1 minute. | Correct the settings through the provisioner. |
-| `move_unknown` | A move record is unknown or missing despite a recorded move. | Use the deployment's recovery procedure; this command cannot choose a path. |
+| `move_unknown` | A move record is unknown or missing despite a recorded move. | Follow ["A record that cannot be repaired"](session-move.md#a-record-that-cannot-be-repaired); this command cannot choose a path. |
 | `value_too_large` | A session's record, or the names of the sessions it replaced, would no longer fit into one value. The write was not made, and the call was told to try again. | Keep the session id and its report for the read service's repair. A repeated call fails the same way while the value is too large. Do not edit the record. |
 | `renewal_late` | No pass has gone through all lists for more than an hour, or no replica reports one: the passes stand still, or the log takes nothing. Every list ends after three days without these passes. | Restore the read service, its access to `envoy_session_records`, and the log's writes. The alarm ends with the next pass that goes through. |
 | `list_old` | A list that must be renewed could not be, and the log last took it more than 48 hours ago. | Restore the log's writes within a day. Do not write a list by hand. |

@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -763,6 +765,117 @@ func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinThirtySeconds(t *te
 	}
 	toB := jsonPost(postTo(channelB))
 	b.post(t, toB).served(t, "a post to "+channelB+", which the owner kept", toB, slackValue)
+}
+
+func TestAProjectOutageSendsNoCredentialThroughTheProxy(t *testing.T) {
+	for _, row := range []struct {
+		name, secret, value string
+		project             projectaccesstest.Row
+	}{
+		{"public project", privToken, privValue, projectaccesstest.Row{Visibility: "public", Owner: slackOwner}},
+		{"channel restricted", slackName, slackValue, privateRow([]string{channelA}, slackPerson)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: row.project})
+			m.dispatch.SetMemberKind(slackPerson, "full")
+			access := m.Projects.(*projectaccess.Client)
+			access.Keep(m.Store, nil, nil)
+			password := m.session(t, slackPerson, row.secret, privKey)
+			r := newServedRig(t, []string{slackAPIHost}, proxyrules.Rules{}, Options{Grants: m})
+			client := r.client(password)
+			t.Cleanup(client.CloseIdleConnections)
+			post := on(slackAPIHost, jsonPost(postTo(channelA)))
+			sendSlack(t, r, client, password, post).served(t, "before the outage", post, row.value)
+			if err := access.AwaitKept(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+
+			m.dispatch.SetDown(true)
+			m.clock.Advance(time.Minute)
+			calls, arrivals := m.dispatch.ProjectCalls(), len(r.requests())
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+slackAPIHost+post.path, strings.NewReader(post.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+password)
+			request.Header.Set("Content-Type", slackJSON)
+			response, err := client.Do(request)
+			status := 0
+			if response != nil {
+				status = response.StatusCode
+				response.Body.Close()
+			}
+			if got := len(r.requests()) - arrivals; got != 0 {
+				t.Errorf("the destination received %d additional calls during the outage; want zero", got)
+			}
+			if m.dispatch.ProjectCalls() == calls {
+				t.Error("the proxy did not try to check the project's access during the outage")
+			}
+			if err == nil && status != http.StatusServiceUnavailable {
+				t.Errorf("the call during the outage answered HTTP %d; want 503", status)
+			}
+			t.Logf("outage status=%d, credential-bearing destination arrivals before=%d, new destination arrivals=%d", status, arrivals, len(r.requests())-arrivals)
+		})
+	}
+}
+
+type beforeProxyValues struct {
+	*slackMachine
+	before func(string)
+}
+
+func (m *beforeProxyValues) AirlockValues(ctx context.Context, grant string) (map[string]requests.AirlockSecret, string, error) {
+	m.before(grant)
+	return m.Machine.AirlockValues(ctx, grant)
+}
+
+func TestTheProxySendsNoPrivateValueWhenMembershipFailsAfterConnectionCheck(t *testing.T) {
+	m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{
+		privKey: privateRow([]string{channelA}, slackPerson),
+	})
+	m.dispatch.SetMemberKind(slackPerson, "full")
+	access := m.Projects.(*projectaccess.Client)
+	access.Keep(m.Store, nil, nil)
+	first := m.session(t, slackPerson, privToken, privKey)
+	second := m.session(t, slackPerson, privToken, privKey)
+	target, err := m.ProxyPlaceholderGrant(t.Context(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusCall atomic.Int64
+	stopMembership := sync.OnceFunc(func() {
+		m.clock.Advance(time.Minute)
+		m.dispatch.WhileOnItsWay(privKey, func() {
+			statusCall.Store(int64(m.dispatch.ProjectCalls()))
+			m.dispatch.SetProjectsDown(true)
+		})
+	})
+	grants := &beforeProxyValues{slackMachine: m, before: func(grant string) {
+		if grant == target {
+			stopMembership()
+		}
+	}}
+	r := newServedRig(t, []string{slackAPIHost}, proxyrules.Rules{}, Options{Grants: grants})
+	firstClient, secondClient := r.client(first), r.client(second)
+	t.Cleanup(firstClient.CloseIdleConnections)
+	t.Cleanup(secondClient.CloseIdleConnections)
+	post := on(slackAPIHost, jsonPost(postTo(channelA)))
+	sendSlack(t, r, firstClient, first, post).served(t, "with live membership", post, privValue)
+	if err := access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	got := sendSlack(t, r, secondClient, second, post)
+	if asked := statusCall.Load(); asked == 0 || int64(m.dispatch.ProjectCalls()) <= asked {
+		t.Fatalf("the values read did not reach the membership question after private status; status call=%d, project calls=%d", asked, m.dispatch.ProjectCalls())
+	}
+	if got.status != http.StatusServiceUnavailable || len(got.seen) != 0 {
+		t.Fatalf("proxy call during unavailable membership answered %d and reached the destination %d times; want 503 and no arrivals", got.status, len(got.seen))
+	}
+
+	m.dispatch.SetProjectsDown(false)
+	m.clock.Advance(time.Minute)
+	sendSlack(t, r, secondClient, second, post).served(t, "on the same grant after membership confirmation", post, privValue)
 }
 
 // The real machine's projects and people: PRIV and TEAM are private and slackOwner's; the

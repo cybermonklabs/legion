@@ -205,7 +205,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		if d.RetroRun > 0 || d.Phase == phase.Retro {
 			words.task += d.StepGuidance()
 		}
-		composed := record.FirstPublish{Message: words.task, Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+		composed := record.FirstPublish{Message: claim.CommandWords(words.task), Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
 		if err != nil || written != composed || len(words.news) == 0 {
 			return err

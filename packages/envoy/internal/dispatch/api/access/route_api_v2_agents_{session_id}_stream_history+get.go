@@ -12,8 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: routing.Caller{Kind: routing.CallerPerson},
-		Sight: routing.SightFiltered,
-		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, RefuseReadOnly: true},
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
 			"A cursor that the session gave for a picture is answered with one piece of the picture's bytes in image, " +
@@ -44,6 +44,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HistoryUnanswered, Code: apicode.AgentHistoryNoAnswer},
 			{Condition: apicode.HistoryUnavailable, Code: apicode.StreamUnavailable},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

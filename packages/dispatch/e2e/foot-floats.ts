@@ -1,6 +1,7 @@
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { createIssue, createProject, seedQueued } from "./api";
+import { untilTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
 
@@ -19,6 +20,12 @@ export async function serveNextBuild(page: Page): Promise<void> {
       } satisfies PageOfDashboardBuildV2,
     })
   );
+}
+
+export async function offerReload(page: Page): Promise<void> {
+  await untilTheShellListens(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
 }
 
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
@@ -59,8 +66,7 @@ export async function reloadWithBanner(
   path: string
 ): Promise<void> {
   await page.goto(path);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(updateBanner(page)).toBeVisible();
+  await offerReload(page);
   await expect(pendingWrites(page)).toContainText(refusedKey);
 }
 

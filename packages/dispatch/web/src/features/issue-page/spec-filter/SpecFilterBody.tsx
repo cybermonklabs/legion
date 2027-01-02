@@ -25,6 +25,9 @@ import {
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { appKeymap } from "../../../hooks/keymap";
+import { holdWhereItStands, moveTheScroll } from "../../../lib/readers-place";
+import { focusIsLoose } from "../../../lib/roving";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -41,7 +44,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { holdWhereItStands, moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -53,8 +55,6 @@ import {
   pagedRoute,
   parseNodeReference,
 } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
-import { focusIsLoose } from "../../shell/roving";
 import { treeItemOf, useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";

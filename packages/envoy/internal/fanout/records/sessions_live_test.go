@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/records"
@@ -109,4 +111,33 @@ func TestLiveASessionsRecordSaysItsNewestEntryAndWhatIsHandled(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("a record without its form", unread, "unreadable")
+}
+
+func TestLiveASessionWithoutAListIsLookedForInTheIndexTwice(t *testing.T) {
+	t.Parallel()
+	r, name := newRig(t), named(3, true)
+	duty, _, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.compared(duty.StoreID)
+	asked := make(chan *nats.Msg, 64)
+	if _, err := r.conn.ChanSubscribe("$JS.API.STREAM.INFO.KV_"+topology.SessionRecordsBucket, asked); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := records.NewSessions(r.cfg.Records, look.Ancestry{}).Recorded(r.ctx, name()); err != nil || got.Newest != nil {
+		t.Fatalf("a session without a list: %+v %v", got, err)
+	}
+	if err := r.conn.FlushWithContext(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var looks int
+	for range len(asked) {
+		if strings.Contains(string((<-asked).Data), "subjects_filter") {
+			looks++
+		}
+	}
+	if looks != 2 {
+		t.Errorf("fan-out asked the index of the session records %d times, want 2: its second look goes by no earlier answer", looks)
+	}
 }

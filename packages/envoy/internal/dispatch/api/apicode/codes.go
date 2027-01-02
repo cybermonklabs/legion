@@ -57,7 +57,7 @@ var (
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType, "A JSON write's Content-Type is neither application/json nor a +json type.")
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound, "This Dispatch process is reading no body of the caller's under that request key.")
 	NotAuthor       = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
-	NotFound        = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers the few addresses that a released client calls before any build serves them.")
+	NotFound        = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it.")
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
 	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
 	NULCharacter             = both("NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")
@@ -70,7 +70,7 @@ var (
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict, "A write's precondition no longer holds: for example the comment body's ETag changed after the caller read it, or a document edit names blocks or a version that changed. Nothing is written; read again and retry.")
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest, "The request body could not be read to its end.")
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, "The request body is larger than the route's limit.")
-	ShuttingDown          = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work and takes no new subscription to Dispatch's event stream.")
+	ShuttingDown          = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work, takes no new subscription to Dispatch's event stream and ends the comparison of a question without a result.")
 	StateStale            = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	ThreadIDInput         = both("THREAD_ID_INPUT", http.StatusBadRequest, "The thread id in the path is not a whole UUID.")
 	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its

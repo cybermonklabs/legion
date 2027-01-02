@@ -1,13 +1,13 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -200,6 +200,9 @@
- 	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: s.info.LogID}
- 	if missing {
- 		next.Before = s.older
-+		if s.older != "" {
-+			next.Value = s.older
-+		}
+@@ -255,6 +255,9 @@
+ 		before = s.older
  	}
- 	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
- 	named := func(logID string) bool { return logID == lost }
+ 	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
++	if s.missing && s.older.Loss != "" {
++		next.Value = s.older.Loss
++	}
+ 	if s == l.log && l.renewed {
+ 		next.Value = l.renewal(next.Before)
+ 	}

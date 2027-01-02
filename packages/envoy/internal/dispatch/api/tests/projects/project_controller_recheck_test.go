@@ -5,6 +5,8 @@ package projects_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestControllerP0RecheckedInTheWritePhase holds the PATCH's second controller check, the one at
@@ -39,8 +45,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 		{
 			name: "cleared", fields: map[string]any{"priority": 2}, body: map[string]any{"priority": 0},
 			change: func(t *testing.T) *string {
-				cleared := rig.AsPerson(t, http.MethodPut, apitest.ControllerAPIPath(project), map[string]any{"session": nil})
-				apitest.RequireTaken(t, "clear by a person during the write", cleared, http.StatusOK)
+				apitest.SeedExec(t, rig.Database, "clear the controller during the write", `update project_controllers set session = null where project_key = $1`, project)
 				return nil
 			},
 		},
@@ -48,7 +53,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 			name: "replaced", body: map[string]any{"parent": parent.Key},
 			change: func(t *testing.T) *string {
 				revision++
-				rig.PublishRevision(t, project, new(second), revision)
+				apitest.SeedExec(t, rig.Database, "replace the controller during the write", `update project_controllers set session = $2, published_session = $2, publication_revision = $3 where project_key = $1`, project, second, revision)
 				return new(second)
 			},
 		},
@@ -84,6 +89,58 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 
 			revision++
 			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), revision)
+		})
+	}
+}
+
+func TestAWriteThatWaitedMayGiveP0ByWhatItFindsThen(t *testing.T) {
+	t.Parallel()
+	const project = apitest.BrokerTestProject
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{})
+	rig.SaySession("writer", project, apitest.BrokerTestSession)
+	prioritize := func(priority int) func(*testing.T, string) {
+		return func(t *testing.T, parent string) {
+			apitest.SeedExec(t, rig.Database, "change the parent's priority during the wait", `update issues set priority = $1 where key = $2`, priority, parent)
+		}
+	}
+	for _, test := range []struct {
+		name     string
+		priority int
+		change   func(t *testing.T, parent string)
+		refused  bool
+	}{
+		{"its new parent became P0", 1, prioritize(0), true},
+		{"its new parent is P0 no more", 0, prioritize(1), false},
+		{"its session became the project's controller", 0, func(t *testing.T, _ string) {
+			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parent := rig.Issue(t, apitest.OtherControllerProject, "Parent where "+test.name, map[string]any{"priority": test.priority}).Key
+			issue := rig.Issue(t, project, "Child where "+test.name, nil).Key
+			held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+			})
+			if err != nil {
+				t.Fatalf("hold the issue: %v", err)
+			}
+			release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+			testcleanup.Add(t, release)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- rig.Send(t, "writer", http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": parent})
+			}()
+			if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the move under the parent", answered); early {
+				t.Fatalf("the move answered while its issue was busy: %d %s", response.Code, response.Body)
+			}
+			test.change(t, parent)
+			release()
+			response := testwait.Receive(t, "the move to answer once its issue is free", answered)
+			if test.refused {
+				apitest.RequireP0Refusal(t, response)
+			} else {
+				apitest.RequireTaken(t, "the move under the parent", response, http.StatusOK)
+			}
 		})
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type branchCommitConfirmations struct {
@@ -242,8 +243,8 @@ func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *s
 	if after := apitest.CountRows(t, database, stateEvents, issues); after != before {
 		t.Errorf("the refused write stored %d issue events, want none", after-before)
 	}
-	if messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = any($1)`, issues); messages != 0 {
-		t.Errorf("the refused write stored %d messages, want none", messages)
+	if posts := apitest.CountRows(t, database, `select count(*) from comments where issue_key = any($1)`, issues); posts != 0 {
+		t.Errorf("the refused write stored %d posts, want none", posts)
 	}
 }
 
@@ -457,8 +458,14 @@ func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
 			parked := &closeRig{
 				database: rig.Database, handler: rig.Handler, closing: documents, cases: map[string]string{"verification.md": verification},
 			}
-			parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
-			response := sendClose(t, rig)
+			publish := parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- sendClose(t, rig) }()
+			testwait.Eventually(t, "the close to answer, or to wait for the write", func() bool {
+				return len(answered) == 1 || rig.Database.Pool.WritersInMemoryForTest() == 1
+			})
+			publish()
+			response := testwait.Receive(t, "the close to answer", answered)
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "d1") {
 				t.Errorf("the close answered %d %s, want %d and d1 named", response.Code, response.Body.String(), http.StatusConflict)
 			}

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A plan can get a new agent while its issue's pod runs, and that agent now starts at once. Before, the
+  pod had no slot for the agent, so its start waited for a new pod, and the new pod waited for each task
+  that had begun. When such a task waited for the new agent's task, neither could go on until the wait
+  ran out. Each issue pod is now built with sixteen free places, and an agent that the pod lacks takes
+  one. Each place costs one Secret and one launcher connection, and no CPU or memory request. Also, an
+  open pod update no longer holds back tasks that have not begun while an agent of the pod waits for
+  something other than a job of its own. A pod from before this release has no free places.

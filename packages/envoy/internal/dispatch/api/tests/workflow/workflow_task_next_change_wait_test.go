@@ -524,7 +524,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		notices := taskNoticeDeliveries(t, f)
 		count := 0
 		for _, notice := range notices {
-			if notice.Target == "session:"+architect.Token && notice.Type == "message.created" && strings.Contains(notice.Body, "`"+receipt+"`") {
+			if notice.Target == "session:"+architect.Token && notice.Type == "comment.created" && strings.Contains(notice.Body, "`"+receipt+"`") {
 				count++
 			}
 		}

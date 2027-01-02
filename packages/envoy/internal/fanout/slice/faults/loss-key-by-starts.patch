@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -239,7 +239,7 @@
- 	var highest look.Known
- 	err = l.places(ctx, func(place native.FanoutPlace) {
+@@ -443,7 +443,7 @@
+ 	var named []look.Known
+ 	err := l.places(ctx, func(place native.FanoutPlace) {
  		for _, known := range []look.Known{
 -			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
-+			lookStart(place),
++			look.StartOf(place),
  			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
  		} {
- 			if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
+ 			if known.LogID == logID && known.Seq > 0 && known.StoredAt > 0 {

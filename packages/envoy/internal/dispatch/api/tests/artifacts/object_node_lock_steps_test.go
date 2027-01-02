@@ -7,20 +7,20 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestEveryObjectNodeWriterTakesTheStoreLockOrder holds the create sites that write an ask's
-// and a message's node, in its project or between its parties, and the removal that states a
+// node, a direct post's node between its parties, and the removal that states a
 // document's node gone, to the store's lock order, as TestEveryApiStoreWriterTakesTheStoreLockOrder
 // holds the comment paths, with the same machinery: each path lists its steps in the order it
 // takes them, the list is checked against the written order (requireTheWrittenOrderAdmits), and
 // each step is held in turn while the path's own backend is read at the statement it waits at and
-// the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question and a
-// message on an issue, an approval request, the ask a settled document's new
-// ask block opens (asks.Open writes all three), a broadcast's copy (writeBroadcast), a session's reply to a
-// message (insertSessionReply) and the removal of an untouched document (removeArtifact), once of
+// the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question on an
+// issue, an approval request, the ask a settled document's new
+// ask block opens (asks.Open writes all three), a broadcast's copy (writeBroadcast) and the removal of an
+// untouched document (removeArtifact), once of
 // a document no lens stands on and once of one a lens with a finding stands on, whose lens cascade
 // that removal is held at between the row's delete and the event (lensedDocumentRemoval). The
 // issue create and a document's upload, which write their object's node before the block index
@@ -35,11 +35,10 @@ import (
 // (holdTableWrites).
 //
 // Its controls are the ask create's node write skipped (asks/open.go): held at the ask's node, the
-// path then waits at the author follow's node write rather than its own, or at none; the session
-// reply's node write moved after its row (api/conversations/message_delivery.go insertSessionReply): held at the
-// reply's node, the path then already holds the lock its row takes, and held at its row, it holds
-// no lock of its node; the removal's gone statement moved after the row's delete
-// (api/documents/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved
+// path then waits at the author follow's node write rather than its own, or at none; the removal's
+// gone statement moved after the row's delete (api/documents/artifact_removal.go): held at the document's
+// node, the path then already holds the lock its row takes, and held at its row, it holds no lock
+// of its node; the removal's lens cascade moved
 // before the row's delete, where it reads no stale lens and writes nothing, so held at the
 // finding's node row the path never waits there; and the cascade run in a transaction of its own
 // after the removal commits, which held at either node row of the cascade holds no lock of the
@@ -49,24 +48,20 @@ import (
 func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for _, writer := range []apitest.StoreWriter{
 		rig.ObjectCreate("the ask create on an issue", "the ask", "asks", "insert into asks (",
 			[]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(rig.Issue))},
 			"/api/v1/issues/"+rig.Issue+"/asks", map[string]any{"question": "Does the lock order hold?"}),
-		rig.ObjectCreate("createStoredMessage on an issue", "the message", "messages", "insert into messages (",
-			[]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(rig.Issue))},
-			"/api/v1/issues/"+rig.Issue+"/messages", map[string]any{"body": "A message the lock steps hold."}),
 		rig.ApprovalRequest(),
 		rig.AskBlockSettle(t),
 		rig.BroadcastCopy(),
-		rig.SessionReply(),
 		rig.DocumentRemoval(),
 		rig.LensedDocumentRemoval(),
 	} {
 		t.Run(writer.Name, func(t *testing.T) {
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
-			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+			locksteps.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
 }

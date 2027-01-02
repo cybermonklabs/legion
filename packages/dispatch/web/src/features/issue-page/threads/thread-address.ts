@@ -1,43 +1,22 @@
-import type { MessageRead } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
+import { replyTargets } from "../../conversation/composer-model";
 import { isDaemon } from "../../dashboard/unread-replies";
-import { isThreadsOnly } from "../agents-only";
-import type { ContinuedFollowing } from "../slots/following";
 import type { ThreadChoice } from "./ThreadChoices";
-import { type ThreadRecord, threadRecords } from "./thread-records";
+import type { ThreadRecord } from "./thread-records";
+
+function isNote(root: CommentWithTrees): boolean {
+  return (
+    root.note === true ||
+    (root.moved === true && root.author.kind === "session" && replyTargets(root).length === 0)
+  );
+}
 
 export function recordChoice(record: ThreadRecord, project: string): ThreadChoice {
-  return record.kind === "message" &&
+  return record.kind === "comment" &&
     record.threadWriters.length === 0 &&
-    record.root.target !== null &&
+    !record.threadOnText &&
+    !isNote(record.root) &&
     !isDaemon(record.root.author, project)
     ? "agents"
     : "all";
-}
-
-export function messageRecord(
-  id: string,
-  messages: readonly MessageRead[] | undefined,
-  _project: string
-): string | undefined {
-  const thread = messages?.find(
-    ({ message, replies }) => message.id === id || (replies ?? []).some((reply) => reply.id === id)
-  );
-  if (thread === undefined || !isThreadsOnly(thread)) return undefined;
-  return threadRecords(thread).find(
-    (record) =>
-      record.root.id === id || record.replies.some((reply: { id: string }) => reply.id === id)
-  )?.id;
-}
-
-export interface EntryFocus extends Partial<ContinuedFollowing> {
-  readonly threadEntry: string;
-}
-
-export function focusedEntry(state: unknown): string | undefined {
-  return typeof state === "object" &&
-    state !== null &&
-    "threadEntry" in state &&
-    typeof state.threadEntry === "string"
-    ? state.threadEntry
-    : undefined;
 }

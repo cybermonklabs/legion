@@ -298,25 +298,37 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 // by its size: 1 up to 64 MB, 2 up to 512 MB, 3 up to pg_textsearch's largest of 4,095 MB.
 const (
 	searchIndexStepSegments = 8
-	searchIndexStepLevels   = 3
+	SearchIndexStepLevels   = 3
 )
 
 // SearchIndexLevelFull is whether CompactFullSearchIndex joins segments of an index with these at its levels:
-// whether one of the first searchIndexStepLevels levels has enough for a step. The segments above them have
+// whether one of the first SearchIndexStepLevels levels has enough for a step. The segments above them have
 // more than 512 MB each, so a step there would read up to 32 GB, and some of them no step can join. So they stay
 // until the index is built anew, and each makes a search up to about 1.5 ms slower.
 func SearchIndexLevelFull(levels []int32) bool {
-	return slices.ContainsFunc(levels[:min(len(levels), searchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
+	return slices.ContainsFunc(levels[:min(len(levels), SearchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
 }
 
 // CompactFullSearchIndex is CompactSearchIndex for an index that leaves its joins to the steps. It joins
-// nothing where no level is full (SearchIndexLevelFull). It looks under the lease, because another process's
-// step since the caller's look would leave a step of more than 4 GB as the next one. So a step joins 4 GB at
-// most, but for the segments of an index that was built with the option on: those all have level 0, whatever
-// their size. A limit above 0 takes the place of the step's statement_timeout where a cut step loses no page
-// (searchIndexStepLimitQuery).
-func (s *Store) CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (step SearchIndexStep, err error) {
-	return s.compactSearchIndex(ctx, index, SearchIndexLevelFull, limit)
+// nothing where no level is full (SearchIndexLevelFull), or where segments were joined since the caller counted
+// them: another process's step would leave a step of more than 4 GB as the next one, or old pages that the
+// caller knows nothing of, for which its limit can be too long. It looks under the lease, and the caller counts
+// again. So a step joins 4 GB at most, but for the segments of an index that was built with the option on: those
+// all have level 0, whatever their size. A limit above 0 takes the place of the step's statement_timeout where a
+// cut step loses no page (searchIndexStepLimitQuery).
+func (s *Store) CompactFullSearchIndex(ctx context.Context, counted SearchIndexLevels, limit time.Duration) (step SearchIndexStep, err error) {
+	return s.compactSearchIndex(ctx, counted.Index, func(levels []int32) bool {
+		return SearchIndexLevelFull(levels) && !searchIndexJoinedSince(counted.Levels, levels)
+	}, limit)
+}
+
+// searchIndexJoinedSince is whether segments of an index with these at its levels now were joined since counted. A
+// join changes the number at a level above the lowest, and without one only the lowest gains segments.
+func searchIndexJoinedSince(counted, levels []int32) bool {
+	if len(counted) == 0 || len(levels) == 0 {
+		return len(counted) != len(levels)
+	}
+	return levels[0] < counted[0] || !slices.Equal(levels[1:], counted[1:])
 }
 
 func (s *Store) compactSearchIndex(ctx context.Context, index string, due func(levels []int32) bool, shortLimit time.Duration) (step SearchIndexStep, err error) {
@@ -507,6 +519,21 @@ func (s *Store) SearchItemsUnwritten(ctx context.Context) (unwritten SearchItems
 		return unwritten, fmt.Errorf("read the notes of search_items_unwritten: %w", err)
 	}
 	return unwritten, nil
+}
+
+// SearchItemsUnwrittenRows counts the notes in search_items_unwritten, no further than
+// SearchItemsUnwrittenKept. It counts those too that SearchItemsUnwritten leaves out because an open
+// transaction keeps them from being cleared, since a search of the one keyword list scores their rows
+// all the same.
+func (s *Store) SearchItemsUnwrittenRows(ctx context.Context) (rows int, err error) {
+	err = s.Pool.QueryRow(ctx, `select count(*) from (select from search_items_unwritten limit $1) n`, SearchItemsUnwrittenKept).Scan(&rows)
+	switch {
+	case ReadSQLState(err).Is(pgerrcode.UndefinedTable):
+		return 0, ErrNoSearchItemsUnwritten
+	case err != nil:
+		return 0, fmt.Errorf("count the notes of search_items_unwritten: %w", err)
+	}
+	return rows, nil
 }
 
 const (

@@ -224,7 +224,7 @@ export function dispatchRecordSubjectParts(subject: string):
     !PROJECT_KEY_PATTERN.test(project) ||
     !ISSUE_EVENT_KEY.test(issueKey) ||
     (wrapped !== undefined && wrapped.project !== project) ||
-    (kind !== "plan" && kind !== "step") ||
+    (kind !== "plan" && kind !== "step" && kind !== "milestone") ||
     verb !== "recorded" ||
     extra.length !== 0
   ) {

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -422,7 +422,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
+	if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), holder); err != nil {
 		t.Fatalf("hold alice's lock: %v", err)
 	}
 	tied := make(chan error, 1)
@@ -486,19 +486,19 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		"e0000002-0000-4000-8000-000000000002",
 	} {
 		apitest.SeedExec(t, p.rig.Database, "a direct message for alice's session", `
-			insert into messages (id, author, body, target)
-			values ($1, $2::jsonb, 'A private first line.', $3)
-		`, id, apitest.IdPrefixAuthor, "session:"+apitest.BrokerTestSession)
+			insert into comments (id, direct_session_id, author, body)
+			values ($1, $3, $2::jsonb, 'A private first line.')
+		`, id, apitest.IdPrefixAuthor, apitest.BrokerTestSession)
 	}
 	const issueMessage = "e0000004-0000-4000-8000-000000000001"
 	apitest.SeedExec(t, p.rig.Database, "an issue message", `
-		insert into messages (id, issue_key, author, body)
-		values ($1, $2, $3::jsonb, 'A message on the issue.')
+		insert into comments (id, issue_key, author, body, moved)
+		values ($1, $2, $3::jsonb, 'A message on the issue.', true)
 	`, issueMessage, p.key, apitest.IdPrefixAuthor)
 	bob, alice := p.tokens(t, []string{})
 	bobPerson := apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs person token", []string{model.ScopePerson})
-	for _, version := range []string{"v1", "v2"} {
-		read := "/api/" + version + "/messages/e0000002?session=" + apitest.BrokerTestSession
+	for _, posts := range []string{"/api/v1/messages/", "/api/v2/messages/", "/api/v1/comments/", "/api/v2/comments/"} {
+		read := posts + "e0000002?session=" + apitest.BrokerTestSession
 		own := apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, read, nil, alice.Token)
 		if apitest.ResponseCode(t, own) != "ID_AMBIGUOUS" || !strings.Contains(own.Body.String(), "A private first line.") {
 			t.Fatalf("alice's token should see the two candidates' first lines: status=%d body=%s", own.Code, own.Body.String())
@@ -510,7 +510,7 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		}
 		for _, id := range []string{issueMessage, issueMessage[:8]} {
 			apitest.WantStatus(t, "bob reads an issue message with an unused session parameter",
-				apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, "/api/"+version+"/messages/"+id+"?session="+apitest.BrokerTestSession, nil, bob.Token),
+				apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, posts+id+"?session="+apitest.BrokerTestSession, nil, bob.Token),
 				http.StatusOK)
 		}
 	}
@@ -522,9 +522,9 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 	const id = "e0000003-0000-4000-8000-000000000001"
 	const body = "A **private** direct message for the display tree test."
 	apitest.SeedExec(t, p.rig.Database, "a direct message for alice's session", `
-		insert into messages (id, author, body, target)
-		values ($1, $2::jsonb, $3, $4)
-	`, id, apitest.IdPrefixAuthor, body, "session:"+apitest.BrokerTestSession)
+		insert into comments (id, direct_session_id, author, body)
+		values ($1, $4, $2::jsonb, $3)
+	`, id, apitest.IdPrefixAuthor, body, apitest.BrokerTestSession)
 	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	checkStored := func(want bool) {
 		t.Helper()
@@ -592,7 +592,7 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 		ID string `json:"id"`
 	}](t, sent).ID
 	testserver.AwaitIntentsSettled(t, p.rig.Database, message)
-	apitest.SeedExec(t, p.rig.Database, "the listener took the direct message", `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, message, apitest.BrokerTestSession)
+	apitest.SeedExec(t, p.rig.Database, "the listener took the direct message", `update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1`, message, apitest.BrokerTestSession)
 	answers := "/api/v1/agents/" + apitest.BrokerTestSession + "/answers"
 	listed := apitest.WantStatus(t, "alice's token reads her own session's answers", apitest.AgentRequest(t, handler, http.MethodGet, answers, nil, alice.Token), http.StatusOK)
 	if !strings.Contains(listed.Body.String(), note) {
@@ -732,9 +732,9 @@ func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
 // and neither does a broker token of bob's own session that names a project rather than holding
 // the person scope. alice's own token, from another of her machines, reads them, and so does each
 // credential holding the person scope, which reads every direct conversation: bob's token holding
-// it, and the person-scoped broker tokens of alice's session and of bob's. A later build that keeps
-// a direct message as a comment writes the same conversation to the same log as comment events, and
-// each reader is held to the same rule on them.
+// it, and the person-scoped broker tokens of alice's session and of bob's. The log
+// keeps the message events that an earlier build wrote of the same conversation, and each reader is
+// held to the same rule on them.
 func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
 	for _, kept := range sessionPersonDirectThreads {
@@ -765,8 +765,8 @@ func testTheEventFeedsOfADirectConversation(t *testing.T, kept sessionPersonKept
 // another person's session that its own session took part in. bob's session, proved by his broker
 // token, took a delivery of alice's message, as a session that replaced hers would: his broker
 // token then reads that message's events, and still none of her reply, which never reached his
-// session. His personal token reads neither. The same holds for the comment events of a later build
-// and the delivery of a comment.
+// session. His personal token reads neither. The same holds for the message events of an earlier build
+// and the delivery of a message.
 func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 	t.Parallel()
 	for _, kept := range sessionPersonDirectThreads {
@@ -897,19 +897,19 @@ type sessionPersonKeptThread struct {
 
 var sessionPersonDirectThreads = []sessionPersonKeptThread{
 	{
-		name:     "kept as messages",
+		name:     "kept as comments",
 		write:    sessionPersonRig.writeDirectThread,
-		delivery: `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`,
+		delivery: `update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1`,
 	},
 	{
-		name:  "kept as comments by a later build",
-		write: sessionPersonRig.writeDirectComments,
-		delivery: `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-			values ($1, 'session:' || $2::text, 1, 'btw', $2::text, 'sent')`,
+		name:  "kept as messages by an earlier build",
+		write: sessionPersonRig.writeDirectMessages,
+		delivery: `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+			values ($1, 1, 'btw', $2::text, 'sent')`,
 	},
 }
 
-func (p sessionPersonRig) writeDirectComments(t *testing.T) sessionPersonDirectThread {
+func (p sessionPersonRig) writeDirectMessages(t *testing.T) sessionPersonDirectThread {
 	t.Helper()
 	written := sessionPersonDirectThread{
 		note:    "A note for the agent of alice alone, in the event feeds.",
@@ -918,19 +918,22 @@ func (p sessionPersonRig) writeDirectComments(t *testing.T) sessionPersonDirectT
 		replyID: "e0000005-0000-4000-8000-000000000002",
 	}
 	for _, post := range []struct {
-		id, body string
-		replyTo  *string
-	}{{written.message, written.note, nil}, {written.replyID, written.reply, &written.message}} {
-		apitest.SeedExec(t, p.rig.Database, "a later build's direct post", `
+		id, body, event, named string
+		replyTo                *string
+	}{
+		{written.message, written.note, "message.created", "target", nil},
+		{written.replyID, written.reply, "message.answered", "thread_target", &written.message},
+	} {
+		apitest.SeedExec(t, p.rig.Database, "an earlier build's direct message", `
 			with written as (
-				insert into comments (id, issue_key, author, body, reply_to)
-				values ($1, $2, $3::jsonb, 'A comment.', $4) returning id, author, created_at
+				insert into messages (id, author, body, target, in_reply_to)
+				values ($1, $2::jsonb, $3, 'session:' || $4::text, $5) returning *
 			)
 			insert into events (seq, type, actor, payload, notify)
-			select 0, 'comment.created', author, jsonb_build_object('id', id, 'issue_key', null, 'artifact_id', null,
-				'direct_session_id', $5::text, 'author', author, 'body', $6::text, 'reply_to', $4, 'created_at', created_at), true
+			select 0, $6, author, jsonb_build_object('id', id, 'issue_key', null, 'author', author, 'body', body,
+				'in_reply_to', in_reply_to, 'created_at', created_at, $7::text, target), true
 			from written
-		`, post.id, p.key, apitest.IdPrefixAuthor, post.replyTo, apitest.BrokerTestSession, post.body)
+		`, post.id, apitest.IdPrefixAuthor, post.body, apitest.BrokerTestSession, post.replyTo, post.event, post.named)
 	}
 	written.marker = p.openMarker(t)
 	return written
@@ -978,24 +981,24 @@ func sessionPersonConversationEvents(t *testing.T, events []sessionPersonFeedEve
 	t.Helper()
 	count := 0
 	for _, event := range events {
-		if event.IssueKey != nil {
-			continue
-		}
-		if strings.HasPrefix(event.Type, "comment.") {
-			count++
-			continue
-		}
-		if !strings.HasPrefix(event.Type, "message.") {
+		if event.IssueKey != nil || !strings.HasPrefix(event.Type, "comment.") && !strings.HasPrefix(event.Type, "message.") {
 			continue
 		}
 		var named struct {
-			Target       *string `json:"target"`
-			ThreadTarget string  `json:"thread_target"`
+			DirectSessionID *string `json:"direct_session_id"`
+			Target          *string `json:"target"`
+			ThreadTarget    string  `json:"thread_target"`
 		}
 		if err := json.Unmarshal(event.Payload, &named); err != nil {
 			t.Fatalf("decode the payload of a %s event: %v", event.Type, err)
 		}
-		if named.ThreadTarget == "session:"+apitest.BrokerTestSession || named.Target != nil && *named.Target == "session:"+apitest.BrokerTestSession {
+		if strings.HasPrefix(event.Type, "comment.") {
+			if core.Deref(named.DirectSessionID) == apitest.BrokerTestSession {
+				count++
+			}
+			continue
+		}
+		if target := "session:" + apitest.BrokerTestSession; named.ThreadTarget == target || core.Deref(named.Target) == target {
 			count++
 		}
 	}
