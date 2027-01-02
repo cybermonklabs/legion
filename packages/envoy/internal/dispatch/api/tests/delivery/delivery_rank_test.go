@@ -499,7 +499,7 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), gate, store.IssueOwner(moving)); err != nil {
+	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -509,8 +509,9 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
 		}, "alice")
 	}()
@@ -538,7 +539,7 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if _, err := gate.Exec(t.Context(), `select 1 from projects where key = 'CORE' for no key update`); err != nil {
+	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -546,8 +547,9 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+b, map[string]any{"status": "backlog"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(t.Context()); err != nil {
