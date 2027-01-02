@@ -437,7 +437,7 @@ func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 	if !slices.Equal(out.Exited, []string{call}) || len(out.Missing) != 0 || len(out.Live) != 0 {
 		t.Fatalf("Reconcile answered %+v; want the call it ended exited", out)
 	}
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/handoff")
 }
 
 // A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
@@ -464,7 +464,7 @@ func TestEndProcessesClosesARightLeftOpenUnderADriverResult(t *testing.T) {
 	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
 		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
 	}
-	settledOnce(t, r, call, event.StatusMayHaveRun)
+	settledOnce(t, r, call, event.StatusMayHaveRun, "closed/handoff")
 }
 
 // A toolwrap that ends after the call's tool_started but before it confirms the release leaves a
@@ -505,7 +505,7 @@ func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
 	if rec := r.record(call); rec != nil {
 		t.Fatalf("the Run left the record %+v", rec)
 	}
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/handoff")
 }
 
 // An executor that closes while a call's toolwrap is held at its gate writes nothing more to the
@@ -751,7 +751,7 @@ func restartSettles(t *testing.T, r *rig, call string) {
 		_, kept := r.e.keptAttempt(r.sid, call)
 		return n > 0 && !kept && r.record(call) == nil
 	})
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/abort")
 }
 
 // A Run that names a directory other than the session's workspace is refused when the log is
@@ -797,7 +797,8 @@ func TestARunInAnotherDirectoryReservesNothing(t *testing.T) {
 
 // failNotStartedOnce runs call on an executor whose first not_started write fails, and checks
 // the state that leaves: no result, no record, the kept attempt with the proof that its gate
-// stayed shut, and the attempt's right still open.
+// stayed shut, and the attempt's right handed off to the helper the reaper made, which the Run
+// aborted. The log never closes a consumed right on the gate's proof.
 func failNotStartedOnce(t *testing.T, r *rig, call string) {
 	t.Helper()
 	log := &failingNotStarted{Log: r.log}
@@ -815,14 +816,16 @@ func failNotStartedOnce(t *testing.T, r *rig, call string) {
 	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
 		t.Fatalf("the Run kept %+v, %v; want the attempt with the proof that its gate stayed shut", kept, ok)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); len(rights) != 1 || strings.HasPrefix(rights[0], "closed") {
-		t.Fatalf("the call's rights are %v; want its one right still open", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its one right handed off to the aborted helper", rights)
 	}
 }
 
-// settledOnce checks that the call ended once, with the status given, that its one consumed right
-// closed as an abort, that no tool ran, and that no attempt is still kept for it.
-func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
+// settledOnce checks that the call ended once, with the status given, that its one right reads
+// right, that no tool ran, and that no attempt is still kept for it. A Run that aborted the helper
+// handed the right off ("closed/handoff"); a right left consumed by a Run that stopped first is
+// closed by the settle.
+func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus, right string) {
 	t.Helper()
 	if fileExists(r.file("ran")) {
 		t.Fatal("the tool ran")
@@ -830,8 +833,8 @@ func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
 	if res, n, _ := r.log.result(t, r.sid, call); n != 1 || res.Status != status {
 		t.Fatalf("the log holds %d results for the call (%+v); want one %s", n, res, status)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
-		t.Fatalf("the call's rights are %v; want its one consumed right closed as an abort", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{right}) {
+		t.Fatalf("the call's rights are %v; want its one right %s", rights, right)
 	}
 	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
 		t.Fatalf("the settled call still keeps its attempt %+v", kept)

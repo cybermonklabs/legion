@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -518,7 +519,17 @@ func TestAStandaloneLaunchWhoseExecFailsStaysOwed(t *testing.T) {
 				if state := openTicketState(t, r, incarnation, attempt); state != "" {
 					t.Fatalf("the right of a call whose tool ran is still %q; want it handed off, or this control shows nothing", state)
 				}
+				if at := reaperRecord(t, r, attempt); at.State != reaper.StateStarted || at.Child.PID <= 0 || at.LeafID != 0 {
+					t.Fatalf("the standalone reaper recorded the launch as %+v; want a started child in no leaf", at)
+				}
 				return
+			}
+			// The reaper's own record says why nothing can close the right: the clone was made,
+			// its exec failed for the file's format, and a standalone reaper made it in no leaf.
+			// An answer lost on the socket leaves no such record.
+			if at := reaperRecord(t, r, attempt); at.State != reaper.StateFailed || !at.Cloned || at.LeafID != 0 || at.LeafEmpty ||
+				!strings.Contains(at.ExecError, "exec format error") {
+				t.Fatalf("the standalone reaper recorded the launch as %+v; want a failed clone with its exec format error, in no leaf", at)
 			}
 			if err == nil || errors.Is(err, ErrNoFork) || errors.Is(err, command.ErrNotStarted) {
 				t.Fatalf("Run with a toolwrap that cannot exec answered %v; want a call that may have run, not one that never cloned", err)
@@ -535,4 +546,19 @@ func TestAStandaloneLaunchWhoseExecFailsStaysOwed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// reaperRecord is the session's reaper's own record of one attempt, read through the generation
+// this executor holds.
+func reaperRecord(t *testing.T, r *rig, attempt uuid.UUID) reaper.Attempt {
+	t.Helper()
+	gen := r.e.openGenerationOf(r.sid)
+	if gen == nil {
+		t.Fatal("the executor holds no generation of the session")
+	}
+	at, err := attemptIn(gen.launcher, attempt)
+	if err != nil {
+		t.Fatalf("read the reaper's record of attempt %s: %v", attempt, err)
+	}
+	return at
 }

@@ -896,12 +896,15 @@ type supervisor struct {
 	attempt uuid.UUID
 	answers chan toolwrap.Ready
 	exited  chan struct{}
-	// handoff closes the call's launch right against the child the reaper made, once. It runs
-	// when the helper is released and answers that its tool runs, after the fenced tool_started,
-	// so the close adds no round trip between the plan and the start. An abort shuts the gate
-	// and hands nothing off: a call that ends not_started closes its right as an abort with the
-	// proof that its gate stayed shut, and one whose gate cannot be proven shut keeps its right
-	// consumed until the follower, the drain or a fence closes it.
+	// handoff closes the call's launch right against the child the reaper made, once. The right
+	// became that child when the reaper named it, whatever the helper does next, so every end of
+	// the supervisor hands it off: a release that answers the tool runs, after the fenced
+	// tool_started, so the close adds no round trip between the plan and the start, and an abort,
+	// which shuts the gate first. A call that ends not_started has its right handed off too. The
+	// log never closes a consumed right on the gate's proof, which is this executor's word; the
+	// handoff owes the drain's evidence that the child is gone, as any handoff does, and the stop
+	// completes on that evidence. A Run that stops before either keeps its right consumed for the
+	// next executor's adoption, the drain or a fence.
 	handoff func()
 }
 
@@ -985,12 +988,12 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
 	// Past this line a process exists. No failure below may claim nothing was cloned. The right
-	// is handed off against that process only when the helper is released and answers that its
-	// tool runs. An abort, or a release the helper refuses, hands nothing off. A call that then
-	// ends not_started closes its right as an abort, with the proof that its gate stayed shut.
-	// Any other end leaves the right consumed for the follower's settle, the drain or a fence.
-	// While the right is consumed the incarnation's evidence stays owed, as it must while the
-	// child lives.
+	// is handed off against that process when the helper is released, or when it is aborted,
+	// whatever it then answers: a call that ends not_started has its right handed off too, and
+	// the drain's evidence that the child is gone settles the handoff. A Run that stops before
+	// either leaves the right consumed for the next executor's adoption, the drain or a fence.
+	// While the right is consumed, or handed off without that evidence, the incarnation's
+	// evidence stays owed, as it must while the child may live.
 	launch.child = &child
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
 		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{}),
@@ -1086,11 +1089,14 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 	}
 }
 
-// abort shuts the gate and, if the helper outlives its grace, signals it. The helper is the
-// reaper's child, so this signals the pid rather than waiting on a process this executor does
-// not own: the ending still comes from the reaper's record, through s.exited.
+// abort shuts the gate, hands the right off to the helper the reaper made, and, if the helper
+// outlives its grace, signals it. The helper is the reaper's child, so this signals the pid rather
+// than waiting on a process this executor does not own: the ending still comes from the reaper's
+// record, through s.exited. The handoff comes before the wait, so the right's close does not wait
+// out the grace.
 func (s *supervisor) abort(grace time.Duration) {
 	_ = s.in.Close()
+	s.handOff()
 	select {
 	case <-s.exited:
 	case <-time.After(grace + toolwrap.KillBound):
