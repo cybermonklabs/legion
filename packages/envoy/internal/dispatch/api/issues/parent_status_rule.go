@@ -71,7 +71,7 @@ func LockIssueWriteOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 }
 
 func previewReopenAbove(ctx context.Context, q core.Queryer, writer core.IssueWriter, rule core.ParentStatusRule, above []string) ([]core.StatusChangeEntry, error) {
-	rows, err := issuekit.ReadIssueWriteRows(ctx, q, above)
+	rows, err := issuekit.ReadTreeIssueRows(ctx, q, above)
 	if err != nil {
 		return nil, err
 	}

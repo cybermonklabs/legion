@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
-		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksIssueTree},
 		Recovery:   core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),
 		Resource:   "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query: askroutes.CreateAskQuery{},

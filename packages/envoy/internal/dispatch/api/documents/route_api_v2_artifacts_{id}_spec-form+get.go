@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/spec-form", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		Read: core.ReadNoHistory,
 		Description: "Read the form of The Spec in one version of a document, with no side effect: version=<n>, or the latest settled version. " +
 			specFormText + "version is a version number from 1 to 2147483647 (the largest version number the store holds), and any " +
 			"other value is 400 INVALID_QUERY. Without it, a document with no settled version is 409 NO_VERSION. A file or an " +

@@ -31,6 +31,10 @@ var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
 
 var LockIssueOwnersForTest = LockIssueOwners
 
+var LoadIssuesOfDerivedEventsForTest = loadIssuesOfDerivedEvents
+
+var LockPatchOwnersAndParentForTest = lockPatchOwnersAndParent
+
 var LockPatchOwnersForTest = LockPatchOwners
 
 var NewLensForTest = NewLens
