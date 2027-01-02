@@ -54,6 +54,13 @@ import (
 // relayIssue is the issue every post of the rig is written on (seedIssue's project TT).
 const relayIssue = "T-1"
 
+func relayAPIOver(
+	t *testing.T, database *store.Store, broker *events.Broker, directory dispatchenvoy.Directory,
+) (http.Handler, api.Background) {
+	t.Helper()
+	return relayAPI(t, database, broker, nil, func(input *api.DepsInput) { input.EnvoyDirectory = directory })
+}
+
 func relayAPI(
 	t *testing.T, database *store.Store, broker *events.Broker, stand *envoytest.Envoy,
 	options ...func(*api.DepsInput),
