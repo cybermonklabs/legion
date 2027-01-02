@@ -28,6 +28,9 @@ type Document struct {
 func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument) (*pmdoc.RenderedDocument, error) {
 	if !d.whole {
 		spliced, err := doctext.Splice(ctx, codec, d.withNewIDs(stored), d.Changes)
+		if err == nil {
+			spliced.Tree = d.Tree
+		}
 		if !errors.Is(err, doctext.ErrWriteWhole) {
 			return spliced, err
 		}

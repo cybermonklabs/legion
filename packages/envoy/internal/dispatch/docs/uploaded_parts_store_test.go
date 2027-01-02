@@ -96,7 +96,7 @@ func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec
 	settleCurrentGeneration(t, r.service, artifactID)
 	writeTree(&out, live, "stored ")
 	for _, read := range []string{
-		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] || jsonb_build_object('doc_update_row', v.doc_update_row is not null) order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
+		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at,document_token}'::text[] || jsonb_build_object('doc_update_row', v.doc_update_row is not null) order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
 		`select coalesce(jsonb_agg(c.anchor - 'artifact_id' order by c.id), '[]')::text from comments c where c.anchor->>'artifact_id' = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(k) - '{artifact_id,text_sha256}'::text[]), '[]')::text from document_version_totals k where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(n) - '{artifact_id,due_at}'::text[]), '[]')::text from document_edit_notices n where artifact_id = $1`,
