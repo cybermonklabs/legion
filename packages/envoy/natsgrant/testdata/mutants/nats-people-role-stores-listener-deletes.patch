@@ -6,15 +6,15 @@
 # must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -107,6 +107,7 @@
+@@ -122,6 +122,7 @@
  // stores and the presence records that earlier listeners wrote.
  func Listener(machineID string, storeWords []string) Permissions {
  	grant := listenerGrant(machineID, storeWords)
 +	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)
- 	for _, bucket := range bus.ListenerBuckets() {
- 		grant.Publish = append(grant.Publish, KVWrite(bucket)...)
+ 	for _, bucket := range []string{bus.LegionAgentBucket, bus.CIStateBucket, bus.MergeStateBucket} {
+ 		grant.Publish = append(grant.Publish, kvWriteFromLeader(bucket)...)
  	}
-@@ -891,7 +892,7 @@
+@@ -943,7 +944,7 @@
  	}
  	deny := slices.Clone(p.PublishDeny)
  	for _, entry := range p.Publish {

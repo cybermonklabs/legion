@@ -456,8 +456,8 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
 	h.topology(t, "apply", service("topology")).want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
 	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
-	const listenerState = "KV_" + topology.ListenerStateBucket
-	config := reader.stream(t, listenerState).Config
+	const listenerStore = "KV_" + topology.MergeStateBucket
+	config := reader.stream(t, listenerStore).Config
 	calls := []struct {
 		verb string
 		body any
@@ -473,7 +473,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	}{{service("listener"), 2}, {user("topology"), 2}, {user("admin"), 4}} {
 		client := h.open(t, login.identity)
 		for i, call := range calls {
-			if subject := jsAPI + "STREAM." + call.verb + "." + listenerState; operatorMade || i >= login.kept {
+			if subject := jsAPI + "STREAM." + call.verb + "." + listenerStore; operatorMade || i >= login.kept {
 				client.refused(t, subject, call.body)
 			} else {
 				client.api(t, subject, call.body, nil)
@@ -481,7 +481,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 		}
 	}
 	if operatorMade {
-		require.Equal(t, config, reader.stream(t, listenerState).Config, "a refused call changed the stream")
+		require.Equal(t, config, reader.stream(t, listenerStore).Config, "a refused call changed the stream")
 	}
 }
 

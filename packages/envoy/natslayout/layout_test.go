@@ -946,9 +946,10 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 }
 
 // No put of a record of a move crosses at any step, so only the operator of a hold, in the account that holds
-// the bucket, can write one. The read service's two leader reads cross into CATCHUP_STORE. Past those, the
-// reader accounts' stream info and CLIENTS' whole-API import of the first hold, no import reaches the bucket.
-func TestNoProgramWritesTheRecordsOfMovesAndTheReadServiceReadsThem(t *testing.T) {
+// the bucket, can write one. The two leader reads cross into CATCHUP_STORE for the read service and, at the
+// containment cut, into CLIENTS for the listeners. Past those, the reader accounts' stream info and CLIENTS'
+// whole-API import of the first hold, no import reaches the bucket.
+func TestNoProgramWritesTheRecordsOfMovesAndTheListenersAndTheReadServiceReadThem(t *testing.T) {
 	t.Parallel()
 	const records, puts = "KV_envoy_transfers", "$KV.envoy_transfers.>"
 	in, err := TopologyInputs()
@@ -967,13 +968,13 @@ func TestNoProgramWritesTheRecordsOfMovesAndTheReadServiceReadsThem(t *testing.T
 				require.Empty(t, streams, "%s's stream imports that reach %s", a.Name, records)
 				switch {
 				case strings.HasPrefix(a.Name, readerAccountPrefix):
-				case a.Name == "CATCHUP_STORE":
+				case a.Name == "CLIENTS" && step == StepFirstHold:
+					require.Contains(t, services, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"})
+				case a.Name == "CATCHUP_STORE", a.Name == "CLIENTS":
 					require.ElementsMatch(t, []ServiceImport{
 						{Subject: "$JS.API.STREAM.INFO.KV_envoy_transfers", From: holder},
 						{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_transfers", From: holder},
-					}, services, "CATCHUP_STORE's service imports that reach %s", records)
-				case a.Name == "CLIENTS" && step == StepFirstHold:
-					require.Contains(t, services, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"})
+					}, services, "%s's service imports that reach %s", a.Name, records)
 				default:
 					require.Empty(t, services, "%s's service imports that reach %s", a.Name, records)
 				}
@@ -1190,8 +1191,8 @@ func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []strin
 	return lost
 }
 
-// A listener answers its callers from the sessions' lists in the log, from presence, from the list of private
-// projects and from the role service. Every kind of listener reaches each of them at each step: a right without
+// A listener answers its callers from the sessions' lists in the log, from presence, from the records of moves,
+// from the list of private projects and from the role service. Every kind of listener reaches each of them at each step: a right without
 // a route gets no answer. Each of these rights on a store is also among the reviewed operations of its kind,
 // which the live tests drive.
 func TestEachReadOfAListenerHasARouteAtEveryStep(t *testing.T) {
@@ -1205,6 +1206,8 @@ func TestEachReadOfAListenerHasARouteAtEveryStep(t *testing.T) {
 		"$JS.API.STREAM.INFO.KV_envoy_presence",
 		presence,
 		"$JS.API.DIRECT.GET.KV_envoy_presence",
+		"$JS.API.STREAM.INFO.KV_envoy_transfers",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
 		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
 	}
@@ -1462,11 +1465,10 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": {"ROLE", "FANOUT"},
 				"$JS.API.STREAM.INFO.KV_envoy_transfers":  {},
 			}
-			if step == StepContainment {
-				const logInfo = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
-				shared[logInfo] = append(shared[logInfo], "CLIENTS")
-			}
 			for subject, others := range shared {
+				if step == StepContainment {
+					others = append(slices.Clone(others), "CLIENTS")
+				}
 				exporter := mustAccount(t, l, holderOf(l, strings.TrimPrefix(subject, "$JS.API.STREAM.INFO.")))
 				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == subject })
 				require.GreaterOrEqual(t, k, 0, "%s exports no %s", exporter.Name, subject)

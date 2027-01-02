@@ -121,6 +121,20 @@ func (h *hub) createPrivateProjects() {
 	}
 }
 
+// unfinishedPrivateProjects writes a project and not that the list is whole.
+func (h *hub) unfinishedPrivateProjects() {
+	h.t.Helper()
+	_, err := h.js.Publish("$KV."+bus.PrivateProjectsBucket+".VAULT", []byte("1"))
+	require.NoError(h.t, err)
+}
+
+// moves writes the login service's record of the moves of session.
+func (h *hub) moves(session string, record []byte) {
+	h.t.Helper()
+	_, err := h.js.Publish("$KV."+native.TransfersBucket+"."+session, record)
+	require.NoError(h.t, err)
+}
+
 // privateProjects writes the whole list as Dispatch does.
 func (h *hub) privateProjects(projects ...string) {
 	h.t.Helper()
@@ -347,12 +361,16 @@ func counted(counter *metrics.Counter, label, value string) int64 {
 	return total
 }
 
+var errHushed = errors.New("the fake answers nothing")
+
 type roleServiceFake struct {
 	mu      sync.Mutex
 	held    []native.RoleHeldBy
 	states  map[string]native.HolderState
+	nobody  native.LeaseResult
 	answer  native.RoleSendAnswer
 	garbled bool
+	silent  bool
 	asks    map[string]int
 	sends   []native.RoleSendRequest
 	service *nats.Subscription
@@ -392,6 +410,18 @@ func (s *roleServiceFake) garbles(garbled bool) {
 	s.garbled = garbled
 }
 
+func (s *roleServiceFake) hushes() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.silent = true
+}
+
+func (s *roleServiceFake) saysOfARoleThatNobodyHolds(result native.LeaseResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nobody = result
+}
+
 func (s *roleServiceFake) asked(verb string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -410,6 +440,9 @@ func (s *roleServiceFake) serve(question *nats.Msg) {
 		return
 	}
 	body, err := s.answerTo(verb, question)
+	if errors.Is(err, errHushed) {
+		return
+	}
 	reply := nats.NewMsg(question.Reply)
 	reply.Data = body
 	if err != nil {
@@ -423,6 +456,9 @@ func (s *roleServiceFake) answerTo(verb string, question *nats.Msg) ([]byte, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asks[verb]++
+	if s.silent {
+		return nil, errHushed
+	}
 	if s.garbled {
 		return []byte("{}"), nil
 	}
@@ -457,6 +493,9 @@ func (s *roleServiceFake) answerTo(verb string, question *nats.Msg) ([]byte, err
 					Holder: &native.RoleLeaseHolder{Session: held.Session, ClientInstanceID: held.ClientInstanceID, HolderState: s.states[held.Session]},
 				})
 			}
+		}
+		if s.nobody == native.LeaseResultUnavailable {
+			return native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: s.nobody, RetryAfterMs: 5000})
 		}
 		return native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
 	}

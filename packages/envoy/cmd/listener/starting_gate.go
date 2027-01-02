@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/programcalls"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -62,7 +63,7 @@ func (g *startingGate) ahead(next http.Handler) http.Handler {
 // v1API serves /v1 behind checkRefusalCodes, so the check also judges the 503s the starting gate
 // and API auth write before a route runs.
 func v1API(auth listenerAPIAuth, gate *startingGate, old *oldPrograms) http.Handler {
-	return checkRefusalCodes(old.ahead(gate.ahead(apiAuth(auth, gate))))
+	return checkRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.logger, gate.ahead(apiAuth(auth, gate)))))
 }
 
 // readyzHandler answers a probe, not a request it refuses, so its 503 names no code.

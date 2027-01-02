@@ -1,13 +1,22 @@
 package programcalls
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -230,4 +239,114 @@ func TestDispatchAsksTheRoleServiceItself(t *testing.T) {
 		h.send(dispatch, fields{"source": "dispatch", "target_session": "ses_b", "message": "hello", "role": "triage"}).says(t, http.StatusServiceUnavailable).Code)
 	require.Empty(t, h.roles.took())
 	require.Equal(t, int64(3), counted(h.front.counters.tryAgain, "cause", "dispatch_through_listener"))
+}
+
+func TestARoleMessageSaysWhoSentIt(t *testing.T) {
+	t.Setenv(finishedBodyLimitEnvVar, "1")
+	h := newHub(t)
+	h.heard()
+	h.privateProjects("VAULT")
+	h.follows("ses_a", []string{"CORE"})
+	h.runs("ses_a", "the sender")
+	h.follows("ses_hidden", []string{"VAULT"})
+	h.runs("ses_hidden", "secret work")
+	h.roles.holds("ses_a", "CORE", "review", native.HolderLive)
+	h.roles.answers(native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "event-1"})
+	h.open()
+	require.Equal(t, []string{"ses_a"}, listed(t, h.get(script, sessionsRoute)))
+	publish := func(caller Caller, message string) answer {
+		return h.publish(caller, fields{"source": "agent", "source_session": caller.Token.Session, "topic": coreTriage, "message": message})
+	}
+
+	publish(agent("ses_a", "CORE"), "hello").says(t, http.StatusAccepted)
+	publish(agent("ses_hidden", "VAULT", "CORE"), "hello").says(t, http.StatusAccepted)
+	took := h.roles.took()
+	require.Len(t, took, 2)
+	var shown, hidden contracts.Envelope
+	require.NoError(t, json.Unmarshal(took[0].Envelope, &shown))
+	require.NoError(t, json.Unmarshal(took[1].Envelope, &hidden))
+	require.Equal(t, &contracts.EnvelopeSender{SessionID: "ses_a", Title: "the sender", Roles: []string{"CORE.review"}, Machine: "box", Cwd: "/work/ses_a"}, shown.Sender)
+	require.Equal(t, &contracts.EnvelopeSender{SessionID: "ses_hidden"}, hidden.Sender)
+
+	shown.Sender = nil
+	size, _, err := copyrules.FinishedBody(shown)
+	require.NoError(t, err)
+	fits := strings.Repeat("a", int(copyrules.MaxFinishedBody-size))
+	require.Contains(t, publish(agent("ses_a", "CORE"), fits).says(t, http.StatusRequestEntityTooLarge).Error, "finished body")
+	require.Len(t, h.roles.took(), 2)
+}
+
+func TestARoleMessageThatIsNotKeptIsAnsweredAsSent(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.roles.answers(native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "event-1"})
+	h.open()
+	daemon := agent("ses_daemon", "CORE")
+	daemon.Daemon, daemon.DaemonProject = true, "CORE"
+	publish := fields{"source": "agent", "source_session": "ses_daemon", "topic": coreTriage, "message": "hello", "keep": false}
+
+	got := h.publish(daemon, publish)
+	require.False(t, got.says(t, http.StatusOK).Kept, got.body)
+	require.Equal(t, "event-1", got.says(t, http.StatusOK).EventID)
+	require.Equal(t, int64(1), counted(h.front.counters.roleSends, "delivery_status", "delivered"))
+	publish["keep"] = true
+	require.True(t, h.publish(daemon, publish).says(t, http.StatusAccepted).Kept)
+}
+
+func TestATokenThatCannotBeProvedIsRefusedBeforeWhatItsMessageAsks(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.open()
+	unproved := Caller{Broker: true, Token: ciphertoken.Caller{Session: "ses_a", Projects: []string{"CORE"}}}
+	h.publish(unproved, fields{"source_session": "ses_a", "topic": coreTriage, "message": "hello", "keep": false}).says(t, http.StatusForbidden)
+}
+
+func TestCountingTheRecipientsNeverHoldsAPublishUp(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.roles.hushes()
+	now := clocktest.New(time.Now())
+	h.open(func(config *Config) { config.Clock = now })
+	notice := contracts.LegionNoticeTopicPrefix + "core" + contracts.ControllerNoticeSuffix
+
+	answered := make(chan answer, 1)
+	began := now.Now()
+	go func() { answered <- h.publish(script, fields{"topic": notice, "message": "hello"}) }()
+	now.AwaitArmedAt(t, "the end of the wait for who holds the role", began.Add(500*time.Millisecond))
+	now.Advance(500 * time.Millisecond)
+	got := testwait.Receive(t, "the answer", answered).says(t, http.StatusOK)
+	require.Nil(t, got.Recipients)
+	require.Nil(t, got.Connected)
+	require.Len(t, h.onTopic(notice), 1)
+}
+
+func TestAListThatNobodyUnderstandsLeavesTheCountsOut(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.follows("ses_b", nil, widgets)
+	_, err := h.js.Publish(native.SessionListPrefix+"ses_garbled", []byte("no list"))
+	require.NoError(t, err)
+	h.open()
+
+	got := h.publish(script, fields{"topic": "notifications.team.gadgets", "message": "hello"})
+	require.Nil(t, got.says(t, http.StatusOK).Recipients, got.body)
+	require.Nil(t, got.says(t, http.StatusOK).Connected, got.body)
+}
+
+func TestAMessageWithoutAllOfItsSenderIsLoggedOnce(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.unfinishedPrivateProjects()
+	h.follows("ses_a", []string{"CORE"})
+	h.runs("ses_a", "the sender")
+	logs := &logtest.Buffer{}
+	h.open(func(config *Config) { config.Logger = logging.NewWithWriter("box", logs) })
+
+	h.publish(agent("ses_a", "CORE"), fields{"source_session": "ses_a", "topic": widgets, "message": "hello"}).says(t, http.StatusOK)
+	require.Equal(t, &contracts.EnvelopeSender{SessionID: "ses_a"}, h.onTopic(widgets)[0].Sender)
+	require.Equal(t, 1, strings.Count(logs.String(), "could not read all that a message says of its sender"), logs.String())
 }

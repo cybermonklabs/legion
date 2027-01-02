@@ -136,7 +136,7 @@ Move in this order, so that each program finds what it uses:
    Before that, each publish to a role of a group that is not there hears "try again" at such a listener.
 
 8. This release of the auth service, once no listener of an earlier release is left.
-   It lets no listener take a hand-over, read the groups' records, or pass a claim or a release on, and it refuses to start on an `edge-listener` entry.
+   It lets no listener take a hand-over, read the groups' records, or pass a claim or a release on, and it refuses to start on an `edge-listener` or a `session-move` entry of `BROKER_NATS_SERVICES`.
 
 To go back, bring the auth service and then the listeners to the earlier release first, and move the groups to the side `listener`.
 That works only while the stores of that release's listeners stand.

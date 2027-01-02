@@ -416,6 +416,12 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseHeldBrokerToken(w, auth.logger, r, caller)
 				return
 			}
+			if caller.Delegated && !programcalls.DelegatedRoute(r) {
+				auth.logger.Warn("listener: delegated token refused a route",
+					slog.String("session", caller.Session), slog.String("method", callerText(r.Method)), requestPath(r))
+				writeJSON(w, http.StatusForbidden, programcalls.DelegationOnly())
+				return
+			}
 			ctx := withVerifiedCredentialExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
 			if r.URL.Path == listenerwire.CheckWaitPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 				ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(ctx context.Context) error {

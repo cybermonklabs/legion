@@ -1,10 +1,13 @@
 package programcalls
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -12,7 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func subagentOf(session, child string) string {
@@ -177,6 +184,7 @@ func TestASendersTitleStaysHiddenFromAReaderOutsideItsProject(t *testing.T) {
 func TestAnUnreadPrivateListRefusesOnlyWhatItWouldDecide(t *testing.T) {
 	h := newHub(t)
 	h.heard()
+	h.unfinishedPrivateProjects()
 	h.follows("ses_b", []string{"CORE"})
 	h.runs("ses_b", "the reader")
 	h.open()
@@ -357,4 +365,99 @@ func TestWhatFailsBeforeItsWriteSaysThatNothingWasSent(t *testing.T) {
 			require.True(t, strings.HasPrefix(got.says(t, http.StatusServiceUnavailable).Error, row.prefix+": "), got.body)
 		})
 	}
+}
+
+func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: native.TransfersBucket})
+	moved := func(session string, side native.Side) []byte {
+		move, longAgo := strings.Repeat("a", 32), time.Now().Add(-96*time.Hour).UTC().Truncate(time.Millisecond)
+		record, err := native.EncodeTransfer(native.Transfer{
+			State: native.TransferClosed, SessionID: session, TransferID: move, To: side, OpenedAt: longAgo, Run: move, Log: "log-1",
+			Change: &native.TransferChange{TransferID: move, Place: 7, Link: strings.Repeat("b", 64), At: longAgo, Side: side,
+				Start: &native.TransferStart{Seq: 1, Source: native.StartSourceServer, Log: "log-1", Topics: []string{}}},
+		})
+		require.NoError(t, err)
+		return record
+	}
+	h.moves("ses_new", moved("ses_new", native.SideNative))
+	h.moves("ses_back", moved("ses_back", native.SideLegacy))
+	h.moves("ses_garbled", []byte("no record"))
+	h.moves("ses_other", moved("ses_new", native.SideNative))
+	h.open()
+	send := func(target string) answer {
+		return h.send(script, fields{"target_session": target, "message": "hello"})
+	}
+
+	got := send("ses_new").says(t, http.StatusOK)
+	require.Equal(t, listenerwire.SendStopped, got.State)
+	require.Equal(t, listenerwire.SessionGone, got.RecipientState)
+	require.Len(t, h.mailOf("ses_new"), 1)
+	h.send(script, fields{"target_session": "ses_new", "message": "only now", "connected_only": true}).says(t, http.StatusConflict)
+	for _, target := range []string{"ses_back", "ses_nobody"} {
+		require.Contains(t, send(target).says(t, http.StatusNotFound).Error, contracts.NoLiveSession+" "+target)
+	}
+	for _, target := range []string{"ses_garbled", "ses_other"} {
+		require.Equal(t, listenerwire.CodeNotSent, send(target).says(t, http.StatusServiceUnavailable).Code, target)
+	}
+	require.Len(t, h.messages(), 1)
+}
+
+func TestADaemonsTokenForASessionSendsOnlyThatSessionsDirectMessages(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.follows("ses_a", []string{"CORE"})
+	h.follows("ses_b", []string{"CORE"})
+	h.runs("ses_b", "the reader")
+	h.open()
+	delegated := agent("ses_a", "CORE")
+	delegated.Token.Delegated = true
+
+	h.send(delegated, fields{"source_session": "ses_a", "target_session": "ses_b", "message": "hello"}).says(t, http.StatusOK)
+	for name, body := range map[string]fields{
+		"no sender":      {"target_session": "ses_b", "message": "hello"},
+		"another sender": {"source_session": "ses_b", "target_session": "ses_b", "message": "hello"},
+		"no target":      {"source_session": "ses_a", "message": "hello"},
+		"a role":         {"source_session": "ses_a", "target_session": "ses_b", "message": "hello", "role": "triage"},
+		"a subagent":     {"source_session": "ses_a", "target_session": subagentOf("ses_b", "worker"), "message": "hello"},
+	} {
+		require.Equal(t, listenerwire.CodeDelegationOnlyToken, h.send(delegated, body).says(t, http.StatusForbidden).Code, name)
+	}
+	require.Len(t, h.messages(), 1)
+	require.True(t, DelegatedRoute(httptest.NewRequest(http.MethodPost, sendRoute, nil)))
+	require.False(t, DelegatedRoute(httptest.NewRequest(http.MethodGet, sendRoute, nil)))
+	require.False(t, DelegatedRoute(httptest.NewRequest(http.MethodPost, publishRoute, nil)))
+}
+
+func TestARequestThatIsRefusedBeforeItIsReadLeavesItsLine(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.follows("ses_b", nil)
+	h.runs("ses_b", "the reader")
+	h.open()
+	for status, outcome := range map[int]string{
+		http.StatusUnauthorized: "auth_refused", http.StatusForbidden: "auth_refused", http.StatusServiceUnavailable: "auth_unavailable",
+		http.StatusTooManyRequests: "auth_rate_limited", http.StatusUnsupportedMediaType: "invalid_request", http.StatusTeapot: "pre_handler_response",
+	} {
+		logs := &logtest.Buffer{}
+		refuses := RecordRefusals(logging.NewWithWriter("box", logs), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		for route, line := range map[string]string{sendRoute: "listener send", publishRoute: "listener publish"} {
+			refuses.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, route, nil))
+			said := logs.Lines(line)
+			require.Equal(t, 1, strings.Count(said, line), logs.String())
+			require.Contains(t, said, outcome)
+		}
+		refuses.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, sessionsRoute, nil))
+		require.Equal(t, 2, strings.Count(logs.String(), outcome), logs.String())
+	}
+
+	logs := &logtest.Buffer{}
+	h.open(func(config *Config) { config.Logger = logging.NewWithWriter("box", logs) })
+	request := httptest.NewRequestWithContext(context.WithValue(t.Context(), callerKey{}, script), http.MethodPost, sendRoute,
+		strings.NewReader(`{"target_session":"ses_b","message":"hello"}`))
+	RecordRefusals(h.front.logger, h.routes).ServeHTTP(httptest.NewRecorder(), request)
+	require.Equal(t, 1, strings.Count(logs.String(), `"msg":"listener send"`), logs.String())
 }

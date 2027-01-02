@@ -54,11 +54,12 @@ type ListFollowers struct {
 }
 
 type keptList struct {
-	place    uint64
-	topics   []string
-	projects []string
-	decoded  bool
-	reading  *listReading
+	place     uint64
+	updatedAt int64
+	topics    []string
+	projects  []string
+	decoded   bool
+	reading   *listReading
 }
 
 // SessionList is the newest list of a session. Decoded is false where that list cannot be decoded.
@@ -118,10 +119,10 @@ func (f *ListFollowers) Follows(ctx context.Context, subjects ...string) (bool, 
 	return f.anyFollows(subjects), nil
 }
 
-// Following returns each session that follows one of subjects, with the topics that are kept of its list, in the
-// order of the sessions. It first reads each list that the log held when the question came, and where that takes
-// longer than a second it returns ErrListsBehind and no session. It leaves out a session whose newest list
-// cannot be decoded.
+// Following returns each session that follows one of subjects, with the topics that are kept of its list and when
+// the log took that list, in the order of the sessions. It first reads each list that the log held when the
+// question came, and where that takes longer than a second it returns ErrListsBehind and no session. It leaves out
+// a session whose newest list cannot be decoded.
 func (f *ListFollowers) Following(ctx context.Context, subjects ...string) ([]Interest, error) {
 	return f.sessions(ctx, func(visit func(session string)) { f.match(subjects, visit) })
 }
@@ -150,6 +151,13 @@ func (f *ListFollowers) Lists(ctx context.Context) (map[string]SessionList, erro
 	return lists, nil
 }
 
+// AnyUndecoded says whether the newest list of a session cannot be decoded, so that Following may lack it.
+func (f *ListFollowers) AnyUndecoded() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.unread) > 0
+}
+
 func (f *ListFollowers) sessions(ctx context.Context, walk func(visit func(session string))) ([]Interest, error) {
 	if _, err := f.catchUp(ctx); err != nil {
 		return nil, err
@@ -158,8 +166,8 @@ func (f *ListFollowers) sessions(ctx context.Context, walk func(visit func(sessi
 	defer f.mu.Unlock()
 	var following []Interest
 	walk(oncePerKey(func(session string) {
-		if topics := f.lists[session].topics; len(topics) > 0 {
-			following = append(following, Interest{SessionID: session, Topics: slices.Clone(topics)})
+		if list := f.lists[session]; len(list.topics) > 0 {
+			following = append(following, Interest{SessionID: session, Topics: slices.Clone(list.topics), UpdatedAt: list.updatedAt})
 		}
 	}))
 	slices.SortFunc(following, func(a, b Interest) int { return cmp.Compare(a.SessionID, b.SessionID) })
@@ -267,7 +275,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 		f.logger.Warn("listener cannot decode the newest list of a session, so it takes each CI event as followed",
 			slog.String("session_id", session), slog.Uint64("log_seq", meta.Sequence.Stream), slog.String("error", err.Error()))
 	}
-	kept := keptList{place: meta.Sequence.Stream, decoded: err == nil, reading: reading}
+	kept := keptList{place: meta.Sequence.Stream, updatedAt: meta.Timestamp.UnixMilli(), decoded: err == nil, reading: reading}
 	if err == nil && f.allTopics {
 		var scope native.CanonicalScope
 		kept.decoded = json.Unmarshal(list.Scope, &scope) == nil

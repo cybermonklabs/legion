@@ -78,6 +78,9 @@ func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, store
 	}
 	if len(unfinished) != 0 {
 		got.State = visible.ListPartial
+		if index.State.LastSeq == 0 {
+			got.State = visible.ListAbsent
+		}
 		return got, errors.Join(unfinished...)
 	}
 	got.asked = now()

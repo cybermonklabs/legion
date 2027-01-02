@@ -34,6 +34,8 @@ func (behindFollowers) Lists(context.Context) (map[string]store.SessionList, err
 	return nil, store.ErrListsBehind
 }
 
+func (behindFollowers) AnyUndecoded() bool { return false }
+
 // slowFollowers says at its first two reads that the lists are still being read.
 type slowFollowers struct {
 	Followers
@@ -162,6 +164,7 @@ func TestTheSessionsListSaysThatItIsStillBeingRead(t *testing.T) {
 func TestAnUnreadPrivateListEndsTheReadsThatItWouldDecide(t *testing.T) {
 	h := newHub(t)
 	h.heard()
+	h.unfinishedPrivateProjects()
 	h.follows("ses_b", []string{"CORE"})
 	h.runs("ses_b", "the reader")
 	h.open()
@@ -369,10 +372,75 @@ func TestTheGaugesSayWhatTheListenerKnowsOfPrivateProjects(t *testing.T) {
 
 	h := newHub(t)
 	h.open()
-	require.Equal(t, []string{"1", "0"}, reads(h.metrics))
+	testwait.Until(t, "the gauges to show that no list was ever written", func() ([]string, bool) {
+		values := reads(h.metrics)
+		return values, slices.Equal(values, []string{"0", "1"})
+	})
 	h.privateProjects("VAULT")
 	testwait.Until(t, "the gauge to show that the list was read", func() ([]string, bool) {
 		values := reads(h.metrics)
 		return values, slices.Equal(values, []string{"0", "0"})
 	})
+}
+
+func TestNoProjectIsPrivateUntilAListOfThemIsWritten(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.follows("ses_b", []string{"CORE"})
+	h.runs("ses_b", "the reader")
+	h.roles.holds("ses_b", "CORE", "triage", native.HolderLive)
+	h.open()
+	testwait.Until(t, "the listener to hear that no list was ever written", func() (visible.PrivateList, bool) {
+		list := h.front.private()
+		return list, list.State == visible.ListAbsent
+	})
+
+	require.Equal(t, "ses_b", h.get(script, registryRoute+"ses_b").says(t, http.StatusOK).SessionID)
+	require.Equal(t, "ses_b", h.get(script, rolesRoute+"CORE.triage").says(t, http.StatusOK).Holder)
+}
+
+func TestARoleIsAnsweredWithoutThePresenceOfItsHolder(t *testing.T) {
+	h := newHub(t)
+	h.privateProjects()
+	h.follows("ses_b", []string{"CORE"})
+	h.roles.holds("ses_b", "CORE", "triage", native.HolderLive)
+	h.open()
+	require.NoError(t, h.js.DeleteKeyValue(native.PresenceBucket))
+
+	got := h.get(script, rolesRoute+"CORE.triage")
+	require.Equal(t, []string{"ses_b", "ses_b-1", "live", ""}, []string{
+		got.says(t, http.StatusOK).Holder, got.says(t, http.StatusOK).ClientInstanceID, got.says(t, http.StatusOK).HolderState, got.says(t, http.StatusOK).Title,
+	})
+}
+
+func TestARoleThatMayBeClaimedAgainIsNotCalledUnclaimed(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.roles.saysOfARoleThatNobodyHolds(native.LeaseResultUnavailable)
+	h.open()
+
+	got := h.get(script, rolesRoute+"CORE.triage")
+	require.Equal(t, listenerwire.CodeBusUnanswered, got.says(t, http.StatusServiceUnavailable).Code)
+	require.Equal(t, "5", got.header.Get("Retry-After"))
+}
+
+func TestTheListenerBesideDispatchServesDispatchAlone(t *testing.T) {
+	t.Setenv(dispatchPrincipalEnvVar, dispatchName)
+	h := newHub(t)
+	h.heard()
+	h.follows("ses_b", nil)
+	h.runs("ses_b", "the reader")
+	h.open(func(config *Config) { config.DispatchAlone = true })
+
+	const alone = "this listener serves its lists, roles and messages to Dispatch alone"
+	for _, caller := range []Caller{script, agent("ses_a", "CORE"), {}} {
+		for _, path := range []string{sessionsRoute, registryRoute + "ses_b", rolesRoute + "CORE.triage"} {
+			require.Equal(t, alone, h.get(caller, path).says(t, http.StatusForbidden).Error, path)
+		}
+		require.Equal(t, alone, h.send(caller, fields{"target_session": "ses_b", "message": "hello"}).says(t, http.StatusForbidden).Error)
+		require.Equal(t, alone, h.publish(caller, fields{"topic": widgets, "message": "hello"}).says(t, http.StatusForbidden).Error)
+	}
+	require.Empty(t, h.messages())
+	require.Equal(t, []string{"ses_b"}, listed(t, h.get(Caller{Principal: dispatchName}, sessionsRoute)))
 }

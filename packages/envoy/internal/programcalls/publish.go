@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -20,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const dispatchPostField = "dispatch_post"
+const (
+	dispatchPostField = "dispatch_post"
+	countedRolesWait  = 500 * time.Millisecond
+)
 
 var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
 
@@ -250,14 +254,19 @@ func (p *publication) itemRefusal(ctx context.Context) error {
 
 func (p *publication) toTopic(ctx context.Context, sender requestSender) (listenerwire.PublishResponse, error) {
 	jetStream := p.client.PublishTakesJetStream(ctx, p.item.Topic)
-	var recipients, connected *int
-	if jetStream && !p.caller.Daemon {
-		recipients, connected = p.recipients(ctx)
-	}
+	counted := make(chan recipientCounts, 1)
+	go func() {
+		if !jetStream || p.caller.Daemon {
+			counted <- recipientCounts{}
+			return
+		}
+		counted <- p.recipients(ctx)
+	}()
 	p.item.Sender = p.stamp(ctx, p.item.SourceSession, contracts.SubjectProjects(p.item.Topic))
 	if err := p.finishedBodyTooLarge(p.item); err != nil {
 		return listenerwire.PublishResponse{}, err
 	}
+	counts := <-counted
 	item := p.item
 	duplicate, err := p.store(ctx, p.rec, sender, &p.item, func() (bus.StoredAck, error) {
 		return p.client.PublishAckOn(ctx, item, p.msgID, jetStream)
@@ -267,43 +276,54 @@ func (p *publication) toTopic(ctx context.Context, sender requestSender) (listen
 	}
 	return listenerwire.PublishResponse{
 		Envelope: p.shownEnvelope(ctx, p.item), ExpectsReply: expectsReplyAnswer(p.request.ExpectsReply, p.item.ExpectsReply),
-		Recipients: recipients, RecipientsConnected: connected, Duplicate: duplicate,
+		Recipients: counts.all, RecipientsConnected: counts.connected, Duplicate: duplicate,
 	}, nil
 }
 
+type recipientCounts struct{ all, connected *int }
+
 // recipients counts the other sessions whose lists name the topic, and how many of them run. A count that
-// cannot be made now is left out. The lane of a controller's notices reaches only who holds that role.
-func (p *publication) recipients(ctx context.Context) (all, connected *int) {
-	followers, err := p.followers.Following(ctx, p.item.Topic)
-	if err != nil {
-		return nil, nil
-	}
-	followers = slices.DeleteFunc(slices.Clone(followers), func(row store.Interest) bool { return row.SessionID == p.item.SourceSession })
-	if role, lane := bus.ControllerNoticeRole(p.item.Topic); lane {
-		held, err := p.heldRoles(ctx)
-		if err != nil {
-			return nil, nil
-		}
-		key := store.RoleClaimKeyOf(role)
-		followers = slices.DeleteFunc(followers, func(row store.Interest) bool { return !slices.Contains(held[row.SessionID], key) })
-	}
-	counted := len(followers)
+// cannot be made now is left out, and none waits for another, so that they all cost the publish one second at
+// most. The lane of a controller's notices reaches only who holds that role.
+func (p *publication) recipients(ctx context.Context) (counts recipientCounts) {
 	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, sessionReadTimeout)
 	defer cancel()
-	running, err := p.running.get(ctx)
-	if err != nil {
-		return &counted, nil
+	topic, sender := p.item.Topic, p.item.SourceSession
+	role, lane := bus.ControllerNoticeRole(topic)
+	var held map[string][]string
+	var running runningSessions
+	var heldErr, runningErr error
+	var reads sync.WaitGroup
+	if lane {
+		reads.Go(func() {
+			ctx, cancel := clock.WithShownTimeout(p.clock, ctx, countedRolesWait)
+			defer cancel()
+			held, heldErr = p.heldRoles(ctx)
+		})
 	}
-	live := 0
+	reads.Go(func() { running, runningErr = p.running.get(ctx) })
+	followers, err := p.followers.Following(ctx, topic)
+	reads.Wait()
+	if err != nil || heldErr != nil || p.followers.AnyUndecoded() {
+		return recipientCounts{}
+	}
+	followers = slices.DeleteFunc(slices.Clone(followers), func(row store.Interest) bool {
+		return row.SessionID == sender || lane && !slices.Contains(held[row.SessionID], store.RoleClaimKeyOf(role))
+	})
+	all, live := len(followers), 0
+	counts.all = &all
+	if runningErr != nil {
+		return counts
+	}
 	for _, row := range followers {
 		if running.live[row.SessionID] {
 			live++
 		}
 	}
-	if live < counted && !running.absenceKnown {
-		return &counted, nil
+	if live == all || running.absenceKnown {
+		counts.connected = &live
 	}
-	return &counted, &live
+	return counts
 }
 
 func readRole(lane string) (key string, warnings []string) {

@@ -41,7 +41,11 @@ func privateProjectsUnknown() *refused {
 
 func (h *hold) unnamed() ([]string, error) {
 	list := h.private()
-	if list.State != visible.ListWhole {
+	switch list.State {
+	case visible.ListAbsent:
+		return nil, nil
+	case visible.ListWhole:
+	default:
 		return nil, privateProjectsUnknown()
 	}
 	return slices.DeleteFunc(slices.Clone(list.Projects), func(project string) bool { return slices.Contains(h.allowed, project) }), nil

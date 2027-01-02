@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/credentialform"
@@ -183,6 +182,11 @@ func (s *directSend) check(r *http.Request) error {
 	if contracts.TakeoverTarget(s.target) {
 		return invalid("target_session is reserved for the listener's takeover copies", "target_session")
 	}
+	if token := s.caller.Token; s.caller.Broker && token.Delegated &&
+		(request.SourceSession == "" || request.SourceSession != token.Session || s.target == "" || request.Role != "" || s.aliasSource || s.aliasTarget) {
+		only := DelegationOnly()
+		return &refused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: only.Error, body: only}
+	}
 	if err := s.readAliases(); err != nil {
 		return err
 	}
@@ -213,6 +217,20 @@ func (s *directSend) check(r *http.Request) error {
 	return s.itemRefusal()
 }
 
+// DelegationOnly is the refusal of a request that a daemon's token for a session does not permit. Such a token
+// sends that session's direct messages, and the caller of a Front refuses it on every other route.
+func DelegationOnly() listenerwire.APIError {
+	return listenerwire.APIError{
+		Code:  listenerwire.CodeDelegationOnlyToken,
+		Error: "this delegated token permits only POST " + sendRoute + " with a nonempty source_session equal to its subject session, a nonempty target_session and no role",
+	}
+}
+
+// DelegatedRoute says whether r is on the one route that takes such a token.
+func DelegatedRoute(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.EscapedPath() == sendRoute
+}
+
 func (s *directSend) projectRefusal() error {
 	const field = "project"
 	project := s.request.Project
@@ -222,7 +240,12 @@ func (s *directSend) projectRefusal() error {
 	if no := s.dispatchFieldRefusal(field); no != "" {
 		return invalid(no, field)
 	}
-	if s.request.Source != "dispatch" {
+	return projectNameRefusal(s.request.Source, project)
+}
+
+func projectNameRefusal(source, project string) error {
+	const field = "project"
+	if source != "dispatch" {
 		return invalid(field+" is taken only on a send whose source is dispatch", field)
 	}
 	if project != contracts.NoProject && !projectKey.MatchString(project) {
@@ -287,35 +310,41 @@ func (s *directSend) place() {
 }
 
 func (s *directSend) itemRefusal() error {
-	fromDispatch := s.item.Source == "dispatch"
 	var ofCaller error
 	if s.aliasSource || s.aliasTarget {
 		if mode, err := native.DeliveryMode(s.item.Payload); mode != "" || err != nil {
 			ofCaller = forbidden("task subagent addresses cannot carry a targeted delivery mode", "payload")
 		}
 	}
-	if fromDispatch {
+	if s.item.Source == "dispatch" {
 		if no := s.dispatchFieldRefusal("source"); no != "" {
 			ofCaller = forbidden(no, "source")
 		}
 	}
+	return s.messageRefusal(s.item, s.subject, s.msgID, ofCaller)
+}
+
+// messageRefusal refuses what no session may get on subject. ofCaller is the refusal of the one who sends it,
+// or nil, and its place among the others decides which one a sender hears.
+func (f *Front) messageRefusal(item contracts.Envelope, subject, msgID string, ofCaller error) error {
+	fromDispatch := item.Source == "dispatch"
 	if !fromDispatch || ofCaller == nil {
-		if err := s.sourceRefusal(s.item.Source, s.item.SourceSession, s.subject); err != nil {
+		if err := f.sourceRefusal(item.Source, item.SourceSession, subject); err != nil {
 			return err
 		}
 	}
-	if err := s.item.ValidateSend(); err != nil {
+	if err := item.ValidateSend(); err != nil {
 		return invalid(err.Error())
 	}
 	if ofCaller != nil {
 		return ofCaller
 	}
 	if !fromDispatch {
-		if err := publisherSourceRefusal(s.item.Source); err != nil {
+		if err := publisherSourceRefusal(item.Source); err != nil {
 			return err
 		}
 	}
-	return s.tooLarge(s.item, s.msgID)
+	return f.tooLarge(item, msgID)
 }
 
 func (s *directSend) deliver(ctx context.Context, sender requestSender) (listenerwire.SendResponse, error) {
@@ -363,7 +392,7 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 	case repeat != nil:
 		duplicate = s.answerStored(ctx, s.rec, sender, &s.item, repeat.held)
 	default:
-		if err := s.recipientRefusal(found); err != nil {
+		if err := s.recipientRefusal(found, s.target, s.subject, s.item); err != nil {
 			return listenerwire.SendResponse{}, err
 		}
 		s.item.Sender = <-stamped
@@ -392,22 +421,20 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 	return answer, nil
 }
 
-func (s *directSend) recipientRefusal(found recipient) error {
-	switch {
-	case found.last == nil && found.state == listenerwire.SessionGone && found.unknown != nil:
-		return found.unknown
-	case found.last == nil && found.state == listenerwire.SessionGone, found.last != nil && found.last.Kind() == listentry.MoveEnd:
-		return unknownSession(s.target)
+// recipientRefusal refuses a message for what the session it goes to is, whether or not that session runs.
+func (f *Front) recipientRefusal(found recipient, sessionID, subject string, item contracts.Envelope) error {
+	if err := found.absence(sessionID); err != nil {
+		return err
 	}
-	if s.withholdsPost(found.last) {
+	if f.withholdsPost(sessionID, subject, item, found.last) {
 		return forbidden(listenerwire.NoLoginForPost)
 	}
-	mode, err := native.DeliveryMode(s.item.Payload)
+	mode, err := native.DeliveryMode(item.Payload)
 	if err != nil {
-		return forbidden(fmt.Sprintf("session %s sent a delivery mode that cannot be read unambiguously", s.target))
+		return forbidden(fmt.Sprintf("session %s sent a delivery mode that cannot be read unambiguously", sessionID))
 	}
 	if mode != "" && len(found.capabilities) > 0 && !slices.Contains(found.capabilities, mode) {
-		return forbidden(fmt.Sprintf("session %s does not advertise %s", s.target, mode))
+		return forbidden(fmt.Sprintf("session %s does not advertise %s", sessionID, mode))
 	}
 	return nil
 }
@@ -422,23 +449,23 @@ func (s *directSend) stoppedRefusal(found recipient) error {
 	return refusal(http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 }
 
-func (s *directSend) withholdsPost(last *listEntry) bool {
-	if s.item.Source != "dispatch" || last == nil || last.List.Handover != nil {
+func (f *Front) withholdsPost(sessionID, subject string, item contracts.Envelope, last *listEntry) bool {
+	if item.Source != "dispatch" || last == nil || last.List.Handover != nil {
 		return false
 	}
-	body, err := json.Marshal(s.item)
+	body, err := json.Marshal(item)
 	if err != nil {
 		return false
 	}
-	frame, why := copyrules.ReadStoredFrame(s.subject, body)
+	frame, why := copyrules.ReadStoredFrame(subject, body)
 	if why != "" {
 		return false
 	}
-	copied := visible.CopyOf(frame, s.subject)
+	copied := visible.CopyOf(frame, subject)
 	copied.ProjectsKnown = true
 	verdict := visible.Judge(visible.Reader{
-		Session: s.recipient, Projects: last.scope.Projects, TokenProjects: last.scope.Projects,
+		Session: sessionID, Projects: last.scope.Projects, TokenProjects: last.scope.Projects,
 		RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true,
-	}, s.private(), copied)
+	}, f.private(), copied)
 	return verdict.Answer == visible.Withheld && verdict.Err == nil
 }

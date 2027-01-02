@@ -77,7 +77,10 @@ func (p *publication) passToRole(ctx context.Context) (sendOutcome, error) {
 			slog.String("role", p.role), slog.String("event_id", p.item.EventID))
 		return sendFailed, p.roles.throughListener(p.role)
 	}
-	caller, send, err := p.roleRequest()
+	caller, err := p.roleCaller(cmp.Or(p.caller.Token.Session, p.item.SourceSession))
+	if err != nil {
+		return sendFailed, err
+	}
 	unknown := ""
 	switch {
 	case p.request.KeepFor != "":
@@ -88,6 +91,11 @@ func (p *publication) passToRole(ctx context.Context) (sendOutcome, error) {
 	if unknown != "" {
 		return sendFailed, invalid(fmt.Sprintf("%s is not taken for role %s: the role service serves it, and keeps each message by its own rule", unknown, p.role), unknown)
 	}
+	p.item.Sender = p.stamp(ctx, p.item.SourceSession, contracts.SubjectProjects(p.item.Topic))
+	if err := p.finishedBodyTooLarge(p.item); err != nil {
+		return sendFailed, err
+	}
+	send, err := p.roleRequest(caller)
 	if err != nil {
 		return sendFailed, err
 	}
@@ -112,14 +120,10 @@ func (p *publication) passToRole(ctx context.Context) (sendOutcome, error) {
 
 func (p *publication) keeps() bool { return p.request.Keep == nil || *p.request.Keep }
 
-func (p *publication) roleRequest() (roleCaller, native.RoleSendRequest, error) {
-	caller, err := p.roleCaller(cmp.Or(p.caller.Token.Session, p.item.SourceSession))
-	if err != nil {
-		return caller, native.RoleSendRequest{}, err
-	}
+func (p *publication) roleRequest(caller roleCaller) (native.RoleSendRequest, error) {
 	name, err := contracts.RoleClaimOf(p.role)
 	if err != nil {
-		return caller, native.RoleSendRequest{}, invalid(err.Error(), "topic")
+		return native.RoleSendRequest{}, invalid(err.Error(), "topic")
 	}
 	item := p.item
 	if caller.Kind == native.RoleCallerUnnamed {
@@ -127,7 +131,7 @@ func (p *publication) roleRequest() (roleCaller, native.RoleSendRequest, error) 
 	}
 	envelope, err := json.Marshal(item)
 	if err != nil {
-		return caller, native.RoleSendRequest{}, err
+		return native.RoleSendRequest{}, err
 	}
 	projects := contracts.SubjectProjects(item.Topic)
 	slices.Sort(projects)
@@ -135,7 +139,7 @@ func (p *publication) roleRequest() (roleCaller, native.RoleSendRequest, error) 
 	if p.request.ConnectedOnly {
 		mode = native.RoleDeliveryConnectedOnly
 	}
-	return caller, native.RoleSendRequest{
+	return native.RoleSendRequest{
 		PublicationID: item.DedupeKey, Role: name.Role, Project: name.Project, Projects: projects, Envelope: envelope, DeliveryMode: mode,
 	}, nil
 }
@@ -240,11 +244,15 @@ func (p *publication) answered(ctx context.Context, answer native.RoleSendAnswer
 		return sendDelivered, nil
 	case native.RoleSendOutcomeStored:
 		p.rec.charge.stored()
-		p.rec.accept(http.StatusAccepted, listenerwire.PublishResponse{
+		outcome, status := sendKept, http.StatusAccepted
+		if !p.keeps() {
+			outcome, status = sendDelivered, http.StatusOK
+		}
+		p.rec.accept(status, listenerwire.PublishResponse{
 			Envelope: p.shownEnvelope(ctx, p.item), ExpectsReply: expectsReplyAnswer(p.request.ExpectsReply, p.item.ExpectsReply),
-			Kept: true, Warnings: p.warnings,
+			Kept: p.keeps(), Warnings: p.warnings,
 		})
-		return sendKept, nil
+		return outcome, nil
 	case native.RoleSendOutcomeEnded:
 		return sendFailed, refusal(http.StatusGone, outcomeRoleMessageEnded, fmt.Sprintf(
 			"envoy: the message to role %s under this key has ended unread (%s); a repeat stores nothing, so send it under a new key if it still matters", p.role, answer.Reason))

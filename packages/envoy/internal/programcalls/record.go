@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -38,6 +39,10 @@ const (
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
 	outcomeRoleMessageEnded        requestOutcome = "role_message_ended"
+	outcomeAuthRefused             requestOutcome = "auth_refused"
+	outcomeAuthUnavailable         requestOutcome = "auth_unavailable"
+	outcomeAuthRateLimited         requestOutcome = "auth_rate_limited"
+	outcomePreHandlerResponse      requestOutcome = "pre_handler_response"
 )
 
 type counters struct {
@@ -80,8 +85,9 @@ func gaugePrivateList(met *metrics.Registry, private func() visible.PrivateList)
 }
 
 type record struct {
-	front *Front
-	w     http.ResponseWriter
+	front  *Front
+	logger *logging.Logger
+	w      http.ResponseWriter
 
 	line, route, requestID      string
 	peer, credential, principal string
@@ -96,14 +102,20 @@ type record struct {
 	roleSend                    *eventline.RoleSend
 }
 
-func (f *Front) newRecord(w http.ResponseWriter, r *http.Request, caller Caller, route string) *record {
-	rec := &record{
-		front: f, w: w, route: route, requestID: id.New(), peer: cmp.Or(caller.Peer, r.RemoteAddr),
-		credential: cmp.Or(caller.Credential, "none"), principal: caller.Principal, line: "listener publish", laneKey: "topic",
-	}
+func recordOn(route string) *record {
 	if route == sendRoute {
-		rec.line, rec.laneKey = "listener send", "target_session"
+		return &record{route: route, line: "listener send", laneKey: "target_session"}
 	}
+	return &record{route: route, line: "listener publish", laneKey: "topic"}
+}
+
+func (f *Front) newRecord(w http.ResponseWriter, r *http.Request, caller Caller, route string) *record {
+	if reached, ok := r.Context().Value(reachedKey{}).(*bool); ok {
+		*reached = true
+	}
+	rec := recordOn(route)
+	rec.front, rec.logger, rec.w, rec.requestID = f, f.logger, w, id.New()
+	rec.peer, rec.credential, rec.principal = cmp.Or(caller.Peer, r.RemoteAddr), cmp.Or(caller.Credential, "none"), caller.Principal
 	if caller.Broker {
 		rec.principal = caller.Token.Session
 	}
@@ -233,5 +245,5 @@ func (rec *record) write(status int, outcome requestOutcome, details ...slog.Att
 	if outcome == outcomeAccepted {
 		level = slog.LevelInfo
 	}
-	rec.front.logger.LogEvent(level, rec.line, attrs...)
+	rec.logger.LogEvent(level, rec.line, attrs...)
 }
