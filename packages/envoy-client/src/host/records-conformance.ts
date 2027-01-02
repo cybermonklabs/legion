@@ -163,6 +163,7 @@ async function startMailHost(
     }),
     claimRole: () => undefined,
     roleAnswered: () => undefined,
+    handOn: () => undefined,
     mailTimes: () => undefined,
     takes: () => [],
     note: async () => true,

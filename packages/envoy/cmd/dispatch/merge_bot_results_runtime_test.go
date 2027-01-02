@@ -101,7 +101,7 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 		return 0
 	}
 	reads := 0
-	for _, line := range groupCancelLines(after, runtimeGateCountLine) {
+	for _, line := range linesSaying(after, runtimeGateCountLine) {
 		if line["head"] == head {
 			reads++
 		}
@@ -181,7 +181,7 @@ func runtimeResultsReads(t *testing.T) {
 	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt(branchHeads)
 	gateLines := func(log string) []map[string]string {
 		var lines []map[string]string
-		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
+		for _, line := range linesSaying(log, runtimeGateCountLine) {
 			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
 				lines = append(lines, line)
 			}
@@ -231,7 +231,7 @@ func runtimeResultsReads(t *testing.T) {
 		}
 		return 0
 	}
-	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
+	undecided := linesSaying(output, runtimeListenerUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
 		fact, missing := "settlement not verified", []string{fmt.Sprintf("[%d]", suiteOf(number))}
@@ -347,7 +347,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	windowLeaseFinished := logLine("dispatch duty: leased pass ran", "lease", "merge-window")
 	planAt := func(output, head string) map[string]string {
 		var last map[string]string
-		for _, line := range groupCancelLines(output, planMessage) {
+		for _, line := range linesSaying(output, planMessage) {
 			if line["head"] == head {
 				last = line
 			}
@@ -400,7 +400,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		return count
 	}
 	passLines := func() []map[string]string {
-		return groupCancelLines(h.process.Output.String(), passMessage)
+		return linesSaying(h.process.Output.String(), passMessage)
 	}
 	botRecordsPasses := func(what string, lines int) int64 {
 		t.Helper()
@@ -498,7 +498,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
 
 	heads := map[int]string{1: head, 2: lower, 3: head}
-	gateCounts := func(output string) []map[string]string { return groupCancelLines(output, runtimeGateCountLine) }
+	gateCounts := func(output string) []map[string]string { return linesSaying(output, runtimeGateCountLine) }
 	var requests, logged map[string]int
 	var crossed bool
 	for range runtimeQuietCounts {
@@ -593,7 +593,7 @@ func runtimeResultsEventReads(t *testing.T) {
 		}
 		return 0
 	}
-	undecided := groupCancelLines(output, runtimeUndecidedLine)
+	undecided := linesSaying(output, runtimeUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateBranchGap} {
 		gap := fmt.Sprintf("the record holds no workflow run of check suite %d, a GitHub Actions suite", suiteOf(number))
@@ -1027,14 +1027,14 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 		t.Fatalf("take a connection for the %s lease: %v", name, err)
 	}
 	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
-		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
+		held, err := advisorystore.LockDutyLease(name).Try(t.Context(), conn)
+		if err != nil {
 			t.Fatalf("take the %s lease: %v", name, err)
 		}
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})
@@ -1153,4 +1153,32 @@ func runtimeResultsSubjects(t *testing.T, report string, ids []string) (subjects
 		slices.Sort(subjects[id])
 	}
 	return subjects, headings
+}
+
+func linesSaying(output, msg string) []map[string]string {
+	var lines []map[string]string
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Message != msg {
+			continue
+		}
+		fields := map[string]string{"level": line.Level}
+		for name, value := range line.Attrs {
+			switch value := value.(type) {
+			case map[string]any:
+				for key := range value {
+					fields[name+"."+key], _ = dispatchlog.Line{Attrs: value}.Field(key)
+				}
+			case []any:
+				items := make([]string, len(value))
+				for i, item := range value {
+					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
+				}
+				fields[name] = "[" + strings.Join(items, " ") + "]"
+			default:
+				fields[name], _ = line.Field(name)
+			}
+		}
+		lines = append(lines, fields)
+	}
+	return lines
 }

@@ -116,11 +116,11 @@ func markEvents(event *model.Event) (markUpdatesV2, []model.Event) {
 }
 
 type markDismissals struct {
-	dismiss, restore inboxDismissRows
-	read             []string
-	issues, asks     []string
-	answers          []asks.NamedAnswer
-	cutoffs          []*string
+	dismiss, mute, restore inboxDismissRows
+	read, unmute           []string
+	issues, asks           []string
+	answers                []asks.NamedAnswer
+	cutoffs                []*string
 }
 
 type markPass struct {
@@ -233,6 +233,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (markUpdatesV2, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
+		mute:    inboxDismissRows{seenVersions: map[string]int64{}},
 	}
 	var steps []markStep
 	for _, write := range writes {
@@ -287,13 +288,13 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (markUpdatesV2, []model.Event, time.Time, error) {
 	login := model.CanonicalLogin(actor.ID)
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
+	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.mute, &dismissals.restore} {
 		slices.Sort(rows.threads)
 		slices.Sort(rows.roots)
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
-	asked := dismissals.dismiss.named() || dismissals.restore.named()
+	asked := dismissals.dismiss.named() || dismissals.mute.named() || dismissals.restore.named()
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return markUpdatesV2{}, nil, time.Time{}, err
@@ -325,7 +326,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	var updated markUpdatesV2
 	dismissed := 0
 	var events []model.Event
-	for _, pass := range []markPass{found.dismiss, found.restore} {
+	for _, pass := range []markPass{found.dismiss, found.mute, found.restore} {
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
 			return markUpdatesV2{}, nil, time.Time{}, err
@@ -362,16 +363,16 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 }
 
 type markTargets struct {
-	threads          inboxReadThreads
-	projects         []string
-	dismiss, restore markPass
-	ownersAlone      bool
+	threads                inboxReadThreads
+	projects               []string
+	dismiss, mute, restore markPass
+	ownersAlone            bool
 }
 
 func readMarkTargets(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, dismissals markDismissals, credential []byte,
 ) (markTargets, error) {
-	named := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
+	named := slices.Concat(dismissals.read, dismissals.unmute, dismissals.dismiss.threads, dismissals.mute.threads, dismissals.restore.threads)
 	slices.Sort(named)
 	threads := newInboxReadThreads()
 	if err := readInboxNamedThreads(ctx, tx, &threads, login, slices.Compact(named)); err != nil {
@@ -379,6 +380,10 @@ func readMarkTargets(
 	}
 	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: threads.only(dismissals.dismiss.threads)}
 	if err := readInboxNamedRoots(ctx, tx, actor, dismiss.plan, dismissals.dismiss, &dismiss.read, credential); err != nil {
+		return markTargets{}, err
+	}
+	mute := markPass{plan: inboxMutePlan(), read: threads.only(dismissals.mute.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, mute.plan, dismissals.mute, &mute.read, credential); err != nil {
 		return markTargets{}, err
 	}
 	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: threads.only(dismissals.restore.threads)}
@@ -398,7 +403,7 @@ func readMarkTargets(
 	}
 	return markTargets{
 		threads: threads, projects: append(projects, threads.threadProjects()...),
-		dismiss: dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
+		dismiss: dismiss, mute: mute, restore: restore, ownersAlone: len(dismissals.read) > 0,
 	}, nil
 }
 

@@ -88,7 +88,7 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
 		map[string]any{"default_repository": liveRepo}, nil)
 	issue := firstMessageIssue(t, r, title, false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 

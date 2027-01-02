@@ -37,6 +37,21 @@ harness_test(
     tags = ["block-network"],
 )
 
+harness_test(
+    name = "github_probe_rules_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_rules_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github_probe_rules_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 workspace_sources(name = "tree")
 
 workspace_sources(
@@ -336,6 +351,7 @@ with_tools_test(
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
     ],
+    command_case = True,
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
@@ -388,6 +404,7 @@ with_tools_test(
         "packages/envoy/scripts/squawk-migrations.sh",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
+    command_case = True,
     data = [
         "//:bazel_pins",
         "@envoy_migrations_base//:base",
@@ -422,6 +439,7 @@ with_tools_test(
         "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
+    command_case = True,
     data = [
         "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
@@ -549,6 +567,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/singlenodetest:__pkg__",
     ],
 )
 

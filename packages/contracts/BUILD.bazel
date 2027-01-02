@@ -79,6 +79,7 @@ bun_test(
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
         "scripts/gen-go-daemon-state.ts",
+        "scripts/gen-go-tools.ts",
         "scripts/gen-go-value-lists.ts",
         "scripts/openapi-files.ts",
         ":srcs",
@@ -333,6 +334,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
+        "fixtures/shell-command-reports.json",
         "fixtures/takeover-host-frames.json",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
@@ -413,6 +415,15 @@ exports_files(
         "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/dispatch-events/project-rank-order-late.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
@@ -548,7 +559,6 @@ filegroup(
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/cicase:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
 
@@ -717,17 +727,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "src/dispatch-api-issues.ts",
-    ],
-    visibility = [
-        "//packages/envoy/cicase:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
 
@@ -1114,7 +1113,6 @@ filegroup(
     visibility = [
         "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 
@@ -1150,4 +1148,10 @@ exports_files(
 exports_files(
     ["fixtures/command-reply-outcomes.json"],
     visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/shell-command-reports.json"],
+    visibility = ["//packages/envoy/legionacp:__pkg__"],
 )

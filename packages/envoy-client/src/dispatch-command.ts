@@ -31,6 +31,7 @@ import {
 } from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { printable } from "./runner-log";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
@@ -41,6 +42,9 @@ export interface CommandOutsideTheSpecs {
   readonly name: string;
   readonly sentence: string;
   readonly help: () => string;
+  readonly nearest?: { readonly name: string; readonly why: string };
+  readonly replaces?: string;
+  readonly until?: { readonly ends: string; readonly deletedBy: string };
 }
 
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
@@ -830,6 +834,8 @@ export function parseCommand(
         problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
       } else if (goBlankPattern.test(value)) {
         problem = `${flag} is only white space, so the call names no ${noun}`;
+      } else if (/\p{Cc}/u.test(value.trimEnd())) {
+        problem = `${flag} is "${printable(value)}", which holds a control character, so the call names no ${noun}`;
       } else if (path === true && pathNamesNothingPattern.test(value)) {
         problem = `${flag} is "${value.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
       }
