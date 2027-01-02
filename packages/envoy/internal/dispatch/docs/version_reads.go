@@ -83,28 +83,15 @@ func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.A
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared, stored) != nil {
-		return false
-	}
-	again, rendered := renderAgain(stored)
-	return rendered && pmdoc.SameRendering(again, markdown)
+	return (&versionReading{Stored: versions.Stored{Text: stored, SchemaVersion: declared}}).readsAs(markdown)
 }
 
-func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
-	if read {
+func renderAgain(stored string) (again string, parsed, rendered bool) {
+	again, parsed, err := pmdoc.RenderingOf(stored)
+	if parsed {
 		countDocumentRender(again)
 	}
-	return again, err == nil
-}
-
-func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
-}
-
-func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declared int, digest, rendering string) bool {
-	return holdsRendering(stored, stamp, declared, rendering) ||
-		!pmdoc.OtherRenderer(stamp) && digest != schema.Digest() && readsAs(stored, declared, rendering)
+	return again, parsed, err == nil
 }
 
 var versionTextRead = `
@@ -116,23 +103,24 @@ var versionTextRead = `
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored versionRendering, read bool, err error) {
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (*versionReading, error) {
 	var size any
 	anySize := false
 	if rendering != nil {
 		size, anySize = len(*rendering), pmdoc.HoldsWaitingOpener(*rendering)
 	}
 	var markdown *string
-	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest(), anySize).
-		Scan(&markdown, &stored.stamp, &stored.declared, &stored.digest)
+	stored := &versionReading{Stored: versions.Stored{Number: number}}
+	err := tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest(), anySize).
+		Scan(&markdown, &stored.RendererVersion, &stored.SchemaVersion, &stored.digest)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && markdown == nil {
-		return versionRendering{}, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return versionRendering{}, false, fmt.Errorf("read document version %d: %w", number, err)
+		return nil, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	stored.markdown = *markdown
-	return stored, true, nil
+	stored.Text = *markdown
+	return stored, nil
 }
 
 type latestVersionRow struct {

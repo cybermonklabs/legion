@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -15,16 +16,17 @@ const (
 
 var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListener: "listener", SideService: "service"}
 
-// Signals are the series of the role service, which its engines share.
+// Signals are what the engines of one process share: the series of the role service, and when one of them
+// last cleaned up.
 type Signals struct {
-	wholePass, marksRead    *metrics.FloatGauge
-	unreadable              *metrics.FloatGauge
-	oldest, suspended, live *metrics.FloatGauge
-	clock, groupStores      *metrics.FloatGauge
-	side                    *metrics.FixedGauge
-	passedOver, ended       *metrics.FixedCounter
-	unreadableRecords       *metrics.FixedCounter
-	foreign                 *metrics.FixedCounter
+	tidied                atomic.Int64
+	wholePass, unreadable *metrics.FloatGauge
+	oldest, live          *metrics.FloatGauge
+	clock, groupStores    *metrics.FloatGauge
+	side                  *metrics.FixedGauge
+	passedOver, ended     *metrics.FixedCounter
+	unreadableRecords     *metrics.FixedCounter
+	foreign, unplaced     *metrics.FixedCounter
 }
 
 // NewSignals registers the series. A process calls it once.
@@ -32,14 +34,10 @@ func NewSignals(registry *metrics.Registry) *Signals {
 	return &Signals{
 		wholePass: registry.NewFloatGauge("envoy_role_service_pass_completed_timestamp_seconds",
 			"When this replica's last whole minute pass ended, 0 before the first one"),
-		marksRead: registry.NewFloatGauge("envoy_role_service_marks_read",
-			"1 if this replica's last read of the suspend marks worked, else 0"),
 		unreadable: registry.NewFloatGauge("envoy_role_service_unreadable_copies",
 			"Unread role messages that the last minute pass could not read"),
 		oldest: registry.NewFloatGauge("envoy_role_service_oldest_unread_seconds",
 			"Age of the oldest unread role message in the last minute pass, 0 for none"),
-		suspended: registry.NewFloatGauge("envoy_role_service_suspended_oldest_unread_seconds",
-			"Age of the oldest unread role message of a suspended agent in the last minute pass, 0 for none"),
 		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
@@ -57,8 +55,10 @@ func NewSignals(registry *metrics.Registry) *Signals {
 			}),
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
+		unplaced: registry.NewFixedCounter("envoy_role_service_unplaced_messages_total",
+			"Role messages that were stored though their projects cannot be read, so that nobody gets them"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a group's record with a lower number than one that was read"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a lease that is older than one that was seen, or of a group's record with a lower number than one that was read"),
 	}
 }
 
@@ -72,8 +72,8 @@ func (s *Signals) Foreign() {
 }
 
 // UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left, or
-// that this release cannot decode, and one of a group's record with a lower number than one that was read. The log
-// names the record. Without Signals it counts nothing.
+// that this release cannot decode, one of a lease that is older than one that was seen, and one of a group's record
+// with a lower number than one that was read. The log names the record. Without Signals it counts nothing.
 func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()
@@ -91,6 +91,11 @@ func (s *Signals) GroupStoresDiffer(differ bool) {
 		value = 1
 	}
 	s.groupStores.Set(value)
+}
+
+func (s *Signals) tidyIsDue(now time.Time) bool {
+	last := s.tidied.Load()
+	return now.Sub(time.Unix(0, last)) >= tidyEvery && s.tidied.CompareAndSwap(last, now.UnixNano())
 }
 
 func (s *Signals) endedBy(end rolemailbox.End) {

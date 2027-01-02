@@ -155,7 +155,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	}
 	// kept for one release: stored-ask-state
 	if contentChanged && !versioning {
-		if versioning, err = st.latest.rendering().owesAskState(ctx, tx, room, markdown); err != nil {
+		if versioning, err = st.latest.reading().owesAskState(ctx, tx, room, markdown); err != nil {
 			return false, err
 		}
 	}

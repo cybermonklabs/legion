@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,6 +22,25 @@ const ciCheckKept = `negative_control="Break the build and watch the run fail." 
 
 func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
+}
+
+func checkTextSumOf(t *testing.T, markdown, id string) string {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("parse the document holding %s: %v", id, err)
+	}
+	text, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatalf("render the document holding %s: %v", id, err)
+	}
+	for _, offset := range offsets {
+		if offset.Type == "check" && offset.ID == id {
+			return refs.BlockTextSum(text[offset.From:offset.To])
+		}
+	}
+	t.Fatalf("the document holds no check %s", id)
+	return ""
 }
 
 func TestCICheckPreservesBazelJobNames(t *testing.T) {
@@ -103,32 +123,36 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	t.Parallel()
 	database, service := blockIndexService(t)
 	checks := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", `negative_control="Break the build and watch the run fail."`))
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
-		values ('CORE-1', 'CORE-1', $1, 'c1', 1, 'digest', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
-	`, checks); err != nil {
-		t.Fatalf("record a result against c1: %v", err)
-	}
-
-	browserReplaceText(t, service, checks, strings.Join([]string{
+	written := strings.Join([]string{
 		ciCheckOf("c1", ciCheckKept),
 		ciCheckOf("c2", `run="go test ./..." `+ciCheckKept),
 		ciCheckOf("c3", `when="after_merge" `+ciCheckKept),
 		ciCheckOf("c4", `ci_check="go-test"`),
 		ciCheckOf("c5", ciCheckKept),
-	}, "\n"), model.Actor{Kind: "user", ID: "bob"})
+		ciCheckOf("c6", ciCheckKept),
+	}, "\n")
+	for _, recorded := range []struct{ block, sum string }{{"c1", "digest"}, {"c6", checkTextSumOf(t, written, "c6")}} {
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+			values ('CORE-1', 'CORE-1', $1, $2, 1, $3, 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
+		`, checks, recorded.block, recorded.sum); err != nil {
+			t.Fatalf("record a result against %s: %v", recorded.block, err)
+		}
+	}
+
+	browserReplaceText(t, service, checks, written, model.Actor{Kind: "user", ID: "bob"})
 	settleBrowserWrite(t, service, checks)
 
 	want := []invalidCheck{
-		{BlockID: "c1", Reason: ciCheckRuleRecorded, BlockType: "check", Version: 2},
 		{BlockID: "c2", Reason: ciCheckRuleRun, BlockType: "check", Version: 2},
 		{BlockID: "c3", Reason: ciCheckRuleWhen, BlockType: "check", Version: 2},
 		{BlockID: "c4", Reason: ciCheckRuleNegativeControl, BlockType: "check", Version: 2},
+		{BlockID: "c6", Reason: ciCheckRuleRecorded, BlockType: "check", Version: 2},
 	}
 	if got := invalidChecks(t, database); !reflect.DeepEqual(got, want) {
 		t.Fatalf("block.invalid events = %+v, want %+v", got, want)
 	}
-	wantLive := map[string]string{"c1": "", "c2": "", "c3": "", "c4": "", "c5": "go-test"}
+	wantLive := map[string]string{"c1": "go-test", "c2": "", "c3": "", "c4": "", "c5": "go-test", "c6": ""}
 	if got := liveCIChecks(t, service, checks); !reflect.DeepEqual(got, wantLive) {
 		t.Fatalf("the live document's ci_checks = %v, want %v", got, wantLive)
 	}
@@ -139,10 +163,10 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	`, checks).Scan(&version, &markdown); err != nil {
 		t.Fatalf("read the latest version: %v", err)
 	}
-	if version != 2 || strings.Count(markdown, `ci_check=`) != 1 || !strings.Contains(markdown, `:::check{#c5 `) {
-		t.Fatalf("version %d stores %q, want version 2 holding c5's ci_check alone", version, markdown)
+	if version != 2 || strings.Count(markdown, `ci_check=`) != 2 || !strings.Contains(markdown, `:::check{#c1 `) || !strings.Contains(markdown, `:::check{#c5 `) {
+		t.Fatalf("version %d stores %q, want version 2 holding the ci_checks of c1 and c5 alone", version, markdown)
 	}
-	for _, id := range []string{"c1", "c2", "c3", "c4", "c5"} {
+	for _, id := range []string{"c1", "c2", "c3", "c4", "c5", "c6"} {
 		if !strings.Contains(markdown, ":::check{#"+id) {
 			t.Fatalf("version 2 stores %q, want check %s kept", markdown, id)
 		}

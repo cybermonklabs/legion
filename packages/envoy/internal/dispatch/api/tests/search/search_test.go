@@ -263,7 +263,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instruments", "The astrolabe measures altitude.\n")
 
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -400,7 +400,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 
 func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
 	t.Helper()
-	if options.MeaningVectorArms {
+	if options.MeaningVectorArms != core.MeaningVectorArmsOff {
 		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	}
 	handler, database, _ := testserver.NewTestServer(t, options)

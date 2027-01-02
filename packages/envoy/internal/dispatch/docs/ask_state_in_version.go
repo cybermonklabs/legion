@@ -11,42 +11,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (v latestVersionRow) rendering() versionRendering {
-	return versionRendering{markdown: v.markdown, stamp: v.rendererVersion, declared: v.schemaVersion}
+func (v latestVersionRow) reading() *versionReading {
+	return &versionReading{Stored: v.stored()}
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return v.rendering().holdsText(rendering, v.rendering().same)
+	return v.reading().holdsWords(rendering)
 }
 
-func (v versionRendering) same(stored, rendering string) bool {
-	return holdsRendering(stored, v.stamp, v.declared, rendering)
+func (r *versionReading) holdsWords(rendering string) bool {
+	return r.holds(rendering) || r.withoutAskState(rendering, (*versionReading).holds)
 }
 
-func (v versionRendering) sameUnder(schema pmdoc.Schema) func(stored, rendering string) bool {
-	return func(stored, rendering string) bool {
-		return holdsRenderingUnder(schema, stored, v.stamp, v.declared, v.digest, rendering)
-	}
+func (r *versionReading) holdsWordsUnder(schema pmdoc.Schema, rendering string) bool {
+	return r.holdsUnder(schema, rendering) || r.withoutAskState(rendering, func(bare *versionReading, rendering string) bool {
+		return bare.holdsUnder(schema, rendering)
+	})
 }
 
-func (v versionRendering) holdsText(rendering string, same func(stored, rendering string) bool) bool {
-	return same(v.markdown, rendering) || sameBesideAskState(v.markdown, rendering, same)
-}
-
-func sameBesideAskState(stored, rendering string, same func(stored, rendering string) bool) bool {
-	bareStored, bareRendering := pmdoc.WithoutAskState(stored), pmdoc.WithoutAskState(rendering)
-	return (bareStored != stored || bareRendering != rendering) && same(bareStored, bareRendering)
+func (r *versionReading) withoutAskState(rendering string, holds func(bare *versionReading, rendering string) bool) bool {
+	bare := &versionReading{Stored: r.Stored, digest: r.digest}
+	bare.Text = pmdoc.WithoutAskState(r.Text)
+	bareRendering := pmdoc.WithoutAskState(rendering)
+	return (bare.Text != r.Text || bareRendering != rendering) && holds(bare, bareRendering)
 }
 
 // kept for one release: stored-ask-state
-func (v versionRendering) owesAskState(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (bool, error) {
-	if v.same(v.markdown, rendering) {
+func (r *versionReading) owesAskState(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (bool, error) {
+	if r.holds(rendering) {
 		return false, nil
 	}
-	if pmdoc.AdmitDeclared(v.declared, v.markdown) != nil {
+	if r.Admit() != nil {
 		return true, nil
 	}
-	tree, err := pmdoc.ParseRendering(v.markdown)
+	tree, err := pmdoc.ParseRendering(r.Text)
 	if err != nil {
 		return true, nil
 	}

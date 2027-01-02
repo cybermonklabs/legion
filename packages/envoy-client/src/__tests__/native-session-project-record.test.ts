@@ -12,8 +12,8 @@ import {
   withOptions,
 } from "../../test/native/session-bench";
 import { other, signedIn, stored, wish } from "../../test/native/session-rights-bench";
-import { decodeProjectRecord } from "../native/project-record";
 import { heartbeatFence, status } from "../native/session";
+import { decodeProjectRecord } from "../project-record";
 
 const HOUR = 3_600_000;
 const lacks = { projects: ["ACME"], others: true };
