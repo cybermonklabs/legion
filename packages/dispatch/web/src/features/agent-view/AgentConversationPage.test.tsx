@@ -7745,6 +7745,134 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   expect(messages).not.toHaveBeenCalled();
 });
 
+const LISTED_SWITCHES: AgentStreamCommand[] = [
+  { name: "model", source: "prompt" },
+  { name: "effort", source: "prompt" },
+];
+
+test("a typed /model or /effort changes the setting of an agent over ACP, and no words reach the agent", async () => {
+  const user = userEvent.setup();
+  const asked: SettingChange[] = [];
+  const { messages, view } = await renderAnAgentOverAcp(async (input) => {
+    asked.push(input);
+    return { outcome: "set", ...changeOf(input) };
+  });
+  view.frame(commandsFrame(2, LISTED_SWITCHES));
+
+  for (const typed of ["/effort high", " /model  OpenAI/model-c "]) {
+    await type(user, composerInput(), typed);
+    await waitFor(() => expect(sendHeld()).toBe(false));
+    await user.click(sendButton());
+    await waitFor(() => expect(composerInput().value).toBe(""));
+  }
+  await waitFor(() => expect(asked).toEqual([{ thinking: "high" }, { model: "openai/model-c" }]));
+  expect(messages).not.toHaveBeenCalled();
+  view.frame(
+    settingsFrame(3, {
+      model: "openai/model-c",
+      settable: true,
+      thinking: { level: "high", levels: ["auto", "low", "high"] },
+    })
+  );
+  await waitFor(() => expect(picker("Model").textContent).toBe("openai/model-c"));
+  expect(picker("Thinking level").textContent).toBe("high");
+  expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
+});
+
+test("a typed value that an agent over ACP does not offer is sent nowhere and stays in the box", async () => {
+  const user = userEvent.setup();
+  const { changes, messages, view } = await renderAnAgentOverAcp(async (input) => ({
+    outcome: "set",
+    ...changeOf(input),
+  }));
+  view.frame(commandsFrame(2, LISTED_SWITCHES));
+  await type(user, composerInput(), "/effort lowest");
+  await user.click(sendButton());
+  expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
+    "Nothing was sent. The agent has no thinking level lowest. It offers auto, low, high."
+  );
+  expect(composerInput().value).toBe("/effort lowest");
+  expect(changes).not.toHaveBeenCalled();
+  expect(messages).not.toHaveBeenCalled();
+
+  await type(user, composerInput(), "/effort low");
+  await user.click(sendButton());
+  await waitFor(() => expect(changes).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
+  expect(composerInput().value).toBe("");
+});
+
+for (const [fate, line, words, answer] of [
+  [
+    "refused",
+    "agent-switch-status",
+    "The agent did not change it: No such level",
+    async (input: SettingChange) => ({
+      outcome: "refused" as const,
+      reason: "No such level",
+      ...changeOf(input),
+    }),
+  ],
+  [
+    "answered by nobody",
+    "agent-send-error",
+    "The change reached no session. Nothing changed.",
+    async () => {
+      throw new ApiError(409, {
+        cause: "no_responder",
+        code: "AGENT_NO_ANSWER",
+        error: "no answer",
+      });
+    },
+  ],
+] as const) {
+  test(`a typed change that is ${fate} comes back into the box, unless new words stand there`, async () => {
+    const user = userEvent.setup();
+    const gate = Promise.withResolvers<void>();
+    let asked = 0;
+    await renderAnAgentOverAcp(async (input) => {
+      asked += 1;
+      if (asked > 1) await gate.promise;
+      return answer(input);
+    });
+    await type(user, composerInput(), "/effort low");
+    await user.click(sendButton());
+    await waitFor(() => expect(screen.getByTestId(line).textContent).toBe(words));
+    expect(asked).toBe(1);
+    expect(composerInput().value).toBe("/effort low");
+
+    await waitFor(() => expect(sendHeld()).toBe(false));
+    await user.click(sendButton());
+    await waitFor(() => expect(asked).toBe(2));
+    expect(composerInput().value).toBe("");
+    await type(user, composerInput(), "and then run the tests");
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId(line).textContent).toBe(words));
+    expect(composerInput().value).toBe("and then run the tests");
+  });
+}
+
+test("words that only begin as a switch, and a switch for a session with a plugin, go as a message", async () => {
+  const user = userEvent.setup();
+  const { changes, messages, view } = await renderAnAgentOverAcp(async (input) => ({
+    outcome: "set",
+    ...changeOf(input),
+  }));
+  const sent = async (body: string, count: number) => {
+    await type(user, composerInput(), body);
+    await waitFor(() => expect(sendHeld()).toBe(false));
+    await user.click(sendButton());
+    await waitFor(() => expect(messages).toHaveBeenCalledTimes(count));
+    expect(messages.mock.calls.at(-1)?.[1].body).toBe(body);
+  };
+  await sent("/effort high and then run the tests", 1);
+  await sent("/model", 2);
+  view.frame(settingsFrame(3));
+  await waitFor(() => expect(screen.getByTestId("agent-settings-notice")).toBeTruthy());
+  await sent("/effort high", 3);
+  expect(changes).not.toHaveBeenCalled();
+});
+
 test("an agent over ACP that refuses a change says why, and the header keeps its values", async () => {
   const user = userEvent.setup();
   await renderAnAgentOverAcp(async (input) => ({
