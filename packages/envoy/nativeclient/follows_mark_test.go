@@ -152,7 +152,7 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		t.Parallel()
 		r := sendsWhole(t, topicC)
 		older := r.f.call.number
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings(whole)
 		r.isRefusedOf(older, native.SessionCallRefusalUnavailable, time.Minute)
 		again(r, 0)
@@ -187,13 +187,13 @@ func TestFollows_FO22_AWholeListNamesTheLastEntry(t *testing.T) {
 			r.brings("save marked")
 			r.saves()
 			older := whole(r, first)
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			whole(r, first)
 			r.hearsOf(older, noListAfter(callID(71)))
 			newer := r.f.call.number
 			whole(r, callID(71))
 			r.hearsOf(newer, noListAfter(callID(99)))
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			whole(r, callID(71))
 			r.hears(noListAfter(""))
 			r.now = r.now.Add(5 * time.Second)
@@ -527,7 +527,7 @@ func TestFollows_FO6_ASlowAnswerAndItsRepeatTellOnce(t *testing.T) {
 	r := runsWith(t, followRecord{wasAsked: true}, markedChange())
 	r.brings("list start")
 	slow, answer := r.f.call.number, changedList("l1", 12)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start")
 	repeat := r.f.call.number
 	r.hearsOf(slow, answer)

@@ -69,11 +69,11 @@ func TestACheckTakesTheProjectOfItsCommitWhenTheItemIsMade(t *testing.T) {
 				from unnest('{head,former,through,unknown}'::text[]) with ordinality c(sha, n)`)
 			rig.requireStored(t, "without an item", `select count(*)::text from pull_request_items where number in (1, 2)`, "0")
 			rig.requireStored(t, "without an item", `select concat_ws(' ', head_sha, target_project_keys, words_unread) from ci_check_runs order by check_run_id`,
-				"head {} t", "former {} t", "through {} t", "unknown {} t")
+				"head {} t", "former {} t", "through {} t", "unknown {} f")
 			make(t, rig)
 			rig.requireStored(t, "with the item", `select concat_ws(' ', head_sha, target_project_keys) from ci_check_runs order by check_run_id`,
 				"head {HIDE}", "former {HIDE}", "through {HIDE}", "unknown {}")
-			rig.requireStored(t, "with the item", `select words_unread::text from ci_check_runs where head_sha = 'unknown'`, "true")
+			rig.requireStored(t, "with the item", `select words_unread::text from ci_check_runs where head_sha = 'unknown'`, "false")
 		})
 	}
 }

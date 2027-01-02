@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	joinedFunctions   = "20270102000006_joined_row_security_functions"
-	joinedRowSecurity = "20270102000007_joined_row_security"
+	joinedFunctions   = "20270102010006_joined_row_security_functions"
+	joinedRowSecurity = "20270102010007_joined_row_security"
 )
 
 var joinedOnePlanTables = []string{
@@ -30,20 +30,15 @@ var joinedOnePlanTables = []string{
 	"commit_pull_reads",
 	"delivery_changes",
 	"delivery_pull_requests",
-	"delivery_run_jobs",
-	"delivery_run_warnings",
 	"delivery_runs",
 	"deploys",
 	"graph_nodes",
 	"graph_tuples",
 	"issue_resolved",
-	"merge_bot_merges",
 	"merge_bot_outcomes",
 	"merge_bot_pull_request_claims",
 	"merge_bot_run_causes",
-	"merge_bot_staging_cancels",
 	"merge_bot_staging_left",
-	"merge_bot_staging_pushes",
 	"merge_bot_stagings",
 	"merge_bot_tells",
 	"merge_bot_tree_checks",

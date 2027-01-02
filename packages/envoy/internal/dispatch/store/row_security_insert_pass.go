@@ -53,7 +53,7 @@ func beforeInsertPass(classes RowSecurityList) RowSecurityList {
 }
 
 // insertTriggerSQL is the trigger by which an insert of a NarrowInsert table passes its keys on, and empty where no edge
-// needs it. A Late child can be there whatever the new row holds.
+// needs it. A Late child can be there whatever the new row holds, and then the trigger has no condition.
 func insertTriggerSQL(parent string, steps []propagationStep) string {
 	var conditions []string
 	for _, step := range steps {
@@ -68,8 +68,12 @@ func insertTriggerSQL(parent string, steps []propagationStep) string {
 	if len(conditions) == 0 {
 		return ""
 	}
-	return "create or replace trigger " + insertPassTrigger + " after insert on public." + parent + " for each row when (" +
-		strings.Join(conditions, " or ") + ") execute function public." + parent + "_row_security_propagate();\n"
+	when := " when (" + strings.Join(conditions, " or ") + ")"
+	if slices.Contains(conditions, "true") {
+		when = ""
+	}
+	return "create or replace trigger " + insertPassTrigger + " after insert on public." + parent + " for each row" + when +
+		" execute function public." + parent + "_row_security_propagate();\n"
 }
 
 func insertPassSQL(classes RowSecurityList) (string, error) {

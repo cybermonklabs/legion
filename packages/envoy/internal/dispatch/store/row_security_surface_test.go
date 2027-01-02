@@ -573,15 +573,24 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	return all, added
 }
 
-// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
-func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+func protectionColumnsOf(t *testing.T, table string) []string {
 	t.Helper()
+	if entry := RowSecurityClasses[table]; entry.TargetOnly && !entry.sourceRuled() {
+		return append([]string{"copied_project_keys", "copied_owner_required", "copied_parties"}, RowSecurityClasses.KeyColumns(table)...)
+	}
 	metadata := rowSecurityMetadataOf(t, table)
-	entry := RowSecurityClasses[table]
 	names := slices.Clone(metadata.CopyColumns)
 	for _, column := range metadata.Columns {
 		names = append(names, column.Name)
 	}
+	return names
+}
+
+// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
+func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+	t.Helper()
+	entry := RowSecurityClasses[table]
+	names := protectionColumnsOf(t, table)
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}

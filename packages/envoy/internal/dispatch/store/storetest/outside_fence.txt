@@ -7,6 +7,7 @@ internal/dispatch/api/delivery.(*checkStatesSettler).dropRefused
 internal/dispatch/api/delivery.(*checkStatesSettler).recordCIExpiry
 internal/dispatch/delivery.execDiscoveryWrite
 internal/dispatch/delivery.inRepositoryBranchWrite
+internal/dispatch/delivery.keepAnswer
 internal/dispatch/delivery.recordBranchComparison
 internal/dispatch/delivery.recordProjectRepositoryIDs
 internal/dispatch/delivery.returnCommitPullPermit

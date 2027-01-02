@@ -185,7 +185,7 @@ func TestAMoveLocksTheKeysOfBothItemsBeforeAnAddress(t *testing.T) {
 			moved := make(chan error, 1)
 			go func() { moved <- moveForkHead(ctx, pool, number) }()
 			storetest.WaitForLockWaiters(t, holder, 1)
-			if early := sharedValueLocksHeld(t, pool); early != 0 {
+			if early := sharedValueLocksHeld(t, pool, fmt.Sprintf("%s#%d", forkRepo, number), fmt.Sprintf("%s#%d", parentRepo, number)); early != 0 {
 				t.Errorf("the move waits for the key of the title and holds %d locks on addresses, want none", early)
 			}
 			if err := holder.Rollback(ctx); err != nil {
@@ -223,7 +223,7 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 	if keys != named || addresses != named {
 		t.Fatalf("the item holds %d keys and %d addresses, want %d of each", keys, addresses, named)
 	}
-	if held := sharedValueLocksHeld(t, tx); held != 2*store.ValueLocks {
+	if held := sharedValueLocksHeld(t, tx, fmt.Sprintf("%s#%d", gadgetsRepo, number)); held != 2*store.ValueLocks {
 		t.Errorf("a pull request with %d keys and %d addresses holds %d locks on them, want %d for each kind", named, named, held, store.ValueLocks)
 	}
 }

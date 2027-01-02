@@ -176,6 +176,8 @@ Where nothing else that GitHub answers keeps the pull request out, the readiness
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
+A repair of a pull request whose base moved at or after its read stays owed, so a later pass reads the pull request again: a move counts where the window recorded it, where it moved the stored default branch, or where the intake parked it in `merge_window_base_moves_owed` and the park is visible when the repair's deletion statement takes its snapshot.
+A park that commits after that snapshot does not keep the repair; a later pass records the move.
 A repair this release owes over a row where `not read_owed and reason = 'mergeable'` is owed from its own time, with its own reason; over any other row it keeps that row's time, a microsecond later, and its reason.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
@@ -284,6 +286,15 @@ The check reports `action_required` for the unread judgment, which the queue cap
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
+The conflict verdict does not wait for unread facts of a higher-ranked pull request that no read can make a holder.
+Such a pull request is one that the merge bot refuses on its own facts, whose head the bot excluded, or that the bot answered it does not take, or a stack layer above one of those, since the bot takes the layers of a stack from the lowest one up.
+The merge queue still lands such a pull request, and so does a group that the bot tests or merges: where the queue holds it or may hold it, or it is in such a group, the verdict still waits.
+The window can still ask about a conflict with such a pull request for the check's information section.
+While the bot's answer for a lower layer is unread, or the bot was not asked about that layer because a read of its readiness or of its queue place is out, a layer above it may still hold, so a verdict that such a layer decides waits for that fact, also where the bot has not answered for that upper layer yet; the replay of unread facts tries the bot's answer for the lower layer beside the upper layer's.
+A lower layer that the merge queue holds, or that is in a group that the bot tests or merges, lands whatever the bot answers, so it adds no such wait, also where the bot's last answer for it refused it.
+A lower layer that the bot leaves out but whose queue place is unread may still land through the queue, so the layers above it wait on that queue place, and the replay tries it in the queue and outside it; where the queue has that layer at an older commit, the replay cannot try that place, so the line keeps naming it, with the layer above as the pull request it may make hold this one.
+Where only the queue can land a lower layer, as where GitHub's facts as read refuse it outside the queue whatever answer GitHub still owes, the replay tries only its queue place for it, and no answer of the bot.
+A layer stacked on the pull request that the window judges lends it no rank where no read can let that layer land, alone or through a layer above it, so its unread facts do not keep a confirmed hold from publishing.
 A landing with no recorded commit gives no information question.
 A pull request in the merge queue, or one that is no draft in a group that the merge bot tests, shows no such conflict, since its line says that it is queued or in its group.
 In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.

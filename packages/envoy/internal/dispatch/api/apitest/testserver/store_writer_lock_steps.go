@@ -229,7 +229,6 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowShareMode}},
 			},
 			{
-
 				Name: "the frame's value", Order: apitest.TupleStep,
 				Hold: holdTableWrites(r, "graph_tuples"), At: apitest.FrameValueStatement,
 				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},

@@ -159,7 +159,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 		if !table.TargetOnly {
 			table.Class, table.EachTarget, table.TargetOnly = RowSecurityLink, true, true
 		}
-		table.SourceRule, table.EveryProjectReader, table.Activated = true, true, true
+		table.SourceRule, table.Activated = true, true
 		table.Targets = slices.Clone(table.Targets)
 		for index, edge := range table.Targets {
 			table.Targets[index] = itemOf(edge)

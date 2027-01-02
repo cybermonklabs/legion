@@ -280,7 +280,6 @@ go_test(
         "source_access_test.go",
         "source_locks_test.go",
         "stale_excerpts_meeting_test.go",
-
         "statement_access_test.go",
         "statement_bounds_hooks_test.go",
         "statement_bounds_test.go",
@@ -352,7 +351,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
-
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/mentions",

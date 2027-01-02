@@ -81,7 +81,7 @@ func TestEveryRowThatFindsAnItemByItsNumberTakesTheLockOnIt(t *testing.T) {
 			continue
 		}
 		steps, err := RowSecurityClasses.stampValueSteps(name)
-		if err != nil || !strings.Contains(steps, "'pull_request_items '") {
+		if err != nil || !strings.Contains(steps, "hashtext('pull_request_items') & -") {
 			t.Errorf("the stamp of %s locks no number: %v\n%s", name, err, steps)
 		}
 		table.PullRequests = ""

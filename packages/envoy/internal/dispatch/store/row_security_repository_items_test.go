@@ -146,12 +146,12 @@ func TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead(t *testing.T) {
 	requireItemTargets(t, database.Pool, "after the second link is removed", 1, "*", "SEEDA")
 	changeRow(t, database, `update pull_request_heads set head_ref = 'legion/KEYCASE-1', attribution_source = 'branch' where number = 1`)
 	settleItems(t, database)
-	requireItemTargets(t, database.Pool, "once its own branch names its issue", 1, "SEEDA")
+	requireItemTargets(t, database.Pool, "linked still, once its own branch names its issue and its words are not read", 1, "*", "SEEDA")
 
 	changeRow(t, database, `update pull_request_heads set state = 'closed' where number = 1; delete from pull_request_heads where number = 1`)
 	changeRow(t, database, `update pull_request_reviews set state = 'DISMISSED'; update ci_workflow_runs set head_sha = head_sha;
 		update delivery_runs set pr_number = pr_number; update delivery_run_jobs set run_id = run_id; update delivery_changes set ref = ref`)
-	requireItemTargets(t, database.Pool, "restamped after its head is gone", 1, "SEEDA")
+	requireItemTargets(t, database.Pool, "restamped after its head is gone", 1, "*", "SEEDA")
 	settleItems(t, database)
 	requireItemTargets(t, database.Pool, "linked with no head and no words read", 1, "*", "SEEDA")
 	changeRow(t, database, `delete from issue_external_links where issue_key = 'KEYCASE-1'`)

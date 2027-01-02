@@ -68,15 +68,15 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		contracts.GoingRunWindow.Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
 		return GoingRequest{}, err
 	}
+	nodes, tuples := graphstore.InteractionFacts(run)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
 		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
 	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
-	}
-	nodes, tuples := graphstore.InteractionFacts(run)
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GoingRequest{}, err

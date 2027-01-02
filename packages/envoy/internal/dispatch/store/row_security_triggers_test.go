@@ -37,7 +37,12 @@ const looserIndex = "another index serves only a part of a key that it looks up,
 // withoutOnePlan are the key functions that onePlanFunctions leaves out, by the reason why.
 var withoutOnePlan = map[string][]string{
 	looserIndex: {
+		"delivery_run_jobs_row_security_stamp()",
+		"delivery_run_warnings_row_security_stamp()",
 		"going_plan_rows_row_security_stamp()",
+		"merge_bot_merges_row_security_stamp()",
+		"merge_bot_staging_cancels_row_security_stamp()",
+		"merge_bot_staging_pushes_row_security_stamp()",
 		"search_text_versions_spec_row_security_stamp()",
 	},
 	"it writes, so its settings would reach the triggers of others": {
