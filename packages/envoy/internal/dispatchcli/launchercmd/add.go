@@ -2,7 +2,6 @@
 package launchercmd
 
 import (
-	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
