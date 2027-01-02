@@ -20,7 +20,7 @@ func (r *Runtime) Callers(ctx context.Context) ([]runtime.Caller, error) {
 	}
 	callers := make([]runtime.Caller, 0, len(owners))
 	for _, owner := range owners {
-		if owner.UID == "" || owner.Deleting() {
+		if owner.UID == "" {
 			continue
 		}
 		switch owner.Kind {
