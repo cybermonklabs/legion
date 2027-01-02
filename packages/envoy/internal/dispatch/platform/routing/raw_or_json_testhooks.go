@@ -11,8 +11,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 

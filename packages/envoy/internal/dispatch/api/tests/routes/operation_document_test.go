@@ -34,7 +34,7 @@ func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 
 func humaPartOf(t *testing.T, version int, operations []humaserve.StampedOperation) humadoc.Part {
 	t.Helper()
-	part, err := docbuild.Part(version, apptest.Composed(version == 0), operations)
+	part, err := docbuild.Part(api.OpenAPIFile{Version: version}, apptest.Composed(version == 0), operations)
 	if err != nil {
 		t.Fatal(err)
 	}

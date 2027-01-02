@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"net/http"
 	"reflect"
 	"testing"
@@ -13,6 +14,7 @@ import (
 func TestARouteHoldsEachFieldOfItsPolicy(t *testing.T) {
 	t.Parallel()
 	inTheAddress := map[string]bool{"TestHook": true}
+	heldAs := map[string]string{"Programs": "Internal"}
 	for field := range reflect.TypeFor[routing.Policy]().Fields() {
 		if inTheAddress[field.Name] {
 			continue
@@ -26,7 +28,7 @@ func TestARouteHoldsEachFieldOfItsPolicy(t *testing.T) {
 			continue
 		}
 		route := RouteFromPolicy(http.MethodGet, "/api/v2/things", policy, nil, routing.RequestBody{})
-		held := reflect.ValueOf(route).FieldByName(field.Name)
+		held := reflect.ValueOf(route).FieldByName(cmp.Or(heldAs[field.Name], field.Name))
 		if !held.IsValid() || held.IsZero() || stated.Comparable() && !held.Equal(stated) {
 			t.Errorf("a policy states %s and its route does not hold it: copy the field in RouteFromPolicy", field.Name)
 		}

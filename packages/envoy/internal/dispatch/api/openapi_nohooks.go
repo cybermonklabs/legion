@@ -6,10 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func documentOf(route core.ApiRoute) int { return int(route.Version) }
+func operationDocumentPath(route core.ApiRoute) string { return publishedDocumentPath(route) }
 
-func documentRoutes(version int, composed []core.Route) []core.ApiRoute {
-	return openAPIRoutes(core.ApiVersion(version), composed)
+func documentRoutes(file OpenAPIFile, composed []core.Route) []core.ApiRoute {
+	return publishedDocumentRoutes(file, composed)
 }
 
 func stateTestHook(core.ApiRoute, map[string]any) {}

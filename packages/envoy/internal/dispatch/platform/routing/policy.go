@@ -92,7 +92,9 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook marks a route that only the test build serves.
+// (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
+// operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
+// key counts once. TestHook marks a route that only the test build serves.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -116,6 +118,7 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
@@ -131,12 +134,14 @@ type Policy struct {
 	NoRequestKey            bool
 	SessionOwnsKey          bool
 	RequiresRequestKey      bool
+	SharedKeysOf            string
 	NoWriteRecipients       bool
 	KeptAnswer              KeptAnswer
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
+	Programs                []Program
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind

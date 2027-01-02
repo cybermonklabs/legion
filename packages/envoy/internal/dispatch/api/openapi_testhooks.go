@@ -16,20 +16,20 @@ const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
 const testHookExtension = "x-test-hook"
 
-// documentOf is the version of the document that states route: a test hook is in the hooks' own
-// document alone, whose version is 0, at each version of the API that serves it.
-func documentOf(route core.ApiRoute) int {
+// operationDocumentPath is the document that states route: a test hook is in the hooks' own document
+// alone, at each version of the API that serves it.
+func operationDocumentPath(route core.ApiRoute) string {
 	if route.TestHook.Marked() {
-		return 0
+		return OpenAPITestHooksDocumentPath
 	}
-	return int(route.Version)
+	return publishedDocumentPath(route)
 }
 
-func documentRoutes(version int, composed []core.Route) []core.ApiRoute {
-	if version == 0 {
+func documentRoutes(file OpenAPIFile, composed []core.Route) []core.ApiRoute {
+	if file.Path == OpenAPITestHooksDocumentPath {
 		return openAPIHookRoutes(composed)
 	}
-	return openAPIRoutes(core.ApiVersion(version), composed)
+	return publishedDocumentRoutes(file, composed)
 }
 
 func stateTestHook(route core.ApiRoute, extensions map[string]any) {

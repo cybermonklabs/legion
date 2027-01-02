@@ -745,7 +745,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
@@ -793,7 +793,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 }
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeLayers(route)
+	handler := s.answers(route)
 	handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
@@ -849,6 +849,26 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 	return s.throughLayers(routeLayerTable(), route)
+}
+
+func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
+	return s.routeLayers(route)
+}
+
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

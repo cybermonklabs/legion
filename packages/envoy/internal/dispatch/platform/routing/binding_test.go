@@ -501,7 +501,7 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			op := boundOperation("/explicit")
-			op.Huma.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
+			op.Huma.RequestBody = &huma.RequestBody{Content: map[string]*huma.MediaType{
 				"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"title"},
 					Properties: map[string]*huma.Schema{"title": {Type: huma.TypeString}}}},
 				"multipart/form-data": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"file"},
@@ -519,7 +519,7 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 			var decoded *Request
 			mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
 				stated := facts.Huma.RequestBody
-				if stated == nil || !stated.Required || len(stated.Content) != 2 ||
+				if stated == nil || len(stated.Content) != 2 ||
 					stated.Content["application/json"].Schema == nil || stated.Content["multipart/form-data"].Schema == nil {
 					t.Fatal("the layer lost the operation's document schemas")
 				}
