@@ -26,6 +26,12 @@ type SessionLookup interface {
 	LastSeenEntry(ctx context.Context, sessionID string) session.SessionEntry
 }
 
+// ProcessLookup is a SessionLookup that tells the processes of a session apart. ResolveHolder asks it about the
+// one that took the role, since another process of the session can take messages in other modes.
+type ProcessLookup interface {
+	HolderProcess(ctx context.Context, sessionID, clientInstanceID string) (session.SessionEntry, error)
+}
+
 type Windows struct {
 	Live    time.Duration
 	Horizon time.Duration
@@ -128,6 +134,13 @@ func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duratio
 
 func ValidClaimKey(key string) bool { return contracts.ValidRoleClaimKey(key) }
 
+func readHolder(ctx context.Context, sessions SessionLookup, claim store.RoleClaim) (session.SessionEntry, error) {
+	if processes, ok := sessions.(ProcessLookup); ok {
+		return processes.HolderProcess(ctx, claim.HolderSessionID, claim.ClientInstanceID)
+	}
+	return sessions.Holder(ctx, claim.HolderSessionID)
+}
+
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {
 	if err := ctx.Err(); err != nil {
 		return Resolution{}, &ReadError{Step: ClaimRead, Err: fmt.Errorf("resolve role %s's holder: %w", role, err)}
@@ -140,7 +153,7 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 	if holder == "" {
 		return Resolution{State: Unclaimed}, nil
 	}
-	entry, err := sessions.Holder(ctx, holder)
+	entry, err := readHolder(ctx, sessions, claim)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return Resolution{Holder: holder}, &ReadError{Step: SessionRead, Holder: holder, Err: err}
 	}

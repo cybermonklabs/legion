@@ -94,6 +94,7 @@ type startupState struct {
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
 	roleHolders        *dispatchenvoy.RoleReader
+	holderSessions     *dispatchenvoy.HolderSessions
 
 	database, requests        *store.Store
 	mergeWindow               []string

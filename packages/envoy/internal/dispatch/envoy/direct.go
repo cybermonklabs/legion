@@ -231,7 +231,11 @@ func (d *Direct) running(ctx context.Context, sessionID string, process *string)
 	case read.State == listenerwire.ResolvedUnknown && present:
 		return found, record, nil
 	}
-	return Session{}, native.Presence{}, lookupNotFoundError{handoff: read.Handoff}
+	absent := lookupNotFoundError{handoff: read.Handoff}
+	if read.State == listenerwire.ResolvedGone {
+		absent.gone = new(resolvedSession(read))
+	}
+	return Session{}, native.Presence{}, absent
 }
 
 // presentSession is the session that held records, and not present where its newest record is past
@@ -255,7 +259,7 @@ func presentSession(held presence.SessionPresence, process *string, now time.Tim
 	found = Session{
 		SessionID: held.SessionID, Title: record.Title, Dir: record.Dir,
 		MachineID: record.MachineID, Host: cmp.Or(record.Host, record.MachineID), MachineLabel: record.MachineLabel,
-		Capabilities: record.Capabilities, LastSeen: newest.StoredAt.UnixMilli(), State: state,
+		Capabilities: record.Capabilities, ModesUnknown: described.Record == nil, LastSeen: newest.StoredAt.UnixMilli(), State: state,
 	}
 	if place := record.TmuxPlace; place != nil {
 		found.TmuxPlace = &listenerwire.TmuxPlace{

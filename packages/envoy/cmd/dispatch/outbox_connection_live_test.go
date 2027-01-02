@@ -218,22 +218,27 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustest.Client, database *store.Store, broker *events.Broker, window int, adjustments ...func(*startupState)) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	serving := make(chan struct{})
-	close(serving)
-	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
-		database: database, broker: broker, met: metrics.New(), serving: serving, listenerHub: &pglisten.Hub{}}
-	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
+	startup := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared, met: metrics.New()}
 	for _, adjust := range adjustments {
 		adjust(startup)
 	}
+	runOutboxOf(t, startup, database, broker)
+	return startup
+}
+
+func runOutboxOf(t *testing.T, startup *startupState, database *store.Store, broker *events.Broker) {
+	t.Helper()
+	startup.database, startup.broker = database, broker
+	startup.serving, startup.listenerHub = make(chan struct{}), &pglisten.Hub{}
+	close(startup.serving)
+	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
 	startup.configureLogWaker()
 	runInBackground(t, "the process's read of the event log", startup.logWaker.Run)
 	startup.startOutbox(startup.openOutboxPools())
 	t.Cleanup(func() {
-		cancel()
+		startup.cancel()
 		testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
 	})
-	return startup
 }
 
 func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string) {

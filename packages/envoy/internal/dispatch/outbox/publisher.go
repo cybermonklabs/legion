@@ -109,7 +109,8 @@ type Deps struct {
 	// both, reading the role and session buckets on the connection the outbox publishes through
 	// (Publisher), so the publisher hold's test of that connection covers these reads too. Where
 	// Dispatch asks the role service who holds a role, RoleClaims reads on that service's own
-	// connection, which the hold's test does not cover.
+	// connection, and where Dispatch asks Envoy about sessions, Sessions reads on the connection for
+	// those. The hold's test covers neither.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,

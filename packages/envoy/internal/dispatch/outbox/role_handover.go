@@ -95,7 +95,8 @@ var errHandoverCut = errors.New("cut short")
 // of them (lostToContextEnd), the batch saying that itself, and neither is a slice of the walk to
 // the copy that crossed a message within keptHandoverBound. Each read is bounded at 2 s - the lane's
 // cursor and each slice at probeTimeout (boundedKeptLanes, which New puts in front of
-// Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - and the forward at
+// Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - but a session that is
+// read from Envoy's presence, at CallWindow in internal/dispatch/envoy, and the forward at
 // its acknowledgement window, roleForwardAckTimeout. Such a failure, while
 // the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
@@ -374,8 +375,8 @@ type KeptLaneReader interface {
 // flush still waits out its deadline rather than stopping on cancellation (bus confirmFlushed).
 // Without a bound on the call, that deadline would default to storedMessageWait (10 s). The reads of
 // a role's claim and of its holder need no such bound, since each honours ctx and has one of its own
-// (readTimeout in internal/roles, and CallWindow in internal/dispatch/envoy where the role service is
-// asked), and nor does a keep, whose answer a pass reads within its ctx (awaitAnswer).
+// (readTimeout in internal/roles, and CallWindow in internal/dispatch/envoy where the role service or
+// Envoy's presence is asked), and nor does a keep, whose answer a pass reads within its ctx (awaitAnswer).
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock

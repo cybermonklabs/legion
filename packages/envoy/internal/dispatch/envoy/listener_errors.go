@@ -107,7 +107,12 @@ func RoleAnswers(err error) bool {
 	return errors.As(err, &refusal) && refusal.kind == ErrNoRoleHolder && refusal.answering
 }
 
-type lookupNotFoundError struct{ handoff bool }
+type lookupNotFoundError struct {
+	handoff bool
+	// gone is the session where it is gone, and nil for one that stopped: that one's last time can be recent
+	// enough to read as live.
+	gone *Session
+}
 
 func (lookupNotFoundError) Error() string { return ErrNotFound.Error() }
 

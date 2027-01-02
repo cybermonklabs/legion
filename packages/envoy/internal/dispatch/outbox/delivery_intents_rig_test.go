@@ -1160,7 +1160,7 @@ func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.
 }
 
 func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
-	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}
+	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli(), Capabilities: []string{}}
 	if r.listener.lacksMode == nil || !r.listener.lacksMode(session) {
 		entry.Capabilities = []string{"aside", "btw", "steer"}
 	}

@@ -378,7 +378,8 @@ func (a intentCopyAttempt) canName(sessionID string) bool {
 //
 // A copy of sessionID's own is skipped and does not go under the mention's key: it only tells, and a host that had
 // it first would drop the mention, which says how to take it and what to answer. Envoy ends a mention that is kept
-// for a session that lacks its mode, so such a session gets its copy.
+// for a session that lacks its mode, so such a session gets its copy. A session whose modes nothing tells counts as
+// one that takes it, as it does for the role service (rolelease.Modes).
 func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) (bool, error) {
 	role, ofRole := strings.CutPrefix(read.target, "role:")
 	if !ofRole || !deps.atService() || sessionID == "" || !read.kept() ||
@@ -392,7 +393,7 @@ func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, 
 		}
 		return false, err
 	}
-	lacksMode := resolved.Entry.UpdatedAt != 0 && !slices.Contains(resolved.Entry.Capabilities, read.sentAs)
+	lacksMode := resolved.Entry.Capabilities != nil && !slices.Contains(resolved.Entry.Capabilities, read.sentAs)
 	sameClaim := resolved.Holder == sessionID && resolved.HolderEpoch == uint64(*read.holderEpochAtSend)
 	return sameClaim && !lacksMode, nil
 }

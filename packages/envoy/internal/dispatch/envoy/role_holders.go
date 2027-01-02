@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -92,7 +94,9 @@ func (r *RoleReader) RoleClaim(ctx context.Context, role string) (roleresolution
 	if errors.Is(err, ErrNoRoleHolder) {
 		return roleresolution.RoleClaim{}, nil
 	}
-	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
+	return roleresolution.RoleClaim{
+		HolderSessionID: holder.SessionID, ClientInstanceID: holder.ClientInstanceID, BoundEpoch: holder.Epoch,
+	}, err
 }
 
 func nobodyHolds(role string) error {
@@ -151,4 +155,50 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	}
 	holder.Roles, holder.HolderEpoch = []string{role}, held.Epoch
 	return holder, nil
+}
+
+// HolderSessions reads the session of a role's holder as Direct.Role does, for a resolution of the holder
+// (roleresolution.SessionLookup). An entry holds when the session was last seen and its capabilities, which are
+// nil where nothing tells them. Windows has the default windows, whatever the deployment sets, since a presence is
+// judged by them too.
+type HolderSessions struct {
+	roleresolution.Windows
+	direct *Direct
+}
+
+func NewHolderSessions(sessions SessionsClient, clk clock.Clock, log *slog.Logger) *HolderSessions {
+	return &HolderSessions{direct: &Direct{sessions: sessions, clock: clk, logger: log}}
+}
+
+func (h *HolderSessions) Holder(ctx context.Context, sessionID string) (roleresolution.SessionEntry, error) {
+	return h.HolderProcess(ctx, sessionID, "")
+}
+
+// HolderProcess's error matches nats.ErrKeyNotFound where the session does not run, as roleresolution.ResolveHolder
+// takes it. One that the endpoint has gone has an entry of its last time instead: an event for a role is kept
+// for the next holder where the holder is known to be gone, and waits where nothing dates it.
+func (h *HolderSessions) HolderProcess(ctx context.Context, sessionID, clientInstanceID string) (roleresolution.SessionEntry, error) {
+	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID)
+	var absent lookupNotFoundError
+	switch {
+	case err == nil:
+		return holderEntry(found), nil
+	case !errors.As(err, &absent):
+		return roleresolution.SessionEntry{}, h.direct.sessionFailure(sessionID, err)
+	case absent.gone == nil:
+		return roleresolution.SessionEntry{}, fmt.Errorf("%w: session %s", nats.ErrKeyNotFound, sessionID)
+	}
+	return holderEntry(*absent.gone), nil
+}
+
+func holderEntry(holder Session) roleresolution.SessionEntry {
+	entry := roleresolution.SessionEntry{UpdatedAt: holder.LastSeen, Capabilities: holder.Capabilities}
+	if holder.ModesUnknown {
+		entry.Capabilities = nil
+	}
+	return entry
+}
+
+func (h *HolderSessions) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
 }

@@ -128,7 +128,9 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.Equal(t, roleresolution.RoleClaim{HolderSessionID: want.holder.SessionID, BoundEpoch: want.holder.Epoch}, claim)
+			require.Equal(t, roleresolution.RoleClaim{
+				HolderSessionID: want.holder.SessionID, ClientInstanceID: want.holder.ClientInstanceID, BoundEpoch: want.holder.Epoch,
+			}, claim)
 			require.Len(t, logged.Records(), want.lines, "the lines")
 		})
 	}

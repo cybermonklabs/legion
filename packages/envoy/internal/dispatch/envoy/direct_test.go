@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // standInSessions answers each operation with err, and without one with what it holds.
@@ -303,8 +306,8 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 			held := presence.SessionPresence{SessionID: "s1"}
 			if row.age != never {
 				held.Entries = []presence.PresenceEntry{
-					{StoredAt: now.Add(-row.age), Record: &native.Presence{SessionID: "s1", Title: "As its presence has it", Plugin: "pi-envoy", PluginVersion: "9.1.0"}},
-					{StoredAt: now.Add(-row.age - time.Minute), Record: &native.Presence{SessionID: "s1", Title: "As an older process had it"}},
+					{StoredAt: now.Add(-row.age), Record: &native.Presence{SessionID: "s1", Title: "As its presence has it", Plugin: "pi-envoy", PluginVersion: "9.1.0", Capabilities: []string{"aside"}}},
+					{StoredAt: now.Add(-row.age - time.Minute), Record: &native.Presence{SessionID: "s1", Title: "As an older process had it", Capabilities: []string{"btw"}}},
 				}
 			}
 			sessions := &standInSessions{
@@ -335,6 +338,17 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 			}
 			if known := row.err == nil && row.listed != ""; (plugin == "pi-envoy" && version == "9.1.0") != known {
 				t.Errorf("SessionPlugin = %q %q, want it known: %t", plugin, version, known)
+			}
+			holder, holderErr := NewHolderSessions(sessions, clocktest.New(now), slog.New(slog.DiscardHandler)).Holder(t.Context(), "s1")
+			lastSeen, takes, lookupErr := found.LastSeen, found.Capabilities, row.err
+			if errors.Is(row.err, ErrNotFound) {
+				lookupErr = nats.ErrKeyNotFound
+				if answer, _ := row.read(); answer.Session.State == listenerwire.ResolvedGone {
+					lastSeen, takes, lookupErr = answer.Session.LastSeen, answer.Session.Capabilities, nil
+				}
+			}
+			if holder.UpdatedAt != lastSeen || !slices.Equal(holder.Capabilities, takes) || !errors.Is(holderErr, lookupErr) || (holderErr == nil) != (lookupErr == nil) {
+				t.Errorf("the holder's entry was last seen at %d and takes %q (%v), want %d, %q and the error %v", holder.UpdatedAt, holder.Capabilities, holderErr, lastSeen, takes, lookupErr)
 			}
 			every, everyErr := row.listed, error(nil)
 			if row.listed == "" {
@@ -389,6 +403,7 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 		{ClientInstanceID: "process-1", StoredAt: now.Add(-time.Minute), Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
 		{ClientInstanceID: "process-2", StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Another process", Capabilities: []string{"steer"}}},
 	}}
+	unreadable := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{{ClientInstanceID: "process-1", StoredAt: now}}}
 	held := func(process string) standInRoles {
 		return func() (native.RoleLeaseRead, error) {
 			return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
@@ -413,6 +428,7 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 		{"a session that runs", held(""), running, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
 		{"a session whose other process wrote its presence last", held("process-1"), besideANewer, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
 		{"a session whose presence does not know the process", held("process-3"), besideANewer, Session{SessionID: "s1", Title: "Another process", State: StateLive, Capabilities: []string{"steer"}, HolderEpoch: 7}, nil},
+		{"a session whose presence does not decode", held("process-1"), unreadable, Session{SessionID: "s1", State: StateLive, HolderEpoch: 7}, nil},
 		{"a session that stopped", held(""), presence.SessionPresence{SessionID: "s1"}, Session{SessionID: "s1", State: StateGone, HolderEpoch: 7}, nil},
 		{"nobody", nobody, running, Session{}, ErrNoRoleHolder},
 		{"a role service that does not answer", away, running, Session{}, ErrUnavailable},
@@ -429,6 +445,12 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 			if got.SessionID != row.want.SessionID || got.Title != row.want.Title || got.State != row.want.State ||
 				got.HolderEpoch != row.want.HolderEpoch || !slices.Equal(got.Capabilities, row.want.Capabilities) {
 				t.Errorf("Role = %+v, want %+v", got, row.want)
+			}
+			holders := NewHolderSessions(sessions, clocktest.New(now), slog.New(slog.DiscardHandler))
+			resolved, err := roleresolution.ResolveHolder(t.Context(), roles, holders, "planner")
+			if takes := resolved.Entry.Capabilities; resolved.Holder != row.want.SessionID || resolved.HolderEpoch != row.want.HolderEpoch ||
+				!slices.Equal(takes, row.want.Capabilities) || (takes == nil) != (row.want.Capabilities == nil) {
+				t.Errorf("the outbox resolves the holder %+v (%v), want %+v, and no list of modes where nothing tells them", resolved, err, row.want)
 			}
 		})
 	}
