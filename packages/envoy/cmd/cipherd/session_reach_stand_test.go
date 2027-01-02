@@ -259,10 +259,15 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 	s.servesRoles(t, logger)
 }
 
-// servesRoles has the role service's endpoint take the messages to a role. A stand-in takes the listener's part.
+// servesRoles has the role service's endpoint take the messages to a role. A stand-in takes the listener's part. The
+// endpoint's connection asks for its own login first, as the role service does: the endpoint ends at once only where the
+// connection made a request before it.
 func (s *reachStand) servesRoles(t *testing.T, logger *slog.Logger) {
 	t.Helper()
 	roles := s.requireIn(t, s.sessions[0], program{kind: config.NATSRoleService, user: natscred.RoleServiceUser, inbox: natsgrant.RoleServiceInbox})
+	if _, err := roles.RequestWithContext(testwait.Context(t), natsgrant.LoginSubject, nil); err != nil {
+		t.Fatal(err)
+	}
 	sends := server.NewSends(metrics.New())
 	endpoint, err := server.Serve(roles, server.NewPass(roles, logger, sends), nil, sends, logger)
 	if err != nil {
