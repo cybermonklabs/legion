@@ -2093,11 +2093,10 @@ func (m *Machine) unlock() {
 	token := m.claim.Token
 	if m.rereadOwed == "" {
 		m.publish()
-		if r := m.claimedPodRegistration(); r != nil && r.wakeTask {
+		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
+			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
 			r.wakeTask = false
-			if m.TaskWorkerKey(m.claim) != "" {
-				tellKeyReady = m.deps.TaskWorkerKeyReady
-			}
+			tellKeyReady = m.deps.TaskWorkerKeyReady
 		}
 	}
 	m.decide(nil)

@@ -326,7 +326,14 @@ type PodSessionTaken struct {
 }
 
 func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {
-	taken := ev.(PodSessionTaken)
+	r := m.notePodRegistration(ev.(PodSessionTaken))
+	if r == nil {
+		return nil
+	}
+	return m.savePodRegistration(ctx, r)
+}
+
+func (m *Machine) notePodRegistration(taken PodSessionTaken) *podRegistration {
 	r := taken.registration
 	if r == nil || m.registration != r || m.claim.Locator == nil ||
 		m.claim.Locator.Incarnation != r.incarnation {
@@ -335,6 +342,10 @@ func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {
 	if taken.expires.After(r.verifiedUntil) {
 		r.verifiedUntil = taken.expires
 	}
+	return r
+}
+
+func (m *Machine) savePodRegistration(ctx context.Context, r *podRegistration) error {
 	if m.claim.PodSessionRegistered == r.incarnation {
 		if m.owedWrite == nil {
 			m.confirmPodRegistration()
