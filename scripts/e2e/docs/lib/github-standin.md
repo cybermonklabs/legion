@@ -48,6 +48,7 @@ A missing login gets `401` with `WWW-Authenticate` from git's routes, so that `g
 |---|---|
 |A token that `POST /app/installations/ID/access_tokens` gave|The App's bot, with the permissions the token asked for, for one hour|
 |A JSON web token whose `iss` is an App's ID|The App itself, for the routes that need one|
+|Any other token that begins with `ghs_`|Nobody: the answer is 401, also for a token that was given back|
 |Any other token|The person, `operator` by default (`--person`)|
 
 The two Apps are `legion-implement` (ID 1001) and `legion-review` (ID 1002) by default, so their logins are `legion-implement[bot]` and `legion-review[bot]`.
