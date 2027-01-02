@@ -72,7 +72,9 @@ A worker process runs the verification writer where `DISPATCH_VERIFICATION` is `
 With the setting off, or no entry, it starts no writer and listens on no channel of it.
 The writer posts as the merge window's primary GitHub App, the one that `DISPATCH_APP_PEM_B64` and `DISPATCH_APP_ID` give, and keys each post it stores by that App's id.
 If the App's private key or numeric ID is missing, or the API has no canonical origin, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
-The writer uses the API's first configured origin for decision links, taking `DISPATCH_SERVER_URL` or `dispatch.serverUrl` from `envoy.json` first, then the served origins, then the former origins.
+The writer uses the API's canonical origin for decision links.
+The API takes the first valid origin, checking the server URL first, then the served origins, then the former origins.
+Dispatch startup requires `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in `envoy.json` whenever served or former origins are configured, so a running Dispatch uses the server URL for these links.
 When the writer starts, it logs `dispatch: verification writer on` with the repositories, the check, the App's ID and the origin it uses.
 
 The writer runs each pass under the `verification-writer` lease on a dedicated connection.
@@ -80,7 +82,7 @@ It makes a pass at startup, on each `dispatch_verification_owed` notification, a
 
 Each pass begins with catch-up on the lease connection.
 Catch-up records the App ID, repositories and canonical origin in `verification_writer_scope`.
-When any of those changes, it marks every issue with an open pull request in the configured repositories in the same transaction that records the scope.
+When any of those changes, catch-up queues every issue with an open pull request in the configured repositories and every open head with a stored success, including heads whose pull requests have lost their owners.
 With the scope unchanged, a process's first catch-up looks for heads that lack a current decision for a deciding pull request's owner, or a confirmed check run of this App at the newest deciding revision.
 A journal row with an unresolved publication attempt does not confirm a run.
 Catch-up leaves its marks for the same pass to drain and sends no notification.
@@ -95,9 +97,10 @@ A failed read puts off every issue that reached that head until a later round.
 
 The writer reads each deciding pull request's evidence twice and keeps the head owed when those reads disagree.
 It stores a new revision when the pull request's newest decision differs in head, issue or content.
-Before rendering a post it re-reads the deciding pull requests, their owners and their projects' visibility.
-When any of those change, the head waits for a retry.
-Before sending a success, the publisher also checks that the deciding pull requests, owners, visibility, stored revisions and every deciding owner's owed mark still match.
+The writer reads the deciding pull requests and their owners' owed marks in one database snapshot.
+It compares the pull requests, branches, owners, visibility, and marks again before rendering.
+Before sending a success or a failure, the publisher checks them and the stored decision revisions again.
+When a check finds a change, the head waits for a retry.
 A confirmed run carrying the same conclusion, title, summary and revision needs no new post.
 Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<origin>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
 The link opens the route's answer for that stored decision; Dispatch's web app has no page of its own for it.
@@ -111,18 +114,23 @@ The same change marks the owners of each merged pull request that landed through
 An open input transaction can queue marks without locking another open input transaction's issue mark.
 A change to head ownership or membership marks the affected issues, including the issues of other open pull requests at the old and new heads.
 Head branch changes also mark the pull request's own head, and a stacked pull request is marked when its base pull request opens or closes.
+When membership changes at a published head, the writer also queues the head if any pull request stays open there.
+A change to a task report's decision wakes its issue even when the report's state and pull request stay the same.
 
 The writer records the id and generation of each due mark and settles only that version.
-It deletes a served mark and leaves a superseded success due for another pass.
+It deletes a served mark and leaves a superseded post due for another pass.
 When any head of an issue fails, the mark backs off even if another head was superseded.
 The delay begins at one second and doubles to a maximum of five minutes, or until the publisher's retry time if that is later.
 A handed post whose journal lacks a matching confirmed run remains owed.
-`verification_published` reads the journal under the lower-case repository key and counts a confirmed run as posted only while its App and repository match the recorded scope and no issue with an open pull request at that head is owed.
+`verification_published` reads the journal under the lower-case repository key and checks the recorded App and repository scope.
+It reports a run as owed while the head or a current owner is owed.
+A success is also owed while a former owner whose decision it used is owed.
 
-The writer records what it hands to the publisher, including the revision for each pull request.
-Once the journal confirms a matching run, the writer saves a receipt before emitting `dispatch: verification: posted the check run`.
+The writer records each post it hands to the publisher, including the revision for each pull request.
+The writer emits `dispatch: verification: posted the check run` before it saves the receipt for a confirmed run or a GitHub-acknowledged update.
 The line records the repository, pull request, head, GitHub check run ID, conclusion and that pull request's decision revision.
-A retry records and logs an earlier confirmed run before handing off a replacement.
+A crash between the log and the receipt can repeat the same lines during recovery.
+The writer recovers earlier lines before replacing their confirmed run, including when their pull requests have moved or closed.
 
 ## Checks that prove no check
 

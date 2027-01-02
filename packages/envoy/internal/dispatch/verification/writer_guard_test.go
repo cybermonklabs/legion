@@ -191,3 +191,77 @@ func TestVisibilityChangeBeforeRenderingKeepsTheHeadOwed(t *testing.T) {
 		t.Fatalf("the retry published %+v, want a success with the private issue key omitted", run)
 	}
 }
+
+func TestFailureRenderedBeforeProjectBecomesPrivateDoesNotReachGitHub(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.failCheck(issue1, 1, head1)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `update projects set visibility = 'private' where key = 'ACME'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.round()
+	r.publisher.before = nil
+	handed := r.publisher.handed()
+	if len(handed) != 1 || handed[0].Conclusion != "failure" || !strings.Contains(handed[0].Summary, issue1) {
+		t.Fatalf("the publisher was handed %+v, want one failure that was rendered while %s was public", handed, issue1)
+	}
+	for _, run := range r.github.Posted() {
+		if strings.Contains(run.Title, issue1) || strings.Contains(run.Summary, issue1) {
+			t.Fatalf("GitHub received a failure naming %s after its project became private: %+v", issue1, run)
+		}
+	}
+
+	r.clock.Advance(time.Minute)
+	r.round()
+	writes := r.github.Posted()
+	if len(writes) == 0 {
+		t.Fatal("the writer did not publish a failure after retrying")
+	}
+	for _, run := range writes {
+		if strings.Contains(run.Title, issue1) || strings.Contains(run.Summary, issue1) {
+			t.Fatalf("GitHub received a failure naming %s after its project became private: %+v", issue1, run)
+		}
+	}
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "private project") {
+		t.Fatalf("the retry published %+v, want a failure for an issue of a private project", run)
+	}
+}
+
+// TestSameSHAHeadRefChangeDuringPublicationRejectsStaleSuccess preserves the owed generation
+// so that the send guard has to check the branch used to decide the pull request.
+func TestSameSHAHeadRefChangeDuringPublicationRejectsStaleSuccess(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		var gen int64
+		var due time.Time
+		if err := lease.QueryRow(ctx, `select gen, due_at from verification_owed where issue_key = $1`, issue1).Scan(&gen, &due); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lease.Exec(ctx, `update pull_request_heads set head_ref = $2 where repo = $1 and number = 1`, wRepo, "legion/"+issue1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lease.Exec(ctx, `update verification_owed set gen = $2, due_at = $3 where issue_key = $1`, issue1, gen, due); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.round()
+	r.publisher.before = nil
+	handed := r.publisher.handed()
+	if len(handed) != 1 || handed[0].Head != head1 || handed[0].Conclusion != "success" {
+		t.Fatalf("the publisher was handed %+v, want one success for %s from before the branch changed", handed, head1)
+	}
+	if got := r.conclusion(head1); got == "success" {
+		t.Fatalf("GitHub received the stale success at %s after #1 moved to its Legion branch", head1)
+	}
+
+	r.clock.Advance(time.Minute)
+	r.round()
+	r.wantConclusion(head1, "failure", "the retry requires Legion evidence after the branch changed")
+}

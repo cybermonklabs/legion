@@ -29,4 +29,5 @@ drop function verification_owe_keys(text[]);
 drop table verification_decisions;
 drop function verification_decisions_append_only();
 drop table verification_writer_scope;
+drop table verification_owed_heads;
 drop table verification_owed;

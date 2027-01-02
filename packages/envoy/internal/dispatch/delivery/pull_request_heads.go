@@ -68,6 +68,7 @@ type PullRequestHead struct {
 	windowClaimRead          bool
 	windowClaimInRepo        bool
 	windowAttributionPending bool
+	recoveredForVerification bool
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
@@ -525,7 +526,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			credited, uncredited := head.attributionRules()
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
+				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil, head.recoveredForVerification); err != nil {
 				return headWritten{}, err
 			}
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -960,9 +961,9 @@ const upsertHeadPush = `($17::boolean and excluded.head_before_sha is not null)`
 
 var insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-		event_at, checked_at, facts_at, attribution_rule, issue_key, attribution_source)
+		event_at, checked_at, facts_at, attribution_rule, issue_key, attribution_source, recovered_for_verification)
 	values ($1, $2, $3, $4, $5, $6, case when $12::boolean then '-infinity'::timestamptz end, $7, $7, ` +
-	headRules{credited: "$8::integer", uncredited: "$11::integer", hasIssue: issueNamed}.rule("$9::text") + `, $9, $10)
+	headRules{credited: "$8::integer", uncredited: "$11::integer", hasIssue: issueNamed}.rule("$9::text") + `, $9, $10, $13)
 	on conflict (lower(repo), number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
@@ -1025,7 +1026,7 @@ var upsertHeadQuery = `
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
 		attribution_complete, read_via, facts_at, pull_repository_id, pull_request_id,
 		verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_author,
-		base_sha, base_sha_head, base_sha_ref, base_sha_event_at, held_repository_id
+		base_sha, base_sha_head, base_sha_ref, base_sha_event_at, held_repository_id, recovered_for_verification
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 		case when ` + insertHeadEnvelopeIdentityDue + ` then 0 else ` + upsertHeadRule.rule("$7::text") + ` end,
@@ -1034,7 +1035,7 @@ var upsertHeadQuery = `
 		case when ` + upsertHeadNewIdentity + ` then $21::bigint end,
 		nullif($22::text, ''), $3, $11, nullif($23::text, ''), nullif($24::text, ''),
 		case when not $17::boolean or $24::text <> '' then $3 end, $5, $11,
-		case when $25::bigint > 0 then $25::bigint end)
+		case when $25::bigint > 0 then $25::bigint end, $28)
 	on conflict (lower(repo), number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		facts_at = ` + upsertHeadFacts + `,
@@ -1043,6 +1044,8 @@ var upsertHeadQuery = `
 			case when ` + upsertHeadSameIdentity + ` then stored.pull_repository_id end),
 		pull_request_id = ` + upsertHeadPullID + `,
 		held_repository_id = excluded.held_repository_id,
+		recovered_for_verification = case when $17::boolean and not ` + upsertHeadReplaced + ` then false
+			else stored.recovered_for_verification end,
 		ci_head_version = case when ` + upsertHeadPush + `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
@@ -1086,7 +1089,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, head.VerifiedHeadRepository, head.PullRequestAuthor, baseSHA,
-		head.HeldRepositoryID, head.unreadMarks, uncredited,
+		head.HeldRepositoryID, head.unreadMarks, uncredited, head.recoveredForVerification,
 	).Scan(&applied, &marked, &issue)
 	if err != nil {
 		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
@@ -2748,9 +2751,10 @@ type headRefresh struct {
 }
 
 type headReadMode struct {
-	owedRead       bool
-	forClose       bool
-	ownPullRequest bool
+	owedRead         bool
+	forClose         bool
+	ownPullRequest   bool
+	verificationOnly bool
 }
 
 func refusalStands(read headRead) bool {
@@ -2772,6 +2776,7 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
+	head.recoveredForVerification = mode.verificationOnly && head.State == "open"
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
 	written, err := upsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head)

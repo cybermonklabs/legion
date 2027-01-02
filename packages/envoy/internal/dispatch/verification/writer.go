@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +47,8 @@ type Writer struct {
 	Clock     clock.Clock
 	Origin    string
 
-	caughtUp bool
+	caughtUp        bool
+	retryReceiptsAt time.Time
 }
 
 func (w *Writer) log() *slog.Logger {
@@ -127,6 +127,7 @@ const undecidedIssues = `
 
 func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	if len(w.Repos) == 0 {
+		w.caughtUp = false
 		return nil
 	}
 	repos := w.scopeRepos()
@@ -155,10 +156,21 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 			if _, err := tx.Exec(ctx, oweIssues(scopedIssues), repos); err != nil {
 				return fmt.Errorf("mark every open pull request of the scope owed: %w", err)
 			}
-			return nil
-		}
-		if _, err := tx.Exec(ctx, oweIssues(undecidedIssues), repos, w.AppID, checknames.DispatchVerificationCheck); err != nil {
+		} else if _, err := tx.Exec(ctx, oweIssues(undecidedIssues), repos, w.AppID, checknames.DispatchVerificationCheck); err != nil {
 			return fmt.Errorf("mark the undecided heads owed: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into verification_owed_heads as o (repo, head_sha)
+			select v.repo, v.head_sha from check_run_verdicts v
+			where v.repo = any($1::text[]) and v.check_name = $2 and v.conclusion = 'success'
+				and exists (
+					select from pull_request_heads h
+					where lower(h.repo) = v.repo and h.head_sha = v.head_sha and h.state = 'open'
+						and ($3::boolean or verification_pr_issue(h.repo, h.number) is null))
+			order by v.repo collate "C", v.head_sha collate "C"
+			on conflict (repo, head_sha) do update set gen = o.gen + 1, due_at = now(), failures = 0`,
+			repos, checknames.DispatchVerificationCheck, changed); err != nil {
+			return fmt.Errorf("mark open heads with a stored success owed: %w", err)
 		}
 		return nil
 	})
@@ -211,17 +223,21 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 
 func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
-	if err := q.QueryRow(ctx, `select min(due_at) from verification_owed`).Scan(&next); err != nil {
+	if err := q.QueryRow(ctx, `
+		select least(
+			(select min(due_at) from verification_owed),
+			(select min(due_at) from verification_owed_heads where repo = any($1::text[])))`, w.repos()).Scan(&next); err != nil {
 		return time.Time{}, err
 	}
-	if next == nil {
-		return time.Time{}, nil
+	if next == nil || (!w.retryReceiptsAt.IsZero() && w.retryReceiptsAt.Before(*next)) {
+		return w.retryReceiptsAt, nil
 	}
 	return *next, nil
 }
 
-type issueWork struct {
+type owedWork struct {
 	issue    string
+	head     openHead
 	id, gen  int64
 	failures int
 	failed   bool
@@ -230,19 +246,28 @@ type issueWork struct {
 }
 
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
+	blocked, err := w.recoverPosts(ctx, lease)
+	if err != nil {
+		return false, err
+	}
 	if len(w.Repos) == 0 {
 		return false, nil
 	}
 	rows, err := lease.Query(ctx, `
-		select id, gen, issue_key, failures from verification_owed
-		where due_at <= $1
-		order by due_at, id limit $2`, w.now(), marksPerRound)
+		with due as (
+			select id, gen, issue_key, '' as repo, '' as head_sha, failures, due_at
+			from verification_owed where due_at <= $1
+			union all
+			select id, gen, '', repo, head_sha, failures, due_at
+			from verification_owed_heads where due_at <= $1 and repo = any($3::text[]))
+		select id, gen, issue_key, repo, head_sha, failures from due
+		order by due_at, id, repo limit $2`, w.now(), marksPerRound, w.repos())
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
 	}
-	works, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*issueWork, error) {
-		work := &issueWork{}
-		return work, row.Scan(&work.id, &work.gen, &work.issue, &work.failures)
+	works, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*owedWork, error) {
+		work := &owedWork{}
+		return work, row.Scan(&work.id, &work.gen, &work.issue, &work.head.repo, &work.head.head, &work.failures)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
@@ -250,20 +275,19 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 	if len(works) == 0 {
 		return false, nil
 	}
-	byIssue := make(map[string]*issueWork, len(works))
-	for _, work := range works {
-		byIssue[work.issue] = work
-	}
 	plans, err := w.planHeads(ctx, lease, works)
 	if err != nil {
 		return false, err
 	}
 	for _, repo := range w.repos() {
-		if err := w.publishRepo(ctx, lease, repo, plans, byIssue); err != nil {
+		if err := w.publishRepo(ctx, lease, repo, plans, blocked); err != nil {
 			return false, err
 		}
 	}
-	if err := w.settleMarks(ctx, lease, works); err != nil {
+	if err := w.settleMarks(ctx, lease, works, false); err != nil {
+		return false, err
+	}
+	if err := w.settleMarks(ctx, lease, works, true); err != nil {
 		return false, err
 	}
 	return len(works) == marksPerRound, nil
@@ -272,8 +296,8 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 type headPlan struct {
 	repo, head string
 	prs        []DecidedPR
-	marks      map[string]markVersion
-	issues     []string
+	pulls      []openPull
+	works      []*owedWork
 	stable     bool
 	superseded bool
 }
@@ -282,10 +306,12 @@ type openHead struct {
 	repo, head string
 }
 
-func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*issueWork) (map[openHead]*headPlan, error) {
+func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*owedWork) (map[openHead]*headPlan, error) {
 	issues := make([]string, 0, len(works))
 	for _, work := range works {
-		issues = append(issues, work.issue)
+		if work.issue != "" {
+			issues = append(issues, work.issue)
+		}
 	}
 	heads, err := w.issueHeads(ctx, q, issues)
 	if err != nil {
@@ -294,13 +320,17 @@ func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*issueW
 	plans := map[openHead]*headPlan{}
 	failed := map[openHead]bool{}
 	for _, work := range works {
-		for _, key := range heads[work.issue] {
+		keys := heads[work.issue]
+		if work.head.repo != "" {
+			keys = []openHead{work.head}
+		}
+		for _, key := range keys {
 			if failed[key] {
 				work.failed = true
 				continue
 			}
 			if plan := plans[key]; plan != nil {
-				plan.issues = append(plan.issues, work.issue)
+				plan.works = append(plan.works, work)
 				continue
 			}
 			plan, err := w.planHead(ctx, q, key)
@@ -310,7 +340,7 @@ func (w *Writer) planHeads(ctx context.Context, q store.Queryer, works []*issueW
 				failed[key] = true
 				continue
 			}
-			plan.issues = []string{work.issue}
+			plan.works = []*owedWork{work}
 			plans[key] = plan
 		}
 	}
@@ -345,19 +375,28 @@ func (w *Writer) issueHeads(ctx context.Context, q store.Queryer, issues []strin
 }
 
 type openPull struct {
-	number  int
-	headRef string
-	inRepo  bool
-	issue   *string
-	private bool
+	number   int
+	headRef  string
+	inRepo   bool
+	issue    string
+	private  bool
+	mark     markVersion
+	revision int64
 }
 
 func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]openPull, error) {
 	rows, err := q.Query(ctx, `
-		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number), verification_pr_issue(h.repo, h.number),
-			coalesce((select p.visibility = 'private' from issues i join projects p on p.key = i.project_key
-				where i.key = verification_pr_issue(h.repo, h.number)), false)
+		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number),
+			coalesce(owner.issue, ''), coalesce(p.visibility = 'private', false),
+			o.id is not null, coalesce(o.id, 0), coalesce(o.gen, 0),
+			coalesce((select max(d.revision) from verification_decisions d
+				where lower(d.repo) = lower(h.repo) and d.number = h.number and d.head_sha = h.head_sha
+					and d.issue_key = owner.issue), 0)
 		from pull_request_heads h
+		cross join lateral (select verification_pr_issue(h.repo, h.number) as issue) owner
+		left join issues i on i.key = owner.issue
+		left join projects p on p.key = i.project_key
+		left join verification_owed o on o.issue_key = owner.issue
 		where lower(h.repo) = lower($1) and h.head_sha = $2 and h.state = 'open'
 		order by h.number`, repo, head)
 	if err != nil {
@@ -365,7 +404,9 @@ func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]ope
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (openPull, error) {
 		var p openPull
-		return p, row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private)
+		err := row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private,
+			&p.mark.present, &p.mark.id, &p.mark.gen, &p.revision)
+		return p, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the open pull requests at %s: %w", head, err)
@@ -379,15 +420,10 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 		return nil, err
 	}
 	deciding := decidingPulls(pulls)
-	marks, err := decidingMarks(ctx, q, deciding)
-	if err != nil {
-		return nil, err
-	}
-	plan := &headPlan{repo: key.repo, head: key.head, marks: marks, stable: true}
+	plan := &headPlan{repo: key.repo, head: key.head, pulls: deciding, stable: true}
 	for _, pull := range deciding {
-		decided := DecidedPR{Repo: key.repo, Number: pull.number, Private: pull.private}
-		if pull.issue != nil {
-			decided.Issue = *pull.issue
+		decided := DecidedPR{Repo: key.repo, Number: pull.number, Issue: pull.issue, Private: pull.private}
+		if decided.Issue != "" {
 			if decided.Decision, err = Decide(ctx, w.Reader, decided.Issue, key.pr(pull)); err != nil {
 				return nil, fmt.Errorf("decide %s#%d for %s: %w", key.repo, pull.number, decided.Issue, err)
 			}
@@ -429,29 +465,7 @@ func decidingPulls(pulls []openPull) []openPull {
 
 type markVersion struct {
 	id, gen int64
-}
-
-func decidingMarks(ctx context.Context, q store.Queryer, deciding []openPull) (map[string]markVersion, error) {
-	issues := make([]string, 0, len(deciding))
-	for _, pull := range deciding {
-		if pull.issue != nil {
-			issues = append(issues, *pull.issue)
-		}
-	}
-	rows, err := q.Query(ctx, `select issue_key, id, gen from verification_owed where issue_key = any($1::text[])`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the deciding issues' marks: %w", err)
-	}
-	marks := make(map[string]markVersion, len(issues))
-	var issue string
-	var mark markVersion
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &mark.id, &mark.gen}, func() error {
-		marks[issue] = mark
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the deciding issues' marks: %w", err)
-	}
-	return marks, nil
+	present bool
 }
 
 func sameDecision(a, b Decision) bool {
@@ -492,53 +506,33 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	return revision, stored, nil
 }
 
-func current(repo, head string, prs []DecidedPR, marks map[string]markVersion) func(context.Context, store.Queryer) (bool, error) {
+func current(repo, head string, prs []DecidedPR, planned []openPull) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		pulls, err := openPullsAt(ctx, q, repo, head)
 		if err != nil {
 			return false, err
 		}
 		deciding := decidingPulls(pulls)
-		if !sameDeciders(deciding, prs) {
+		if !sameDeciders(deciding, planned) {
 			return false, nil
 		}
-		for _, decided := range prs {
-			if decided.Issue == "" {
-				return false, nil
-			}
-			var newest int64
-			if err := q.QueryRow(ctx, `
-				select coalesce(max(revision), 0) from verification_decisions
-				where lower(repo) = lower($1) and number = $2 and head_sha = $3 and issue_key = $4`,
-				repo, decided.Number, head, decided.Issue).Scan(&newest); err != nil {
-				return false, err
-			}
-			if newest != decided.Revision {
+		for i, decided := range prs {
+			if deciding[i].revision != decided.Revision {
 				return false, nil
 			}
 		}
-		now, err := decidingMarks(ctx, q, deciding)
-		return err == nil && maps.Equal(marks, now), err
+		return true, nil
 	}
 }
 
-func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
-	if len(deciding) != len(prs) {
-		return false
-	}
-	for i, pull := range deciding {
-		var issue string
-		if pull.issue != nil {
-			issue = *pull.issue
-		}
-		if pull.number != prs[i].Number || issue != prs[i].Issue || pull.private != prs[i].Private {
-			return false
-		}
-	}
-	return true
+func sameDeciders(a, b []openPull) bool {
+	return slices.EqualFunc(a, b, func(left, right openPull) bool {
+		left.revision, right.revision = 0, 0
+		return left == right
+	})
 }
 
-func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, byIssue map[string]*issueWork) error {
+func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, blocked map[openHead]bool) error {
 	keys := sortedHeads(plans, repo)
 	heads := make([]string, len(keys))
 	for i, key := range keys {
@@ -552,9 +546,21 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 	var handed []string
 	for _, key := range keys {
 		plan := plans[key]
+		if blocked[key] {
+			for _, work := range plan.works {
+				work.failed = true
+				if work.retryAt.Before(w.retryReceiptsAt) {
+					work.retryAt = w.retryReceiptsAt
+				}
+			}
+			continue
+		}
+		if len(plan.pulls) == 0 {
+			continue
+		}
 		if !plan.stable {
-			for _, issue := range plan.issues {
-				byIssue[issue].failed = true
+			for _, work := range plan.works {
+				work.failed = true
 			}
 			w.log().Info("dispatch: verification: the evidence changed between two reads; the head waits for a stable read",
 				"repository", repo, "head", plan.head)
@@ -582,9 +588,9 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			return err
 		}
 		deciding := decidingPulls(pulls)
-		if !sameDeciders(deciding, plan.prs) {
-			for _, issue := range plan.issues {
-				byIssue[issue].failed = true
+		if !sameDeciders(deciding, plan.pulls) {
+			for _, work := range plan.works {
+				work.failed = true
 			}
 			continue
 		}
@@ -592,7 +598,7 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			plan.prs[i].Private = pull.private
 		}
 		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
-		check := current(repo, plan.head, plan.prs, plan.marks)
+		check := current(repo, plan.head, plan.prs, plan.pulls)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
 			Current: func(ctx context.Context, q store.Queryer) (bool, error) {
 				ok, err := check(ctx, q)
@@ -602,8 +608,8 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		run := published[plan.head]
 		if err := w.logPosted(ctx, lease, repo, plan.head, run); err != nil {
 			w.log().Warn("dispatch: verification: record the earlier run", "repository", repo, "head", plan.head, "error", err)
-			for _, issue := range plan.issues {
-				byIssue[issue].failed = true
+			for _, work := range plan.works {
+				work.failed = true
 			}
 			continue
 		}
@@ -634,8 +640,7 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		if logErr != nil {
 			w.log().Warn("dispatch: verification: record the posted run", "repository", repo, "head", post.Head, "error", logErr)
 		}
-		for _, issue := range plan.issues {
-			work := byIssue[issue]
+		for _, work := range plan.works {
 			if plan.superseded && out.Superseded > 0 {
 				work.again = true
 				continue
@@ -670,11 +675,18 @@ func pullRevisions(prs []DecidedPR) []pullRevision {
 	return out
 }
 
-func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issueWork) error {
+func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*owedWork, heads bool) error {
+	table, order := "verification_owed", `o.issue_key collate "C"`
+	if heads {
+		table, order = "verification_owed_heads", `o.repo collate "C", o.head_sha collate "C"`
+	}
 	now := w.now()
 	var doneIDs, doneGens, waitIDs, waitGens, againIDs, againGens []int64
 	var waitDue []time.Time
 	for _, work := range works {
+		if (work.head.repo != "") != heads {
+			continue
+		}
 		switch {
 		case work.failed:
 			due := now.Add(backoff(work.failures))
@@ -691,10 +703,10 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	if len(againIDs) > 0 {
 		if _, err := q.Exec(ctx, `
 			with locked as (
-				select o.id, o.gen from verification_owed o
+				select o.id, o.gen from `+table+` o
 				join unnest($1::bigint[], $2::bigint[]) v (id, gen) using (id, gen)
-				order by o.issue_key collate "C" for update of o)
-			update verification_owed o set failures = 0
+				order by `+order+` for update of o)
+			update `+table+` o set failures = 0
 			from locked l where (o.id, o.gen) = (l.id, l.gen)`, againIDs, againGens); err != nil {
 			return fmt.Errorf("keep the superseded marks due: %w", err)
 		}
@@ -702,10 +714,10 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	if len(waitIDs) > 0 {
 		if _, err := q.Exec(ctx, `
 			with locked as (
-				select o.id, o.gen, v.due from verification_owed o
+				select o.id, o.gen, v.due from `+table+` o
 				join unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due) using (id, gen)
-				order by o.issue_key collate "C" for update of o)
-			update verification_owed o set due_at = l.due, failures = o.failures + 1
+				order by `+order+` for update of o)
+			update `+table+` o set due_at = l.due, failures = o.failures + 1
 			from locked l where (o.id, o.gen) = (l.id, l.gen)`, waitIDs, waitGens, waitDue); err != nil {
 			return fmt.Errorf("keep the failed marks: %w", err)
 		}
@@ -713,10 +725,10 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	if len(doneIDs) > 0 {
 		if _, err := q.Exec(ctx, `
 			with locked as (
-				select o.id, o.gen from verification_owed o
+				select o.id, o.gen from `+table+` o
 				join unnest($1::bigint[], $2::bigint[]) v (id, gen) using (id, gen)
-				order by o.issue_key collate "C" for update of o)
-			delete from verification_owed o
+				order by `+order+` for update of o)
+			delete from `+table+` o
 			using locked l where (o.id, o.gen) = (l.id, l.gen)`, doneIDs, doneGens); err != nil {
 			return fmt.Errorf("delete the served marks: %w", err)
 		}

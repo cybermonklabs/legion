@@ -1,0 +1,1 @@
+alter table pull_request_heads drop column recovered_for_verification;

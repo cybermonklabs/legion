@@ -189,6 +189,17 @@ func TestThePublisherSkipsASupersededSuccess(t *testing.T) {
 	}
 }
 
+func TestThePublisherSkipsASupersededFailure(t *testing.T) {
+	t.Parallel()
+	f := newPublisher(t)
+	post := f.post("failure")
+	post.Current = func(context.Context, store.Queryer) (bool, error) { return false, nil }
+	out := f.publish(post)
+	if attempts := f.GitHub.Attempts(); out.Superseded != 1 || attempts != 0 {
+		t.Fatalf("superseded failure: outcome = %+v, GitHub writes = %d, want one superseded and no writes", out, attempts)
+	}
+}
+
 func TestALostCreateOfTheCheckRunJournalIsFoundByItsExternalID(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("failure")

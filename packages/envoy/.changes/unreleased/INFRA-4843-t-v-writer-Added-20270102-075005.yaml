@@ -9,16 +9,18 @@ body: |-
   Each round reads the open heads for all owed issues together, including heads whose last
   stored decision names a former owner. An unowned pull request fails verification. A head passes
   when every deciding pull request passes. The writer stores a new revision when a pull request's
-  head, owner or decision changes. It checks ownership and privacy before rendering and rechecks
-  the deciding owners' marks and revisions before sending a success. Changes to a head branch,
-  link ownership or stacked base state wake the affected issues.
+  head, owner or decision changes. The writer checks branches, ownership and privacy before
+  rendering and rechecks those facts, owed marks and revisions before sending either conclusion.
+  Changes to a head branch, link ownership or stacked base state wake the affected issues.
 
-  Catch-up marks the configured repositories when the App, repository list or canonical origin
-  changes. With the same scope on restart it marks heads that lack a current confirmed publication
-  for the deciding pull requests. Publication reads use the canonical lower-case repository key.
-  The writer keeps unmatched posts owed and records each matching journal receipt before it logs
-  `dispatch: verification: posted the check run` for each deciding pull request. A retry logs an
-  earlier confirmed post before handing off its replacement.
+  Catch-up queues issues and open heads with stored successes when the App, repository list
+  or canonical origin changes. With the same scope on restart it marks heads that lack a current
+  confirmed publication for the deciding pull requests. Publication reads use lower-case repository keys.
+  Membership changes queue the published head itself while a pull request remains open there.
+  Task report decision changes wake the issue even when the report's state stays the same.
+  The writer keeps unmatched posts owed and logs `dispatch: verification: posted the check run`
+  for each deciding pull request before saving the receipt. An interrupted receipt can replay those
+  lines. Recovery includes acknowledged updates and pull requests that moved or closed.
   Each run's summary links each pull request's stored decision on Dispatch's canonical address
   (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
   beside the `dispatch verification` command that prints it; with no server URL it names the

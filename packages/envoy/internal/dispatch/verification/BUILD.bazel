@@ -6,7 +6,6 @@ go_library(
     name = "verification",
     srcs = [
         "decide.go",
-        "published.go",
         "repos.go",
         "task_evidence.go",
         "writer.go",
