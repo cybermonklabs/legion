@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -89,6 +90,41 @@ func TestASearchFindsTheMailThatTheCountsCover(t *testing.T) {
 		if err != nil || !slices.Equal(found[0], c.want[0]) || !slices.Equal(found[1], c.want[1]) {
 			t.Errorf("%s: the search found %v, %v, want %v", c.name, found, err, c.want)
 		}
+	}
+}
+
+func TestACountCoversNoMailAboveItsNumber(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	list := rig.mail(rig.foreign(), "stands where the list does")
+	var mail atomic.Uint64
+	js := rig.intercepted("counting", func(target string, req *nats.Msg) bool {
+		if target != "$JS.API.STREAM.INFO."+bus.Stream || !bytes.Contains(req.Data, []byte(contracts.LegacyAgentSubject(session))) || mail.Load() != 0 {
+			return false
+		}
+		before, err := rig.js.Stream(rig.ctx, bus.Stream)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		mail.Store(rig.mail(session, "while the log's leader counts"))
+		answer, err := rig.conn.RequestWithContext(rig.ctx, target, req.Data)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		last := before.CachedInfo().State.LastSeq
+		_ = req.Respond(bytes.Replace(answer.Data, []byte(`"last_seq":`+jsonNumber(last+1)+`,`), []byte(`"last_seq":`+jsonNumber(last)+`,`), 1))
+		return true
+	})
+	search := newOwnSearch(js, session)
+	counts, err := search.count(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := search.run(rig.ctx, counts, list)
+	if err != nil || mail.Load() == 0 || fewerThan(counts, found) || !slices.Equal(found[0], []uint64{mail.Load()}) {
+		t.Errorf("mail %d came between the log's last number and the count: the counts are %+v, and the search found %v, %v", mail.Load(), counts, found, err)
 	}
 }
 
@@ -402,28 +438,42 @@ func (s *signAtTheMissing) Place(ctx context.Context, place look.Place) (look.Lo
 }
 
 func TestMailThatTheSearchMissesIsNotLostWhileTheLogShowsASign(t *testing.T) {
-	rig := newRig(t)
-	session := rig.name(0)
-	mail := []uint64{rig.mail(session, "one"), rig.mail(session, "two"), rig.mail(session, "three")}
-	var back atomic.Bool
-	sign := &signAtTheMissing{}
-	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
-		d.Log = rig.withoutUntil(mail[1], &back)
-		sign.Look, d.Look = d.Look, sign
-	})
-	run.holds.beforeCompare = func(string) { sign.due.Store(true) }
-	run.begin()
-	rig.passed(rig.mail(rig.foreign(), "the message at the place"))
-	rig.list(session)
-	rig.stoppedFor(native.FanoutStopSignNote)
-	_, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil {
-		t.Fatal(err)
+	for name, aside := range map[string]int{"at the slice's own place": 0, "that another slice has noted": 1} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRig(t)
+			waiting, noted := rig.name(0), rig.slice+aside
+			mail := []uint64{rig.mail(waiting, "one"), rig.mail(waiting, "two"), rig.mail(waiting, "three")}
+			var back atomic.Bool
+			sign := &signAtTheMissing{}
+			run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+				d.Log = rig.withoutUntil(mail[1], &back)
+				sign.Look, d.Look = d.Look, sign
+			})
+			noteOfAnother := sync.OnceFunc(func() {
+				rig.otherSign(noted, native.FanoutSign{Store: rig.logID, Seq: 1, PublicationDigest: messageID, StoredAt: 1})
+				run.untilSession(waiting, "the slice to know of the note", func(*session) bool { return run.core.signed })
+			})
+			run.holds.beforeCompare = func(string) {
+				if aside != 0 {
+					noteOfAnother()
+					return
+				}
+				sign.due.Store(true)
+			}
+			run.begin()
+			rig.passed(rig.mail(rig.foreign(), "the message at the place"))
+			rig.list(waiting)
+			rig.stoppedFor(native.FanoutStopSignNote)
+			_, revision, err := rig.states.ReadSign(rig.ctx, noted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rig.entriesOf(waiting); !rig.hasMark(waiting) || len(got) != 0 {
+				t.Fatalf("while the sign stands the session has a mark: %v, and the entries %v, want the mark alone", rig.hasMark(waiting), got)
+			}
+			back.Store(true)
+			rig.endSign(noted, revision)
+			rig.untilEntries(waiting, jsonNumber(mail[0]), jsonNumber(mail[1]), jsonNumber(mail[2]))
+		})
 	}
-	if got := rig.entriesOf(session); !rig.hasMark(session) || len(got) != 0 {
-		t.Fatalf("while the sign stands the session has a mark: %v, and the entries %v, want the mark alone", rig.hasMark(session), got)
-	}
-	back.Store(true)
-	rig.endSign(rig.slice, revision)
-	rig.untilEntries(session, jsonNumber(mail[0]), jsonNumber(mail[1]), jsonNumber(mail[2]))
 }

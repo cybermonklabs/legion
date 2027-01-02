@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -115,15 +116,11 @@ func (w *ownSearch) count(ctx context.Context) (counts native.FanoutNewSession, 
 	for i, filters := range directNames(w.session) {
 		name := &counts.Counts[i]
 		for _, filter := range filters {
-			answer, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+			subjects, log, err := countedUpTo(ctx, stream, filter)
 			if err != nil {
 				return counts, err
 			}
-			log, err := logread.InfoOf(answer, bus.Stream)
-			if err != nil {
-				return counts, err
-			}
-			for subject, count := range answer.State.Subjects {
+			for subject, count := range subjects {
 				name.Count += count
 				w.names = append(w.names, ownName{of: i, subject: subject, count: count, last: log.Last, next: 1})
 			}
@@ -137,6 +134,22 @@ func (w *ownSearch) count(ctx context.Context) (counts native.FanoutNewSession, 
 		}
 	}
 	return counts, nil
+}
+
+func countedUpTo(ctx context.Context, stream jetstream.Stream, filter string) (subjects map[string]uint64, log logread.Info, err error) {
+	for {
+		answer, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+		if err != nil {
+			return nil, log, err
+		}
+		if log, err = logread.InfoOf(answer, bus.Stream); err != nil {
+			return nil, log, err
+		}
+		before := subjects
+		if subjects = answer.State.Subjects; maps.Equal(before, subjects) {
+			return subjects, log, nil
+		}
+	}
 }
 
 func (w *ownSearch) reaches(ctx context.Context, seq, list uint64) (bool, error) {

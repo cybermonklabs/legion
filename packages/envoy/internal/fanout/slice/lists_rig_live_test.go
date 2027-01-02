@@ -71,8 +71,9 @@ func (s rigStores) Leads(_ context.Context, session string) ([]string, error) {
 
 func (s rigStores) Marked(session string, mark native.FanoutBehind) (route.ListEntry, error) {
 	for _, list := range s.r.entriesNow() {
-		if list.Entry.Session == session && list.Entry.WriteID == mark.ListWriteID {
-			return list.Entry, nil
+		if entry := list.Entry; entry.Session == session && entry.WriteID == mark.ListWriteID {
+			entry.StoredAt = 0
+			return entry, nil
 		}
 	}
 	return route.ListEntry{}, errors.New("no such list")
@@ -249,6 +250,26 @@ func (r *rig) moved(session string, change uint64, from look.Known, topics ...st
 	r.t.Helper()
 	return r.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Topics: topics, Change: change},
 		nats.Header{fromHeader: {from.LogID + "/" + jsonNumber(from.Seq)}})
+}
+
+func (r *rig) begins(process string) *served {
+	r.t.Helper()
+	run := r.served(r.take(process), nil)
+	run.begin()
+	return run
+}
+
+func (s *served) untilSession(name, what string, holds func(*session) bool) {
+	s.r.t.Helper()
+	testwait.Until(s.r.t, what, func() (bool, bool) {
+		answer := make(chan bool, 1)
+		s.queue.put(func() {
+			of := s.core.sessions[name]
+			answer <- of != nil && holds(of)
+		})
+		got := testwait.Receive(s.r.t, "the slice's answer", answer)
+		return got, got
+	})
 }
 
 func (r *rig) untilEntries(session string, want ...string) {

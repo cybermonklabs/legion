@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -378,9 +378,6 @@
+ 				c.compareAgain(s, b)
+ 			case !fewerThan(*mark.NewSession, found):
+ 				c.waitingFound(s, mark, found, false)
+-			case c.signed:
+-				b.search = nil
+-				c.compareAgain(s, b)
+ 			default:
+ 				b.search = nil
+ 				c.lookAtMissing(s, b, func() { c.waitingFound(s, mark, found, true) })
