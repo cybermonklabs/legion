@@ -69,3 +69,12 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - Later, once #22086 is on `main`: `s11g/new-operate.md` and `s11g/new-nats-hub.md` as a commit of their own.
 - Of `s11`, `ARCHITECTURE.md` and `connection_cut*.go` stand on an older `main`. Take only the sentences that `edit_a.py` names.
 - Still to check: each stored fault that touches a changed file applies without fuzz, and the faulty variants (no lock of the grants in `adopt`, no count in the log, the log line of the 409 tied to the cut).
+
+
+## Part 4's repair (#23279), from 11:20Z on 2 January 2027
+
+- Base `e0b235759b7e51ecdbaeb21c060802d5dae036a3`, the repair is `7f657f448aaa7c790aa1511ad39ff355749d0901` (`refs/keep/alone2-p4fix`) on `legion/INFRA-9351.wip-compare-fix`. Never push to the PR's branch.
+- Scripts in `part4/`: `repair.py` (code), `repair_tests.py`, `repair_guide.py`, each on the unpacked files of the base. `run6.sh` has the cases `p4a` (two small packages), `p4` (all labels of `rt/p4.txt`) and `p4red` (the new tests over the old code, with `let_in` written as `letin`).
+- One exception to point G: an undecided refusal beside a decision of the same program stays as it was. The existing row "Cipher decides twice, once undecided" expects it, and no let-in is hidden so.
+- The guide's filters name the container with a placeholder, since no component of this repository deploys the broker.
+- Left out of the smaller points: the two lengths (600 and 560 against 640), an unknown member, the one-second window, a line outside the window, the lost line counted twice, a package of its own, `legacy` and `native` as literals.

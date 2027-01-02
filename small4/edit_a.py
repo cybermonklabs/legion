@@ -150,10 +150,6 @@ change(
         "  A hub without a level that has `loginJudge` refuses that queue, and there too the service answers at level 0, in the queue `envoy-auth`.\n",
     ),
     (
-        "and no grant made so lives on once the call for the end has answered 200.\n",
-        "and no grant made so to a pod lives on once the call for its end has answered 200.\n",
-    ),
-    (
         "  No two processes share the work out: both look and both cut, so one that stops delays nothing.\n",
         "  Two processes share out nothing but the rows of the revoked rights: both look and both cut, so one that stops delays no cut.\n",
     ),
