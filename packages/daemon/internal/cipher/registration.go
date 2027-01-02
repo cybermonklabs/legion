@@ -35,11 +35,14 @@ type PodSessionRenewal struct {
 	Binding    bool
 	Taken      func()
 	Verified   func(time.Time)
-	Latest     func() int64
-	Token      func(ctx context.Context) (string, error)
-	After      func(d time.Duration, f func()) (stop func() bool)
-	Now        func() time.Time
-	Bound      time.Duration
+	// Refused hears each final refusal of a write. A refusal that the broker itself answers is asked again at the
+	// slowest pace of a retry, since a person can repair it while the process lives.
+	Refused func(error)
+	Latest  func() int64
+	Token   func(ctx context.Context) (string, error)
+	After   func(d time.Duration, f func()) (stop func() bool)
+	Now     func() time.Time
+	Bound   time.Duration
 }
 
 func (c *Client) KeepPodSession(ctx context.Context, r PodSessionRenewal) (stop func(), err error) {
@@ -138,6 +141,12 @@ func (k *podSessionKeeper) write() error {
 			superseded.Latest = k.r.Latest()
 			superseded.Foreign = superseded.Answered > superseded.Latest
 		}
+		var answer *APIError
+		if reason == "" && errors.As(err, &answer) {
+			wait, waiting = registrationRetryMax, "retry"
+			log.Error("agent-secrets: the broker refused the pod's session registration; asking again", "retry_in", wait.String(), "error", err)
+			break
+		}
 		log.Error("agent-secrets: the pod's session registration cannot be written for this pod; not writing it again", "error", err)
 		if reason != "" {
 			k.cancelRegistrationLocked("write", stage)
@@ -161,6 +170,8 @@ func (k *podSessionKeeper) write() error {
 	k.mu.Unlock()
 	if err == nil && reason == "" && k.r.Verified != nil {
 		k.r.Verified(expires)
+	} else if reason == "" && IsPermanent(err) && k.r.Refused != nil {
+		k.r.Refused(err)
 	} else if notify {
 		k.r.Taken()
 	}
