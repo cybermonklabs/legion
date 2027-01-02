@@ -46,3 +46,21 @@ agent-tasks.sh --program omp --case no-start --spec-file agent-tasks-texts/no-st
 agent-tasks.sh --program claude-code --case no-start --spec-file agent-tasks-texts/no-start.md
 agent-tasks.sh --program omp --case quiet --spec-file agent-tasks-texts/quiet.md
 agent-tasks.sh --program claude-code --case quiet --spec-file agent-tasks-texts/quiet.md
+agent-tasks.sh --program omp --case start-other --spec-file agent-tasks-texts/start-other.md
+agent-tasks.sh --program claude-code --case start-other --spec-file agent-tasks-texts/start-other.md
+agent-tasks.sh --program omp --case start-taken --spec-file agent-tasks-texts/start-taken.md
+agent-tasks.sh --program claude-code --case start-taken --spec-file agent-tasks-texts/start-taken.md
+agent-tasks.sh --program omp --case lost-sent --spec-file agent-tasks-texts/lost.md
+agent-tasks.sh --program claude-code --case lost-sent --spec-file agent-tasks-texts/lost.md
+alone agent-tasks.sh --program omp --case lost-daemon --spec-file agent-tasks-texts/lost.md
+alone agent-tasks.sh --program claude-code --case lost-daemon --spec-file agent-tasks-texts/lost.md
+agent-tasks.sh --program omp --case lost-both --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program claude-code --case lost-both --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program omp --case lost-job --spec-file agent-tasks-texts/lost-job.md
+agent-tasks.sh --program claude-code --case lost-job --spec-file agent-tasks-texts/lost-job.md
+agent-tasks.sh --program omp --case lost-model --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program claude-code --case lost-model --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program omp --case lost-retro --spec-file agent-tasks-texts/lost-retro.md
+agent-tasks.sh --program claude-code --case lost-retro --spec-file agent-tasks-texts/lost-retro.md
+agent-tasks.sh --program omp --case busy-v1 --spec-file agent-tasks-texts/busy-v1.md
+agent-tasks.sh --program claude-code --case busy-v1 --spec-file agent-tasks-texts/busy-v1.md

@@ -5,11 +5,12 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle,
-# idle-dropped, wait, wait-dropped, wait-killed, wait-answers, no-start or quiet; the guide
-# scripts/e2e/docs/agent-tasks.md says what each does. task-start, wait and wait-dropped stop the daemon of the project,
-# and pause and pause-kept pause the project, so each of them must be the only run there. Only the conversations of Oh My
-# Pi and of Claude Code can be read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, wait,
+# wait-dropped, wait-killed, wait-answers, no-start, quiet, start-other, start-taken, lost-sent, lost-daemon,
+# lost-both, lost-job, lost-model, lost-retro or busy-v1; the guide scripts/e2e/docs/agent-tasks.md says what each
+# does. task-start, wait, wait-dropped and lost-daemon stop the daemon of the project, and pause and pause-kept pause
+# the project, so each of them must be the only run there. busy-v1 needs a project without the role implementer in
+# acp_roles. Only the conversations of Oh My Pi and of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -27,6 +28,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-tasks-wait.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-silence.sh
 . "$root/scripts/e2e/lib/agent-tasks-silence.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-start.sh
+. "$root/scripts/e2e/lib/agent-tasks-start.sh"
 
 # The answers that Claude Code writes by itself, and a failed answer of either program, are no work of the model.
 acts='def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);'
@@ -94,6 +97,7 @@ judge_pods() {
     elif any($given[]; .at < $fault[0].end) then "UNKNOWN the agent had its task before the last pod was alone with it"
     elif $pod_now[0].uid != $pods[0][-1].uid then "UNKNOWN the last pod did not stay"
     elif any($notices[]; .key == "") then "UNKNOWN a message has no key"
+    elif any($notices | group_by(.key)[]; map([.payload.attempt, .payload.launch]) | unique | length > 1) then "two launches were announced with one key"
     elif any($told[]; .keys > 1) then $told[] | select(.keys > 1) | "launch \(.of.launch) of \(.of.task) was announced with \(.keys) messages"
     elif any($attempts[]; . as $attempt | .launches[] | . as $launch
       | any($notices[]; .status != null and .status < 300 and .to == $launch.session and .payload.attempt == $attempt.id and .payload.launch == $launch.number) | not) then "a launch has no message that Envoy took"
@@ -375,6 +379,9 @@ self_test() {
       'judge_no_start X-1') said=$(judge_no_start "$work/run" X-1) ;;
       'judge_quiet mark-1') said=$(judge_quiet "$work/run" mark-1) ;;
       *' '*) said="no row of expect calls this judge" ;;
+      other | taken | v1 | job | model | retro) said=$("judge_$judge" "$work/run") ;;
+      lost-sent | lost-daemon) said=$(judge_sent "$judge" "$work/run") ;;
+      lost-both) said=$(judge_both "$work/run" mark-1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -490,6 +497,7 @@ self_test() {
   expect judge_pods "UNKNOWN the agent had its task before the last pod was alone with it" starts "[$(start 50 51 'do T'),$late]"
   expect judge_pods "UNKNOWN the last pod did not stay" pod-now 'null'
   expect judge_pods "UNKNOWN a message has no key" published "$(jq -c '.[3].key = ""' <<<"$sent")"
+  expect judge_pods "two launches were announced with one key" published "$(jq -c '.[1].key = "k1"' <<<"$sent")"
   expect judge_pods "launch 2 of T was announced with 2 messages" published "$(jq -c '. + [.[1] | .key = "other"]' <<<"$sent")"
   expect judge_pods "a launch has no message that Envoy took" published "$(jq -c 'del(.[4])' <<<"$sent")"
   expect judge_pods "a launch has no message that Envoy took" published "$(jq -c '.[4].status = 503' <<<"$sent")"
@@ -751,6 +759,7 @@ self_test() {
   test_idle
   test_wait
   test_silence
+  test_start
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -772,6 +781,7 @@ case $case in
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
   wait | wait-dropped | wait-killed | wait-answers | no-start | quiet) ;;
+  start-other | start-taken | lost-sent | lost-daemon | lost-both | lost-job | lost-model | lost-retro | busy-v1) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -881,6 +891,7 @@ case $case in
   wait-answers) run_answers ;;
   no-start) run_no_start ;;
   quiet) run_quiet ;;
+  start-* | lost-* | busy-v1) run_start ;;
 esac
 case $case in one-message | ten-pods | cancelled) leave_others ;; esac
 if [ "$case" = one-message ]; then

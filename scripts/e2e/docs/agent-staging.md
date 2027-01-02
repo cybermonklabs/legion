@@ -132,6 +132,8 @@ Times are in Unix seconds.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
+  An agent that started while the pod ran has the place `place-N` of that pod as its directory, and `agent` is then its name in the plan.
+  `agent` stays `place-N` when the session of the place is not the newest one of an agent in the plan.
   The reading fails when the owner of one process is hidden from it.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
@@ -139,6 +141,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
+  For an agent that had a place `place-N`, only the files of that agent's own sessions count, because a place can get another agent later.
   A message of Envoy that came in the middle of a turn is there too, and one that the plugin still holds is not.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
