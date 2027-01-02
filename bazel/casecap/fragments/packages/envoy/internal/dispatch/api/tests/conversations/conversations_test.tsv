@@ -80,7 +80,6 @@
 ["TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket"]	300
 ["TestAMessageReplyNamesTheBlockItAnswers"]	300
 ["TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent"]	300
-["TestAMessageToARoleWhoseHolderIsGoneStillFails"]	300
 ["TestANestedReplyIsReferencedByTheCommentItAnswers"]	300
 ["TestAPIWritesStoredTimestampsInUTC"]	300
 ["TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage"]	300
@@ -162,7 +161,6 @@
 ["TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt"]	300
 ["TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued"]	300
 ["TestATargetedMessageDeletedDuringItsLastTryIsNotQueued"]	300
-["TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued"]	300
 ["TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch"]	300
 ["TestATokenlessSlashSendIsListedAsACommand"]	300
 ["TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder"]	300
@@ -210,7 +208,6 @@
 ["TestAgentsAnswer503ThroughTheSilenceWindow"]	300
 ["TestAgentsCarryTheListenersMachineLabelWhereItNamesOne"]	300
 ["TestAgentsIncludeGroupedOpenAskCountsAndLastActivity"]	300
-["TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL"]	300
 ["TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall"]	300
 ["TestAgentsListsCapabilitiesForBearerCallers"]	300
 ["TestAgentsListsLiveSessionsNewestFirstForHumans"]	300

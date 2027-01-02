@@ -22,7 +22,6 @@
 ["TestAFailedDefinitionRecordsItsRunWithNoWordsTime"]	300
 ["TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits"]	300
 ["TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer"]	300
-["TestAListenerRefusingTheTokenSettlesTheSendAtOnce"]	300
 ["TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce"]	300
 ["TestANewDocumentWhoseRenderingPassesTheCapIsRefused"]	300
 ["TestARefineOfAChangedAskWritesNothingAndFailsNothing"]	300

@@ -145,7 +145,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
         "//packages/envoy/topicmatch",
         "@com_github_danielgtaylor_huma_v2//:huma",
