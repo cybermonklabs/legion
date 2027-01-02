@@ -122,6 +122,26 @@ func (s *Service) ListPlaces() (signIns, changes int) {
 	return newest.taken, len(s.changes.places)
 }
 
+// Client is one connection of the service: the server it stands on, and its number there.
+type Client struct {
+	Server string
+	ID     uint64
+}
+
+// Clients are the connections of the standing logins. A connection that is down or closed is not among them.
+func (s *Service) Clients() (clients []Client) {
+	p := s.standing()
+	if p == nil {
+		return nil
+	}
+	for _, l := range p.all() {
+		if id, err := l.GetClientID(); err == nil {
+			clients = append(clients, Client{l.ConnectedServerId(), id})
+		}
+	}
+	return clients
+}
+
 // SignInPlaces are places of sign-ins apart from a replica.
 type SignInPlaces struct{ newestFirst }
 

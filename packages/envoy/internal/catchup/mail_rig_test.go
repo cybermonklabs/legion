@@ -187,7 +187,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	c.Advance(with.ahead)
 	h.clocks = append(h.clocks, c)
-	r := &replica{clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{store: h.store, clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.waits.limitBy(clock.Real())
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
