@@ -175,6 +175,9 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	if got := storedIssue(t, pool, "LEGION-208"); got.StoppedBy != "" {
+		t.Fatalf("premise: the root is stopped by %q, want an unstopped handover", got.StoppedBy)
+	}
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer
@@ -200,6 +203,30 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 	}
 	if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
 		t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
+	}
+}
+
+func TestAPersonsApprovalOfALegacyVerificationParkQueuesNoTodo(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Generation: 1, Status: status, DispatchStatus: status, Rank: "U", HandedOver: true, LastDispatchSeq: 2}
+			seedAt(t, pool, root, phase.Verifying)
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 2})
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+
+			apply("approval", approvalOf(askPerson, parkedRootView(status)))
+
+			if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
+				t.Fatalf("approval of the unmarked verification park queued status writes %+v, want none", writes)
+			}
+			if got := gateState(t, pool, root.Key); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 {
+				t.Fatalf("the parked root's gate = %+v, want the person's approval of version 2 recorded", got)
+			}
+		})
 	}
 }
 

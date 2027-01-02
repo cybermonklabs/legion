@@ -627,7 +627,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
-  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  Only a person's own `todo` in Dispatch resumes a stopped root.
+  An approval or answer on that root is available to the next architect without changing the issue's status or starting work.
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
@@ -635,7 +636,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
-  Verification parks with no stop recorded still resume on an in-workflow status.
+  A verifying root parked in `backlog` or `icebox` by an earlier release also needs a person's `todo`, even if its record has no stop marker.
+  A child's verification park with no stop recorded still resumes on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 

@@ -33,7 +33,7 @@ func (b *linkedAskedTodoBoard) DeliveryRank(ctx context.Context, project string,
 	return rankFromListing(project, returned, starting, holding, waiting, rows), err
 }
 
-func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
+func TestALinkedRootKeepsItsStopAfterTheDaemonsTodoFromALegacyApproval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -97,9 +97,8 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 			r.settle()
 			got := r.issue()
 			t.Logf("status %s, hold %q, generation %d, cursor %d, readmitted at %d", got.Status, got.StoppedBy, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq)
-			if got.StoppedBy != "" || !record.InWorkflow(got) || got.Generation != 2 ||
-				got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision {
-				t.Fatalf("the worker reload did not readmit the root on the requested Todo at %d: %+v", todo.Revision, got)
+			if got.StoppedBy != hold.By || got.Generation != 1 || got.ReadmittedSeq == todo.Revision {
+				t.Fatalf("the worker reload changed the root's stop or generation on the daemon's Todo at %d: %+v", todo.Revision, got)
 			}
 		})
 	}

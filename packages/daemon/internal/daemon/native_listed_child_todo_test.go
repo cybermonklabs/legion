@@ -500,6 +500,67 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 	}
 }
 
+func TestAHistoricalVerificationParkResumesOnItsPersonsListedTodoOnce(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-308"
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	for _, park := range []string{"backlog", "icebox"} {
+		t.Run(park, func(t *testing.T) {
+			w, client, _ := writeBoard(t, "todo", 2, nil, nil)
+			putOutboxIssue(t, w.pool, w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
+				Generation: 1, Status: park, DispatchStatus: park, Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+				return openTreeTx(ctx, tx, "CAPTURE", key)
+			})
+			summary := dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+			client.listed = []dispatch.IssueSummary{summary}
+			todo := nativeStatusMove(key, 2, person, "todo", nil)
+			client.logs[key] = []json.RawMessage{todo}
+			w.dispatch = &nativeStopBoard{
+				Client: client,
+				events: map[int64]json.RawMessage{1002: todo},
+				rows: map[string]dispatch.Issue{key: {Key: key, Project: "CAPTURE", Title: key, Status: "todo",
+					Rank: "A", HandedOver: true, LastSeq: 2, ResolvedRepo: "acme/widgets"}},
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Open: true, Status: "todo", Labeled: true, Revision: 2}
+			queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			life, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			w.taskIssues, w.life, queue.life = queue, life, life
+			queue.lifecycleHandlers = append(admit.Handlers(w.records, "CAPTURE", w.engine, w.admission),
+				applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+					if moved, ok := fact.(intake.DispatchIssue); ok && moved.Key == key && moved.Seq == 2 && moved.DispatchUser() != person.ID {
+						return intake.Result{}, fmt.Errorf("the Todo at sequence 2 is attributed to %q, want %q", moved.DispatchUser(), person.ID)
+					}
+					return intake.Result{}, nil
+				}))
+			for range 2 {
+				if err := w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the historical root's listing replay to settle", func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					return len(queue.issues) == 0
+				})
+				root := readIssue(t, w.pool, key)
+				var resumes int
+				if err := w.pool.QueryRow(t.Context(), `select count(*) from flow_runs where issue=$1 and began_by='resume'`, key).Scan(&resumes); err != nil {
+					t.Fatal(err)
+				}
+				if root.Status != "in_progress" || root.DispatchStatus != "todo" || root.LastDispatchSeq != 2 || resumes != 1 {
+					t.Fatalf("listed person Todo left historical %s root at %s (Dispatch %s), sequence %d, resumes %d; want one resume at sequence 2",
+						park, root.Status, root.DispatchStatus, root.LastDispatchSeq, resumes)
+				}
+			}
+		})
+	}
+}
+
 func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
