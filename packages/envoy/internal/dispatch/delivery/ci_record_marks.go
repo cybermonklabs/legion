@@ -41,6 +41,7 @@ type recordWatch struct {
 	pool    *store.Pool
 	markAll bool
 	tuning  *intakeTuning
+	results ciResults
 }
 
 func (w *recordWatch) run(ctx context.Context) {
@@ -103,6 +104,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
+	w.results.attach()
 	seen, unread, err := w.refillRecordFacts(ctx, kv)
 	if err != nil {
 		return err
@@ -114,6 +116,13 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
 	for _, key := range unread {
 		w.tuning.log.Warn("dispatch delivery: the CI record watch goes on without a record that the bucket's leader lists and cannot read", "bucket", kv.Bucket(), "key", key)
+	}
+	var retry <-chan time.Time
+	if w.results.teller != nil {
+		w.tellPending(ctx)
+		ticker := time.NewTicker(ciResultRetryEvery)
+		defer ticker.Stop()
+		retry = ticker.C
 	}
 	forget := time.NewTicker(recordWatchForgetEvery)
 	defer forget.Stop()
@@ -128,6 +137,9 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 			}
 		case <-forget.C:
 			seen.forget(time.Now(), state.MaxAge)
+			w.results.forget(time.Now(), state.MaxAge)
+		case <-retry:
+			w.tellPending(ctx)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
@@ -182,6 +194,7 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}
+	w.tellCIResult(ctx, entry.Key(), st, entry.Created())
 	return nil
 }
 
@@ -227,9 +240,11 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 
 func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue) (seen recordFacts, unread []string, err error) {
 	seen = recordFacts{}
+	now := w.tuning.clock.Now()
 	_, err = kvwatch.ScanExistingKeysOn(ctx, kv, recordWatchKeys, "CI records' suites", kvwatch.BackoffScanIdleTimeout, w.tuning.clock, w.tuning.log, func(entry kvwatch.Entry) error {
 		if st, kept, err := cistore.DecodeState(entry); err == nil && kept {
 			seen.see(entry.Key, st, entry.Created)
+			w.results.catchUp(entry.Key, st, entry.Created, now)
 		}
 		return nil
 	}, kvwatch.ScanOnUnread(func(key string) { unread = append(unread, key) }))

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -84,6 +85,7 @@ func (state *startupState) startDelivery() {
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
+				CIResults:    apidelivery.NewCIResultTeller(appCtx.APIDeps()),
 			}, append(testHookIntakeOptions(boot, state.holds),
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithMetrics(state.met),

@@ -18,6 +18,7 @@ go_library(
         "check_states_rows.go",
         "ci_reconcile_passes.go",
         "ci_reconcile_passes_read.go",
+        "ci_result_tell.go",
         "ci_verification.go",
         "covered_repositories.go",
         "deploy_receipts.go",
@@ -83,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
@@ -109,6 +111,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/mergebot",

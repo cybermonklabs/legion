@@ -81,6 +81,7 @@ type IntakeDeps struct {
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
+	CIResults    CIResultTeller
 }
 
 func (deps IntakeDeps) missing() []string {
@@ -132,6 +133,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
+	intake.records.watch.results.teller = deps.CIResults
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
@@ -153,7 +155,7 @@ func startPullIntakeAndRecordWatch(ctx context.Context, tuning *intakeTuning, de
 	intake := newPullIntake(tuning, pulls, deps)
 	tuning.log.Info("dispatch delivery: starting the pull request intake and CI record watch without a GitHub reader. The shared delivery intake waits for a reader")
 	watch := &watchOnlyRecords{
-		watch:  &recordWatch{nats: client, pool: deps.Pool, markAll: true, tuning: tuning},
+		watch:  &recordWatch{nats: client, pool: deps.Pool, markAll: true, tuning: tuning, results: ciResults{teller: deps.CIResults}},
 		leases: deps.Leases.events, holder: uuid.New(), throttle: &bindThrottle{},
 	}
 	var running sync.WaitGroup

@@ -50,15 +50,16 @@ const (
 )
 
 type recordWatchRig struct {
-	t        *testing.T
-	ctx      context.Context
-	pool     *store.Pool
-	url      string
-	listener *cirecordtest.Store
-	conn     *natsgo.Conn
-	attaches atomic.Int64
-	between  atomic.Pointer[func()]
-	keyed    *Intake
+	t         *testing.T
+	ctx       context.Context
+	pool      *store.Pool
+	url       string
+	listener  *cirecordtest.Store
+	conn      *natsgo.Conn
+	attaches  atomic.Int64
+	between   atomic.Pointer[func()]
+	keyed     *Intake
+	ciResults CIResultTeller
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -275,6 +276,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybust
 		Leases:     deliveryTestIntakeLeases(r.t, pool),
 		Broker:     events.NewBroker(),
 		Attributor: NewAttributor(),
+		CIResults:  r.ciResults,
 	})
 	if err != nil {
 		cancel()
