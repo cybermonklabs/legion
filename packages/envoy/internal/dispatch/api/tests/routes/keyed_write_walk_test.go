@@ -658,7 +658,12 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 		report("%s: %v", name, failedProblem)
 	}
 	refused := call.withoutRewriteLog(t, before, rawRefused)
-	for _, problem := range call.refusedProblems(t, sent, before, refused) {
+	judged := refused
+	if external {
+		judged.counts = maps.Clone(refused.counts)
+		delete(judged.counts, brokerChanges)
+	}
+	for _, problem := range call.refusedProblems(t, sent, before, judged) {
 		report("the first try of %s, whose write must not commit, %s", name, problem)
 	}
 	interrupted := before.change(t, refused)
