@@ -119,6 +119,11 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 			insert into artifact_versions (artifact_id, number, mime, size, sha256, authors)
 			select id, 1, 'text/plain', $2, $3, '[]' from files`, searchItemsAuthorJSON, len(body), sha, backlog.files),
 			}, backlog.owe...))
+			if os.Getenv("SCRATCH_JOINS") == "manual" {
+				if err := run.database.LeaveSearchIndexJoinsToSteps(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			began := time.Now()
 			followWritesWithinTheLatency(t, run, 250*time.Millisecond)
 			var left int
@@ -344,6 +349,10 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 func scratchDump(t *testing.T, database *store.Store, stacks bool) {
 	t.Helper()
 	for _, q := range []string{
+		`select format('advisory: pid %s %s/%s %s granted=%s state=%s wait=%s/%s xact=%s | %s', l.pid, l.classid, l.objid, l.mode, l.granted, a.state, a.wait_event_type, a.wait_event, clock_timestamp() - a.xact_start, left(a.query, 120)) from pg_locks l left join pg_stat_activity a using (pid) where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())`,
+		`select format('locks of the longest statement: %s %s %s granted=%s', l.pid, coalesce(l.relation::regclass::text, l.locktype), l.mode, l.granted) from pg_locks l where l.pid = (select pid from pg_stat_activity where datname = current_database() and state = 'active' and pid <> pg_backend_pid() order by query_start limit 1)`,
+		`select format('other backend: pid %s %s db=%s %s wait=%s/%s | %s', pid, backend_type, datname, state, wait_event_type, wait_event, left(query, 160)) from pg_stat_activity where datname is distinct from current_database() and state is distinct from 'idle'`,
+		`select format('%s %s levels %s options %s', c.relname, pg_size_pretty(pg_relation_size(c.oid)), bm25_level_counts(c.oid::regclass)::text, c.reloptions) from pg_class c join pg_am am on am.oid = c.relam where am.amname = 'bm25' and c.relkind = 'i' order by pg_relation_size(c.oid) desc limit 4`,
 		`select format('pid %s %s wait=%s/%s xact=%s query=%s | %s', pid, state, wait_event_type, wait_event, now() - xact_start, now() - query_start, left(regexp_replace(query, '\s+', ' ', 'g'), 220)) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() order by state, query_start`,
 		`select format('not granted: pid %s %s %s blocked by %s', pid, locktype, mode, pg_blocking_pids(pid)) from pg_locks where not granted`,
 		`select format('queue rows=%s min=%s max=%s, items=%s, owed=%s, now=%s, turn next_at=%s', (select count(*) from search_items_queue), (select min(id) from search_items_queue), (select max(id) from search_items_queue), (select count(*) from search_items), (select count(*) from file_text_search_owed), clock_timestamp(), (select next_at from file_text_backlog_turn))`,
