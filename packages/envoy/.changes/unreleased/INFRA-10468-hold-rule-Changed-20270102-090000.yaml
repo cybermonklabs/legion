@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  One rule decides whether a hold's reason is told: for `start_hold_reason` of `GET /api/v2/issues/{key}`, and for each hold in the `admission` values of `GET /api/v2/projects/{key}/legion/observations`.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10468

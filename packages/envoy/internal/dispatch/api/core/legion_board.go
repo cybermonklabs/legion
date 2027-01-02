@@ -444,7 +444,7 @@ func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer
 	if err != nil {
 		return err
 	}
-	p.withheld = FilterLegionAdmission(p.admission, seen, p0)
+	p.withheld = FilterLegionAdmission(p.admission, seen, p0, nil)
 	return nil
 }
 
@@ -459,6 +459,7 @@ func LegionAdmissionIssueKeys(admission *legion.Admission) []string {
 	}
 	for _, held := range admission.Held {
 		keys = append(keys, held.Issue)
+		keys = append(keys, held.HeldBy...)
 	}
 	if admission.Rank != nil {
 		keys = append(keys, admission.Rank.Order...)
@@ -493,7 +494,7 @@ func P0SlotHolders(ctx context.Context, q store.Queryer, admissions ...*legion.A
 
 const withheldRankReason = "The daemon has no current delivery rank."
 
-func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool) map[string]bool {
+func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool, told func(legion.HeldIssue) bool) map[string]bool {
 	if admission == nil {
 		return nil
 	}
@@ -524,8 +525,15 @@ func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool
 		blocked.BlockedBy = without(blocked.BlockedBy, hidden)
 	}
 	admission.Held = without(admission.Held, func(held legion.HeldIssue) bool {
-		return hidden(held.Issue)
+		return told == nil || hidden(held.Issue)
 	})
+	for index := range admission.Held {
+		held := &admission.Held[index]
+		if !told(*held) {
+			held.Reason, held.HeldBy = "", nil
+		}
+		held.HeldBy = without(held.HeldBy, hidden)
+	}
 	if admission.Rank != nil {
 		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
 		if admission.Rank.Unread != nil {

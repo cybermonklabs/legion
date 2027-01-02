@@ -75,7 +75,7 @@ func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.View
 		return nil, err
 	}
 	for index, admission := range admissions {
-		core.FilterLegionAdmission(admission, seen, p0)
+		core.FilterLegionAdmission(admission, seen, p0, nil)
 		projects[index].ObservedAt = nil
 	}
 	return projects, nil

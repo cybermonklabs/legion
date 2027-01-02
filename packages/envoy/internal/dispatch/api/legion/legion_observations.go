@@ -238,14 +238,17 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 	admissions, waits := make([]*legion.Admission, len(items)), make([]*legion.WaitDetail, len(items))
 	var keys []string
 	var named []*legion.WaitDetail
+	var holds []legion.HeldIssue
 	for index, item := range items {
 		if observedNothing(item.Value) {
 			continue
 		}
 		switch item.Field {
 		case legion.FieldAdmission:
-			admissions[index] = legion.AdmissionOf(item.Value)
-			keys = append(keys, core.LegionAdmissionIssueKeys(admissions[index])...)
+			if admissions[index] = legion.AdmissionOf(item.Value); admissions[index] != nil {
+				keys = append(keys, core.LegionAdmissionIssueKeys(admissions[index])...)
+				holds = append(holds, admissions[index].Held...)
+			}
 		case legion.FieldTree:
 			keys = append(keys, legion.JSONString(item.Value))
 		case legion.FieldWaitingOn:
@@ -262,6 +265,10 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 	if err != nil {
 		return err
 	}
+	told, err := core.LegionHoldsTold(ctx, q, holds)
+	if err != nil {
+		return err
+	}
 	for index := range items {
 		item := &items[index]
 		if observedNothing(item.Value) {
@@ -270,7 +277,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 		shown := false
 		switch field := item.Field; {
 		case field == legion.FieldAdmission:
-			core.FilterLegionAdmission(admissions[index], seenKeys, nil)
+			core.FilterLegionAdmission(admissions[index], seenKeys, nil, told)
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
 			if wait := waits[index]; wait != nil && waitSeen(wait) {

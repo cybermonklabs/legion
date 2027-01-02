@@ -27,7 +27,8 @@ import (
 // another form. While both projects are public every reader gets each value as it is stored. Once the other project is private,
 // a reader outside it finds neither its issue nor its ask, and still finds the visible issue in the same values. The number of
 // P0 holders is left out of both admissions for them, also of the one that names nothing hidden, and the daemon's reason for having
-// no rank, which names the other project, is one fixed sentence. They find no change of the daemon's settings, and none of a tree
+// no rank, which names the other project, is one fixed sentence. A hold names the visible issue alone that it rests on, and one that
+// rests on hidden issues alone has no reason, so they find no change from one of these to the next. They find no change of the daemon's settings, and none of a tree
 // that only went from one hidden issue to another, the first of them before the period. A member of both keeps the answer.
 func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	t.Parallel()
@@ -45,10 +46,12 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, moved, legion.FieldTree, fmt.Sprintf(`%q`, hidden), at.Add(-2*time.Hour))
 	for index, row := range []struct{ issue, field, value string }{
 		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"cap": 2, "p0Holders": 2, "active": [%[1]q, %[2]q], "waiting": [%[1]q, %[2]q], "trees": [%[1]q],
-			"blocked": [{"issue": %[2]q, "blockedBy": [%[1]q]}], "held": [{"issue": %[1]q, "reason": "design_gate"}],
+			"blocked": [{"issue": %[2]q, "blockedBy": [%[1]q]}], "held": [{"issue": %[1]q, "reason": "design_gate"}, {"issue": %[2]q, "reason": "dispatch_blocker", "heldBy": [%[1]q, %[4]q]}],
 			"rank": {"order": [%[1]q, %[2]q], "readAt": null, "unread": {"reason": "The Dispatch consumer cannot hear rank updates for [%[3]s] yet.",
-			"since": "2026-12-20T08:30:00Z"}}, "unknownMember": %[1]q}`, hidden, seen, apitest.PrivateTestProject)},
+			"since": "2026-12-20T08:30:00Z"}}, "unknownMember": %[1]q}`, hidden, seen, apitest.PrivateTestProject, moved)},
 		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"cap": 2, "p0Holders": 1, "active": [%q]}`, seen)},
+		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"held": [{"issue": %q, "reason": "dispatch_blocker", "heldBy": [%q]}]}`, seen, hidden)},
+		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"held": [{"issue": %q, "reason": "children_first", "heldBy": [%q]}]}`, seen, otherHidden)},
 		{legion.AdmissionKey, legion.FieldSettings, fmt.Sprintf(`{"some_new_field": {"about": %q}}`, hidden)},
 		{legion.AdmissionKey, legion.FieldSettings, fmt.Sprintf(`{"some_new_field": {"about": %q}}`, seen)},
 		{hidden, legion.FieldPhase, `"implementing"`},
@@ -121,8 +124,9 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		got[index] = item.Field + " " + string(item.Value)
 	}
 	want := []string{
-		fmt.Sprintf(`admission {"active":[%[1]q],"blocked":[{"issue":%[1]q}],"cap":2,"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}},"waiting":[%[1]q]}`, seen),
+		fmt.Sprintf(`admission {"active":[%[1]q],"blocked":[{"issue":%[1]q}],"cap":2,"held":[{"heldBy":[%[2]q],"issue":%[1]q,"reason":"dispatch_blocker"}],"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}},"waiting":[%[1]q]}`, seen, moved),
 		fmt.Sprintf(`admission {"active":[%q],"cap":2}`, seen),
+		fmt.Sprintf(`admission {"held":[{"issue":%q,"reason":""}]}`, seen),
 		`phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `tree null`, `slot 1`,
 		`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk),
 		`waiting_on null`, fmt.Sprintf(`waiting_on {"artifactId":%q,"gateVersion":2,"kind":"gate"}`, seenDocument), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
