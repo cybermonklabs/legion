@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -26,9 +28,10 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
-// the page's own statement: the marks of edited and deleted posts and, for a route
-// (parameters.display), the asks' states and answers and the authors. All of it comes from the one
+// readAfterPage completes a page's hits with what their asks, comments, messages and files hold
+// beyond the page's own statement: the marks of edited and deleted posts and, for a route
+// (parameters.display), the asks' states and answers, the authors, and which files are longer than
+// what a search reads of them. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
 // named by the hash of a text that the hits hold by then.
 func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult) error {
@@ -88,6 +91,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.comments = append(items.comments, hit.ID)
 		case "message":
 			items.messages = append(items.messages, hit.ID)
+		case "document":
+			items.documents = append(items.documents, hit.ID)
 		default:
 			continue
 		}
@@ -107,7 +112,9 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 	}
 	items := pageItemsOf(results)
 	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
-	if !posts && !asked {
+	fileBytes := s.FileBytesSearched(parameters)
+	files := display && fileBytes > 0 && len(items.documents) > 0
+	if !posts && !asked && !files {
 		return items, nil
 	}
 	snapshot, viewer, err := s.openSnapshot(ctx, reads)
@@ -213,6 +220,12 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 	}
 	return nil
 }
+
+var searchLongFilesQuery = `
+		select a.id::text from artifacts a
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
+		where a.id = any($1::uuid[]) and v.size > $3 and ` + access.DocumentClause("a", "$2")
 
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c

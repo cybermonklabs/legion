@@ -54,6 +54,21 @@ func FileTextColumns(content []byte) (state string, text *string) {
 	return "not_text", nil
 }
 
+// SearchedFileText is the SQL of the part of a file text that a search reads, in brackets: its first
+// filetext.SearchLimit bytes, cut back to the end of the last whole character, and a text of no more
+// bytes whole. text is the SQL of the stored text, such as f.text, which the answer names several
+// times. The file's search item, the snippet of its hit and the test for an exact number all read the
+// text through it, so a hit shows nothing that the search did not read.
+func SearchedFileText(text string) string {
+	return fmt.Sprintf(`(case when octet_length(%[1]s) <= %[2]d then %[1]s
+	      else (select convert_from(substring(head.bytes for %[2]d - case
+	              when get_byte(head.bytes, %[2]d) & 192 <> 128 then 0
+	              when get_byte(head.bytes, %[2]d - 1) & 192 <> 128 then 1
+	              when get_byte(head.bytes, %[2]d - 2) & 192 <> 128 then 2
+	              else 3 end), 'UTF8')
+	         from (select convert_to(left(%[1]s, %[2]d + 1), 'UTF8') as bytes offset 0) head) end)`, text, filetext.SearchLimit)
+}
+
 // FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
 // caller closes, and the length the store declares for it. api's RunFileTextExtractor makes one
 // of the deployment's files.Store, or passes nil where none is configured. It is a function here
@@ -237,7 +252,7 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 	return result, nil
 }
 
-const queueOwedFileSearchItemQuery = `
+var queueOwedFileSearchItemQuery = fmt.Sprintf(`
 	with taken as (
 	  delete from file_text_search_owed
 	   where artifact_id = (
@@ -248,8 +263,8 @@ const queueOwedFileSearchItemQuery = `
 	  returning artifact_id),
 	queued as (
 	  insert into search_items_queue (kind, item_id) select 'document', artifact_id::text from taken)
-	select t.artifact_id::text, coalesce(octet_length(f.text), 0)
-	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
+	select t.artifact_id::text, coalesce(least(octet_length(f.text), %d), 0)
+	  from taken t left join file_text f on f.artifact_id = t.artifact_id`, filetext.SearchLimit)
 
 func (s *Store) queueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
 	var id string
@@ -312,8 +327,8 @@ const (
 // whose latest version is the newest (file_text.owed_at), so a file uploaded during a roll never
 // waits behind the files stored before it. Where none is owed, and with every other FileSearch, it
 // reads one file owed before since (ExtractFileTexts, which opens a file with objects). For a queued
-// item it answers the file in Wrote, in Texts where it still has text, the bytes of its text in
-// TextBytes, and Claimed 0.
+// item it answers the file in Wrote, in Texts where it still has text, in TextBytes the bytes of its
+// text that a search reads (SearchedFileText), and Claimed 0.
 //
 // Taking the turn holds it for two minutes, longer than a batch of one file can take
 // (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
