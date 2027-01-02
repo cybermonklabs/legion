@@ -1,6 +1,10 @@
 # nats-wake-advisories-acks-of-every-consumer: the wake-advisories grant subscribes the acknowledgements of every consumer of the notification stream, not of its enrolled readers alone.
 # package: ./natsgrant/
 # must fail: TestTheWakeAdvisoriesGrantSubscribesNoOtherConsumerOrInbox
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
 --- a/packages/envoy/natsgrant/wake_advisories.go
 +++ b/packages/envoy/natsgrant/wake_advisories.go
 @@ -158,7 +158,7 @@ func WakeAdvisories(jetStreamWord string, readers []string) (Permissions, error)

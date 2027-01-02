@@ -12,6 +12,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { Link } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -766,13 +767,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     unsettled: false,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
-      type: "application/json",
-    }),
-    mime: "application/json",
-    version: 1,
-  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(fileVersion(1));
   const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {

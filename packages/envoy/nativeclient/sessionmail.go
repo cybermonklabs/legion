@@ -231,11 +231,13 @@ const (
 )
 
 // UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
-// the number that the text names, 0 if it names none.
+// the number that the text names, 0 if it names none. Mail is the copy as far as it could be read: a field that is
+// empty there says nothing.
 type UnreadableSessionMessage struct {
 	MessageID   string
 	NewerFormat bool
 	Format      float64
+	Mail        native.SessionMailCopy
 }
 
 // SessionGap is a gap as the service names it. FollowsSlept says that the topics that the host's agent follows

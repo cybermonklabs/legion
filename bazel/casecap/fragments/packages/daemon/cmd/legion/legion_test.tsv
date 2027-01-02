@@ -303,6 +303,9 @@
 ["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300
 ["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300
 ["TestP0BoundCommands"]	300
+["TestPaneHostAnswersEachOp"]	300
+["TestPaneHostEndsItsGroupAtItsRequestsDeadline"]	300
+["TestPaneHostEndsItsGroupWhenItsInputCloses"]	300
 ["TestParseTreePullManagedUser"]	300
 ["TestPassThroughCommandsParseNoFlags"]	300
 ["TestPauseCommands"]	300
@@ -514,9 +517,6 @@
 ["TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts"]	300
 ["TestWithGitHubUseHTTPPathAddsToGitsConfiguration"]	300
 ["TestWorkerShimBridgesTheChildAndExitsWithItsStatus"]	300
-["TestWorkerShimHostAnswersEachOp"]	300
-["TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline"]	300
-["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]	300
 ["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]	300
 ["TestWorkerShimRefusesBeforeDialOrSpawn"]	300
 ["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]	300
