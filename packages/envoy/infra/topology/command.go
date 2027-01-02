@@ -145,10 +145,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --max-store-bytes caps the byte limit of each store that apply makes: the store gets the smaller
     of the cap and its declared limit, and the line that names it gives both. A store that stands
     with a limit between the two stays as it is and is no difference for check, one below the cap is
-    raised to it, and a store that declares no byte limit gets none. A later run without the cap
-    raises each limit to the declared one. KV_envoy_webhook_handled takes no cap below its 25 GiB,
-    since the listener refuses a smaller bucket and then answers each webhook with an error. It
-    defaults to 0, no cap.
+    raised to it, one with no limit gets the cap as its first limit, and a store that declares no
+    byte limit gets none. A later run without the cap raises each limit to the declared one.
+    KV_envoy_webhook_handled takes no cap below its 25 GiB, since the listener refuses a smaller
+    bucket and then answers each webhook with an error. It defaults to 0, no cap.
   --copies is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3.
     Use 1 for a hub of one server, which can keep no more. Each declared reader has as many copies as
     its store. Give the same number to apply and to check. apply raises a store that stands with

@@ -24,7 +24,7 @@ func withFreshIdentity(metadata map[string]string) map[string]string {
 }
 
 func cappedBytes(declared, limit, deployed int64) int64 {
-	if limit <= 0 || declared <= limit || deployed < 0 {
+	if limit <= 0 || declared <= limit {
 		return declared
 	}
 	return min(declared, max(limit, deployed))

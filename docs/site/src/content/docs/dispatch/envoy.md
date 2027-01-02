@@ -2600,6 +2600,15 @@ a store that is as it should be. When it fails, `up` fails with
 `service "stores" didn't complete successfully`, and its log
 (`docker compose -f single-node.compose.yml logs stores`) says why.
 
+The first `up` with these stores needs 20 GiB of free disk where Docker keeps its volumes. NATS sets
+aside each store's limit when the store is made, although an empty store takes almost nothing, and it
+gives away three quarters of what is free. With less, the log of `stores` says
+`the hub has no file-store room for it`.
+
+In a setup that ran an earlier Compose file, the messages themselves had no limit. They get the one of
+1 GiB, unless they already take more than 70% of it. Past a limit, NATS takes no new message until an
+old one is past its 72 hours, and the listener answers a send with `503` and the code `stream_full`.
+
 NATS takes a connection without a credential, as in earlier versions of this file, and lets it do
 everything: only programs on this machine reach the server. It refuses a connection that gives a
 credential other than the one of the stores.

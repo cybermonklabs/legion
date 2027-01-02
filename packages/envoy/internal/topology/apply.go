@@ -300,7 +300,8 @@ func unansweredWrite(err error, changes ...Change) error {
 // also hold an identity that was replaced. Where nothing differs, Apply doesn't wait.
 //
 // A store with a cap below its declared byte limit (topology.Store.MaxBytesCap) is made with the cap as its
-// limit, and the change says so. Where it stands with a limit between the two, Apply leaves that limit.
+// limit, and the change says so. Where it stands with no limit, the cap is the first limit that Apply sets,
+// and where it stands with a limit between the two, Apply leaves that limit.
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count, a stream's limit of consumers or a consumer's limit of unacknowledged

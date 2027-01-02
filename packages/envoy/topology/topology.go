@@ -238,7 +238,8 @@ type Store struct {
 	// an apply of an older release would lower its limit.
 	LowersWhenEmpty bool
 	// MaxBytesCap is a run's cap on this store's byte limit, 0 for none. The table sets none. A store made
-	// under a cap below its declared limit gets the cap, and one that stands between the two is as declared.
+	// under a cap below its declared limit gets the cap, as does one that stands with no limit, and one that
+	// stands between the two is as declared.
 	MaxBytesCap int64
 
 	stamps map[string]string

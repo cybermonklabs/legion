@@ -6,7 +6,7 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-func TestACapLowersAByteLimitOnlyWhereTheStoreIsMade(t *testing.T) {
+func TestACapLowersNoByteLimitThatAStoreHas(t *testing.T) {
 	t.Parallel()
 	const atCreate = 0
 	for _, row := range []struct {
@@ -22,7 +22,8 @@ func TestACapLowersAByteLimitOnlyWhereTheStoreIsMade(t *testing.T) {
 		{"stands at the declared limit", 100, 64, 100, 100},
 		{"stands below the cap", 100, 64, 32, 64},
 		{"stands above the declared limit", 100, 64, 200, 100},
-		{"stands with no limit", 100, 64, -1, 100},
+		{"stands with no limit", 100, 64, -1, 64},
+		{"stands with no limit, without a cap", 100, 0, -1, 100},
 		{"stands below the declared limit, without a cap", 100, 0, 64, 100},
 	} {
 		if got := reconcile.CappedBytes(row.declared, row.limit, row.stands); got != row.want {
