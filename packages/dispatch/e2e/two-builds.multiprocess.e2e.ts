@@ -243,6 +243,10 @@ async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "tree
 async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  expect(
+    process.env.DISPATCH_E2E_DECISIONS,
+    "the bar answers only beside its stand-in decision model"
+  ).toBe("fake");
   await setModelRules([
     {
       model: "stand-in-command-bar",
