@@ -25,7 +25,7 @@ func TestAnAnswerLeavesNoMark(t *testing.T) {
 			insert into ask_block_state (ask_id, owed_at, windows_owed_at) values (new.from_id::uuid, now(), now())
 			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
 			insert into refs_forms_owed (kind, id, enqueued_at) values ('ask', new.from_id::uuid, now())
-			on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = excluded.enqueued_at;
+			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
 			return null;
 		end $$;
 		create trigger test_fact_owes_index after insert on graph_tuples

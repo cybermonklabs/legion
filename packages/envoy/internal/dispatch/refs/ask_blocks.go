@@ -275,7 +275,7 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 // part's stored excerpt is cut around the dashboard URLs of r's deployment (BlockExcerpt).
 //
 // The parts are the rest of the ask's text beside its question, so the write that queues them
-// is where it settles what the forms queue holds for the ask (refs_forms_owed), after the parts'
+// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after the parts'
 // own delete from ask_block_refs, which owes that queue the ask (migration 20261117025910), and
 // after the question's delete from refs (20261117025906). A write that queued the question's
 // reconciliation before the parts settles it in the statement that ends the parts' index

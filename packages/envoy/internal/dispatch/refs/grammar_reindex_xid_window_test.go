@@ -57,9 +57,9 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	var enqueuedAt time.Time
 	if err := fixtures.QueryRow(ctx, `
-		select enqueued_at from refs_forms_owed where kind = 'comment' and id = $1::uuid
+		insert into block_grammar_owed (kind, id) values ('comment', $1::uuid) returning enqueued_at
 	`, comment).Scan(&enqueuedAt); err != nil {
-		t.Fatalf("read when the comment was owed an index: %v", err)
+		t.Fatalf("owe the comment an index with the block grammar: %v", err)
 	}
 	if err := fixtures.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixtures: %v", err)
@@ -68,7 +68,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	var reindexed error
 	report := tracer.Measure(t, database.Pool, func() {
 		_, reindexed = ReindexOwed(xidwindowtest.MarkXid(ctx), database.Pool.Begin, Owed{
-			Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
+			Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
 		}, testOrigins)
 	})
 	if reindexed != nil {
@@ -95,7 +95,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		"insert into comment_block_state",
 		"delete from refs",
 		"insert into refs",
-		"delete from refs_forms_owed",
+		"delete from block_grammar_owed",
 	} {
 		if !strings.Contains(batch.String(), queued) {
 			t.Errorf("the window's write batch holds no %q, want the pass's whole write phase there\n%s",
@@ -129,11 +129,11 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	var stillOwed int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from refs_forms_owed where kind = 'comment' and id = $1::uuid
+		select count(*) from block_grammar_owed where kind = 'comment' and id = $1::uuid
 	`, comment).Scan(&stillOwed); err != nil {
 		t.Fatalf("read what the comment is owed: %v", err)
 	}
 	if stillOwed != 0 {
-		t.Errorf("the comment is owed %d indexes, want none", stillOwed)
+		t.Errorf("the comment is owed %d indexes with the block grammar, want none", stillOwed)
 	}
 }

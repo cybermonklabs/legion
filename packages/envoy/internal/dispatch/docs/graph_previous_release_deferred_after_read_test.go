@@ -158,6 +158,9 @@ func deferAsThePreviousRelease(t *testing.T, database *store.Store, service *Ser
 	}
 	defer tx.Rollback(ctx)
 	deferred.number, deferred.at, deferred.event = settleVersionAsThePreviousRelease(t, tx, document, deferred.markdown)
+	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
+		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", slug, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

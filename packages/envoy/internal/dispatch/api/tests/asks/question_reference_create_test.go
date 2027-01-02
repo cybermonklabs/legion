@@ -154,9 +154,9 @@ func sameEditQuestions(t *testing.T, title string) (http.Handler, *store.Store, 
 // A `#q2` written in the question of a block that the same edit declares names the ask of that
 // block, and the edge is the document's, the one source of a question its block holds (INFRA-7366
 // R2). The edit's version is indexed before settlement opens either ask, so that version's index
-// cannot resolve `#q2`; the ask's insert owes the document's scope a re-read (refs_forms_owed),
-// and with no command run the forms duty reads the scope and the block index's duty re-indexes the
-// document, as they do for a `#q2` the document writes in prose. The
+// cannot resolve `#q2`; the ask's insert owes the document's scope a re-read (refs_grammar_owed),
+// and the block index's own duty, with no command run, re-indexes the document in its next two
+// passes (the scope, then the document), as it does a `#q2` the document writes in prose. The
 // citing block's ask stores no edge of its own at any point.
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()

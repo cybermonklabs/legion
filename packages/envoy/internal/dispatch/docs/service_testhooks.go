@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -478,6 +479,7 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 	return documents, full, err
 }
 
-func (s *Service) ReconcileRefsForms(ctx context.Context, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	return s.reconcileRefsForms(ctx, after, liveAhead)
+func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
+	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
+	return tick, err
 }

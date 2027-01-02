@@ -1365,9 +1365,13 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		var owedQueues []string
 		for _, queue := range []string{
 			"refs_forms_owed",
+			// kept for one release: decisions-ref-repair
 			"refs_decisions_forms_owed",
+			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
+			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
+			// kept for one release: one-source-ref-repair
 			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {

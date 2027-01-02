@@ -1,12 +1,3 @@
--- 20270101050005_drop_ask_block_refs_decisions_trigger.up.sql — a link to a retired
--- decisions document no longer owes its text a second read.
---
--- The trigger filled refs_decisions_forms_owed for the release that still linked to that document. Each
--- build that can serve beside this one links as this one does, so a second read changes nothing.
---
--- Each write of ask_block_refs waits behind this file's lock, so one try waits 250 ms at most. The runner
--- tries again after a pause.
-set local lock_timeout = '250ms';
-drop trigger ask_block_refs_decisions_forms_owed_insert on ask_block_refs;
--- squawk-ignore ban-drop-function
-drop function refs_decisions_forms_owe_inserted_ask_block_refs();
+-- replaces: 20270101050005_drop_ask_block_refs_decisions_trigger.up.sql sha256:f4b49084b394350610345a5c57f6be3f783db13744cca38ed39cfa2253506e14
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;

@@ -86,8 +86,8 @@ func (r *scopeRig) comment(body string) string {
 func (r *scopeRig) indexItem(kind, id string) {
 	r.t.Helper()
 	ctx := context.Background()
-	owed := refs.Owed{Kind: kind, ID: id}
-	if err := r.database.Pool.QueryRow(ctx, `select enqueued_at from refs_forms_owed where kind = $1 and id = $2::uuid`,
+	owed := refs.Owed{Queue: refs.RefsGrammarOwed, Kind: kind, ID: id}
+	if err := r.database.Pool.QueryRow(ctx, `select enqueued_at from refs_grammar_owed where kind = $1 and id = $2::uuid`,
 		kind, id).Scan(&owed.EnqueuedAt); err != nil {
 		r.t.Fatalf("read the mark of %s %s: %v", kind, id, err)
 	}
@@ -98,7 +98,7 @@ func (r *scopeRig) indexItem(kind, id string) {
 
 func (r *scopeRig) mark() (refs.Owed, bool) {
 	r.t.Helper()
-	owed, err := refs.ListOwedAfter(context.Background(), r.database.Pool, refs.Owed{}, 100)
+	owed, err := refs.ListOwed(context.Background(), r.database.Pool, refs.RefsGrammarOwed, 100)
 	if err != nil {
 		r.t.Fatalf("list the owed texts: %v", err)
 	}
@@ -117,7 +117,7 @@ func (r *scopeRig) takeMark() []string {
 		r.t.Fatal("the spec's scope is not owed, want a mark to take")
 	}
 	since := r.tracer.mark()
-	if settled, err := r.service.settleScope(context.Background(), source); err != nil || !settled {
+	if settled, err := r.service.reindexOwedText(context.Background(), source); err != nil || !settled {
 		r.t.Fatalf("take the mark of the scope = %v, %v, want it settled", settled, err)
 	}
 	var sent []string
@@ -132,16 +132,22 @@ func (r *scopeRig) takeMark() []string {
 func (r *scopeRig) owe(kind string, ids ...string) {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `
-		insert into refs_forms_owed (kind, id) select $1, unnest($2::uuid[]) on conflict do nothing`, kind, ids); err != nil {
+		insert into refs_grammar_owed (kind, id) select $1, unnest($2::uuid[]) on conflict (kind, id) do nothing`, kind, ids); err != nil {
 		r.t.Fatalf("owe %s %v: %v", kind, ids, err)
 	}
 }
 
 func (r *scopeRig) takeEveryMark() {
 	r.t.Helper()
-	tick, err := r.service.reconcileRefsForms(context.Background(), refs.Owed{}, newFormsLiveAhead())
+	ctx := context.Background()
+	owed, err := refs.ListOwed(ctx, r.database.Pool, refs.RefsGrammarOwed, 100)
 	if err != nil {
-		r.t.Fatalf("take every mark = %#v, %v", tick, err)
+		r.t.Fatalf("list the owed texts: %v", err)
+	}
+	for _, source := range owed {
+		if _, err := r.service.reindexOwedText(ctx, source); err != nil {
+			r.t.Fatalf("take the mark of %s %s: %v", source.Kind, source.ID, err)
+		}
 	}
 }
 

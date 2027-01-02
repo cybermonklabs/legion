@@ -94,7 +94,8 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
 			and exists(select from ask_block_state where ask_id = $4::uuid
 				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and not exists(select from refs_forms_owed where kind <> 'message')
+			and not exists(select from block_grammar_owed where kind <> 'message')
+			and not exists(select from refs_grammar_owed where kind <> 'message')
 			and not exists(select from doc_settlements_pending)`, document,
 			items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]).Scan(&done); err != nil {
 			t.Fatalf("read the fixture's indexing and windows: %v", err)
@@ -225,11 +226,18 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			wantReady: true,
 		},
 		{
-			name:  "refs_forms",
+			name:  "block_grammar",
 			id:    items[refs.ItemComment],
-			probe: "refs_and_search_queues_empty",
-			owe:   `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
-			clear: `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+			probe: "block_grammar_owed_empty",
+			owe:   `insert into block_grammar_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from block_grammar_owed where kind = 'comment' and id = $1::uuid`,
+		},
+		{
+			name:  "whole_grammar",
+			id:    items[refs.ItemComment],
+			probe: "refs_grammar_owed_empty",
+			owe:   `insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
 			name:  "comment_block_index",
@@ -382,8 +390,9 @@ const (
 )
 
 var freezeWarmProbes = []string{
-	"search_indexes", "refs_and_search_queues_empty", "current_display_tree_done",
-	"block_index_documents_empty", "item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
+	"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
+	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
+	"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 	"comment_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
 	"window_membership_repaired",
 }

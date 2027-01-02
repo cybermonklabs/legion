@@ -18,12 +18,29 @@ func forgetDocument(ctx context.Context, q Execer, artifactID string) error {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, `
-		with freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
-		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid),
-		backoff as (delete from reference_excerpt_backoff where artifact_id = $1::uuid)
-		delete from refs_forms_owed where kind in ('artifact', 'scope') and id = $1::uuid and `+formsRuleKnown,
-		artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt rows: %w", artifactID, err)
+		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
+		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
+		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
+		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
+	`, artifactID); err != nil {
+		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
+	}
+	if _, err := q.Exec(ctx, `
+		-- kept for one release: store-forms-ref-repair
+		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: result-forms-ref-repair
+		result as (delete from refs_result_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: one-source-ref-repair
+		one_source as (delete from refs_one_source_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: one-source-ref-repair
+		one_source_seed as (delete from refs_one_source_seed_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
+		seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
+		decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
+		delete from reference_excerpt_backoff where artifact_id = $1::uuid
+	`, artifactID); err != nil {
+		return fmt.Errorf("settle the relayed forms index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
 	}
 	return nil
 }

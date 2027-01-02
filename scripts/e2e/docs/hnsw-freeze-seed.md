@@ -42,7 +42,7 @@ The completion barrier requires all of these facts:
 
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
 
-- The reference queue, `refs_forms_owed`, holds no row but those of the kind `message`, which no current server drains.
+- All seven reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed`, `refs_result_forms_owed`, `refs_one_source_owed` and `refs_one_source_seed_owed`.
 
 - `search_items_queue` is empty, and so is `search_coverage_deltas` while `search_upkeep_kept_triggers_stand()` answers true.
   Once the database has switched to search upkeep it answers false and no server folds `search_coverage_deltas`, so a row left there is no debt.
@@ -50,7 +50,7 @@ The completion barrier requires all of these facts:
 - No document owes this build a block index, as read through `refs.OwedBlockIndexDebts` at `refs.BlockIndexMarkingRule`.
   Retired documents and higher-rule marks whose store stand is current are not this build's debt.
 
-- No `comment_block_state`, `message_block_state` or `ask_block_state` row has a non-null `owed_at`.
+- `block_grammar_owed` and `refs_grammar_owed` are empty, and no `comment_block_state`, `message_block_state` or `ask_block_state` row has a non-null `owed_at`.
 
 - `doc_settlements_pending` is empty.
 

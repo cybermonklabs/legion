@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -70,31 +69,33 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 	})
 }
 
-// drainBlockIndexes runs the forms duty and the block-index reconciliation until they owe nothing:
-// no `scope` row of the forms queue, which owes a re-index of the sources around a document and
-// owes the document its own index where its text writes a `#id` (docs' reindexScope), and no
-// document and no item owed a block index. Those are the passes the server runs on its own ticks: a
-// test that marked them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for
-// that drain rather than for a clock. The block index runs its woken loop
-// (docs.Service.RunBlockIndexReconciliationOnWake), which reads and records no period, and each
-// poll that finds something owed wakes it, so no pass waits out docs.BlockIndexReconcileInterval
-// behind a period an earlier pass served. The forms duty runs at a period of its own, short.
+// drainBlockIndexes runs the block-index reconciliation until it owes nothing: no `scope` row of
+// the whole grammar's queue, which owes a re-index of the sources around a document and owes the
+// document its own index where its text writes a `#id` (docs' reindexScope), and no document and
+// no item owed a block index. That is the pass the server runs on its own tick: a test that marked
+// them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
+// rather than for a clock. The drain runs the woken loop
+// (docs.Service.RunBlockIndexReconciliationOnWake), which reads and records no period, and wakes
+// it at each poll that finds something owed, so no pass waits out
+// docs.BlockIndexReconcileInterval behind a period an earlier pass served.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
 	wake := make(chan struct{}, 1)
-	var duties sync.WaitGroup
-	duties.Go(func() { service.RunBlockIndexReconciliationOnWake(ctx, leases, wake) })
-	duties.Go(func() { service.RunRefsFormsReconciliation(ctx, leases, 20*time.Millisecond) })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
+	}()
 	defer func() {
 		stop()
-		duties.Wait()
+		<-done
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from refs_forms_owed where kind = 'scope'),
+			select (select count(*) from refs_grammar_owed where kind = 'scope'),
 			       (select count(*) from document_block_versions where version is null),
 			       (select count(*) from ask_block_state where owed_at is not null)
 			       + (select count(*) from comment_block_state where owed_at is not null)

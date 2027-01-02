@@ -121,7 +121,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_EDIT_NOTICE_QUIET", Default: "`30s`", Required: "no",
 		Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration."},
 	{Name: blockIndexWakeSetting, Required: "no",
-		Description: "Set to `1` to let a test wake the real block-index pass, and the pass over the texts whose references are read again, when it releases a held worker lease."},
+		Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease."},
 	{Name: migrateTestRetryBudgetSetting, Required: "no",
 		Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged."},
 	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",

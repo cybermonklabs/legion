@@ -70,6 +70,4 @@ func blockIndexTestWakeOf(bootConfig, func(jobID, string) <-chan struct{}) block
 	return blockIndexTestWake{}
 }
 
-func (blockIndexTestWake) runBlocks(context.Context, *docs.Service, duty.Leases) bool { return false }
-
-func (blockIndexTestWake) runForms(context.Context, *docs.Service, duty.Leases) bool { return false }
+func (blockIndexTestWake) run(context.Context, *docs.Service, duty.Leases) bool { return false }

@@ -40,6 +40,7 @@ DEFAULT_ASSIGNEE = "search-measure-fixture@example.invalid"
 QUEUE_TABLES = (
     "document_block_versions_owed",
     "item_blocks_owed",
+    "block_grammar_owed",
     "search_term_queue",
     "doc_compaction_owed",
     "user_threads",

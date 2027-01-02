@@ -72,15 +72,15 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				}
 				var enqueuedAt time.Time
 				if err := tx.QueryRow(ctx, `
-					select enqueued_at from refs_forms_owed where kind = 'comment' and id = $1::uuid
+					insert into block_grammar_owed (kind, id) values ('comment', $1::uuid) returning enqueued_at
 				`, comment).Scan(&enqueuedAt); err != nil {
-					t.Fatalf("read when the comment was owed an index: %v", err)
+					t.Fatalf("owe the comment an index with the block grammar: %v", err)
 				}
 				return enqueuedAt
 			},
 			drain: func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer {
 				indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{
-					Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
+					Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
 				}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
@@ -179,12 +179,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			if err := store.RunWrite(ctx, editor, func(b *store.WriteBatch) error {
 				b.Queue("edit the comment", `update comments set body = $2, edited_at = $3 where id = $1::uuid`, comment, drainer.editedBody, editedAt)
 				indexing.Queue(b)
-				replacement.SettlingForms().Queue(b)
-				if drainer.wantIndexed {
-					b.Queue("owe the comment under the row the pass listed", `
-						insert into refs_forms_owed (kind, id, enqueued_at) values ('comment', $1::uuid, $2)
-					`, comment, enqueuedAt)
-				}
+				replacement.Queue(b)
 				return nil
 			}); err != nil {
 				t.Fatalf("write the edit: %v", err)
@@ -239,12 +234,12 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			}
 			var stillOwed int
 			if err := database.Pool.QueryRow(ctx, `
-				select count(*) from refs_forms_owed where kind = 'comment' and id = $1::uuid
+				select count(*) from block_grammar_owed where kind = 'comment' and id = $1::uuid
 			`, comment).Scan(&stillOwed); err != nil {
 				t.Fatalf("read what the comment is owed: %v", err)
 			}
 			if stillOwed != 0 {
-				t.Errorf("the comment has %d rows in refs_forms_owed, want none: the edit settles the row it owes, and the drain settles the one its pass listed", stillOwed)
+				t.Errorf("the comment is owed %d indexes with the block grammar, want none: a row the pass listed keeps its enqueued_at through the edit, so the drain settles it, and the body the edit writes holds no block reference, so the owing trigger lists no new one", stillOwed)
 			}
 		})
 	}
@@ -292,7 +287,7 @@ func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	}
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
+		indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
 	type seen struct {

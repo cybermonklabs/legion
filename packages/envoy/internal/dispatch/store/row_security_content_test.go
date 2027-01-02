@@ -348,7 +348,7 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, name := range []string{
-		"item_blocks_owe", "search_items_queue_by_id",
+		"block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
 		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
 		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",

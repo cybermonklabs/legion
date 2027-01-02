@@ -156,8 +156,11 @@ const tables = [
   "reference_excerpt_owed",
   "refs_forms_owed",
   "table_copy_open",
+  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
+  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_seed_owed",
+  // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
@@ -268,8 +271,11 @@ const tablesIfPresent = [
   "ask_rewrites",
   "definitions",
   "issue_task_progress_rules",
+  // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // kept for one release: one-source-ref-repair
   "refs_one_source_owed",
+  // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
   "merge_bot_first_readiness",
@@ -628,10 +634,10 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   },
+  // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor: {
     class: "server",
-    reason:
-      "no server of this build reads it, and the release before's forms duty would start its stored-edge repair again from an emptied one",
+    reason: "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
   },
   qualified_need_legacy_instances: {
     class: "server",
@@ -1073,6 +1079,11 @@ async function resetDatabaseOnce(): Promise<void> {
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
+        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
+        -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
+        -- only for a source that still exists, so once the sources are gone a later pass empties
+        -- what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

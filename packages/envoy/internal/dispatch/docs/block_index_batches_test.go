@@ -981,13 +981,13 @@ func TestTheFormsDrainGoesOnPastAnUnfinishedDocument(t *testing.T) {
 	settle(t, database, after)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs_forms_owed (kind, id, enqueued_at) values ('artifact', $1::uuid, now() - interval '2 hours'), ('artifact', $2::uuid, now() - interval '1 hour')
-		on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = excluded.enqueued_at
+		on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
 	`, large.id, after); err != nil {
 		t.Fatalf("owe both documents an index of their forms: %v", err)
 	}
 	service.blockBatchSize = 4
 	large.batches = 0
-	if wait := service.refsFormsTick(ctx, newFormsDrain()); wait != blockIndexStep {
+	if wait := service.refsFormsTick(ctx, newFormsDuty()); wait != blockIndexStep {
 		t.Fatalf("a drain that left a pass unfinished asks for the next one after %s, want %s", wait, blockIndexStep)
 	}
 	owed := formsOwedRowsOf(t, database)
@@ -1335,7 +1335,7 @@ func TestBothLoopsPassOverOneDocumentAtOnce(t *testing.T) {
 			return err
 		},
 		"the forms drain": func() error {
-			_, err := passing.reconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
+			_, err := passing.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 			return err
 		},
 	}

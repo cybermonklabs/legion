@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,8 +62,8 @@ func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Re
 			}
 		}
 	}
-	if _, err := pool.Exec(ctx, `delete from refs_forms_owed where kind = 'scope' and enqueued_at <= $1 and `+formsRuleKnown, started); err != nil {
-		return report, fmt.Errorf("clear the scopes whose texts the rebuild read: %w", err)
+	if _, err := pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'scope' and enqueued_at <= $1`, started); err != nil {
+		return report, fmt.Errorf("clear the scopes owed an index with the whole grammar: %w", err)
 	}
 	orphans, err := sweepOrphans(ctx, pool)
 	if err != nil {
@@ -112,9 +111,8 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-var settleGoneSources = `
-		delete from refs_forms_owed o
-		where o.kind <> 'scope' and ` + formsRuleKnown + ` and not exists (
+const goneSourceOwed = `
+		where not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
 			union all
 			select 1 from asks k where o.kind = 'ask' and k.id = o.id
@@ -146,8 +144,39 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("delete orphan references: %w", err)
 	}
-	if _, err := tx.Exec(ctx, settleGoneSources); err != nil {
+	if _, err := tx.Exec(ctx, `
+		delete from refs_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: store-forms-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_store_forms_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the store forms index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: result-forms-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_result_forms_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the result forms index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: one-source-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_one_source_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the one source index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: one-source-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_one_source_seed_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the bootstrap one source index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: decisions-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_decisions_forms_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the decisions index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: decisions-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_decisions_forms_seed_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the bootstrap decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		with owed as (
@@ -287,19 +316,76 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 	return store.OwnerOf(issueKey, artifactID), true, nil
 }
 
-// RefsFormsRule is the newest rule for reading a text's references that this build knows. A row of
-// refs_forms_owed names the rule that owes it (rule). This build lists, counts and deletes only the
-// rows of a rule it knows, so the row of a later rule waits for a build that has that rule.
-const RefsFormsRule = 1
+type OwedQueue struct {
+	table string
+}
 
-var (
-	formsRuleKnown = "rule <= " + strconv.Itoa(RefsFormsRule)
-	formsRowListed = formsRuleKnown + " and kind <> '" + string(ItemMessage) + "'"
-)
+var BlockGrammarOwed = OwedQueue{table: "block_grammar_owed"}
 
-// Owed is a row of refs_forms_owed: a text to read again, or a document whose questions changed
-// (kind `scope`), so each text that can name one of them is read again.
+var RefsGrammarOwed = OwedQueue{table: "refs_grammar_owed"}
+
+var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
+
+// kept for one release: store-forms-ref-repair
+var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
+
+// kept for one release: result-forms-ref-repair
+var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
+
+// RefsOneSourceOwed is the queue of sources a build that read a mention from more than one source
+// indexed: it indexed a mention inside an ask
+// block under the ask as well as the document, a mention in the `selected` or `answer` value of an
+// old ask opener under the document, and a key or a `#id` written bare in code as an edge, where
+// this build indexes the first under the document alone (AskIndexedText), the second under the
+// ask alone (DocumentIndexed) and the third not at all (text.Indexed). It is RefsFormsOwed's rule
+// again, for a source that release has already settled: a row stays owed until a build that reads
+// each mention from one source has indexed that text itself.
+//
+// A queue of its own because none of the queues the release before drains can hold the debt. That
+// release settles RefsFormsOwed and clears the rows the settle relays into RefsDecisionsFormsOwed,
+// RefsStoreFormsOwed and RefsResultFormsOwed in the transaction that wrote the edges of its rule,
+// so nothing in any of them says the text was indexed by it. A trigger on RefsFormsOwed relays
+// each row a delete removes from it into this queue too, whoever
+// deletes it, and that release knows nothing of this table, so the row it relays stays. This
+// build deletes the row its own settle relays in settleRelayedFormsStatement, after the delete
+// from RefsFormsOwed, in every transaction that indexed the source's whole text, and the forms
+// duty drains it (docs.Service.RunRefsFormsReconciliation).
+// kept for one release: one-source-ref-repair
+var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed"}
+
+// kept for one release: decisions-ref-repair
+var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
+
+// kept for one release: decisions-ref-repair
+var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
+
+// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed.
+// It contains the sources already stored when this release was deployed whose
+// edges its rule can change, which the forms duty's seed owes an index by that rule, in batches by
+// primary key (SeedOneSourceBatch): every ask a document
+// block holds, every document whose latest version holds an old ask opener's answer, and every
+// text holding a code marker. Nothing else inserts into it, and the relay inserts nowhere else, so
+// no writer of either build waits for a seed batch's uncommitted rows. A source in both queues is
+// indexed once, and a complete index clears its row of each (settleRelayedFormsStatement). It has
+// no trigger, so no delete from it relays anything. It is drained by the same duty, after the
+// seed in each pass, and once the seed is finished a drain that finds it empty never reads it
+// again.
+// kept for one release: one-source-ref-repair
+var RefsOneSourceSeedOwed = OwedQueue{table: "refs_one_source_seed_owed"}
+
+const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `,
+	store as (delete from refs_store_forms_owed where kind = $1 and id = $2::uuid), -- kept for one release: store-forms-ref-repair
+	result as (delete from refs_result_forms_owed where kind = $1 and id = $2::uuid), -- kept for one release: result-forms-ref-repair
+	one_source_seed as (delete from refs_one_source_seed_owed where kind = $1 and id = $2::uuid) -- kept for one release: one-source-ref-repair
+	delete from refs_one_source_owed where kind = $1 and id = $2::uuid` // kept for one release: one-source-ref-repair
+
+// kept for one release: decisions-ref-repair
+const settleDecisionsFormsExpressions = `
+	with seed as (delete from refs_decisions_forms_seed_owed where kind = $1 and id = $2::uuid),
+	     decisions as (delete from refs_decisions_forms_owed where kind = $1 and id = $2::uuid)`
+
 type Owed struct {
+	Queue      OwedQueue
 	Kind       string
 	ID         string
 	EnqueuedAt time.Time
@@ -313,43 +399,64 @@ func (owed Owed) reindexable() bool {
 	return false
 }
 
-var (
-	listOwedStatement = `
-		select o.kind, o.id::text, o.enqueued_at from refs_forms_owed o
-		where ` + formsRowListed + `
+func (queue OwedQueue) listQuery() string {
+	return `
+		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
+		where o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
-	listOwedAfterStatement = `
-		select o.kind, o.id::text, o.enqueued_at from refs_forms_owed o
-		where ` + formsRowListed + ` and (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid)
-		order by o.enqueued_at, o.kind, o.id limit $1
-	`
-	settleOwedStatement = `delete from refs_forms_owed where kind = $1 and id = $2::uuid and enqueued_at = $3 and ` + formsRuleKnown
-)
+}
 
-// CountOwed is how many rows of refs_forms_owed this build has to read. It leaves out a message's row, as
-// the lists do: only the release before drains one, and a pass that counted it would never find the queue empty.
-func CountOwed(ctx context.Context, q store.Queryer) (int, error) {
+func (queue OwedQueue) listAfterQuery() string {
+	return `
+		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
+		order by o.enqueued_at, o.kind, o.id limit $1
+	`
+}
+
+func (queue OwedQueue) Table() string {
+	return queue.table
+}
+
+// Count leaves out a message's row, as the lists do: only the release before drains one, and a pass
+// that counted it would never find its queue empty.
+func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
-	if err := q.QueryRow(ctx, `select count(*) from refs_forms_owed where `+formsRowListed).Scan(&owed); err != nil {
-		return 0, fmt.Errorf("count what refs_forms_owed owes an index: %w", err)
+	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` where kind <> 'message'`).Scan(&owed); err != nil {
+		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil
 }
 
-// ListOwedAfter is the rows of refs_forms_owed past after, oldest first; a zero after lists from the start.
-func ListOwedAfter(ctx context.Context, q store.Queryer, after Owed, limit int) ([]Owed, error) {
-	query, args := listOwedStatement, []any{limit}
+func (queue OwedQueue) settleOwedStatement() string {
+	return `delete from ` + queue.table + ` where kind = $1 and id = $2::uuid and enqueued_at = $3`
+}
+
+func ListOwed(ctx context.Context, q store.Queryer, queue OwedQueue, limit int) ([]Owed, error) {
+	return ListOwedAfter(ctx, q, queue, Owed{}, limit)
+}
+
+func ListOwedAfter(ctx context.Context, q store.Queryer, queue OwedQueue, after Owed, limit int) ([]Owed, error) {
+	query, args := queue.listQuery(), []any{limit}
 	if !after.EnqueuedAt.IsZero() {
-		query, args = listOwedAfterStatement, []any{limit, after.EnqueuedAt, after.Kind, after.ID}
+		query, args = queue.listAfterQuery(), []any{limit, after.EnqueuedAt, after.Kind, after.ID}
 	}
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list what refs_forms_owed owes an index: %w", err)
+		return nil, fmt.Errorf("list what %s owes an index: %w", queue.table, err)
 	}
-	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Owed])
-	if err != nil {
-		return nil, fmt.Errorf("list what refs_forms_owed owes an index: %w", err)
+	defer rows.Close()
+	owed := []Owed{}
+	for rows.Next() {
+		source := Owed{Queue: queue}
+		if err := rows.Scan(&source.Kind, &source.ID, &source.EnqueuedAt); err != nil {
+			return nil, fmt.Errorf("scan a row of %s: %w", queue.table, err)
+		}
+		owed = append(owed, source)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil
 }
@@ -365,32 +472,35 @@ func (owed Owed) Before(other Owed) bool {
 }
 
 func SettleOwed(ctx context.Context, q Execer, source Owed) (bool, error) {
-	settled, err := q.Exec(ctx, settleOwedStatement, source.Kind, source.ID, source.EnqueuedAt)
+	settled, err := q.Exec(ctx, source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 	if err != nil {
-		return false, fmt.Errorf("settle the index refs_forms_owed owes for %s %s: %w", source.Kind, source.ID, err)
+		return false, fmt.Errorf("settle the index %s owes for %s %s: %w", source.Queue.table, source.Kind, source.ID, err)
 	}
 	return settled.RowsAffected() > 0, nil
 }
 
 func StillOwed(ctx context.Context, q store.Queryer, source Owed) (bool, error) {
-	var owes bool
-	if err := q.QueryRow(ctx,
-		`select exists (select from refs_forms_owed where kind = $1 and id = $2::uuid and enqueued_at = $3 and `+formsRuleKnown+`)`,
-		source.Kind, source.ID, source.EnqueuedAt).Scan(&owes); err != nil {
-		return false, fmt.Errorf("read the index refs_forms_owed owes for %s %s: %w", source.Kind, source.ID, err)
+	var enqueuedAt time.Time
+	switch err := q.QueryRow(ctx,
+		`select enqueued_at from `+source.Queue.table+` where kind = $1 and id = $2::uuid`,
+		source.Kind, source.ID).Scan(&enqueuedAt); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the index %s owes for %s %s: %w", source.Queue.table, source.Kind, source.ID, err)
 	}
-	return owes, nil
+	return enqueuedAt.Equal(source.EnqueuedAt), nil
 }
 
 func QueueSettleOwed(b *store.WriteBatch, source Owed) {
-	b.Queue(fmt.Sprintf("settle the index refs_forms_owed owes for %s %s", source.Kind, source.ID),
-		settleOwedStatement, source.Kind, source.ID, source.EnqueuedAt)
+	b.Queue(fmt.Sprintf("settle the index %s owes for %s %s", source.Queue.table, source.Kind, source.ID),
+		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
 func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
-		return false, fmt.Errorf("re-index %s %s: a %s row of refs_forms_owed names no text of its own",
-			source.Kind, source.ID, source.Kind)
+		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
+			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
 	read, err := sourceRead(source.Kind, source.ID)
 	if err != nil {
@@ -485,7 +595,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	if !p.found {
 		b.Queue(fmt.Sprintf("delete the references of %s %s, which is gone", p.kind, p.id),
 			`delete from refs where from_kind = $1 and from_id = $2`, p.kind, p.id)
-		queueSettleSourceOwed(b, p.kind, p.id)
+		queueSettleSourceOwed(b, p.kind, p.id, true)
 		return
 	}
 	if p.indexed {

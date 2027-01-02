@@ -1,10 +1,3 @@
--- 20270101050008_drop_messages_grammar_triggers.up.sql — a message is owed in refs_forms_owed alone.
---
--- messages_refs_forms_owed owes it there at each write at which these two triggers owed it in
--- refs_grammar_owed and block_grammar_owed.
---
--- Each write of messages waits behind this file's lock, so one try waits 250 ms at most. The runner
--- tries again after a pause.
-set local lock_timeout = '250ms';
-drop trigger messages_block_grammar_owed on messages;
-drop trigger messages_refs_grammar_owed on messages;
+-- replaces: 20270101050008_drop_messages_grammar_triggers.up.sql sha256:0cb38f8fa6ba3335b85c30c6284fa6f15ca549b921d30be4c5fca77e1b6cb038
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;

@@ -251,7 +251,7 @@ wait_until_nothing_is_owed() {
   while ((SECONDS - began < first_start_seconds)); do
     owed=$(sql_dispatch -At -c "select concat_ws(', ',
       case when exists (select from backlink_pending) then 'backlink counts' end,
-      case when exists (select from refs_forms_owed where kind <> 'message') then 'references' end,
+      case when exists (select from refs_grammar_owed) or exists (select from refs_forms_owed) then 'references' end,
       case when exists (select from document_block_versions where windows_owed_at is not null)
         or exists (select from comment_block_state where windows_owed_at is not null)
         or exists (select from ask_block_state where windows_owed_at is not null) then 'embedding windows' end)") ||

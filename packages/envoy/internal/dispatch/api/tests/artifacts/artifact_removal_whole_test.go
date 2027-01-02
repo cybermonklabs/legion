@@ -99,13 +99,19 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	if cited {
 		t.Fatalf("refs still holds a row for the removed document %s", artifactID)
 	}
-	var owed bool
-	if err := database.Pool.QueryRow(ctx,
-		`select exists(select 1 from refs_forms_owed where id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
-		t.Fatalf("read refs_forms_owed for the removed document: %v", err)
-	}
-	if owed {
-		t.Fatalf("refs_forms_owed still holds a row for the removed document %s", artifactID)
+	for _, queue := range []string{
+		"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
+		"refs_one_source_owed", "refs_one_source_seed_owed",
+		"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
+	} {
+		var owed bool
+		if err := database.Pool.QueryRow(ctx,
+			`select exists(select 1 from `+queue+` where id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+			t.Fatalf("read %s for the removed document: %v", queue, err)
+		}
+		if owed {
+			t.Fatalf("%s still holds a row for the removed document %s", queue, artifactID)
+		}
 	}
 	var embedded string
 	if err := database.Pool.QueryRow(ctx, `

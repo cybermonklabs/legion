@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch again reads the nine queues of texts whose links it must index again, as it did before
+  `refs_forms_owed` took the work of all of them. The ten migrations of that change stay and do nothing.
+
+  - A database that ran them keeps working without what they removed. On such a database, run the down
+    file of migration `20270101050001` after the update: it removes the rows of the kind `scope`, for
+    which this release otherwise logs `skipped a row of a kind it does not drain`.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10507
