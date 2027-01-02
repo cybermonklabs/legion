@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's server no longer writes `asks.answer`, `asks.resolution`, `asks.state`, the rows of
+  `ask_followers` and `going_events`, or the words and the times of `going_requests`. Who answered a
+  question, with what, and who follows it is in the graph alone, and PostgreSQL fills `asks.state`
+  from there. SQL that an operator runs on these columns finds null, or an old value, in them: read
+  the views `ask_answers`, `ask_follows`, `going_request_facts` and `going_request_parts`.
+
+  Deploy it only when every serving Dispatch process runs the release before it, which reads these
+  facts from the graph. From the start of the rollout do not run that older release's
+  `envoy-dispatch census --store`, nor in the hour after a rollback to it: it stops with an error at
+  a short answer of this release.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10253

@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -58,8 +59,12 @@ func (w *oneSourceWorld) noteEvents(t *testing.T) {
 		from events
 		where (type like 'comment.%' or type like 'ask.%')
 		  and (issue_key in (select key from issues where project_key = $1)
-			or artifact_id in (select id from artifacts where project_key = $1))
-		order by id`, w.project)
+			or artifact_id in (select id from artifacts where project_key = $1)
+			or coalesce(payload->>'ask_id', payload->>'id') = any($2))
+		order by id`, w.project, slices.Collect(maps.Values(w.ids)))
+	if id := w.ids["session post"]; id != "" && !slices.ContainsFunc(events, func(event string) bool { return strings.Contains(event, id) }) {
+		t.Errorf("%s: no event of the post to a session is compared", w.name)
+	}
 	for i, event := range events {
 		events[i] = w.plain(event)
 	}
