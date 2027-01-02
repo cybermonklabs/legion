@@ -254,7 +254,7 @@ test("an issue with no plan task and no run says so, with no switch", async () =
 
 test("a refused first read of the plan's blocks says so with Retry, and draws no switch", async () => {
   const { getArtifactBlocks } = renderPanel({
-    blocks: new ApiError(500, "The plan is not there.", "INTERNAL"),
+    blocks: new ApiError(500, { code: "INTERNAL", error: "The plan is not there." }),
   });
   expect(await screen.findByText(STATE_LINES.plan_unreadable)).toBeDefined();
   expect(screen.queryByRole("group", { name: PRESET_NAMES.plan })).toBeNull();
