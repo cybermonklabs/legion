@@ -1,0 +1,10 @@
+[
+  {
+    "worker": null,
+    "pod": null,
+    "postgres": {
+      "measured": false,
+      "reason": "this record holds no reading: the runner writes it before this run first writes the log, and replaces it with the records of the watched pods when the run ends after a watch of the Job's pods began. A record with this reason that stays after the run means that the run ended before such a watch, that the runner was killed before it wrote those records, or that it could not write them, which its standard error then says"
+    }
+  }
+]

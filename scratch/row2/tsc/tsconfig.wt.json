@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ESNext","module":"ESNext","moduleResolution":"Bundler","strict":true,"noEmit":true,"allowImportingTsExtensions":true,"resolveJsonModule":true,"types":["bun"],"typeRoots":["./node_modules/@types"],"skipLibCheck":true},"files":["../wt/scripts/e2e/agent-staging.ts"]}

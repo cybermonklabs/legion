@@ -1,0 +1,21 @@
+[
+  {
+    "worker": "theorem-us-central1",
+    "pod": "legion-rt-hhxlr-pvwt5",
+    "postgres": {
+      "postgres": {
+        "restartCount": 0,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://06a2287c0d4fdc5b8a2183659a265c707f31797917ef58ed690bea2a2ae664b9",
+            "exitCode": 0,
+            "finishedAt": "2027-01-02T03:10:52Z",
+            "reason": "Completed",
+            "startedAt": "2027-01-02T03:09:55Z"
+          }
+        },
+        "lastState": {}
+      }
+    }
+  }
+]
