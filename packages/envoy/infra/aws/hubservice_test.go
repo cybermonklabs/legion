@@ -157,6 +157,36 @@ func TestADeployOfAServiceKeepsTheTasksThatServeUntilTheNewOnesDo(t *testing.T) 
 	}
 }
 
+func TestAProgramOfTheHubStartsOnceItsTokenIsThere(t *testing.T) {
+	for what, row := range hubServices() {
+		t.Run(what, func(t *testing.T) {
+			m, _, err := construct(t, row.typ, row.name, inputs(t, row.args, fromUpstream), false)
+			require.NoError(t, err)
+			children := childrenOf(t, m)
+			containers := containerDefinitions(t, children, row.name+"-task")
+			program, writer := containers[0], containers[1]
+			var typed []listenerTaskContainer
+			require.NoError(t, json.Unmarshal([]byte(children[row.name+"-task"].Inputs["containerDefinitions"].StringValue()), &typed))
+			file := typed[0].env(t)[row.tokenSetting]
+			require.Equal(t, []any{map[string]any{"containerName": writer["name"], "condition": "HEALTHY"}}, program["dependsOn"])
+
+			check := writer["healthCheck"].(map[string]any)["command"].([]any)
+			require.Equal(t, "CMD-SHELL", check[0])
+			token := filepath.Join(t.TempDir(), "token")
+			healthy := func() error {
+				command := strings.ReplaceAll(check[1].(string), file, token)
+				require.Contains(t, command, token)
+				return exec.CommandContext(t.Context(), "/bin/sh", "-c", command).Run()
+			}
+			require.Error(t, healthy(), "no token yet")
+			require.NoError(t, os.WriteFile(token, nil, 0o600))
+			require.Error(t, healthy(), "an empty file is no token")
+			require.NoError(t, os.WriteFile(token, []byte("a-token"), 0o600))
+			require.NoError(t, healthy())
+		})
+	}
+}
+
 func TestANewTaskOfTheHubCountsOnceItHasStayedReady(t *testing.T) {
 	for what, row := range hubServices() {
 		t.Run(what, func(t *testing.T) {
