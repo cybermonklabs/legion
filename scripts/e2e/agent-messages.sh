@@ -22,10 +22,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # judge CASE DIR MARK SECOND: what is wrong in the files of DIR, or nothing. before.json and held.json are the
 # conversation at two moments of the case, last.json at its end, told.json the architect's conversation or null, met.json
-# what the fault met, and moments.json the times and names that the run noted.
+# what the fault met, refused.json what it had met when the run ended it, and moments.json the times and names that the
+# run noted.
 judge() {
   local file files=()
-  for file in before held last told met moments; do files+=(--slurpfile "$file" "$2/$file.json"); done
+  for file in before held last told met refused moments; do files+=(--slurpfile "$file" "$2/$file.json"); done
   jq -rn --arg case "$1" --arg mark "$3" --arg second "$4" "${files[@]}" '
     def marked($word): .kind == "message" and (.text // "" | contains($word));
     def failed: .kind == "answer" and (.text // "" | startswith("API Error:"));
@@ -76,9 +77,9 @@ judge() {
         else "" end
       end
     elif $case == "model-error-refused" then
-      ($met[0] | map(select(.action == "status")) | first) as $refused | ($met[0] | map(select(.action == "count")) | first) as $seen |
-      if ($refused.requests // 0) == 0 then "UNKNOWN the fault met no request to the model"
-      elif $at.failed == null then "UNKNOWN the agent did not fail after the refused request"
+      ($refused[0] + $met[0]) as $all | ($all | map(select(.action == "status")) | first) as $fault | ($all | map(select(.action == "count")) | first) as $seen |
+      if ($fault.requests // 0) == 0 then "UNKNOWN the fault met no request to the model"
+      elif $at.failed == null then "UNKNOWN the agent did not fail while its requests were refused"
       else [
         single($held[0]; "of the failed agent"),
         (if $told[0] == null then "UNKNOWN nobody can read the conversation of the architect" else
@@ -90,9 +91,9 @@ judge() {
           single($said; "after the restart") as $one |
           if $one != "" then $one
           elif any($said[$marks[0] + 1:][]; acts and .at >= $at.failed) | not then "the model did nothing after the restart"
-          elif $at.asked > 1 then "UNKNOWN the model got the message again before the agent failed"
-          elif $seen.requests <= $at.asked then "no request to the model after the restart held the message"
-          elif $seen.most > $refused.most then "the request to the model after the restart held the message more often than the refused one, \($seen.most) times and \($refused.most)"
+          elif $seen == null then "UNKNOWN nobody counted the requests after the restart"
+          elif $seen.requests == 0 then "no request to the model after the restart held the message"
+          elif $seen.most > $fault.most then "the request to the model after the restart held the message more often than the refused one, \($seen.most) times and \($fault.most)"
           else "" end end)
       ] | first_of end
     elif $case == "after-last-request" then
@@ -158,7 +159,7 @@ self_test() {
   local message='{"at":5,"kind":"message","text":"read this: mark-1"}' answer='{"at":102,"kind":"answer","text":"mark-1"}'
   local second='{"at":103,"kind":"message","text":"and this: second-1"}' answer2='{"at":115,"kind":"answer","text":"second-1"}'
   local failed='{"at":30,"kind":"answer","text":"API Error: 400 a fault answers 400"}'
-  files good before "[$call]" held "[$call]" last "[$call,$ended,$message,$answer,$second,$answer2]" told null met '[{"requests":1}]' \
+  files good before "[$call]" held "[$call]" last "[$call,$ended,$message,$answer,$second,$answer2]" told null met '[{"requests":1}]' refused '[]' \
     moments '{"sleep":"c","said":20,"stop_asked":24,"stop":25,"said2":110,"met":18,"pod_before":"u","pod_after":"v","running":false}'
 
   expect cut-before ""
@@ -211,12 +212,12 @@ self_test() {
 
   local notice='{"at":32,"kind":"message","text":"worker-died on T-1 {\"kind\":\"worker-died\",\"role\":\"implementer\"}"}'
   local other='{"at":32,"kind":"message","text":"worker-died on T-1 {\"kind\":\"worker-died\",\"role\":\"tester\"}"}'
-  local noted='"said":20,"failed":31,"asked":1' seen='{"action":"count","requests":2,"most":1}' refused='{"action":"status","requests":1,"most":1}'
+  local noted='"said":20,"failed":31' seen='{"action":"count","requests":1,"most":1}' refused='{"action":"status","requests":2,"most":1}'
   files model-error-refused held "[$call,$ended,$message,$failed]" last "[$call,$ended,$message,$failed,$answer]" told "[$notice]" \
-    met "[$seen,$refused]" moments "{$noted,\"started\":50}"
+    met "[$seen]" refused "[$refused]" moments "{$noted,\"started\":50}"
   expect model-error-refused ""
-  expect model-error-refused "UNKNOWN the fault met no request to the model" met '[{"action":"count","requests":0,"most":0},{"action":"status","requests":0,"most":0}]'
-  expect model-error-refused "UNKNOWN the agent did not fail after the refused request" moments '{"said":20}'
+  expect model-error-refused "UNKNOWN the fault met no request to the model" met '[{"action":"status","requests":0,"most":0}]' refused '[]'
+  expect model-error-refused "UNKNOWN the agent did not fail while its requests were refused" met "[$refused]" refused '[]' moments '{"said":20}'
   expect model-error-refused "the message is not in the conversation of the failed agent" held "[$call,$ended]"
   expect model-error-refused "the message is 2 times in the conversation of the failed agent" held "[$call,$ended,$message,$message,$failed]"
   expect model-error-refused "UNKNOWN nobody can read the conversation of the architect" told null
@@ -228,9 +229,9 @@ self_test() {
   expect model-error-refused "the message is not in the conversation after the restart" last "[$call,$ended,$answer]"
   expect model-error-refused "the message is 2 times in the conversation after the restart" last "[$call,$ended,$message,$failed,$message,$answer]"
   expect model-error-refused "the model did nothing after the restart" last "[$call,$ended,$message,$failed]"
-  expect model-error-refused "UNKNOWN the model got the message again before the agent failed" moments "{${noted/asked\":1/asked\":2},\"started\":50}"
-  expect model-error-refused "no request to the model after the restart held the message" met "[${seen/2/1},$refused]"
-  expect model-error-refused "the request to the model after the restart held the message more often than the refused one, 2 times and 1" met "[${seen/1/2},$refused]"
+  expect model-error-refused "UNKNOWN nobody counted the requests after the restart" met '[]'
+  expect model-error-refused "no request to the model after the restart held the message" met "[${seen/1/0}]"
+  expect model-error-refused "the request to the model after the restart held the message more often than the refused one, 2 times and 1" met "[${seen/most\":1/most\":2}]"
   expect model-error-refused "the message is not in the conversation of the failed agent"$'\n'"the architect was not told that the agent failed"$'\n'"the model did nothing after the restart" \
     held "[$call]" told '[]' last "[$call,$ended,$message,$failed]"
 
@@ -386,7 +387,7 @@ runs_again() { works_now && runs; }
 met_now() { staging met "$issue" >"$dir/met.new" && mv "$dir/met.new" "$dir/met.json"; }
 agent_failed() {
   keep claims claims-failed &&
-    claim=$(jq -er '[.[] | select(.role == "implementer" and .state == "failed") | .agent] | if length == 1 then .[0] else empty end' "$dir/claims-failed.json")
+    claim=$(jq -er '[.[] | select(.role == "implementer" and .state == "failed to start") | .agent] | if length == 1 then .[0] else empty end' "$dir/claims-failed.json")
 }
 architect_told() { keep conversation told architect && jq -e --argjson said "$(jq .said "$dir/moments.json")" 'any(.[]; .kind == "message" and .at >= $said and (.text // "" | contains("worker-died")))' "$dir/told.json" >/dev/null; }
 started_again() {
@@ -402,7 +403,7 @@ second=second-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 first_text="Your task stays as it is. Write this word in your next answer: $mark"
 second_text="Your task stays as it is. Write this second word in your next answer: $second"
 begin_run "agent-messages-$program-$case"
-for file in before held met last; do echo '[]' >"$dir/$file.json"; done
+for file in before held met refused last; do echo '[]' >"$dir/$file.json"; done
 echo null >"$dir/told.json"
 echo '{}' >"$dir/moments.json"
 
@@ -497,17 +498,17 @@ case $case in
   model-error-refused)
     looks=look_again
     faulty=yes
-    staging on "$issue" model count --from pod --times 2 --body "$(in_task "$issue" "$mark")" || unknown "the count did not start"
-    staging on "$issue" model status:400 --from pod --times 1 --body "$(in_task "$issue" "$mark")" || unknown "the fault did not start"
+    staging on "$issue" model status:400 --from pod --body "$(in_task "$issue" "$mark")" || unknown "the fault did not start"
     say "$first_text" || unknown "the message was not written"
     moment said "$(now)"
     within 900 "the request to the model that holds the message was refused" met_one || finish
     within 600 "the agent failed" agent_failed || finish
     moment failed "$(now)"
-    met_now || unknown "nobody can read which requests the fault met"
-    moment asked "$(jq '.[0].requests' "$dir/met.json")"
     keep conversation held || unknown "nobody can read the conversation of the failed agent"
     within 600 "the architect is told that the agent failed" architect_told || true
+    staging met "$issue" >"$dir/refused.json" || unknown "nobody can read which requests the fault met"
+    staging off "$issue" || unknown "the fault did not end"
+    staging on "$issue" model count --from pod --times 1 --body "$(in_task "$issue" "$mark")" || unknown "the count did not start"
     if staging "do" "$issue" retry "$claim"; then printf '   %s %s is started again\n' "$(date -u +%FT%TZ)" "$claim"; fi
     if within 900 "the agent runs again" started_again; then moment started "$(now)"; fi
     within 1200 "the model gets the message and acts after it" settled || true
