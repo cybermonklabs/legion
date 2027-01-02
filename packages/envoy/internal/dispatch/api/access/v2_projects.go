@@ -101,12 +101,13 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibility := access.VisibilityArgument(viewer)
+	pool := s.StoreOf(r.Context()).Pool
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
+	if err := pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
+	rows, err := pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
