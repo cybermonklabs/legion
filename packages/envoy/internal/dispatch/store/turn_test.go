@@ -1229,11 +1229,11 @@ func TestWritersInLineLeaveEachPoolConnections(t *testing.T) {
 	if got := [2]int{request.TurnLimits().Places, server.pool.TurnLimits().Places}; got != [2]int{3, 8} {
 		t.Fatalf("the request pool and the system pool have %v places, want 3 and 8", got)
 	}
-	viewed := WithViewer(turnRequestContext(t), Viewer{Person: "carol@example.com"})
+	aRequest := func() context.Context { return WithViewer(turnRequestContext(t), Viewer{Person: "carol@example.com"}) }
 	release := holdOutside(t, database, issues...)
-	startEach := func(process *turnProcess, ctx context.Context, issues []Owner) (writers []<-chan turnWriteResult) {
+	startEach := func(process *turnProcess, request func() context.Context, issues []Owner) (writers []<-chan turnWriteResult) {
 		for _, issue := range issues {
-			writers = append(writers, process.start(ctx, "the writer of "+issue.Key+" on "+process.name, lockEach(issue)))
+			writers = append(writers, process.start(request(), "the writer of "+issue.Key+" on "+process.name, lockEach(issue)))
 		}
 		return writers
 	}
@@ -1249,7 +1249,7 @@ func TestWritersInLineLeaveEachPoolConnections(t *testing.T) {
 			return server.counts().inLine, waiting == len(issues) && server.counts().inLine == inLine
 		})
 		for name, read := range map[string]func() error{
-			"the request pool": func() error { _, err := request.Exec(viewed, `select 1`); return err },
+			"the request pool": func() error { _, err := request.Exec(aRequest(), `select 1`); return err },
 			"the system pool":  func() error { _, err := server.pool.Exec(t.Context(), `select 1`); return err },
 		} {
 			answered := make(chan error, 1)
@@ -1259,9 +1259,9 @@ func TestWritersInLineLeaveEachPoolConnections(t *testing.T) {
 			}
 		}
 	}
-	onRequests := startEach(app, viewed, issues[:onEach])
+	onRequests := startEach(app, aRequest, issues[:onEach])
 	requireReads("beside the waiting writers of the request pool", 3, issues[:onEach])
-	onSystem := startEach(server, turnRequestContext(t), issues[onEach:])
+	onSystem := startEach(server, func() context.Context { return turnRequestContext(t) }, issues[onEach:])
 	requireReads("beside the waiting writers of both pools", 3+8, issues)
 	release()
 	commitEach(t, app, onRequests)
