@@ -4,22 +4,19 @@ package sight_test
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
-var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
-	"GET /api/v2/issues",
-	"GET /api/v2/issues: a first page that keeps a continuation",
-	"GET /api/v2/issues: a later page by its page_token",
-	"GET /api/v2/issues: across projects, every filter",
-	"GET /api/v2/issues: by an issue reference",
-	"GET /api/v2/issues: include=steps,plan_facts",
-	"POST /api/v2/delivery-rank",
-	"POST /api/v2/issues",
-	"POST /api/v2/issues: an import of a reference already imported",
-})
-
-var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"DELETE /api/v2/settings/new-issue",
-	"GET /api/v2/issues: cut after the route_status filter",
-	"GET /api/v2/issues: the caller's pins",
-	"GET /api/v2/settings/new-issue",
-	"PUT /api/v2/settings/new-issue",
+var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
+	"GET /api/v2/issues": true,
+	"GET /api/v2/issues: a first page that keeps a continuation":     true,
+	"GET /api/v2/issues: a later page by its page_token":             true,
+	"GET /api/v2/issues: across projects, every filter":              true,
+	"GET /api/v2/issues: by an issue reference":                      true,
+	"GET /api/v2/issues: include=steps,plan_facts":                   true,
+	"POST /api/v2/delivery-rank":                                     true,
+	"POST /api/v2/issues":                                            true,
+	"POST /api/v2/issues: an import of a reference already imported": true,
+	"DELETE /api/v2/settings/new-issue":                              false,
+	"GET /api/v2/issues: cut after the route_status filter":          false,
+	"GET /api/v2/issues: the caller's pins":                          false,
+	"GET /api/v2/settings/new-issue":                                 false,
+	"PUT /api/v2/settings/new-issue":                                 false,
 })

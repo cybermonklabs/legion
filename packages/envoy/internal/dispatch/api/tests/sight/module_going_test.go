@@ -9,13 +9,13 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
 })
 
-var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"GET /api/v2/going-requests/{id}/stream",
-	"GET /api/v2/going-runs/{id}",
-	"GET /api/v2/going-runs/{id}/events",
-	"GET /api/v2/going-runs/{id}/plan: the owner's run has no plan",
-	"POST /api/v2/going-requests",
-	"POST /api/v2/going-runs",
-	"PUT /api/v2/going-requests/{id}/cancellation",
-	"PUT /api/v2/going-runs/{id}/state",
+var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
+	"GET /api/v2/going-requests/{id}/stream":                        false,
+	"GET /api/v2/going-runs/{id}":                                   false,
+	"GET /api/v2/going-runs/{id}/events":                            false,
+	"GET /api/v2/going-runs/{id}/plan: the owner's run has no plan": false,
+	"POST /api/v2/going-requests":                                   false,
+	"POST /api/v2/going-runs":                                       false,
+	"PUT /api/v2/going-requests/{id}/cancellation":                  false,
+	"PUT /api/v2/going-runs/{id}/state":                             false,
 })
