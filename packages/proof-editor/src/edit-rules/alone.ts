@@ -31,10 +31,7 @@ export function readAlone(run: Run, doc: ProseMirrorNode, block: ProseMirrorNode
   const lead = schema.nodes.paragraph.create(null, schema.text("Before."));
   const among = (blocks: readonly ProseMirrorNode[]) =>
     schema.topNodeType.create(null, [lead, ...blocks]);
-  const reshaped = reshaping(
-    among([withoutUnwrittenMarks(block)]),
-    among(writing.read ?? [block])
-  );
+  const reshaped = reshaping(among([withoutUnwrittenMarks(block)]), among(writing.read ?? [block]));
   return { ...(reshaped !== undefined && { reshaped }) };
 }
 

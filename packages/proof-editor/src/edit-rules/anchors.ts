@@ -94,10 +94,7 @@ export function findAnchor(run: Run, change: AgentChange): Anchor {
   const written = after || before;
   if (!written || (after && before)) {
     throw op === "insert"
-      ? invalidOp(
-          "after, before or into",
-          "an insert names exactly one of after, before and into"
-        )
+      ? invalidOp("after, before or into", "an insert names exactly one of after, before and into")
       : invalidOp("after or before");
   }
   const field = after ? "after" : "before";

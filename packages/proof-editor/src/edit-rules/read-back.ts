@@ -13,7 +13,7 @@ import { schemaRefusal } from "./reader-refusals.js";
 import { invalidOp, Lacking, type Run } from "./run.js";
 import { changesBetween } from "./seats.js";
 import { inGoQuotes, outsideSchema, typedBlockOf, typedContentRefusal } from "./shape.js";
-import { DocumentWriter, eachBlock } from "./writing.js";
+import { DocumentWriter, eachBlock, opensWithItsFrontmatter } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
 
@@ -27,7 +27,8 @@ const NESTS: ReadonlySet<string> = new Set([
   "ordered_list",
 ]);
 
-const NESTED_TOO_DEEP = / line [0-9]+ opens a (typed )?block inside [0-9]+ (?:typed )?blocks; (.*)$/s;
+const NESTED_TOO_DEEP =
+  / line [0-9]+ opens a (typed )?block inside [0-9]+ (?:typed )?blocks; (.*)$/s;
 
 const HOLDS_OTHER_WORDS = /^an? [a-z ]+ reads back holding "/;
 
@@ -96,6 +97,7 @@ function newMisread(run: Run, before: ProseMirrorNode, aside: ReadonlySet<string
 }
 
 function changesReadAlike(run: Run, before: ProseMirrorNode, aside: ReadonlySet<string>): boolean {
+  if (!opensWithItsFrontmatter(run.doc)) return false;
   const writer = new DocumentWriter(run, run.doc);
   return changesBetween(before.children, run.doc.children).every(({ nodes }) => {
     const sent = nodes.filter(readsAsItIs);
@@ -133,8 +135,7 @@ export function refuseMisread(
   if (reason === undefined) return;
   throw invalidOp(
     field,
-    outsideSchema(
-      `the markdown the document would be stored as reads back otherwise (${reason})`
-    ).message
+    outsideSchema(`the markdown the document would be stored as reads back otherwise (${reason})`)
+      .message
   );
 }

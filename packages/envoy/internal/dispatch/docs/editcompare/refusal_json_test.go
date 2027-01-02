@@ -20,12 +20,12 @@ type refusedJSON struct {
 }
 
 var serverRefuses = []string{
-	"block-removed-by-cascade", "block-removed-earlier", "move-option-out-of-open-ask", "retype-minutes-over-the-bound",
+	"block-removed-by-cascade", "block-removed-earlier", "retype-minutes-over-the-bound",
 }
 
 // The judgement of the stored text names the field that holds no new text, or the type of a retype.
 var (
-	serverSays  = regexp.MustCompile(`cannot write it yet\. Remove it from your markdown|would be stored as cannot be read back`)
+	serverSays  = regexp.MustCompile(`cannot write it yet\. Remove it from your markdown|would be stored as cannot be read back|is an option of the open ask`)
 	storedOther = regexp.MustCompile(`would be stored as reads back otherwise`)
 )
 

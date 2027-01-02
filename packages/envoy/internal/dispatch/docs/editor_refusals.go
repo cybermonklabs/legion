@@ -38,10 +38,10 @@ func decodeExactly(encoded []byte, into any) error {
 }
 
 type editorRefusal interface {
-	refusal(at refusedPlace) (refusal, broken error)
+	refusal(at refusalPlace) (refusal, broken error)
 }
 
-type refusedPlace struct {
+type refusalPlace struct {
 	tree  *pmdoc.Node
 	retry func(answer *editorAnswer) (*editorEdit, error)
 }
@@ -58,7 +58,7 @@ var editorRefusals = map[string]func() editorRefusal{
 	"insert does not fit": func() editorRefusal { return new(editorInsertDoesNotFit) },
 }
 
-func refusalOf(encoded json.RawMessage, at refusedPlace) (refusal, broken error) {
+func refusalOf(encoded json.RawMessage, at refusalPlace) (refusal, broken error) {
 	var named editorKind
 	if err := json.Unmarshal(encoded, &named); err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ type editorCauseRefusal struct {
 	editorCause
 }
 
-func (r *editorCauseRefusal) refusal(refusedPlace) (refusal, broken error) { return r.wrapped() }
+func (r *editorCauseRefusal) refusal(refusalPlace) (refusal, broken error) { return r.wrapped() }
 
 type editorInvalidOp struct {
 	editorKind
@@ -113,7 +113,7 @@ type editorInvalidOp struct {
 	Cause  *editorCause `json:"cause,omitempty"`
 }
 
-func (r *editorInvalidOp) refusal(refusedPlace) (refusal, broken error) {
+func (r *editorInvalidOp) refusal(refusalPlace) (refusal, broken error) {
 	invalid := &ErrInvalidOp{Field: r.Field, Reason: r.Reason}
 	if r.Cause != nil {
 		if invalid.Err, broken = r.Cause.wrapped(); broken != nil {
@@ -132,7 +132,7 @@ type editorBlockNotFound struct {
 	Current string `json:"current"`
 }
 
-func (r *editorBlockNotFound) refusal(refusedPlace) (refusal, broken error) {
+func (r *editorBlockNotFound) refusal(refusalPlace) (refusal, broken error) {
 	return &ErrBlockNotFound{Block: r.Block, Op: r.Op, Field: r.Field, Quote: r.Quote, Current: r.Current}, nil
 }
 
@@ -142,7 +142,7 @@ type editorHeadingNotFound struct {
 	Nearest []string `json:"nearest"`
 }
 
-func (r *editorHeadingNotFound) refusal(refusedPlace) (refusal, broken error) {
+func (r *editorHeadingNotFound) refusal(refusalPlace) (refusal, broken error) {
 	return &pmdoc.ErrHeadingNotFound{Title: r.Title, Nearest: nilIfEmpty(r.Nearest)}, nil
 }
 
@@ -162,7 +162,7 @@ type editorQuoteNotFound struct {
 	Field   string   `json:"field"`
 }
 
-func (r *editorQuoteNotFound) refusal(refusedPlace) (refusal, broken error) {
+func (r *editorQuoteNotFound) refusal(refusalPlace) (refusal, broken error) {
 	return &ErrQuoteNotFound{Quote: r.Quote, Nearest: nilIfEmpty(r.Nearest), Matches: r.Matches, Cells: nilIfEmpty(r.Cells), Field: r.Field}, nil
 }
 
@@ -173,7 +173,7 @@ type editorQuoteSpansBlocks struct {
 	Field string   `json:"field"`
 }
 
-func (r *editorQuoteSpansBlocks) refusal(refusedPlace) (refusal, broken error) {
+func (r *editorQuoteSpansBlocks) refusal(refusalPlace) (refusal, broken error) {
 	return &ErrQuoteSpansBlocks{Quote: r.Quote, Cells: nilIfEmpty(r.Cells), Field: r.Field}, nil
 }
 
@@ -231,7 +231,7 @@ type editorCandidate struct {
 	Context string `json:"context"`
 }
 
-func (r *editorAnchorAmbiguous) refusal(at refusedPlace) (refusal, broken error) {
+func (r *editorAnchorAmbiguous) refusal(at refusalPlace) (refusal, broken error) {
 	ambiguous := &ErrAnchorAmbiguous{Kind: r.Names, Target: r.Target}
 	for _, candidate := range r.Candidates {
 		place, err := candidate.rangeIn(at.tree)
@@ -290,7 +290,7 @@ func (s editorCutSpan) spanIn(tree *pmdoc.Node) (pmdoc.Span, error) {
 	return pmdoc.Span{Mark: marked.Children[0].Marks[0], Text: s.Text, Range: place}, nil
 }
 
-func (r *editorFindCrossesSpan) refusal(at refusedPlace) (refusal, broken error) {
+func (r *editorFindCrossesSpan) refusal(at refusalPlace) (refusal, broken error) {
 	crossing, known := editorCrossings[r.Crossing]
 	blocking, blocks := editorCrossings[r.Blocking]
 	if !known || blocks != (r.Blocking != "") {
@@ -346,7 +346,7 @@ type editorInsertDoesNotFit struct {
 	Outside      *editorAnswer     `json:"outside,omitempty"`
 }
 
-func (r *editorInsertDoesNotFit) refusal(at refusedPlace) (refusal, broken error) {
+func (r *editorInsertDoesNotFit) refusal(at refusalPlace) (refusal, broken error) {
 	misfit := &ErrInsertDoesNotFit{
 		Op: r.Op, Field: r.Field, Anchor: r.Anchor, StandsInside: r.StandsInside,
 		RuleBreak: pmdoc.RuleBreak{HolderType: r.Holder.Type, HolderID: r.Holder.ID, Rule: pmdoc.BlockContentRule(r.Rule), Broken: r.Broken},

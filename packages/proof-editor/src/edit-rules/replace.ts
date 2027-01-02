@@ -168,7 +168,11 @@ function ticked(
   return new Transform(next).setNodeAttribute(item, "checked", checked).doc;
 }
 
-function replaceCode(run: Run, { find = "", with: words = "" }: AgentChange, found: FoundQuote): Step {
+function replaceCode(
+  run: Run,
+  { find = "", with: words = "" }: AgentChange,
+  found: FoundQuote
+): Step {
   const text = withoutDroppedSpace(find, words, matchedText(found));
   const line = text === "" ? [] : [run.schema.text(text)];
   const next = withLine(run, found, marked(line, marksKept(found, found, found.spelled)));
@@ -277,7 +281,11 @@ function replaceByBlocks(
       `${opening}, and the match is in a table cell, which holds one paragraph of text; write the cell's new text alone, or insert the blocks after the table`
     );
   }
-  const { next: spliced, written } = placed(placeBlocks(run, found, removed, blocks), words, opening);
+  const { next: spliced, written } = placed(
+    placeBlocks(run, found, removed, blocks),
+    words,
+    opening
+  );
   const holder = holderOf(run, found);
   if (holder && !rewrites(blocks, holder) && !standsIn(spliced, holder, written)) {
     const name = holder.type.name.replaceAll("_", " ");
@@ -296,7 +304,7 @@ function replaceByBlocks(
   const before = run.doc;
   const step = run.step(next);
   if (refersAhead(run, written)) run.deferred = FIELD;
-  else refuseMisread(run, before, { field: FIELD });
+  else refuseMisread(run, before, { field: FIELD, inAnItem: true });
   return step;
 }
 

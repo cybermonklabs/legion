@@ -15,6 +15,7 @@ import { blockNotFound } from "./quotes.js";
 import { idsIn, LISTS, removalRoot, removed } from "./removal.js";
 import { EditRefused, type HeldBlock, invalidOp, type Run } from "./run.js";
 import { outsideSchema, shapeRefusal } from "./shape.js";
+import { opensWithItsFrontmatter } from "./writing.js";
 
 interface Destination {
   readonly holder: number | undefined;
@@ -54,14 +55,21 @@ function landed(run: Run, { node, pos }: HeldBlock, { holder, index }: Destinati
   const { children } = to === undefined ? without : (without.nodeAt(to) as ProseMirrorNode);
   const before = children.slice(0, at);
   const after = children.slice(at);
-  return { next: withChildren(without, to, () => [...before, node, ...after]), before, after };
+  if (root === pos && beside === holder && at === $root.index()) {
+    return { next: run.doc, before, after };
+  }
+  const placed = node.type.create(node.attrs, node.content, node.marks);
+  const next = withChildren(without, to, () => [...before, placed, ...after]);
+  return { next, before, after };
 }
 
 function moved(run: Run, block: HeldBlock, next: ProseMirrorNode): Step {
   const refusal = shapeRefusal(run.doc, next);
   if (refusal !== undefined) throw invalidOp("block", refusal.message);
   for (const id of idsIn(block.node)) run.wrote.add(id);
-  return run.step(next);
+  const step = run.step(next);
+  if (run.request.changes.length === 1 && !opensWithItsFrontmatter(next)) run.deferred = "block";
+  return step;
 }
 
 function asListItem(run: Run, block: HeldBlock): HeldBlock | undefined {
@@ -85,12 +93,7 @@ function listPartAround(run: Run, { from, to }: Anchor): HeldBlock | undefined {
   return depth === 0 ? undefined : { node: $from.node(depth), pos: $from.before(depth) };
 }
 
-function besideListItem(
-  run: Run,
-  anchor: Anchor,
-  id: string,
-  block: HeldBlock
-): Step | undefined {
+function besideListItem(run: Run, anchor: Anchor, id: string, block: HeldBlock): Step | undefined {
   const item = asListItem(run, block);
   const part = item && listPartAround(run, anchor);
   if (item === undefined || part === undefined) return undefined;

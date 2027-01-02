@@ -9,18 +9,13 @@ import { admitsAfterContent, clauseOf, introducedBreak } from "./fits.js";
 import type { AgentChange, Step } from "./messages.js";
 import { quoted } from "./quoted.js";
 import { blockIdAround, blockNotFound, type FoundQuote, findQuote } from "./quotes.js";
-import { EditRefused, type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
 import { idsIn, LISTS, removalRoot, removed, withInstead } from "./removal.js";
+import { EditRefused, type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
 import { outsideSchema, shapeRefusal } from "./shape.js";
 
 const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
 
-function stepTo(
-  run: Run,
-  next: ProseMirrorNode,
-  field: string,
-  deleted: Step["deleted"]
-): Step {
+function stepTo(run: Run, next: ProseMirrorNode, field: string, deleted: Step["deleted"]): Step {
   const refusal = shapeRefusal(run.doc, next);
   if (refusal !== undefined) throw invalidOp(field, refusal.message);
   return run.step(next, deleted);
@@ -86,7 +81,10 @@ function deleteBlock(run: Run, change: AgentChange, field: string, id: string): 
   if (kept.length > 0) {
     requireWholeBlockAt(run, pos);
     run.guard = { ...run.guard, removes: run.pathTo(pos) };
-    return run.step(keepingBlocks(run, block, { kept, standsInside, field, id }), { block: id, held });
+    return run.step(keepingBlocks(run, block, { kept, standsInside, field, id }), {
+      block: id,
+      held,
+    });
   }
   const root = removalRoot(run, pos);
   run.guard = { ...run.guard, removes: run.pathTo(root) };

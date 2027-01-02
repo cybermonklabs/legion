@@ -5,12 +5,13 @@ import type { Run } from "./run.js";
 
 type Nodes = readonly ProseMirrorNode[];
 
-export function eachBlock(
-  node: ProseMirrorNode,
-  visit: (block: ProseMirrorNode) => void
-): void {
+export function eachBlock(node: ProseMirrorNode, visit: (block: ProseMirrorNode) => void): void {
   visit(node);
   if (!node.isTextblock) for (const child of node.children) eachBlock(child, visit);
+}
+
+export function opensWithItsFrontmatter({ children }: ProseMirrorNode): boolean {
+  return !children.some(({ type }, index) => index > 0 && type.name === "frontmatter");
 }
 
 function isEmptyParagraph(node: ProseMirrorNode): boolean {

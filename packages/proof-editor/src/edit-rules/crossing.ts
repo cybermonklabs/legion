@@ -1,4 +1,3 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { type Range, type Spelling, spellsAnotherLink, spellsMark } from "./matches.js";
 import type { AgentChange, Crossing, CutSpan, NamedFind } from "./messages.js";
 import { type FoundQuote, findQuote, markerOf, occurrenceOf, textOf } from "./quotes.js";
@@ -135,7 +134,13 @@ function findKeeping(
   run: Run,
   quote: string,
   change: AgentChange,
-  { named, removed, byMarker, place, writes }: Ranges & {
+  {
+    named,
+    removed,
+    byMarker,
+    place,
+    writes,
+  }: Ranges & {
     readonly byMarker: boolean;
     readonly place: Place;
     readonly writes?: Writes;
@@ -171,9 +176,7 @@ export function refuseCrossing(
       ? undefined
       : links.find((link) => covers(removed, link) && spellsAnotherLink(spelled, link.mark, link));
   const first: Crossed =
-    cut.length === 0
-      ? crossed
-      : { ...crossed, span: cut[0], crossing: "link written as its text" };
+    cut.length === 0 ? crossed : { ...crossed, span: cut[0], crossing: "link written as its text" };
   const named = around(found, cut);
   const whole = { named, removed: around(removed, cut), byMarker, place, writes };
   const markdown = markdownOver(run, first.span, named, found);

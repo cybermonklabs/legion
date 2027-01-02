@@ -1,9 +1,6 @@
 import type { Ctx } from "@milkdown/kit/ctx";
 import { closeHistory } from "@milkdown/kit/prose/history";
-import {
-  Fragment,
-  type ResolvedPos,
-} from "@milkdown/kit/prose/model";
+import { Fragment, type ResolvedPos } from "@milkdown/kit/prose/model";
 import {
   type Command,
   type EditorState,

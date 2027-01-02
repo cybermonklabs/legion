@@ -273,16 +273,39 @@ function compareRefusals(doc: ProseMirrorNode, answer: EditAnswer, recorded: Ref
 function misreadOf(
   text: ServerText,
   doc: ProseMirrorNode,
-  { where }: Put,
-  to: number
+  blocks: readonly ProseMirrorNode[],
+  place: "opening" | "inside"
 ): string | undefined {
-  const blocks = doc.children.slice(where.from, to);
   if (blocks.length === 0) return undefined;
-  const place = where.from === 0 ? "opening" : "inside";
   const [writing] = text.writeRuns([{ blocks, place, footnotes: labelsIn(doc) }]);
   if (writing.kind === "refused") return writing.reason;
   if (writing.same) return undefined;
   return "misread" in writing ? writing.misread : writing.unreadable;
+}
+
+function blockOf(doc: ProseMirrorNode, id: unknown): readonly ProseMirrorNode[] {
+  const found: ProseMirrorNode[] = [];
+  doc.descendants((node) => {
+    if (id && node.attrs.blockId === id) found.push(node);
+  });
+  return found;
+}
+
+function misreadBefore(
+  text: ServerText,
+  start: ProseMirrorNode,
+  written: ProseMirrorNode,
+  { where, nodes }: Put
+): boolean {
+  const place = where.from === 0 ? "opening" : "inside";
+  if (misreadOf(text, start, start.children.slice(where.from, where.to), place)) return true;
+  const misread = written.children
+    .slice(where.from, where.from + nodes.length)
+    .filter((node) => misreadOf(text, written, [node], "inside"));
+  return (
+    misread.length > 0 &&
+    misread.every(({ attrs }) => misreadOf(text, start, blockOf(start, attrs.blockId), "inside"))
+  );
 }
 
 const JUDGES_THE_STORED_TEXT = /would be stored as (?:reads back otherwise|cannot be read back)/;
@@ -309,9 +332,12 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   expect(comparable(withPuts(text, start, puts), stored)).toEqual(comparable(wanted, stored));
   expect(withoutDerived(stepped)).toEqual(withoutDerived(wanted));
   for (const { same, put } of answer.settled) {
-    if (same || misreadOf(text, start, put, put.where.to) !== undefined) continue;
+    if (same) continue;
     const written = withPuts(text, start, [put]);
-    const reason = misreadOf(text, written, put, put.where.from + put.nodes.length);
+    if (misreadBefore(text, start, written, put)) continue;
+    const { from } = put.where;
+    const nodes = written.children.slice(from, from + put.nodes.length);
+    const reason = misreadOf(text, written, nodes, from === 0 ? "opening" : "inside");
     throw new Error(`a text that read back is written as one that does not: ${reason}`);
   }
 }

@@ -6,7 +6,7 @@ import type { Writing } from "../server-text.js";
 import type { Written } from "./messages.js";
 import { Lacking, putOf, type Run } from "./run.js";
 import type { PlacedNodes } from "./seats.js";
-import { DocumentWriter, eachBlock } from "./writing.js";
+import { DocumentWriter, eachBlock, opensWithItsFrontmatter } from "./writing.js";
 
 const DERIVED: Readonly<Record<string, string>> = {
   bullet_list: "spread",
@@ -119,7 +119,7 @@ class Settling {
       starts: writing.starts,
       offsets: writing.offsets,
       grew: this.#grewBy(counts, replaced, from),
-      same: writing.same,
+      same: writing.same && opensWithItsFrontmatter(this.#doc),
     };
   }
 

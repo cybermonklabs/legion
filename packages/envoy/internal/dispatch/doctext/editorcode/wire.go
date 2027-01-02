@@ -109,15 +109,15 @@ type wireRefusedPlace struct {
 }
 
 type wireWriting struct {
-	Kind       string            `json:"kind"`
-	Reason     string            `json:"reason"`
-	Markdown   string            `json:"markdown"`
-	Starts     []int             `json:"starts"`
+	Kind       string                 `json:"kind"`
+	Reason     string                 `json:"reason"`
+	Markdown   string                 `json:"markdown"`
+	Starts     []int                  `json:"starts"`
 	Offsets    []doctext.EditorOffset `json:"offsets"`
-	Same       bool              `json:"same"`
-	Misread    string            `json:"misread"`
-	Unreadable string            `json:"unreadable"`
-	Counts     *wireCounts       `json:"counts"`
+	Same       bool                   `json:"same"`
+	Misread    string                 `json:"misread"`
+	Unreadable string                 `json:"unreadable"`
+	Counts     *wireCounts            `json:"counts"`
 }
 
 func encode(request wireRequest) ([]byte, error) {

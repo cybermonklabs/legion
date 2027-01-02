@@ -36,6 +36,8 @@ function wideRow({ cells, width, opening }: WideRow): string {
   return `a table row holding ${cells} cells where its table has ${width}, written "${opening}": a cell ends at every | not written \\|, in code and links too, and at a | after an even run of backslashes (\\\\|), and goldmark drops the cells past the table's width, which the browser editor's parser keeps; write a | inside a cell as \\|, or give the header and delimiter rows as many cells as the row`;
 }
 
+const FIRST_LINES = 1024;
+
 const LINE_OF_A_PARAGRAPH =
   /^line ([0-9]+): (?:("(?:[^"\\]|\\.)*") continues a paragraph, (.*); (.*)|a typed block opens (inside .*)|(.*))$/s;
 
@@ -74,14 +76,20 @@ function lineOfTheElement(run: Run, { markdown, place }: Sent, most: number): nu
   const weightTo = (line: number) =>
     run.text.countsOf(lines.slice(0, line).join("\n"), place).elements;
   let low = { line: 0, weight: 0 };
-  let high = { line: lines.length, weight: weightTo(lines.length) };
-  while (high.line - low.line > 1) {
-    const share = (most - low.weight) / Math.max(high.weight - low.weight, 1);
-    const guess = low.line + Math.ceil(share * (high.line - low.line));
+  let high = { line: lines.length, weight: Number.POSITIVE_INFINITY };
+  let guess = FIRST_LINES;
+  for (let probe = 1; high.line - low.line > 1; probe++) {
     const line = Math.min(Math.max(guess, low.line + 1), high.line - 1);
     const weight = weightTo(line);
     if (weight > most) high = { line, weight };
     else low = { line, weight };
+    const aLine = Number.isFinite(high.weight)
+      ? (high.weight - low.weight) / (high.line - low.line)
+      : low.weight / low.line;
+    guess =
+      probe % 4 === 0
+        ? (low.line + high.line) >> 1
+        : low.line + Math.ceil((most - low.weight) / (aLine || 1));
   }
   return high.line;
 }

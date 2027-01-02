@@ -17,9 +17,7 @@ export function withChildren(
       return holder.copy(Fragment.fromArray([...change(holder.children)]));
     }
     const index = $pos.index(depth);
-    return holder.copy(
-      holder.content.replaceChild(index, changed(holder.child(index), depth + 1))
-    );
+    return holder.copy(holder.content.replaceChild(index, changed(holder.child(index), depth + 1)));
   };
   return changed(doc, 0);
 }

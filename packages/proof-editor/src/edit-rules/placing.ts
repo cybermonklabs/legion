@@ -91,7 +91,9 @@ function climbed(
 ): Placed | Exclude<Placing, { is: "placed" }> {
   const $from = run.doc.resolve(from);
   const ancestors = Array.from({ length: $from.depth }, (_, above) => $from.depth - 1 - above);
-  const item = ancestors.map((depth) => $from.node(depth)).find((node) => node.type.name === "list_item");
+  const item = ancestors
+    .map((depth) => $from.node(depth))
+    .find((node) => node.type.name === "list_item");
   let around = halves;
   for (const depth of ancestors) {
     const parent = $from.node(depth);
@@ -105,8 +107,7 @@ function climbed(
       const held = [...around.before, ...blocks, ...around.after];
       const candidate = parent.copy(Fragment.fromArray(held));
       if (shapeRefusal(parent, candidate) === undefined) {
-        const next =
-          depth === 0 ? candidate : withInstead(run, $from.before(depth), [candidate]);
+        const next = depth === 0 ? candidate : withInstead(run, $from.before(depth), [candidate]);
         const refusal = shapeRefusal(run.doc, next);
         if (refusal !== undefined) return { is: "misshapen", refusal };
         return { next, joined: blocks === written[0].children };
@@ -117,12 +118,7 @@ function climbed(
   return { is: "no room" };
 }
 
-export function placeBlocks(
-  run: Run,
-  found: FoundQuote,
-  removed: Range,
-  blocks: Nodes
-): Placing {
+export function placeBlocks(run: Run, found: FoundQuote, removed: Range, blocks: Nodes): Placing {
   const { block, start, from, to } = found;
   const end = start + block.content.size;
   const halvesBeside = (cut: Range): Around => ({
@@ -134,7 +130,8 @@ export function placeBlocks(
   if (placed.joined) return { is: "placed", next: placed.next, written: blocks };
   const { before, after } = halvesBeside(removed);
   const id = blockIdOf(block);
-  const isFree = before.length === 0 && after.length === 0 && !blocks.flatMap(idsIn).includes(id ?? "");
+  const isFree =
+    before.length === 0 && after.length === 0 && !blocks.flatMap(idsIn).includes(id ?? "");
   const takesId = id !== null && isFree && block.type.name === "paragraph" && opensWithText(blocks);
   const written = takesId ? [withId(blocks[0], id), ...blocks.slice(1)] : blocks;
   const isSplit = id !== null && before.length > 0;

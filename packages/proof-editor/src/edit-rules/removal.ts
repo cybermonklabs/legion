@@ -28,7 +28,11 @@ export function removalRoot(run: Run, pos: number): number {
   return WRAPS_BLOCKS.has(name) ? removalRoot(run, holder) : pos;
 }
 
-export function withInstead(run: Run, pos: number, instead: readonly ProseMirrorNode[]): ProseMirrorNode {
+export function withInstead(
+  run: Run,
+  pos: number,
+  instead: readonly ProseMirrorNode[]
+): ProseMirrorNode {
   const index = run.doc.resolve(pos).index();
   return withChildren(run.doc, holderOf(run, pos), (children) => [
     ...children.slice(0, index),

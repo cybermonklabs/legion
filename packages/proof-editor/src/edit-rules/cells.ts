@@ -25,7 +25,11 @@ function codeIn(text: ProseMirrorNode): readonly string[] {
   for (const run of text.children) {
     const { marks } = withoutUnwrittenMarks(run);
     if (!run.isText || !marks.some(({ type }) => type.name === "inlineCode")) last = undefined;
-    else if (last !== undefined && last.marks.length === marks.length && last.marks.every((mark) => mark.isInSet(marks))) {
+    else if (
+      last !== undefined &&
+      last.marks.length === marks.length &&
+      last.marks.every((mark) => mark.isInSet(marks))
+    ) {
       last.text += run.text;
     } else {
       last = { marks, text: run.text ?? "" };

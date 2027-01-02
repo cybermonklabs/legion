@@ -136,7 +136,14 @@ export class FlatText {
   marksOver({ from, to }: Range): readonly Mark[] {
     const runs = this.#allRuns();
     const marks: Mark[] = [];
-    for (let index = Math.max(0, lastWhere(runs, (run) => run.from <= from)); ; index++) {
+    for (
+      let index = Math.max(
+        0,
+        lastWhere(runs, (run) => run.from <= from)
+      );
+      ;
+      index++
+    ) {
       const run = runs[index];
       if (run === undefined || run.from >= to) return marks;
       if (run.to > from) marks.push(...run.marks);
@@ -326,7 +333,8 @@ export function matchesInside(
   const blocks = textblocksIn(doc);
   return blocks.flatMap((block, index) => {
     const { node, pos } = block;
-    const textFollows = !endsInText(node) && blocks.slice(index + 1).some((next) => next.node.textContent !== "");
+    const textFollows =
+      !endsInText(node) && blocks.slice(index + 1).some((next) => next.node.textContent !== "");
     const text = textFollows ? new FlatText(node, true) : flatTextOf(node);
     return reading
       .find(text)

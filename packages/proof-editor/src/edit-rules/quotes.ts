@@ -1,7 +1,6 @@
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { blockIdOf } from "../editor/schema/block-ids.js";
 import {
-  endsInSpace,
   FlatText,
   flatTextOf,
   type Keeps,
@@ -88,12 +87,8 @@ export function markerOf(quote: string): string {
 function resolvesAReference(run: Run, written: string): boolean {
   if (NUMERIC_REFERENCE.test(written)) return true;
   const named = [...new Set(written.match(NAMED_REFERENCE))];
-  const pieces = named.map(
-    (markdown) => ({ markdown, place: "opening", source: "sent" }) as const
-  );
-  return run.text
-    .readPieces(pieces)
-    .some(({ blocks }, index) => textOf(blocks) !== named[index]);
+  const pieces = named.map((markdown) => ({ markdown, place: "opening", source: "sent" }) as const);
+  return run.text.readPieces(pieces).some(({ blocks }, index) => textOf(blocks) !== named[index]);
 }
 
 function rendered(run: Run, written: string): FlatText | undefined {
@@ -209,9 +204,7 @@ export function nearestOf(
 function nearestBlocks(run: Run, quote: string): readonly string[] {
   const title = quote.replace(HEADING_MARKER, "");
   const words =
-    title === quote
-      ? (listItemQuote(quote)?.text ?? rendered(run, quote)?.text ?? quote)
-      : title;
+    title === quote ? (listItemQuote(quote)?.text ?? rendered(run, quote)?.text ?? quote) : title;
   const texts = textblocksIn(run.doc).map(({ node }) => textOf([node]));
   return nearestOf(words, texts, NEAREST_LENGTH);
 }
@@ -350,12 +343,7 @@ function placedIn(run: Run, match: QuoteMatch, byMarker: boolean): FoundQuote {
   return { from, to, spelled, block: $from.parent, start: $from.start(), byMarker };
 }
 
-export function findQuote(
-  run: Run,
-  field: string,
-  quote: string,
-  occurrence?: number
-): FoundQuote {
+export function findQuote(run: Run, field: string, quote: string, occurrence?: number): FoundQuote {
   const asked = { field, quote, ...(occurrence !== undefined && { occurrence }) };
   requireWords(run, readingsOf(run, quote));
   const item = listItemQuote(quote);

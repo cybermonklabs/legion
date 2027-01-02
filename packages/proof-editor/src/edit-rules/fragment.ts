@@ -92,11 +92,7 @@ function wrongTimestamp(run: Run, source: readonly SourceBlock[]): Cause | undef
   return undefined;
 }
 
-function wrongShape(
-  { schema }: Run,
-  blocks: Nodes,
-  parent: string | undefined
-): Cause | undefined {
+function wrongShape({ schema }: Run, blocks: Nodes, parent: string | undefined): Cause | undefined {
   const document = schema.topNodeType.create();
   const holding = (children: Nodes) => schema.topNodeType.create(null, children);
   if (parent === undefined) return shapeRefusal(document, holding(blocks));
