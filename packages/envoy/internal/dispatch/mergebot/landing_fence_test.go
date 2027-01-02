@@ -46,8 +46,6 @@ func (s failingThen) RecordLandingDeparture(ctx context.Context, left ...mergebo
 	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
-// stopsAtTheFirstFailure stops the process at the landing's first failure, before the failure is
-// written.
 type stopsAtTheFirstFailure struct {
 	landingStore
 	stopped *bool
@@ -498,8 +496,6 @@ func TestMergeBotALaterLandingWaitsForAnEarlierLandingsSuccess(t *testing.T) {
 	}
 	dutytest.LoseLease(t, r.p, "merge-window")
 	next.step(t)
-	// The later staging is a build-service staging: one look sends it, the build service's result
-	// arrives, and the next look judges it.
 	if all := next.all(t); len(all) == 2 && all[1].Verdict == "" {
 		next.finish(all[1], nil)
 		next.step(t)

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// readyUnderRules is a harness whose #1 is approved and passes ci-ok, the one check the rules of main
-// require, before any decision.
 func readyUnderRules(t *testing.T) (*mergewindowtest.Harness, string) {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -83,8 +81,6 @@ func TestARulesReadBackoffOfOneReplicaKeepsAnotherReplicasDecision(t *testing.T)
 		t.Fatalf("setup: the replica that read the rules decided %+v, want #1 free", decided)
 	}
 	reads, _ := h.GitHub.RulesReads()
-	// The harness's clock runs with the wall clock: the pass starts from the time the failed pass
-	// started, so it runs before the stored time however long the passes took.
 	h.Clock.Set(start)
 	failing.Pass(t.Context())
 	if again, _ := h.GitHub.RulesReads(); again != reads {
@@ -95,8 +91,6 @@ func TestARulesReadBackoffOfOneReplicaKeepsAnotherReplicasDecision(t *testing.T)
 	}
 }
 
-// fixedRules answers rules that require the check required alone, of the Version required, and
-// records the rules it read as the production reader does (delivery.RecordBranchRules).
 type fixedRules struct{ required string }
 
 func (f fixedRules) ReadBranchRules(_ context.Context, _, branch string) (mergewindow.GitHubReadinessRules, error) {

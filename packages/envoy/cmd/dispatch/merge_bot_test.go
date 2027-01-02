@@ -239,8 +239,6 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 	}
 }
 
-// bootRules is GitHub's answer to the evaluator's read of the rules of the default branch now: one
-// required check, merge-window, with a merge_queue rule where mergeQueue is set.
 type bootRules struct {
 	mu         sync.Mutex
 	mergeQueue bool

@@ -103,9 +103,6 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	return answers, cost.failed == 0
 }
 
-// conflictAnswers asks the conflict worker batch at base, by deadline, and answers each answer
-// that answers a question of batch, in its place, by the method this window reads; it logs the
-// answers of another method, which it leaves out.
 func (e *Evaluator) conflictAnswers(ctx context.Context, repo, token, base string, batch []conflicts.Question, deadline time.Time) ([]conflicts.Answer, error) {
 	response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: base, Questions: batch, Deadline: deadline})
 	if err != nil {
@@ -296,8 +293,6 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	if len(heads) == 0 {
 		return nil, nil
 	}
-	// An older publisher could change a success to an unread title in an output patch.
-	// Wait for journal recovery before using a success whose patch went unanswered.
 	rows, err := lease.Query(ctx, `
 		select v.head_sha from merge_window_verdicts v
 		where v.repo = $1 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'

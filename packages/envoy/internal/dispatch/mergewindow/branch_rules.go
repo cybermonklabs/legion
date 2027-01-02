@@ -95,14 +95,6 @@ func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapsho
 	return s
 }
 
-// sameRequirements reports whether read, the rules a pull request's GitHub facts were read under,
-// are live, the rules read now. Where live carries a Version, the Versions answer: a Version counts
-// each rule's parameters, such as the team a review rule requires, which the rules' fields do not
-// hold, so rules of another Version are other rules, and so are rules read with no Version (by a
-// release before the rules had one), whose fields cannot show such a change either. Where live has
-// none (a reader that gives no Version), read must require what live requires of the checks and the
-// reviews: the same required checks, the same Apps of each required check (a pin of a check no rule
-// requires asks nothing), and the same review rule.
 func sameRequirements(read, live GitHubReadinessRules) bool {
 	if live.Checks.Version != "" {
 		return read.Checks.Version == live.Checks.Version
@@ -151,8 +143,6 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 		s.rulesRetryAt, s.rulesWaiting = failed.until, true
 		return s
 	}
-	// The record judges the read's start against the latest ruleset wake's fence, which the
-	// database's clock times, so the start is read on that clock before the read (recordBranchRules).
 	var started time.Time
 	var startErr error
 	if e.Pool != nil {
@@ -178,8 +168,6 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 	return s.WithBranchRules(rules, nil)
 }
 
-// boundRulesFailure records another failed read of repo's rules at now, and answers when to try
-// again.
 func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) time.Time {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -195,12 +183,6 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 	return now.Add(wait)
 }
 
-// recordBranchRules records rules on repo's row of merge_window_repositories through the reader
-// (BranchRulesRecorder), which judges the read's start against the latest ruleset wake. The write is
-// fenced by the generation of the lease of the pass that read the rules (duty.WriteFenced), so a
-// holder that lost the lease does not replace the rules its successor recorded. A reader that is no
-// BranchRulesRecorder is a wrong wiring: the row's rules then stay unread after a wake, and the
-// error says so.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules, started time.Time) error {
 	if e.Pool == nil {
 		return nil

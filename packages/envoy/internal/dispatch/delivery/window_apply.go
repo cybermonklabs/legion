@@ -80,11 +80,8 @@ type windowSource struct {
 	owes            string
 	number          int
 	readinessStatus *windowReadinessStatus
-	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
-	wakes []string
-	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
-	// (writeRulesetWake).
-	delivery string
+	wakes           []string
+	delivery        string
 }
 
 func readinessOfACheck(kind string) bool {
@@ -123,10 +120,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		}
 		return windowSource{repo: repo, readinessStatus: &s}, nil
 	}
-	// The listener of the release before this one (legion-envoy-v67.4.1) sends a ruleset delivery as
-	// kind policy, which names the repository as this build's kind ruleset does. While the two
-	// releases run, this build takes it as the same wake, whether it carries GitHub's body or the
-	// marker of an omitted body, before the reads of a body below, which would drop both.
 	if payload["kind"] == "ruleset" || payload["kind"] == "policy" {
 		if !readinessTopic {
 			return windowSource{}, nil
@@ -140,9 +133,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	}
 	switch envelope.GithubEvent {
 	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
-		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
-		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
-		// body the window could not decode records no gap, which would owe a read from GitHub.
 		return windowPayloadSource(repos, payload, fields), nil
 	}
 	malformed := func(err error) (windowSource, error) {
@@ -213,15 +203,8 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	return windowSource{repo: repo, p: p}, nil
 }
 
-// windowRulesetSource is the wake-up of a ruleset delivery (contracts.GithubReadinessEnvelope): each
-// window repository that the changed ruleset can reach, the repository it names, or each of the
-// organization's. The delivery carries no rules: each decision it starts reads them from GitHub
-// (mergewindow.Evaluator.Rules), so a lost delivery only delays a decision.
 func windowRulesetSource(repos []string, topic string, payload map[string]string) windowSource {
 	var wakes []string
-	// The payload names the repository; the subject must be that repository's. Two repositories
-	// whose names differ only where the subject's segment sanitizes them (acme/a.b, acme/a_b) share
-	// a subject, so the subject alone cannot choose between them.
 	if repo, ok := windowRepoOf(repos, payload["repo"]); ok && windowSubjectNames(topic, repo) {
 		wakes = []string{repo}
 	} else if org := payload["org"]; org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
@@ -234,13 +217,10 @@ func windowRulesetSource(repos []string, topic string, payload map[string]string
 	if len(wakes) == 0 {
 		return windowSource{}
 	}
-	// Each delivery records the positions of its repositories in one order, so two wake-ups of
-	// one organization never wait on each other's positions.
 	slices.Sort(wakes)
 	return windowSource{repo: wakes[0], p: map[string]string{"kind": "ruleset"}, wakes: wakes}
 }
 
-// windowSubjectNames reports whether subject is a GitHub subject of repo (owner/name).
 func windowSubjectNames(subject, repo string) bool {
 	_, _, ok := windowSubjectOf([]string{repo}, subject)
 	return ok
@@ -615,9 +595,6 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-// parkWindowEvents records, in one transaction that claims the delivery, what a parked delivery
-// leaves owed in each repository it names, repos in the order their positions lock (an
-// organization's ruleset wake names each repository of the organization the window reads).
 func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {

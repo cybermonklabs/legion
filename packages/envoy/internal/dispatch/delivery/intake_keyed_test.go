@@ -239,8 +239,6 @@ func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).AckFloor.Consumer
 
-	// An intake that applies a check run waits at this lock until its write deadline, and the pull
-	// request behind it waits too.
 	held, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the check runs' table: %v", err)

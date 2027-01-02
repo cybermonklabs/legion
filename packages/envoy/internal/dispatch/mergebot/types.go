@@ -387,17 +387,8 @@ type Staging struct {
 	RefsDeletedAt       time.Time
 	Tester              string
 
-	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
-	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
-	// it to be the current judgment: a bot that holds an older one starts no group that a later
-	// judgment, judged under other rules, chose.
 	HeldJudgement int64 `json:"-"`
 
-	// HeldRulesRef and HeldRulesVersion are the branch and the Version of the rules that judgment
-	// was judged under. The window judges a member only where its GitHub facts were read under
-	// those rules (mergewindow.WithBranchRules), so the start needs each member's stored facts of
-	// that branch to be of that Version: facts that a readiness read stored again after a ruleset
-	// wake, under other rules, are not the facts the judgment chose the group by.
 	HeldRulesRef, HeldRulesVersion string `json:"-"`
 }
 
@@ -419,30 +410,23 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N            int
-	Ref          string
-	Reason       string
-	IntendedAt   time.Time
-	SentAt       time.Time
-	CompletedAt  time.Time
-	Run          int64
-	BuildReadAt  time.Time
-	HasRetry     bool
-	Retry        []RetryPair
-	BaseRuns     []BaseRun
-	TimedOut     []string
-	Cancelled    []string
-	CancelReason string
-	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
-	// null (an earlier build stored the lost work), empty where the bot stored no names.
-	CancelNamed []int
-	// StoredCancelReason is merge_bot_staging_pushes.cancel_reason as stored, nil where an earlier
-	// build stored the lost work with no reason; CancelReason reads such lost work as an outside
-	// cancel's. Only the reads of a day's stagings fill it.
+	N                  int
+	Ref                string
+	Reason             string
+	IntendedAt         time.Time
+	SentAt             time.Time
+	CompletedAt        time.Time
+	Run                int64
+	BuildReadAt        time.Time
+	HasRetry           bool
+	Retry              []RetryPair
+	BaseRuns           []BaseRun
+	TimedOut           []string
+	Cancelled          []string
+	CancelReason       string
+	CancelNamed        []int
 	StoredCancelReason *string
-	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
-	// from and when the bot stored it. Only the reads of a day's stagings fill it.
-	CancelWorks []StagingCancelWork
+	CancelWorks        []StagingCancelWork
 }
 
 // StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from

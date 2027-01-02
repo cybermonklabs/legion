@@ -56,29 +56,27 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool           *store.Pool
-	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub         *githubapp.Client
-	Worker         *conflicts.Client
-	ContentsTokens githubapp.RepositoryTokenSource
-	ReadOnly       bool
-	Repos          []string
-	ClaimRepos     []string
-	QueueCaps      QueueCaps
-	Log            *slog.Logger
-	Clock          clock.Clock
-	Build          string
-	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement func(repo string) bool
-	OnPass         func(ctx context.Context, repo string)
-	Bot            BotView
-	CIGate         []string
-	Labels         LabelWrites
-	LabelBudget    time.Duration
-	FactWait       time.Duration
-	Events         *events.Broker
-	// Rules reads the rules GitHub applies to each repository's default branch at each decision
-	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Pool                *store.Pool
+	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub              *githubapp.Client
+	Worker              *conflicts.Client
+	ContentsTokens      githubapp.RepositoryTokenSource
+	ReadOnly            bool
+	Repos               []string
+	ClaimRepos          []string
+	QueueCaps           QueueCaps
+	Log                 *slog.Logger
+	Clock               clock.Clock
+	Build               string
+	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement      func(repo string) bool
+	OnPass              func(ctx context.Context, repo string)
+	Bot                 BotView
+	CIGate              []string
+	Labels              LabelWrites
+	LabelBudget         time.Duration
+	FactWait            time.Duration
+	Events              *events.Broker
 	Rules               BranchRulesReader
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
@@ -420,8 +418,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
-	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
-	// pass stores as its retry, so another replica or a restart tries it then too.
 	peerWake = sooner(peerWake, s.rulesRetryAt)
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)

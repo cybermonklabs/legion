@@ -502,13 +502,6 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
-// compareAnswer serves GitHub's comparison of a base and a head
-// (GET /repos/o/r/compare/{base}...{head}), which the attribution reads to learn a head's own
-// commits where the pull request's numbered list proves another head or none (an empty list
-// included). It answers the commits of the pull request whose head is the comparison's head.
-// It takes no lock: serve holds g.mu across its whole switch, so a route that locks again
-// deadlocks the request rather than failing it, and every answer it calls, pullAnswer among them,
-// reads the fake's state under that one lock.
 func (g *GitHub) compareAnswer(w http.ResponseWriter, path string) {
 	spec := strings.TrimPrefix(path, "/repos/"+Repo+"/compare/")
 	_, head, found := strings.Cut(spec, "...")
@@ -755,22 +748,20 @@ type headRow struct {
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
-	t          *testing.T
-	Store      *store.Store
-	Origin     *Origin
-	GitHub     *GitHub
-	CI         *CIRecords
-	Clock      *clocktest.Fake
-	Evaluator  *mergewindow.Evaluator
-	Attributor *delivery.Attributor
-	client     *githubapp.Client
-	work       string
-	mu         sync.Mutex
-	heads      map[int]*headRow
-	reviews    int
-	Counter    *githubtest.Counter
-	// Rules is the reader of the rules of main that the evaluator reads at each decision and the
-	// reconcile's readiness reads share (delivery.NewBranchRulesReader), on the harness's clock.
+	t            *testing.T
+	Store        *store.Store
+	Origin       *Origin
+	GitHub       *GitHub
+	CI           *CIRecords
+	Clock        *clocktest.Fake
+	Evaluator    *mergewindow.Evaluator
+	Attributor   *delivery.Attributor
+	client       *githubapp.Client
+	work         string
+	mu           sync.Mutex
+	heads        map[int]*headRow
+	reviews      int
+	Counter      *githubtest.Counter
 	Rules        *delivery.BranchRulesReader
 	reader       cievents.Reader
 	readsOnClock bool
@@ -935,9 +926,6 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.recordRepositoryID()
 }
 
-// recordRepositoryID records RepositoryID, GitHub's id of Repo, for each project that names Repo
-// as its default repository or as an issue's own, by the statement Dispatch records it with from
-// GitHub's repository read (delivery's recordProjectRepositoryIDs): a recorded id never changes.
 func (h *Harness) recordRepositoryID() {
 	h.t.Helper()
 	h.Exec(`insert into project_repository_ids (project, repo, repository_id)
@@ -1689,9 +1677,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
-		// GitHub's read of an installation's grant, which the client makes where it knows the
-		// installation but not its grant: a repository-read token (the rules reader's) was minted
-		// for the installation before its Checks write token.
 		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
 		if err != nil {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
@@ -1879,9 +1864,6 @@ func (g *GitHub) latestCheckName(id int64) string {
 	return ""
 }
 
-// repositoryID is GitHub's id of repo as the fake answers its repository read: RepositoryID for
-// Repo, and for another repository its place among the others the fake was asked of, from 1. The
-// caller holds g.mu.
 func (g *GitHub) repositoryID(repo string) int64 {
 	if strings.EqualFold(repo, Repo) {
 		return RepositoryID
@@ -1894,8 +1876,6 @@ func (g *GitHub) repositoryID(repo string) int64 {
 	return int64(index + 1)
 }
 
-// scopedRepo is the repository whose repository read answered id (repositoryID), which a token
-// mint scoped to id covers. The caller holds g.mu.
 func (g *GitHub) scopedRepo(id int64) (string, bool) {
 	switch {
 	case id == RepositoryID:

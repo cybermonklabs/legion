@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// needsInputJudgement reports whether the pass over input must judge it again for the merge bot of
-// repo: where the bot holds no judgment of input from this evaluator, or where the judgment recorded
-// for repo (recorded, merge_window_decision_inputs) is not the one this evaluator gave its bot. A
-// bot starts a staging only under the recorded judgment (mergebotstore's start), so after another
-// replica judged the same input and left, this replica's bot holds a judgment no start accepts
-// until this replica judges again.
 func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
 	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
 		return false
@@ -268,9 +262,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if mintHeld && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
-	// A pass that waits for the next try of a failed rules read has read no rules of its own: another
-	// replica may have read them since and decided under them. It decides nothing until its own read
-	// is due (ReadBranchRules).
 	if s.rulesWaiting && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, s.rulesRetryAt)
 	}

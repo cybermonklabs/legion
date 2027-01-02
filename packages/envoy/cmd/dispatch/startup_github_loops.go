@@ -123,8 +123,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		startup.exitBoot()
 	}
 	readGitHub := startup.deliveryGitHubReader()
-	// One reader of the default branch's rules serves the window's reads, its judgment and the merge
-	// bot, so they share its validators. readGitHub is the App's client where there is one.
 	var branchRules *delivery.BranchRulesReader
 	var judgeRules mergewindow.BranchRulesReader
 	if readGitHub != nil {

@@ -26,13 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freeTitle is the title of a pass of pull request n.
 func freeTitle(n int) string {
 	return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 }
 
-// write is one create or patch a test expects: its method, its head, and for a create its
-// conclusion and title, and for a patch the title it gives the run where the test names one.
 type write struct{ method, head, conclusion, title string }
 
 func create(head, conclusion, title string) write {
@@ -40,18 +37,15 @@ func create(head, conclusion, title string) write {
 }
 func patch(head string) write { return write{method: http.MethodPatch, head: head} }
 
-// retitle is a patch that gives the run at head title.
 func retitle(head, title string) write {
 	return write{method: http.MethodPatch, head: head, title: title}
 }
 
-// writes reads what the harness's GitHub took since the last read.
 type writes struct {
 	h    *mergewindowtest.Harness
 	seen int
 }
 
-// since is every create and patch since the last call.
 func (w *writes) since() []mergewindowtest.PostedCheckRun {
 	posted := w.h.Posted()
 	fresh := posted[w.seen:]
@@ -59,8 +53,6 @@ func (w *writes) since() []mergewindowtest.PostedCheckRun {
 	return fresh
 }
 
-// require fails the test unless the creates and patches since the last read are exactly want,
-// in any order, and each patch of want that names a title gave the run that title.
 func (w *writes) require(t *testing.T, step string, want ...write) []mergewindowtest.PostedCheckRun {
 	t.Helper()
 	got := w.since()
@@ -97,9 +89,6 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 	return got
 }
 
-// pair is the harness with pull request #1 (P, issue ACME-1 at board rank 0035) and #2 (Q, issue
-// ACME-2 at board rank 0020, above P's), whose changes conflict in s.txt, each opened on main with
-// its checks settled clean; P is approved at its head and Q is not.
 type pair struct {
 	h          *mergewindowtest.Harness
 	base, p, q string
@@ -108,8 +97,6 @@ type pair struct {
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 
-// newPairWith is newPair with P's change to pFile, which conflicts with Q's only where it is
-// s.txt, and with Q's checks settled only where settleQ says so.
 func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	base := h.Origin.SHA("main")
@@ -201,9 +188,6 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "3. Q approved again without a readiness change")
 
-	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
-	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
-	// the move reports Q's merge group too, which gets its own success.
 	group := h.Enqueue(2)
 	h.Pass()
 	w.require(t, "4. Q enqueued", patch(x.p), retitle(q2, queuedTitle(2)),
@@ -219,13 +203,11 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), retitle(q2, freeTitle(2)))
 	h.Issue("ACME-2", "ACME", 1, "0040")
 	h.Pass()
-	// Q, now ranked below P, is held by P in its turn.
 	w.require(t, "6. Q's issue moves below P's on the board", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
 
 	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
 	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
@@ -312,10 +294,6 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	h.Evaluator.Clock = h.Clock
 	w := &writes{h: h}
 	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion)
-	// 61 pull requests with no issue, of equal rank, so no conflict question is asked. One refresh
-	// reads all 61 approvals, as one wake of the reconcile's runner reads every approval the events
-	// before it left due, so the state the first pass reads is the one a refresh after each approval
-	// leaves, at one refresh's cost instead of 61.
 	for n := 1; n <= 61; n++ {
 		head := fmt.Sprintf("%040x", n)
 		h.Open(n, "", head, fmt.Sprintf("b%d", n), "main")
@@ -375,7 +353,6 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 		}
 		heads[n] = h.Commit(base, fmt.Sprintf("#%d edits %s", n, file), map[string]string{file: fmt.Sprintf("%d\n", n)})
 	}
-	// ranked is #1 to #4 from place 10 to place 40 on the board: the reverse of their heads' order.
 	ranked := []int{1, 2, 3, 4}
 	slices.SortFunc(ranked, func(a, b int) int { return strings.Compare(heads[b], heads[a]) })
 	place := map[int]int{}
@@ -414,7 +391,6 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 		}
 	}
 	h.Clock.Advance(time.Hour)
-	// The reconcile read the repository again meanwhile, so the window judges it as read.
 	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
 		t.Fatalf("read the repository again: %v", err)
 	}
@@ -606,7 +582,6 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-3); err != nil {
 		t.Fatalf("spend all but three of the hour's posts: %v", err)
 	}
-	// posts is each create since the last read, in order, as its conclusion and its pull request.
 	posts := func() []string {
 		var lines []string
 		for _, p := range w.since() {
@@ -731,22 +706,12 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		first, second = "POST action_required o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
-		name string
-		// refused is whether GitHub answers o/r's first post 502, which leaves o/r in its backoff.
-		refused bool
-		// mintRefused is whether the first mint of o/r's check token fails, after GitHub named its
-		// installation, and placesLeft how many posts the installation's hour has left (all at 0).
-		mintRefused bool
-		placesLeft  int
-		// siblingFirst is whether o/q opens its free pull request before the first pass, not a
-		// second after it.
-		siblingFirst bool
-		// fault is what fails of o/r in the pass a second later: "load", its one load, or
-		// "verdicts", the read of its posted verdicts once o/r has changed.
-		fault string
-		// unminted, later and after are the posts of the pass that could not mint o/r's check token,
-		// of the pass a second later, and of the pass after both backoffs, which runs only where
-		// after is not nil.
+		name                   string
+		refused                bool
+		mintRefused            bool
+		placesLeft             int
+		siblingFirst           bool
+		fault                  string
 		unminted, later, after []string
 	}{
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
@@ -774,7 +739,6 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 			prs := map[string][]mergewindow.PullRequest{
 				"o/r": {pull(1, unreadIssue(1), atHead(held), failed)},
 			}
-			// loads counts o/r's loads, and refuse is the one that fails (none at 0).
 			loads, refuse := 0, 0
 			h.Evaluator.Repos = []string{"o/r", "o/q"}
 			h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -786,7 +750,6 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 				}
 				return liveWindow(repo, base, now, prs[repo]...), nil
 			}
-			// posts is each create since the last read, in order, as its conclusion and its pull request.
 			posts := func() []string {
 				var lines []string
 				for _, p := range w.since() {
@@ -855,11 +818,6 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 	}
 }
 
-// refuseVerdictReads makes each read of repo's posted verdicts fail in h's database until the
-// release it answers is called, which puts the table back as it was: merge_window_verdicts becomes
-// a view of its rows whose filter raises at a row of repo, through which every other statement
-// reads and writes the table's rows as before, and repo is given a row at a head no pull request
-// has, so each read of repo's posted verdicts meets one.
 func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (release func()) {
 	t.Helper()
 	publicationSQL(t, h, `alter table merge_window_verdicts rename to merge_window_verdict_rows;
@@ -901,11 +859,8 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// complete is whether a pass whose mint works first completes the repository's input,
-		// which then stands unchanged.
-		complete bool
-		// unreadable is whether every load of the repository's window fails until the retry time.
+		name       string
+		complete   bool
 		unreadable bool
 	}{
 		{name: "a repository whose input is new"},
@@ -924,7 +879,6 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 					t.Fatalf("the pass whose mint worked left completed input %q, %v; want the input it completed", completed, err)
 				}
 				h.Clock.Advance(time.Second)
-				// A fresh replica holds no check token and must skip the completed input whole.
 				h.Evaluator = replica(h.Evaluator)
 			}
 			readable, load := !row.unreadable, h.Evaluator.Load
@@ -962,7 +916,6 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 				want = 0
 			}
 			requireAttempts("five passes a second apart inside the first backoff", want)
-			// The first backoff is five seconds, and the second ten (passRetryAfter).
 			h.Clock.Set(start.Add(5 * time.Second))
 			h.Pass()
 			requireAttempts("the pass at the retry time", 2*want)
@@ -1128,8 +1081,6 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 						BaseSHA:        h.Origin.SHA("main"),
 						RequiredChecks: []string{"ci-ok"},
 					}
-					// place moves the ordinary pull request's issue on the board, which changes the
-					// repository's input, so the next pass judges it again.
 					addHeads := func(place int) {
 						s.MergeGroups = []string{group}
 						s.Queue = []mergewindow.QueueEntry{{Group: group, Position: 1}}
@@ -1243,7 +1194,6 @@ func TestEvaluatorPostOrderReadsNoUnreadRepositorysInstallation(t *testing.T) {
 	}
 }
 
-// mintRefusalDelay makes a refused mint consume ten seconds on the evaluator's clock.
 type mintRefusalDelay struct {
 	requestRecorder
 	clock *clocktest.Fake
@@ -1308,8 +1258,6 @@ func TestEvaluatorPostOrderStartsMintBackoffAfterTheRefusal(t *testing.T) {
 	}
 }
 
-// mintState is repository o/r's stored retry time of the same input's publication, of its next
-// fresh check-token mint, and the start of the unread gap whose one give-way mint was tried.
 func mintState(t *testing.T, h *mergewindowtest.Harness) (retryAt, mintRetryAt, giveWaySince *time.Time) {
 	t.Helper()
 	if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at, mint_retry_at, mint_give_way_since from merge_window_passes where repo = $1`,
@@ -1319,7 +1267,6 @@ func mintState(t *testing.T, h *mergewindowtest.Harness) (retryAt, mintRetryAt, 
 	return retryAt, mintRetryAt, giveWaySince
 }
 
-// requireTime fails the test unless got holds want.
 func requireTime(t *testing.T, what string, got *time.Time, want time.Time) {
 	t.Helper()
 	if got == nil || !got.Equal(want) {
@@ -1327,8 +1274,6 @@ func requireTime(t *testing.T, what string, got *time.Time, want time.Time) {
 	}
 }
 
-// requireHeads fails the test unless the creates and patches since the last read of w are
-// exactly want, each as "<head> <conclusion>", in any order.
 func requireHeads(t *testing.T, step string, w *writes, want ...string) {
 	t.Helper()
 	var got []string
@@ -1342,10 +1287,6 @@ func requireHeads(t *testing.T, step string, w *writes, want ...string) {
 	}
 }
 
-// gapWindow is one repository, o/r, whose one pull request names no issue a read decided, so the
-// window fails it as Not judged until the repository gives way. The repository's last complete
-// read began readAge before the first pass, and bound is the first moment past
-// mergewindow.GitHubReadBound, where the window gives way.
 type gapWindow struct {
 	h           *mergewindowtest.Harness
 	w           *writes
@@ -1507,7 +1448,6 @@ func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 	requireMints("the first replica at the bound", 2)
 	requireHeads(t, "the pass whose give-way mint GitHub refused", g.w)
 	_, mintRetryAt, giveWaySince := mintState(t, h)
-	// PostgreSQL keeps microseconds, and the bound is a nanosecond past a whole second.
 	newRetry := g.bound.Add(5 * time.Second).Truncate(time.Microsecond)
 	requireTime(t, "the new mint retry time", mintRetryAt, newRetry)
 	requireTime(t, "the gap whose give-way mint was tried", giveWaySince, g.read)
@@ -1534,7 +1474,6 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	h := g.h
 	h.Pass()
 	requireHeads(t, "the first pass", g.w, g.held+" action_required")
-	// A fresh replica's mint is refused, and a third replica holds no token either.
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
@@ -1543,7 +1482,6 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	_, mintRetryAt, _ := mintState(t, h)
 	want := h.Clock.Now().Add(5 * time.Second)
 	requireTime(t, "the refused mint's retry time", mintRetryAt, want)
-	// The first replica still holds its token: it posts both heads, and the cooldown stands.
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(3, mergewindow.DeliveryRank{}, atHead(strings.Repeat("d", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
 	h.Pass()
@@ -1567,8 +1505,7 @@ func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// refuse arranges the refusal; wait is how long the repository is held after it.
+		name   string
 		refuse func(h *mergewindowtest.Harness)
 		wait   time.Duration
 	}{
@@ -1611,7 +1548,6 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	x.h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	x.h.GitHub.SetChecksPermission("read")
 	x.h.Approve(2, x.q)
-	// Setup reads cached the old grant. The evaluator must start with the read-only grant.
 	x.h.Evaluator.GitHub = x.h.GitHubClient()
 	x.h.Pass()
 	if got := x.h.GitHub.Attempts(); got != 0 {
@@ -1632,8 +1568,6 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	}
 }
 
-// replica is another process's evaluator of e's repositories. It reads the rules GitHub applies from
-// the same GitHub, as each process's decision passes do.
 func replica(e *mergewindow.Evaluator) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build, FactWait: e.FactWait, Rules: e.Rules}
 }
@@ -1694,8 +1628,6 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 
 func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 	t.Parallel()
-	// GitHub's documented responses: https://github.com/ianlintner/caretaker/issues/585
-	// and https://github.com/probot/probot/issues/1065.
 	const invalidAppID = "{\"message\":\"Invalid app_id `2` - check run can only be modified by the GitHub App that created it.\",\"documentation_url\":\"https://docs.github.com/rest/checks/runs#update-a-check-run\"}"
 	const invalidAppIDShort = "{\"message\":\"Invalid app_id `2`\",\"documentation_url\":\"https://developer.github.com/v3/checks/runs/#update-a-check-run\"}"
 	for _, row := range []struct {

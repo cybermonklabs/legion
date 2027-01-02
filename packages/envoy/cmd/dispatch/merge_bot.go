@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each decision
-// reads the rules GitHub applies to the default branch from it once (mergewindow.Evaluator
-// ReadBranchRules), before Load chooses the producer: the window judges under the rules of that read.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client, rules mergewindow.BranchRulesReader) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
@@ -66,7 +63,6 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			if err != nil {
 				return snapshot, err
 			}
-			// The producer of a repository with a merge queue follows the rules GitHub applies now.
 			snapshot = evaluator.ReadBranchRules(ctx, repo, snapshot)
 			app, err := dispatchApp(ctx)
 			if err != nil {
@@ -91,10 +87,6 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	return evaluator
 }
 
-// newMergeBot builds the merge bot. rules reads the rules GitHub applies to a repository's default
-// branch now, the reader the window judges with: the bot compares them with the rules of the
-// judgment it acts on before it starts a staging and at each guard of a landing. A bot built with
-// no reader takes those rules as never current, so it starts and lands nothing.
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter, rules mergewindow.BranchRulesReader) *mergebot.Bot {
 	gate := apidelivery.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)

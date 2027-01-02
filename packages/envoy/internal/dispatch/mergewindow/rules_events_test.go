@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireNewCheckMissing holds the window's decision after the rules of main came to require
-// new-check, which #1 has no run of: a new decision, under the new rules, that names #1 not ready
-// for new-check. The merge-window check of a pull request that is not ready still passes where no
-// ready pull request of higher rank conflicts with it, since GitHub holds it on the missing check.
 func requireNewCheckMissing(t *testing.T, h *mergewindowtest.Harness, head string, before windowDecision) {
 	t.Helper()
 	after := lastDecision(t, h)
@@ -33,8 +29,6 @@ func requireNewCheckMissing(t *testing.T, h *mergewindowtest.Harness, head strin
 	}
 }
 
-// requireRulesUnread holds the window's decision after the rules of main changed while #1's
-// GitHub facts stand as read under the old rules: a new decision that judges #1 unread.
 func requireRulesUnread(t *testing.T, h *mergewindowtest.Harness, before windowDecision) {
 	t.Helper()
 	if got := lastDecision(t, h); got.verdict != "unread" || got.input == before.input {
@@ -42,10 +36,6 @@ func requireRulesUnread(t *testing.T, h *mergewindowtest.Harness, before windowD
 	}
 }
 
-// requireReadinessOwedSince holds that a writer invalidated #1's GitHub facts at or after since, a
-// time of the database's clock, which owes their readiness read: the readiness repair reads each
-// row invalidated at or after its read. The writer also dropped the rules the facts were read
-// under, so no reader of the facts (a workflow task's readiness among them) takes them as current.
 func requireReadinessOwedSince(t *testing.T, h *mergewindowtest.Harness, since time.Time) {
 	t.Helper()
 	var invalidated *time.Time
@@ -60,7 +50,6 @@ func requireReadinessOwedSince(t *testing.T, h *mergewindowtest.Harness, since t
 	}
 }
 
-// databaseNow is the time on the database's clock.
 func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
 	t.Helper()
 	var now time.Time
@@ -72,8 +61,6 @@ func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
 
 func TestMergeWindowActsOnEvents(t *testing.T) {
 	t.Parallel()
-	// One decision pass reads the rules of main once. A pass with no change reads them again with
-	// one conditional read, which GitHub answers 304, and makes no new decision.
 	t.Run("start_reads_once", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -96,11 +83,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 			t.Fatalf("a pass with no change made a decision (%+v, was %+v) or posted (%d posts, was %d)", got, decided, len(h.Posted()), posts)
 		}
 	})
-	// A ruleset delivery, of the repository's ruleset or of its organization's, carries no rules and
-	// wakes the window: the pass it starts, with the clock not moved, reads the changed rules and
-	// decides under them. #1's GitHub facts were read under the old rules, so that decision holds
-	// them unread, and the delivery owes their readiness read; the pass after that read decides #1
-	// under the new rules.
 	t.Run("ruleset_change_decided_at_once", func(t *testing.T) {
 		t.Parallel()
 		for _, org := range []bool{false, true} {
@@ -115,7 +97,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 				requireReady(t, h, head)
 				before := lastDecision(t, h)
 				h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
-				// The harness's clock runs with the wall clock; a set or an advance moves it apart.
 				at, wall := h.Clock.Now(), time.Now()
 				since := databaseNow(t, h)
 				h.DeliverRuleset(org)
@@ -132,9 +113,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 			})
 		}
 	})
-	// Rules that change with no delivery are the rules of the next decision: the pass reads them
-	// from GitHub, with no restart and no stored copy to refresh, and holds #1's facts, read under
-	// the old rules, unread until a readiness read (here the census's) reads them again.
 	t.Run("rules_change_without_a_delivery_reach_the_next_decision", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -148,11 +126,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		h.Pass()
 		requireNewCheckMissing(t, h, head, before)
 	})
-	// A read of the rules that fails judges no pull request: #1's decision is unread, which admits
-	// no group, and the pass stores when to read again. A pass before that time, as a wake starts,
-	// reads no rules and keeps #1 unread. The pass at that time reads the rules again and decides
-	// under them. #1's facts are read under the new rules first, so the failed read is the one
-	// reason the pass cannot judge it.
 	t.Run("failed_read_admits_nothing_and_is_read_again_at_the_stored_time", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -179,8 +152,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		if now := h.Clock.Now(); retryAt == nil || !retryAt.After(now) || retryAt.After(now.Add(time.Minute)) {
 			t.Fatalf("after a failed read of the rules the pass stored the next try %v; want within a minute after %s", retryAt, now)
 		}
-		// The harness's clock runs with the wall clock: the early pass starts from the time the
-		// failed pass started, so it runs before the stored time however long the failed pass took.
 		h.Clock.Set(start)
 		h.Pass()
 		if early, _ := h.GitHub.RulesReads(); early != failed {
@@ -284,10 +255,6 @@ func TestARulesReadStartedWithinTheSettleOfAWakeKeepsTheRulesUnreadWhenRecordedL
 	h, _ := readyUnderRules(t)
 	h.Pass()
 	h.DeliverRuleset(false)
-	// During the read the wake moves back so that its settle margin ends at that moment, on the
-	// database's clock: the margin has not passed at the read's start, which came before, and has
-	// passed when the window records the answer, which comes after. The rules change during the
-	// read, so the row shows that the window recorded the answer.
 	h.GitHub.DuringRulesRead(func() {
 		h.Exec(`update merge_window_readiness_policy_fences set recorded_at = clock_timestamp() - $2::float8 * interval '1 second'
 			where repo = $1`, mergewindowtest.Repo, mergewindow.RulesSettle.Seconds())
@@ -398,8 +365,6 @@ func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 	}
 }
 
-// rulesOnlyReader reads the rules as the reader it holds does and records none: it is no
-// mergewindow.BranchRulesRecorder.
 type rulesOnlyReader struct{ mergewindow.BranchRulesReader }
 
 // A rules reader that records no rules leaves the repository's recorded rules unread after a

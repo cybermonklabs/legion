@@ -460,11 +460,6 @@ _GROUP_CI_PARTS = {
 }
 
 # keep
-# Each case of TestMergeBotStagingRuntime starts its own Dispatch server, and the cases run at once.
-# These subtests run in small targets of their own, so that each target runs fewer servers at once.
-# The land subtest stays in dispatch_merge_bot_runtime_test: its skip-merge control waits a whole
-# minute for a landing, and a small target's 60 s deadline stops each wait at about 45 s.
-# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check. Red has two targets below.
 _MERGE_BOT_RUNTIME_PARTS = {
     "group": dict(name = "dispatch_merge_bot_runtime_group_test"),
     "inactive": dict(name = "dispatch_merge_bot_runtime_inactive_test"),
@@ -484,9 +479,6 @@ _MERGE_BOT_RUNTIME_PARTS = {
 }
 
 # keep
-# The red subtest starts seven servers at once, one for each case.
-# dispatch_merge_bot_runtime_red_metadata_test runs these three cases, and
-# dispatch_merge_bot_runtime_red_test runs the others.
 _RED_METADATA_CASES = [
     "incomplete",
     "missing",

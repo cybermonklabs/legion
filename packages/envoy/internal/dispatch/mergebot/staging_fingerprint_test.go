@@ -166,7 +166,6 @@ func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t 
 	w := newBotWindow(t, mergebot.ModeStage)
 	builder := &stagingBuilder{runs: &stagingPushRuns{}}
 	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
-	// The bot records the group of its judgment and, with no builder yet, starts no staging.
 	w.bot.Stagings, w.bot.StagingGitHub, w.bot.Tokens = w.store, reads, &stagingTokens{}
 	owner := w.h.Evaluator
 	w.h.Pass()
@@ -179,8 +178,6 @@ func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t 
 	if _, _, active, err := w.store.InFlightStaging(ctx, mergewindowtest.Repo); err != nil || active {
 		t.Fatalf("setup: with no builder the owner's bot started a staging (%t, %v)", active, err)
 	}
-	// Another replica, new to the repository, judges the same input, records the same group under
-	// its later judgment, and leaves.
 	peerBot := &mergebot.Bot{Modes: w.bot.Modes, GroupSizes: w.bot.GroupSizes, Store: w.store, GitHub: w.gh, Now: w.h.Clock.Now,
 		Results: w.bot.Results, Stagings: w.store, StagingGitHub: reads, Tokens: &stagingTokens{}}
 	peer := replicaOf(t, owner)
@@ -210,10 +207,6 @@ func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t 
 	w.requireHooked(t, "the owner's pass of an input it judged last", 2)
 }
 
-// replicaOf is the evaluator of another replica of owner's window: a new Evaluator that holds each
-// exported field of owner, its configuration, and none of its state. The caller wires the hooks of
-// the replica's own bot (OnEvaluation, OnPass, WantsJudgement). It fails the test where owner reads
-// no rules, as a replica that judges under other rules judges another input.
 func replicaOf(t *testing.T, owner *mergewindow.Evaluator) *mergewindow.Evaluator {
 	t.Helper()
 	if owner.Rules == nil {

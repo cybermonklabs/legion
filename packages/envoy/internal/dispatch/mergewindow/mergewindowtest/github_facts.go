@@ -78,10 +78,6 @@ func RulesVersion(rules mergewindow.GitHubReadinessRules) string {
 	return rulesVersionOf(rulesBodyOf(rules.Required, rules.Checks.CheckApps, rules.Reviews, rules.Checks))
 }
 
-// rulesBodyOf is GitHub's answer for the rules of a branch that require the checks required, each
-// pinned to its Apps in apps (a required check with none unpinned), and reviews: a
-// required_status_checks rule and a pull_request rule, with the merge methods and a merge_queue rule
-// of checks where it has them.
 func rulesBodyOf(required []string, apps map[string][]int64, reviews mergewindow.ReviewRules, checks mergewindow.BranchRules) []any {
 	contexts := make([]map[string]any, 0, len(required))
 	for _, name := range required {
@@ -114,7 +110,6 @@ func rulesBodyOf(required []string, apps map[string][]int64, reviews mergewindow
 	return rules
 }
 
-// rulesVersionOf is the Version githubapp.BranchRulesOf gives the rules body answers.
 func rulesVersionOf(body []any) string {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -159,15 +154,11 @@ func (g *GitHub) PinCheck(name string, apps ...int64) {
 	g.requiredCheckApps[name] = slices.Clone(apps)
 }
 
-// rulesBody is the rules GitHub applies to its default branch, as its rules endpoint answers them:
-// the required checks, each pinned to its Apps, and a pull_request rule. The caller holds g.mu.
 func (g *GitHub) rulesBody() []any {
 	return rulesBodyOf(g.requiredChecks, g.requiredCheckApps, mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwnerReview},
 		mergewindow.BranchRules{})
 }
 
-// rulesVersion is the Version a read of rulesBody gives (githubapp.BranchRulesOf), which a readiness
-// read records with the facts it reads under them. The caller holds g.mu.
 func (g *GitHub) rulesVersion() string {
 	return rulesVersionOf(g.rulesBody())
 }
