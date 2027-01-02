@@ -189,6 +189,8 @@ _APPROVAL_LAUNCH_CASES = {
     "daemon_approval_launch_case5_test": "case5_person_approval_dismissed",
     "daemon_approval_launch_case6_test": "case6_other_reviewer_requests_changes",
     "daemon_approval_launch_case7_test": "case7_reviewing_agent_commit",
+    "daemon_approval_launch_case8_test": "case8_forward_merge_of_main_with_conflicting_parents",
+    "daemon_approval_launch_case9_test": "case9_forward_merge_of_main_with_b_go_edit",
 }
 
 PART_TESTS = (
