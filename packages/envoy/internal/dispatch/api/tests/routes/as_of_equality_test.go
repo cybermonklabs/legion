@@ -29,10 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const equalityGroups = 4
+const equalityGroups = 8
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it are the check
-// t-routes, each on every fourth route: each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the seven after it are the check
+// t-routes, each on every eighth route: each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of three callers: alice, bob and a token with no person. Every
 // read at the cut is made first, once the world has settled and the event horizon has reached it;
 // the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -69,7 +69,7 @@ const equalityGroups = 4
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 //
-// Two of the four tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
+// Some of the eight tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
 // that never searched: each test makes one search before its reads at the cut. The first test also
 // fails for a composed route of the class that has no row.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, group int) {
