@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -876,6 +877,37 @@ bun_output(
         "release-one-pi-envoy-plugin",
     ],
     tools = ["//bazel/tools:jq"],
+)
+
+bun_output(
+    name = "readback_publish_release_one_base",
+    srcs = [
+        "test/readback-publish-build.ts",
+        "@legion_release_one_base_42f3fd73//:root_package_json",
+        "@legion_release_one_base_42f3fd73//:srcs",
+    ],
+    command = [
+        "bun",
+        "packages/envoy-client/test/readback-publish-build.ts",
+        "base",
+        PINS["RELEASE_ONE_BASE_COMMIT"],
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
+bun_output(
+    name = "readback_publish_tree",
+    srcs = [
+        "test/readback-publish-build.ts",
+        ":srcs",
+    ],
+    command = [
+        "bun",
+        "packages/envoy-client/test/readback-publish-build.ts",
+        "tree",
+        "checkout",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [

@@ -354,6 +354,7 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	if kind == heldClose {
 		p.whileTheCloseIsHeld(func() { read(taken) })
 		taken = intake.IssueHint{Issue: p.issue, Revision: revision + 1, Event: event + 1, Kind: "pull_request.finalized", Reload: true}
+		p.dispatch.storeHinted(taken)
 	}
 	read(taken)
 	closed := readIssue(p.t, p.st.Pool(), p.issue)

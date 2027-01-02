@@ -131,6 +131,9 @@ type Consumers struct {
 	openFailed     bool
 	positionMu     sync.Mutex
 	coverage       coverageBackoff
+
+	parkedMu sync.Mutex
+	parked   map[string]map[uint64]string
 }
 
 type intakeLane struct {
@@ -211,6 +214,9 @@ func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerCo
 			}
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
+			if row.Dispatch {
+				config.MaxAckPending = dispatchMaxAckPending
+			}
 			switch {
 			case split:
 				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
@@ -377,8 +383,11 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 		FilterSubjects: filters,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
+		MaxAckPending:  dispatchMaxAckPending,
 	}
 }
+
+const dispatchMaxAckPending = -1
 
 func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
 	for _, project := range projects {
@@ -463,6 +472,7 @@ func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
 	return stored.Durable == written.Durable && stored.FilterSubject == written.FilterSubject &&
 		slices.Equal(slices.Sorted(slices.Values(consumerFilters(stored))), slices.Sorted(slices.Values(consumerFilters(written)))) &&
 		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&
+		(written.MaxAckPending == 0 || stored.MaxAckPending == written.MaxAckPending) &&
 		stored.DeliverPolicy == written.DeliverPolicy && stored.OptStartSeq == written.OptStartSeq &&
 		sameTime(stored.OptStartTime, written.OptStartTime)
 }
@@ -696,10 +706,11 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s info: %w", name, err)
 	}
 	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(fence.selection, info)}
-	if info.NumAckPending == 0 {
+	settled := info.NumAckPending == 0 || c.onlyParkedPending(info)
+	if settled {
 		position.CoveredThrough = int64(info.Delivered.Stream)
 	}
-	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && info.NumAckPending == 0 &&
+	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && settled &&
 		c.dispatchCovers(ctx, info, fence, position, barrier) {
 		position.CoveredThrough = barrier.sequence
 	}
@@ -781,6 +792,10 @@ func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, recon
 	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, nil, err
+	}
+	if !position.Idle && info.NumPending == 0 && c.onlyParkedPending(info) {
+		position.CoveredThrough = int64(info.Delivered.Stream)
+		return position, info, nil
 	}
 	if !position.Idle {
 		position, err = c.busyLanePosition(ctx, position, info)

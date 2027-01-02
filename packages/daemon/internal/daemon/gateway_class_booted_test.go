@@ -449,10 +449,16 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 		t.Fatalf("the stored event %s names no number: %v", eventID, err)
 	}
 	reads := len(r.board.idReadsOf(id))
-	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
-	testwait.Eventually(t, "the daemon to read the older event "+eventID+" again", func() bool {
-		return len(r.board.idReadsOf(id)) > reads
+	dispatchAcknowledged(t, r.js, r.cfg.Project, func() uint64 {
+		seq, err := putEnvelopeAt(r.js, subject, "dispatch", eventID, string(stored))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
 	})
+	if again := len(r.board.idReadsOf(id)); again != reads {
+		t.Fatalf("the daemon read the older event %s %d more times after it came again, want no new lookup of a duplicate", eventID, again-reads)
+	}
 	var issue api.Issue
 	if testwait.Holds(liveSettle, testwait.Poll, func() bool {
 		issue = r.d.state().Issues[running]

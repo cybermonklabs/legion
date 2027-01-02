@@ -967,6 +967,7 @@ exports_files(
     ["dispatch-build-pins.txt"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
@@ -1056,6 +1057,7 @@ dispatch_release_build(
     source = "@dispatch_release_one_source//:release",
     tags = ["manual"],
     visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
@@ -1066,7 +1068,10 @@ dispatch_release_listener_build(
     commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
     source = "@dispatch_release_one_listener_source//:release",
     tags = ["manual"],
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 # A release that holds the migrations the newest baseline covers.
@@ -1079,6 +1084,15 @@ dispatch_release_build(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+dispatch_release_build(
+    name = "dispatch_dependency_wake_earlier_release",
+    commit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d",
+    recipe = dispatch_release_recipe("dispatch_dependency_wake_earlier_source"),
+    source = "@dispatch_dependency_wake_earlier_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 genrule(

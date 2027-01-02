@@ -1,0 +1,142 @@
+{
+  "//packages/daemon/internal/daemon:composed_outside_verified_close_test": [
+    "TestComposedWorkflowsLive/outside-verified-close"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_notice_test": [
+    "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_withheld_gap_test": [
+    "TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_withheld_test": [
+    "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_both_reads_lag_test": [
+    "TestReadbackRetriesWhileBothReadsLag"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_claimed_parent_change_test": [
+    "TestReadbackQueuesNoRootForAParentChangeOnlyTheNoticeClaims"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_copied_payload_test": [
+    "TestReadbackAppliesACopiedPayloadOnlyOnceItsIDIsStored"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_current_test": [
+    "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_earlier_test": [
+    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_pre_v62_8_test": [
+    "TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_source_test": [
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/current",
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/earlier"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_duplicate_after_catch_up_test": [
+    "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_failed_history_test": [
+    "TestReadbackRetriesAFailedHistoryRead"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_failed_lookup_test": [
+    "TestReadbackRetriesAFailedEventLookup"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_false_future_sequence_test": [
+    "TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_forged_no_work_test": [
+    "TestReadbackAForgedEventChangesNoWorkAndMakesNoReceipt"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_forged_warning_test": [
+    "TestReadbackWarnsAndAcknowledgesEachForgedEventAtAVisibleRevision"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_genuine_after_forged_test": [
+    "TestReadbackTakesTheGenuineEventOnceAfterAForgedEvent"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_held_issue_read_test": [
+    "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_frees_work_test": [
+    "TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_restart_test": [
+    "TestReadbackARestartDuringTheRetryLosesNoNotice"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_unacked_test": [
+    "TestReadbackALaggingNoticeStaysUnacknowledgedUntilItsEventTakesEffect"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_snapshot_test": [
+    "TestReadbackRetriesWhileTheSnapshotLags"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_other_issue_event_test": [
+    "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_rank_foreign_genuine_test": [
+    "TestReadbackRankGenuineForeignEventUnderTheAbsentIDInvalidatesOnce"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_rank_future_update_test": [
+    "TestReadbackRankFutureUpdateGivesUpWithoutReceiptThenItsGenuineEventInvalidatesOnce"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_rank_gap_foreign_test": [
+    "TestReadbackRankGapAndAbsentForeignEventWarnAndLeaveTheDecisionValid"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_retrying_notice_test": [
+    "TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_flag_test": [
+    "TestReadbackRoleWakeEarlierWakeNamesTheRetentionFlagOnlyOnAKept202EarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_approver_test": [
+    "TestReadbackOpensTheGateOnlyForTheStoredPersonsApproval"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_changes_reason_test": [
+    "TestReadbackTellsTheStoredActorAndReasonOfARequestForChanges"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_lifecycle_test": [
+    "TestReadbackTakesTheStoredLifecycleLabelsAndPriority"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_parent_change_test": [
+    "TestReadbackQueuesTheRootsOfAParentChangeOnlyDispatchStores"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_responder_test": [
+    "TestReadbackRecordsTheStoredResponderOfAnAnswer"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_sequence_test": [
+    "TestReadbackTakesTheStoredSequenceAndStatusOverTheNotice"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_stored_type_test": [
+    "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_many_retrying_notices_test": [
+    "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork"
+  ]
+}

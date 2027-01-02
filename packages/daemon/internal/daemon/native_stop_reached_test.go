@@ -180,32 +180,21 @@ func requireMissingStopWarning(t *testing.T, r *busRig) {
 	defer consumers.Close()
 
 	r.handled(r.publish(missing))
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("the issue worker tried to apply the snapshot %d times; want the failure and the retry", got)
+	if got := attempts.Load(); got != 0 {
+		t.Fatalf("the issue worker tried to apply the snapshot %d times; want none: Dispatch stores no event %d at the revision it shows", got, missing.ID)
 	}
-	if got := r.board.idReadsOf(missing.ID); len(got) != 2 || got[0].Issue != key || got[1].Issue != key {
-		t.Fatalf("Dispatch read the missing stop %d as %v; want two reads of %s", missing.ID, got, key)
+	if got := r.board.idReadsOf(missing.ID); len(got) != 1 || got[0].Issue != key {
+		t.Fatalf("Dispatch read the missing stop %d as %v; want one read of %s", missing.ID, got, key)
 	}
 	subject := dispatchSubject(key, missing.Type)
-	if drops := r.lines(intake.DispatchEventNotStoredLine, map[string]any{"event_id": intake.DispatchEventID(missing.ID)}); len(drops) != 1 {
-		t.Fatalf("the missing stop produced %d drop warnings: %v; want one after the retry", len(drops), drops)
-	}
 	if line := r.assertOneNotStoredWarning(subject, missing.ID); line["project"] != "" {
 		t.Fatalf("the missing stop's warning says project %v, want the empty project of an issue event: %v", line["project"], line)
 	}
 	retryEvent := float64(missing.ID)
-	dropEvent := intake.DispatchEventID(missing.ID)
-	var warnings []map[string]any
 	for _, line := range loggedMessages(t, r.logs.String(), "intake: ") {
-		isDrop := line["msg"] == intake.DispatchEventNotStoredLine && line["event_id"] == dropEvent
-		if line["subject"] == subject && (line["event"] == retryEvent || isDrop) {
-			warnings = append(warnings, line)
+		if line["subject"] == subject && line["event"] == retryEvent {
+			t.Fatalf("the missing stop at a visible revision was returned for retry: %v; want it warned and acknowledged at once", line)
 		}
-	}
-	if len(warnings) != 2 || warnings[0]["event"] != retryEvent || warnings[0]["level"] != "WARN" ||
-		warnings[0]["delivered"] != float64(1) ||
-		warnings[1]["msg"] != intake.DispatchEventNotStoredLine {
-		t.Fatalf("warnings for %s = %v; want a retry warning followed by a drop warning", subject, warnings)
 	}
 	if r.processed(missing.ID) {
 		t.Fatalf("the missing stop %d was recorded as applied", missing.ID)

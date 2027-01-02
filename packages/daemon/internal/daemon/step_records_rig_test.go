@@ -61,6 +61,7 @@ type stepRecordsRig struct {
 	heldOutbox       outboxHold
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	resumeHold       atomic.Pointer[func(ctx context.Context) error]
+	promptTap        atomic.Pointer[func(c *stepClaimant, prompt shimwire.Prompt)]
 	confirmations    taskConfirmations
 	clock            supervise.Clock
 	environ          []string
@@ -1196,6 +1197,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			if busy {
 				reply(busyAnswer(f))
 				continue
+			}
+			if tap := c.r.promptTap.Load(); tap != nil {
+				(*tap)(c, f)
 			}
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			if c.workAlone(sh, d, reply, f) {

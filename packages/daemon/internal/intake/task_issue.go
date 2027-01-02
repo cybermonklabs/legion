@@ -146,7 +146,7 @@ func (p taskLifecyclePayload) changesPriority() bool {
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
 
 func (hint IssueHint) namesEvent(event dispatchEvent) bool {
-	return hint.Issue == event.IssueKey && hint.Event == event.ID && hint.Revision == event.Seq && hint.Kind == event.Type
+	return hint.Issue == event.IssueKey && hint.Event == event.ID
 }
 
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
@@ -159,7 +159,7 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
 	if !hint.namesEvent(event) {
-		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+		return dispatchEvent{}, false, nil
 	}
 	return event, true, nil
 }
@@ -178,8 +178,8 @@ func (e *DispatchEventNotStoredError) Error() string {
 }
 
 // DispatchEventUnconfirmedError reports a workflow read that has yet to reach the notification's
-// revision. When this is the worker's only failure and the notification is old enough, intake
-// checks the event by ID and drops the notification if Dispatch does not store it.
+// revision. Intake returns such a notification for retry without acknowledging it, however long the
+// workflow lags, and counts it as read through for the Dispatch consumer's position while it waits.
 type DispatchEventUnconfirmedError struct {
 	Issue    string
 	Event    int64
@@ -190,8 +190,6 @@ type DispatchEventUnconfirmedError struct {
 func (e *DispatchEventUnconfirmedError) Error() string { return e.Err.Error() }
 
 func (e *DispatchEventUnconfirmedError) Unwrap() error { return e.Err }
-
-const unconfirmedNotificationAge = 10 * time.Second
 
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
@@ -1552,6 +1550,32 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	if event.Type == "" || event.Seq <= 0 {
 		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
+	return issueEventHint(key, event)
+}
+
+// StoredIssueHint is the hint that the event raw, which Dispatch stores for issue under id, makes in
+// place of a notification's claim: the stored type, sequence and payload decide. It reports false
+// where raw is an event of another issue or id.
+func StoredIssueHint(issue string, id int64, raw json.RawMessage) (IssueHint, bool, error) {
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return IssueHint{}, false, fmt.Errorf("decode Dispatch event %d of %s: %w", id, issue, err)
+	}
+	if event.IssueKey != issue || event.ID != id {
+		return IssueHint{}, false, nil
+	}
+	if event.Type == report.TaskDependencyChangedEvent {
+		return IssueHint{Issue: issue, Event: id, Kind: event.Type, Reload: true}, true, nil
+	}
+	if event.Type == "" || event.Seq <= 0 {
+		return IssueHint{}, true, fmt.Errorf("Dispatch event %d of %s names no issue revision", id, issue)
+	}
+	hint, err := issueEventHint(issue, event)
+	return hint, true, err
+}
+
+func issueEventHint(key string, event dispatchEvent) (IssueHint, error) {
+	hint := IssueHint{Issue: key, Revision: event.Seq, Event: event.ID, Kind: event.Type}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
@@ -1592,23 +1616,26 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
-		if unstored {
+		if c.unstoredNotification(hint, err) {
+			c.unpark(metadata)
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "project", "", "seq", hint.Revision, "dispatch_answer", "[]")
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
 		}
-		if readErr != nil {
-			err = errors.Join(err, readErr)
-		}
 		if err != nil {
+			if c.lagging(hint, err) {
+				c.park(metadata, hint.Issue)
+			} else {
+				c.unpark(metadata)
+			}
 			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
 				"intake: the issue worker could not settle the notification and is returning it for retry", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
+		c.unpark(metadata)
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
@@ -1617,7 +1644,9 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
-func soleIssueNotificationError(err error) error {
+// SoleIssueNotificationError is the missing or unconfirmed event that err holds as its only cause,
+// and nil where err holds none or holds another failure beside it.
+func SoleIssueNotificationError(err error) error {
 	for err != nil {
 		switch cause := err.(type) {
 		case *DispatchEventNotStoredError, *DispatchEventUnconfirmedError:
@@ -1635,26 +1664,54 @@ func soleIssueNotificationError(err error) error {
 	return nil
 }
 
-func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
+func (c *Consumers) unstoredNotification(hint IssueHint, err error) bool {
 	if hint.Event <= 0 || hint.Revision <= 0 || !projectIssueKey(hint.Issue, c.spec.Project) {
-		return false, nil
+		return false
 	}
-	names := func(issue string, event, revision int64) bool {
-		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
+	cause, ok := SoleIssueNotificationError(err).(*DispatchEventNotStoredError)
+	return ok && cause != nil && cause.Issue == hint.Issue && cause.Event == hint.Event && cause.Revision == hint.Revision
+}
+
+func (c *Consumers) lagging(hint IssueHint, err error) bool {
+	if hint.Event <= 0 || hint.Revision <= 0 || !projectIssueKey(hint.Issue, c.spec.Project) {
+		return false
 	}
-	switch cause := soleIssueNotificationError(err).(type) {
-	case *DispatchEventNotStoredError:
-		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
-	case *DispatchEventUnconfirmedError:
-		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
-			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
-			return false, nil
+	cause, ok := SoleIssueNotificationError(err).(*DispatchEventUnconfirmedError)
+	return ok && cause != nil && cause.Issue == hint.Issue && cause.Event == hint.Event && cause.Revision == hint.Revision
+}
+
+func (c *Consumers) park(metadata *jetstream.MsgMetadata, issue string) {
+	c.parkedMu.Lock()
+	defer c.parkedMu.Unlock()
+	if c.parked == nil {
+		c.parked = make(map[string]map[uint64]string)
+	}
+	if c.parked[metadata.Consumer] == nil {
+		c.parked[metadata.Consumer] = make(map[uint64]string)
+	}
+	c.parked[metadata.Consumer][metadata.Sequence.Stream] = issue
+}
+
+func (c *Consumers) unpark(metadata *jetstream.MsgMetadata) {
+	c.parkedMu.Lock()
+	defer c.parkedMu.Unlock()
+	delete(c.parked[metadata.Consumer], metadata.Sequence.Stream)
+}
+
+func (c *Consumers) onlyParkedPending(info *jetstream.ConsumerInfo) bool {
+	c.parkedMu.Lock()
+	defer c.parkedMu.Unlock()
+	waiting := 0
+	for seq := range c.parked[info.Name] {
+		if seq <= info.AckFloor.Stream {
+			delete(c.parked[info.Name], seq)
+			continue
 		}
-		_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-		return readErr == nil && !found, readErr
-	default:
-		return false, nil
+		if seq <= info.Delivered.Stream {
+			waiting++
+		}
 	}
+	return waiting > 0 && waiting == info.NumAckPending
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {

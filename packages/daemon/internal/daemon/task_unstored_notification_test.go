@@ -36,9 +36,10 @@ func (b *countedEventBoard) IssueEvent(_ context.Context, issue string, id int64
 
 // TestANotificationAheadOfTheWorkflowReadIsAnsweredUnconfirmed: a notification names event 7005 of
 // LEGION-7 at revision 5, and Dispatch's workflow read of LEGION-7 shows revision 4. The issue worker
-// reads no event for it and answers that the event is unconfirmed, so the intake gives the
-// notification back and asks Dispatch about the event only once the notification is old. A wake that
-// names no event, and a notification of another project's issue, keep the plain answer.
+// reads the event by issue and ID once, finds none, and answers that the event is unconfirmed with
+// the result of that read, so the intake gives the notification back and does not ask Dispatch again.
+// A wake that names no event, and a notification of another project's issue, read no event and keep
+// the plain answer.
 func TestANotificationAheadOfTheWorkflowReadIsAnsweredUnconfirmed(t *testing.T) {
 	t.Parallel()
 	const project = "LEGION"
@@ -66,60 +67,44 @@ func TestANotificationAheadOfTheWorkflowReadIsAnsweredUnconfirmed(t *testing.T) 
 			if got := errors.As(err, &unconfirmed); got != tc.unconfirmed {
 				t.Fatalf("the reconcile of %s answered %v; want an unconfirmed answer = %t", tc.hint.Issue, err, tc.unconfirmed)
 			}
-			if tc.unconfirmed && (unconfirmed.Issue != tc.hint.Issue || unconfirmed.Event != tc.hint.Event || unconfirmed.Revision != tc.hint.Revision) {
-				t.Fatalf("the unconfirmed answer names event %d of %s at revision %d; want the notification's, %d of %s at %d",
-					unconfirmed.Event, unconfirmed.Issue, unconfirmed.Revision, tc.hint.Event, tc.hint.Issue, tc.hint.Revision)
+			var want []liveDispatchIDRead
+			if tc.unconfirmed {
+				want = []liveDispatchIDRead{{Issue: tc.hint.Issue, ID: tc.hint.Event}}
+				if unconfirmed.Issue != tc.hint.Issue || unconfirmed.Event != tc.hint.Event || unconfirmed.Revision != tc.hint.Revision {
+					t.Fatalf("the unconfirmed answer names event %d of %s at revision %d; want the notification's, %d of %s at %d",
+						unconfirmed.Event, unconfirmed.Issue, unconfirmed.Revision, tc.hint.Event, tc.hint.Issue, tc.hint.Revision)
+				}
 			}
-			if len(board.reads) != 0 {
-				t.Fatalf("the reconcile of a notification ahead of the workflow read read events by id %v; want none", board.reads)
+			if !slices.Equal(board.reads, want) {
+				t.Fatalf("the reconcile of a notification ahead of the workflow read read events by id %v; want %v", board.reads, want)
 			}
 		})
 	}
 }
 
-type failedCloseIssueRead struct {
-	record.Store
-	err error
-}
-
-func (r failedCloseIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
-	return nil, r.err
-}
-
-// failedLaterIssueRead answers the first read of an issue, the task notices' read, with no issue,
-// and fails each later read, such as the read for the committed close.
-type failedLaterIssueRead struct {
+type countedFailedIssueRead struct {
 	record.Store
 	err   error
 	reads *atomic.Int32
 }
 
-func (r failedLaterIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
-	if r.reads.Add(1) == 1 {
-		return nil, nil
-	}
+func (r countedFailedIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
+	r.reads.Add(1)
 	return nil, r.err
 }
 
-func failedEveryIssueRead(err error) record.Store { return failedCloseIssueRead{err: err} }
-
-func requireMissingEventKeepsCloseReadFailure(t *testing.T) {
-	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
+func requireAbsentEventDoesNoCloseWork(t *testing.T) {
+	checkAbsentEventDoesNoCloseWork(t, intake.IssueHint{
 		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true,
-	}, failedEveryIssueRead)
+	})
 }
 
-func TestParentMoveOfADoneIssueKeepsTheCloseReadFailure(t *testing.T) {
-	t.Parallel()
-	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
-		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, ParentChanged: true,
-	}, failedEveryIssueRead)
-}
-
-// TestAMissingEventBesideALaterFailedCloseReadKeepsBoth: the task notices read the issue and find
-// none, so they pass, and the read for the committed close fails later in the reconcile. The
-// answer holds the missing event beside that failure, as where the task notices' own read fails.
-func TestAMissingEventBesideALaterFailedCloseReadKeepsBoth(t *testing.T) {
+// TestAnAbsentEventAtAVisibleRevisionDoesNoCloseWork: a notification names event 7005 of LEGION-7
+// at revision 5, the workflow read shows LEGION-7 done at revision 5, and Dispatch stores no event
+// 7005. The worker answers that the event is not stored and does no work for the notification: it
+// reads no issue for the close, so a failing issue read cannot make the notification retry, and it
+// records no receipt.
+func TestAnAbsentEventAtAVisibleRevisionDoesNoCloseWork(t *testing.T) {
 	t.Parallel()
 	for name, hint := range map[string]intake.IssueHint{
 		"a lifecycle notification": {Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true},
@@ -127,22 +112,22 @@ func TestAMissingEventBesideALaterFailedCloseReadKeepsBoth(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkMissingEventKeepsCloseReadFailure(t, hint, func(err error) record.Store {
-				return failedLaterIssueRead{err: err, reads: new(atomic.Int32)}
-			})
+			checkAbsentEventDoesNoCloseWork(t, hint)
 		})
 	}
 }
 
-func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint, records func(error) record.Store) {
+func checkAbsentEventDoesNoCloseWork(t *testing.T, hint intake.IssueHint) {
 	const project, issue = "LEGION", "LEGION-7"
 	closeReadErr := errors.New("could not read the issue for the committed close")
 	board := &countedEventBoard{}
 	client := laggingWorkflowClient{snapshot: dispatch.WorkflowSnapshot{
 		Issue: issue, Project: project, Revision: 5, Status: record.DoneStatus,
 	}}
+	issueReads := new(atomic.Int32)
+	pool := isolatedOutboxPool(t)
 	q := &taskIssueQueue{client: client, work: &workflowRuntime{
-		pool: isolatedOutboxPool(t), records: records(closeReadErr),
+		pool: pool, records: countedFailedIssueRead{err: closeReadErr, reads: issueReads},
 		dispatch: board, dispatchProject: project,
 	}}
 	err := q.reconcile(t.Context(), hint)
@@ -153,7 +138,14 @@ func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint,
 	if !errors.As(err, &notStored) || notStored.Issue != issue || notStored.Event != 7005 || notStored.Revision != 5 {
 		t.Fatalf("the worker answered %v; want the missing event 7005 of %s at revision 5", err, issue)
 	}
-	if !errors.Is(err, closeReadErr) {
-		t.Fatalf("the worker answered %v; want it to retain the independent close read failure", err)
+	if errors.Is(err, closeReadErr) || issueReads.Load() != 0 {
+		t.Fatalf("the worker answered %v after %d issue reads; want no issue read for a notification whose event Dispatch does not store", err, issueReads.Load())
+	}
+	var receipts int
+	if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where event_id = $1`, intake.DispatchEventID(7005)).Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	if receipts != 0 {
+		t.Fatalf("the notification of absent event 7005 left %d receipts; want none", receipts)
 	}
 }

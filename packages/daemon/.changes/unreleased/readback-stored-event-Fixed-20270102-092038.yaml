@@ -1,0 +1,18 @@
+kind: Fixed
+body: >-
+  The issue worker now takes a numbered Dispatch notice's effect from the event that Dispatch stores
+  under the notice's issue and event ID: the stored type, actor, sequence and payload decide, not the
+  notice. It reads that event once, before it waits for the issue's workflow. A notice whose event is
+  absent while the workflow shows its revision is warned about and acknowledged with no work and no
+  receipt. A settled notice gets a receipt, so a duplicate makes no lookup and no effect. A notice
+  ahead of a lagging workflow, or one whose read fails, stays unacknowledged on the bus and comes back
+  with a backoff of at most thirty seconds, with no age limit, until its event takes effect or is shown
+  absent; a restart redelivers it. While such a notice waits on its workflow, the Dispatch consumer's
+  position counts it as read, so it holds no admission of later work. A notice that retries no longer
+  delays a later notice of the same issue, and a plain reload of an issue, such as an operator retry's
+  wake, no longer waits behind two numbered notices of it. The Dispatch consumer now sets no limit on
+  unacknowledged notices (MaxAckPending -1), so any number of retrying notices, forged ones included,
+  cannot stop the delivery of later notices.
+time: 2027-01-02T09:20:38Z
+custom:
+    Issue: readback-stored-event

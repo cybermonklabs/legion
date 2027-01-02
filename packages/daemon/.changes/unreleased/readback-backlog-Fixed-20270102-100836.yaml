@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  When the daemon misses a person's, a session's or the controller's move of an issue to Backlog,
+  Icebox or Triage, for example because the move's notice was lost while the broker connection was
+  down, it takes the stop from Dispatch's current facts: the workflow, whose lifecycle names that
+  move and its mover, and the issue row. This holds however many revisions the daemon missed. The
+  stop keeps that mover, and a managing parent's park or an explicit stop keeps its own rules. The
+  daemon reads no event log for it, looks up no missed event by ID and records no receipt keyed by
+  the missed event: it records the stop once for the issue revision it read, and a later delivery of
+  the missed notice stops nothing again.
+time: 2027-01-02T10:08:36Z
+custom:
+    Issue: readback-backlog

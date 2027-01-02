@@ -1,7 +1,9 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
@@ -174,6 +176,97 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+_READBACK_CASES_CHECK = "//packages/daemon/internal/daemon:readback_required_cases_run"
+
+_READBACK_COMPOSED = ["outside-verified-close"]
+
+_READBACK_INTAKE = {
+    "daemon_readback_held_issue_read_test": "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree",
+    "daemon_readback_forged_warning_test": "TestReadbackWarnsAndAcknowledgesEachForgedEventAtAVisibleRevision",
+    "daemon_readback_forged_no_work_test": "TestReadbackAForgedEventChangesNoWorkAndMakesNoReceipt",
+    "daemon_readback_genuine_after_forged_test": "TestReadbackTakesTheGenuineEventOnceAfterAForgedEvent",
+    "daemon_readback_copied_payload_test": "TestReadbackAppliesACopiedPayloadOnlyOnceItsIDIsStored",
+    "daemon_readback_other_issue_event_test": "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor",
+    "daemon_readback_stored_sequence_test": "TestReadbackTakesTheStoredSequenceAndStatusOverTheNotice",
+    "daemon_readback_stored_type_test": "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice",
+    "daemon_readback_stored_approver_test": "TestReadbackOpensTheGateOnlyForTheStoredPersonsApproval",
+    "daemon_readback_stored_responder_test": "TestReadbackRecordsTheStoredResponderOfAnAnswer",
+    "daemon_readback_stored_changes_reason_test": "TestReadbackTellsTheStoredActorAndReasonOfARequestForChanges",
+    "daemon_readback_false_future_sequence_test": "TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing",
+    "daemon_readback_duplicate_after_catch_up_test": "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect",
+    "daemon_readback_failed_lookup_test": "TestReadbackRetriesAFailedEventLookup",
+    "daemon_readback_failed_history_test": "TestReadbackRetriesAFailedHistoryRead",
+    "daemon_readback_lagging_snapshot_test": "TestReadbackRetriesWhileTheSnapshotLags",
+    "daemon_readback_both_reads_lag_test": "TestReadbackRetriesWhileBothReadsLag",
+    "daemon_readback_stored_parent_change_test": "TestReadbackQueuesTheRootsOfAParentChangeOnlyDispatchStores",
+    "daemon_readback_claimed_parent_change_test": "TestReadbackQueuesNoRootForAParentChangeOnlyTheNoticeClaims",
+    "daemon_readback_stored_lifecycle_test": "TestReadbackTakesTheStoredLifecycleLabelsAndPriority",
+    "daemon_readback_retrying_notice_test": "TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue",
+    "daemon_readback_lagging_notice_unacked_test": "TestReadbackALaggingNoticeStaysUnacknowledgedUntilItsEventTakesEffect",
+    "daemon_readback_lagging_notice_frees_work_test": "TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission",
+    "daemon_readback_lagging_notice_restart_test": "TestReadbackARestartDuringTheRetryLosesNoNotice",
+    "daemon_readback_many_retrying_notices_test": "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork",
+}
+
+_READBACK_CLOSE_RANK = {
+    "daemon_readback_rank_foreign_genuine_test": "TestReadbackRankGenuineForeignEventUnderTheAbsentIDInvalidatesOnce",
+    "daemon_readback_rank_future_update_test": "TestReadbackRankFutureUpdateGivesUpWithoutReceiptThenItsGenuineEventInvalidatesOnce",
+    "daemon_readback_rank_gap_foreign_test": "TestReadbackRankGapAndAbsentForeignEventWarnAndLeaveTheDecisionValid",
+}
+
+_READBACK_DEPENDENCY = {
+    "daemon_readback_dependency_earlier_test": "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask",
+    "daemon_readback_dependency_current_test": "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask",
+    "daemon_readback_dependency_source_test": "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
+    "daemon_readback_dependency_pre_v62_8_test": "TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask",
+}
+
+_READBACK_DEPENDENCY_UNLISTED = {
+    "daemon_readback_dependency_earlier_seq_omitted_test": "TestTheEarlierDispatchsDependencyNoticeOmitsTheSequence",
+}
+
+_RELEASE_ONE_DISPATCH = {
+    "LEGION_TEST_RELEASE_ONE_DISPATCH": "//packages/envoy/scripts:dispatch_release_one_base_release",
+}
+
+_READBACK_DEPENDENCY_BUILDS = {
+    "daemon_readback_dependency_earlier_seq_omitted_test": _RELEASE_ONE_DISPATCH,
+    "daemon_readback_dependency_earlier_test": _RELEASE_ONE_DISPATCH,
+    "daemon_readback_dependency_pre_v62_8_test": {
+        "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release",
+    },
+    "daemon_readback_dependency_source_test": _RELEASE_ONE_DISPATCH,
+}
+
+_READBACK_ROLE_WAKE = {
+    "daemon_readback_role_wake_current_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener",
+    "daemon_readback_role_wake_current_current_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedCurrentClientCurrentListener",
+    "daemon_readback_role_wake_current_current_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputCurrentClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_earlier_flag_test": "TestReadbackRoleWakeEarlierWakeNamesTheRetentionFlagOnlyOnAKept202EarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientEarlierListener",
+}
+
+_READBACK_ROLE_WAKE_UNLISTED = {
+    "daemon_readback_role_wake_earlier_earlier_flag_omitted_test": "TestReadbackRoleWakeEarlierWakeOmitsTheRetentionFlagForBoth202And404EarlierClientEarlierListener",
+}
+
+_READBACK_ROLE_WAKE_BUILDS = {
+    "DISPATCH_RELEASE_ONE_LISTENER_BUILD": "//packages/envoy/scripts:dispatch_release_one_listener_release",
+    "READBACK_RELEASE_ONE_BASE_CLIENT": "//packages/envoy-client:readback_publish_release_one_base",
+    "READBACK_TREE_CLIENT": "//packages/envoy-client:readback_publish_tree",
+}
+
+_READBACK_BACKLOG = {
+    "daemon_readback_backlog_notice_test": "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound",
+    "daemon_readback_backlog_withheld_gap_test": "TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts",
+    "daemon_readback_backlog_withheld_test": "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -203,6 +296,13 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
+    + sorted(_READBACK_INTAKE.values())
+    + sorted(_READBACK_CLOSE_RANK.values())
+    + sorted(_READBACK_DEPENDENCY.values())
+    + sorted(_READBACK_DEPENDENCY_UNLISTED.values())
+    + sorted(_READBACK_ROLE_WAKE.values())
+    + sorted(_READBACK_ROLE_WAKE_UNLISTED.values())
+    + sorted(_READBACK_BACKLOG.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -261,6 +361,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
         size = "small",
         timeout = "short",
         of = "step_records_writer_live_test",
+        check = _READBACK_CASES_CHECK if case in _READBACK_COMPOSED else None,
         args = [
             "-test.run",
             run,
@@ -283,6 +384,17 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    required_cases_check(
+        name = "readback_required_cases",
+        cases = "readback_required_cases.json",
+    )
+    sh_binary(
+        name = "readback_required_cases_run",
+        testonly = True,
+        srcs = ["readback-required-cases.sh"],
+        data = [":readback_required_cases"],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
@@ -748,6 +860,168 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_INTAKE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_CLOSE_RANK.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in dict(_READBACK_DEPENDENCY, **_READBACK_DEPENDENCY_UNLISTED).items():
+        builds = _READBACK_DEPENDENCY_BUILDS.get(name, {})
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = None if name in _READBACK_DEPENDENCY_UNLISTED else _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            data = builds.values() + [
+                "//packages/envoy/scripts:dispatch-build-pins.txt",
+            ] if builds else None,
+            deadline = 60,
+            env = daemon_test_env | {
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in builds.items()
+            },
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ] + (["manual"] if name in _READBACK_DEPENDENCY_UNLISTED else []),
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in dict(_READBACK_ROLE_WAKE, **_READBACK_ROLE_WAKE_UNLISTED).items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = None if name in _READBACK_ROLE_WAKE_UNLISTED else _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            data = _READBACK_ROLE_WAKE_BUILDS.values() + [
+                "//packages/envoy-client:srcs",
+                "//packages/envoy/scripts:dispatch-build-pins.txt",
+            ],
+            deadline = 60,
+            env = dict(daemon_test_env, **{
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in _READBACK_ROLE_WAKE_BUILDS.items()
+            }),
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ] + (["manual"] if name in _READBACK_ROLE_WAKE_UNLISTED else []),
+            tools = [
+                "bun",
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _READBACK_BACKLOG.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
             ],
             deadline = 60,
             images = [],

@@ -57,6 +57,7 @@ func TestTaskIssueQueueRereadsTheIssueForItsFinalizedPullRequest(t *testing.T) {
 	defer consumers.Close()
 
 	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", project, issue, kind)
+	r.board.storeEvent(issue, id, payload)
 	through := r.publishEnvelope(subject, dispatchEnvelope(subject, id, payload))
 	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's workflow read", "the existing issue queue should reread the affected issue", applied)
 	if snapshot.Issue != issue || snapshot.Revision != 4 {
