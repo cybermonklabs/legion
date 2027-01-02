@@ -1029,6 +1029,32 @@ func TestAStackNamesALowerLayersPlaceWhereEveryReplayWorldWaitsOnAnother(t *test
 	requireHolderOrFact(t, "the queue of #4 at an older commit", h, v, mergewindow.NotJudged, 2, "the queue of #4")
 }
 
+// TestALowerLayerOutsideTheQueueWaitsOnWhatItsPlaceLeaves: #2 ranks above #1 and conflicts with
+// it, and #2 is stacked on #3, which the merge bot was not asked about. GitHub still owes #3's
+// conflict result, #3's required check runs, and the queue place of #3 is unread. While that place
+// is unread, #3 can be no running holder, so only the queue can land it, and the take of #2 waits
+// on #3's queue place. Where the replay reads #3 in the queue, the bot takes #2, and #2 holds #1.
+// Where it reads #3 outside the queue, #3 may be a running holder once GitHub answers, so the take
+// of #2 waits on that answer, which the place leaves unread. So #1 is Not judged, waiting on #3's
+// queue place, with #2 as the pull request it may make hold #1.
+func TestALowerLayerOutsideTheQueueWaitsOnWhatItsPlaceLeaves(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 30)),
+		pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
+		pull(3, issueAt("ACME", 20), layerOf(7, "main"), func(p *mergewindow.PullRequest) {
+			p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+			p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+			p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+			p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+		}),
+	)
+	s.RunningHolderLimit = 90 * time.Minute
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}}}
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+	requireHolderOrFact(t, "the queue place of #3", h, v, mergewindow.NotJudged, 2, "the queue of #3")
+}
+
 // TestTheReplayTriesTheMergeBotsUnreadAnswerForALowerLayerOnce: #2 and #3 rank above #1 and
 // conflict with it, and #2 is stacked on #3. The merge bot takes #2, and its answer for #3 waits
 // on the results of #3's issue. #3's required checks are reported only at an older head. #3's own
