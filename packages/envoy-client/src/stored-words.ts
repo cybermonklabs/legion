@@ -1,3 +1,4 @@
+import { NO_REQUIREMENTS_GAP } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 
 const NODE_STATES: Readonly<Record<string, string>> = {
@@ -22,5 +23,5 @@ export function nodeStateWord(state: string): string | undefined {
 }
 
 export function coverageGapWords(gap: string): string {
-  return gap === "the spec marks no requirements" ? "the spec marks no statements" : gap;
+  return gap === NO_REQUIREMENTS_GAP ? "the spec marks no statements" : gap;
 }

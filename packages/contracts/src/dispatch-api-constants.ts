@@ -760,6 +760,13 @@ export const RECEIPT_TIMEOUT_CAUSE =
   "The listener didn't answer within the send window; the message may already have been delivered.";
 
 /**
+ * What a spec's coverage answers for a spec that marks no statement. Generated into Go as
+ * `contracts.NoRequirementsGap`, so a reader that puts today's word in its place compares with
+ * the sentence the server writes.
+ */
+export const NO_REQUIREMENTS_GAP = "the spec marks no requirements";
+
+/**
  * The error a delete settles each send of its post still pending with: the post's delete ended
  * the attempt, and nothing more - not whether its frame had already reached the session. Each
  * such attempt also gets a failed receipt carrying it. Generated into Go as

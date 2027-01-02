@@ -133,6 +133,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
+  NO_REQUIREMENTS_GAP,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POSSIBLY_DELIVERED_CAUSES,
@@ -639,6 +640,10 @@ const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
 // session itself. Generated from NO_LIVE_SESSION in packages/contracts so the listener, Dispatch
 // and every reader that keys on the words spell them once.
 const NoLiveSession = ${JSON.stringify(NO_LIVE_SESSION)}
+
+// NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.
+// Generated from NO_REQUIREMENTS_GAP in packages/contracts, which the dispatch command compares with.
+const NoRequirementsGap = ${JSON.stringify(NO_REQUIREMENTS_GAP)}
 
 // DeletedPostDeliveryError is what a delete settles each send of its post still pending with.
 // Generated from DELETED_POST_DELIVERY_ERROR in packages/contracts so the string Dispatch writes

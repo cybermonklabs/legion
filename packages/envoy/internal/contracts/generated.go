@@ -154,6 +154,10 @@ const ReceiptTimeoutCause = "The listener didn't answer within the send window; 
 // and every reader that keys on the words spell them once.
 const NoLiveSession = "no live session"
 
+// NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.
+// Generated from NO_REQUIREMENTS_GAP in packages/contracts, which the dispatch command compares with.
+const NoRequirementsGap = "the spec marks no requirements"
+
 // DeletedPostDeliveryError is what a delete settles each send of its post still pending with.
 // Generated from DELETED_POST_DELIVERY_ERROR in packages/contracts so the string Dispatch writes
 // and the string the dashboard reads a delete's receipts and attempts by cannot drift apart.
