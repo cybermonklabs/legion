@@ -27,8 +27,11 @@ type IssueSessions struct {
 
 // IssueAgent is one agent of an issue inside the window, with the figures SessionDetail gives it
 // save its events, and the sum over the subagents below it, null when the spans could not be read.
+// SessionID is null and Withheld is true for an agent the viewer may not know by name, which has no
+// title either.
 type IssueAgent struct {
-	SessionID        string              `json:"session_id"`
+	SessionID        *string             `json:"session_id"`
+	Withheld         bool                `json:"withheld"`
 	Role             *string             `json:"role"`
 	Title            *string             `json:"title"`
 	Alive            *bool               `json:"alive"`

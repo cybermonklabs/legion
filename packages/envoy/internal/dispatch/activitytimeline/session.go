@@ -13,7 +13,8 @@ import (
 // ErrSessionNotFound means that no issue of the viewer's scope reaches the session: Dispatch's
 // record ties it to none, and none of its spans in the window names one. The session may not
 // exist, may belong to another project, or may be tied only to issues the viewer does not read.
-// The route answers 404 with the same words for each of them.
+// A session the viewer may not know by name (activity.WithheldSessions) is ErrSessionNotFound as
+// well. The route answers 404 with the same words for each of them.
 var ErrSessionNotFound = errors.New("activitytimeline: no issue of the scope reaches the session")
 
 // ErrIssueNotFound means that the issue a read names is not an issue of the viewer's scope. The
@@ -39,7 +40,8 @@ type Read struct {
 // the sessions below it, the reader reads the spans of every session whose spans name one of those
 // issues. It rechecks the scope before it answers: an issue the viewer no longer reads leaves the
 // answer, and a session that no issue reaches then is ErrSessionNotFound; a project the viewer lost
-// is activity.ErrOutOfReach. A failed read of the spans leaves every figure of work unknown beside
+// is activity.ErrOutOfReach. A parent or subagent the viewer may not know by name is left out, and
+// so is each subagent whose parent is one. A failed read of the spans leaves every figure of work unknown beside
 // SpansUnknown; a failed read of the record is an error.
 func Session(ctx context.Context, read Read, session string) (SessionDetail, error) {
 	scope := issueSet(read.Scope.Issues)
@@ -97,9 +99,12 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	if d.Issues, err = read.Record.Issues(ctx, issues); err != nil {
 		return SessionDetail{}, err
 	}
-	titles, err := read.Record.Titles(ctx, read.Scope, []string{session})
+	titles, withheld, err := read.Record.Titles(ctx, read.Scope, kin(session, spans))
 	if err != nil {
 		return SessionDetail{}, err
+	}
+	if withheld[session] {
+		return SessionDetail{}, ErrSessionNotFound
 	}
 	d.Title = titleOf(titles, session)
 	if d.Events, err = read.Record.Events(ctx, read.Scope, session, issues, read.Window, read.Now); err != nil {
@@ -115,7 +120,7 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	}
 	f := spans.figures[session]
 	d.AgentName, d.Role = &f.agentName, roleOf(kept, f.role)
-	if parent, ok := spans.parent[session]; ok {
+	if parent, ok := spans.parent[session]; ok && !withheld[parent] {
 		d.ParentSessionID = &parent
 	}
 	if f.spans > 0 {
@@ -124,7 +129,9 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	}
 	d.Activity, d.Compactions, d.LongestToolCalls, d.Cost, d.CostUnknown = f.activity, f.compactions, f.longest, f.cost, f.costUnknown
 	for _, child := range spans.below(session) {
-		d.Subagents = append(d.Subagents, subagentOf(child, spans))
+		if !withheld[child] && !withheld[spans.parent[child]] {
+			d.Subagents = append(d.Subagents, subagentOf(child, spans))
+		}
 	}
 	return authored(d), nil
 }
@@ -191,6 +198,18 @@ func spansTooMany() *activity.Unknown {
 
 func spansRefused() *activity.Unknown {
 	return activity.NewUnknown(ReasonSpansRefused, "The store did not answer the read of the spans, so no figure of work is known.")
+}
+
+func kin(session string, spans sessionSpans) []string {
+	out := []string{session}
+	if parent, ok := spans.parent[session]; ok {
+		out = append(out, parent)
+	}
+	for _, child := range spans.below(session) {
+		out = append(out, child, spans.parent[child])
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func subagentOf(session string, spans sessionSpans) SessionSubagent {

@@ -102,7 +102,7 @@ func TestTheRecordReadsTheTiesAndEventsOfASessionAtTheCut(t *testing.T) {
 	if want := []string{"issue.claimed"}; !reflect.DeepEqual(kinds, want) {
 		t.Errorf("events of ses-held = %v, want %v: its release came after the cut", kinds, want)
 	}
-	if _, err := record.Titles(ctx, scope, []string{"ses-claim", "ses-held"}); err != nil {
+	if _, _, err := record.Titles(ctx, scope, []string{"ses-claim", "ses-held"}); err != nil {
 		t.Errorf("titles: %v", err)
 	}
 	if issues, err := record.Issues(ctx, []string{"TL-1"}); err != nil || len(issues) != 1 || issues[0].Title != "TL-1" {

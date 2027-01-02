@@ -366,6 +366,7 @@ var refusesEveryDaemon = []string{
 	"GET /api/v2/projects/{key}/issues: a later page by its page_token",
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/privacy-state",
+	"GET /api/v2/sessions/{id}/activity: a session no issue of the project reaches",
 }
 
 func hiddenTargetTests() map[string][]func(*testing.T) {

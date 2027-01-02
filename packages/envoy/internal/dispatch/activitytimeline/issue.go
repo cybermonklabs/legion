@@ -12,8 +12,9 @@ import (
 // ties to the issue and the sessions whose spans name the issue with no agent name; role, when not
 // empty, keeps the agents whose role it is. Each subagent of the issue is counted in the sum of the
 // agent its chain of parents reaches, or in SubagentsParentUnknown when the chain stops at a
-// subagent or at an agent that is not one of the issue's. The reader rechecks the scope before it
-// answers. A failed read of the spans leaves every figure of work unknown beside SpansUnknown; a
+// subagent or at an agent that is not one of the issue's. An agent the viewer may not know by name
+// (activity.WithheldSessions) keeps its row and every figure, with no session ID and no title. The
+// reader rechecks the scope before it answers. A failed read of the spans leaves every figure of work unknown beside SpansUnknown; a
 // failed read of the record is an error.
 func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSessions, error) {
 	if !slices.Contains(read.Scope.Issues, key) {
@@ -71,7 +72,7 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		return IssueSessions{}, ErrIssueNotFound
 	}
 	out.Issue = refs[0]
-	titles, err := read.Record.Titles(ctx, read.Scope, agents)
+	titles, withheld, err := read.Record.Titles(ctx, read.Scope, agents)
 	if err != nil {
 		return IssueSessions{}, err
 	}
@@ -93,10 +94,14 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 			}
 		}
 	}
+	slices.SortFunc(agents, spans.order)
 	for _, session := range agents {
 		f := spans.figures[session]
-		item := IssueAgent{SessionID: session, Role: roleOf(tiesOf[session], f.role), Title: titleOf(titles, session),
+		item := IssueAgent{SessionID: new(session), Role: roleOf(tiesOf[session], f.role), Title: titleOf(titles, session),
 			Activity: []SpanBucket{}, Compactions: []SessionCompaction{}, LongestToolCalls: []SessionToolCall{}}
+		if withheld[session] {
+			item.SessionID, item.Withheld = nil, true
+		}
 		if role != "" && (item.Role == nil || *item.Role != role) {
 			continue
 		}
@@ -116,7 +121,6 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		item.Subagents = &sum
 		out.Items = append(out.Items, item)
 	}
-	slices.SortFunc(out.Items, func(a, b IssueAgent) int { return spans.order(a.SessionID, b.SessionID) })
 	if unknown == nil {
 		sum := subagentSum(unplaced, spans.figures)
 		out.SubagentsParentUnknown = &sum

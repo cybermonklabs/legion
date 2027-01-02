@@ -22,12 +22,12 @@ import (
 // and title of each of keys. Ties answers each session that the record ties to one of issues as it
 // stood at the cut: one that wrote an event on it before the window's end, held its claim, or held
 // one of its roles; sessions, when not nil, keeps only those. Titles answers the stored title of each of sessions that
-// the scope's viewer may know by name. Events answers the events of issues inside the window, and
+// the scope's viewer may know by name, and which of sessions the viewer may not know by name. Events answers the events of issues inside the window, and
 // not after cut, that session wrote, newest first.
 type Record interface {
 	Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 	Ties(ctx context.Context, issues, sessions []string, window activity.Window, cut time.Time) ([]RecordTie, error)
-	Titles(ctx context.Context, scope activity.Scope, sessions []string) (map[string]string, error)
+	Titles(ctx context.Context, scope activity.Scope, sessions []string) (titles map[string]string, withheld map[string]bool, err error)
 	Events(ctx context.Context, scope activity.Scope, session string, issues []string, window activity.Window, cut time.Time) ([]activity.TimelineMark, error)
 }
 
@@ -150,11 +150,12 @@ func (r PGRecord) Ties(ctx context.Context, issues, sessions []string, window ac
 	})
 }
 
-// Titles reads the stored titles of sessions, leaving out each one the viewer may not know by name.
-func (r PGRecord) Titles(ctx context.Context, scope activity.Scope, sessions []string) (map[string]string, error) {
+// Titles reads which of sessions the viewer may not know by name (activity.WithheldSessions) and the
+// stored titles of the others.
+func (r PGRecord) Titles(ctx context.Context, scope activity.Scope, sessions []string) (map[string]string, map[string]bool, error) {
 	withheld, err := activity.WithheldSessions(ctx, r.DB, scope, sessions)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	named := make([]string, 0, len(sessions))
 	for _, session := range sessions {
@@ -162,7 +163,11 @@ func (r PGRecord) Titles(ctx context.Context, scope activity.Scope, sessions []s
 			named = append(named, session)
 		}
 	}
-	return delivery.ResolveSessionTitles(ctx, r.DB, named)
+	titles, err := delivery.ResolveSessionTitles(ctx, r.DB, named)
+	if err != nil {
+		return nil, nil, err
+	}
+	return titles, withheld, nil
 }
 
 var sessionEventTypes = []string{
