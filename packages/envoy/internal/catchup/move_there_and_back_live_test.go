@@ -37,34 +37,47 @@ const sinceTheStoresBegan = 2 * time.Minute
 
 // TestASessionGoesThereAndBackWhileMessagesArrive moves a session to this service and back with the operator's command,
 // and a message arrives at each write of the record. In the end each message came on a path, or the record tells of it.
+// The service refuses the session for as long as the old path serves it. One topic is in the old path's list alone.
 func TestASessionGoesThereAndBackWhileMessagesArrive(t *testing.T) {
 	const session, replaced = "ses_a", "ses_b"
-	ended := contracts.DispatchIssueSubject("ALPHA", "ALPHA-7", ">")
+	brought, onBrought := contracts.DispatchIssueSubject("ALPHA", "ALPHA-7", ">"), eventOf("ALPHA", "ALPHA-7", "{}")
 	h := startFullHubWith(t, []string{moveToolUser()}, session, replaced)
 	h.follows(replaced)
-	j := h.journeyOf(session, h.topicOf(session), ended)
+	j := h.journeyOf(session, h.topicOf(session), brought)
 
-	settled, handedOut, waiting := j.mail(), j.mail(), j.mail()
+	settled, handedOut, waiting, waitingOnBrought := j.mail(), j.mail(), j.mail(), j.arrives(onBrought)
 	j.hearsOnOldPath(2, 1)
-	want := map[uint64][]string{settled: {cameOld}, handedOut: {cameOld, cameNew}, waiting: {cameNew}}
-	for _, number := range j.moves(native.SideNative, func() {}) {
+	want := map[uint64][]string{settled: {cameOld}, handedOut: {cameOld, cameNew}, waiting: {cameNew}, waitingOnBrought: {cameNew}}
+	onTheWayThere := j.moves(native.SideNative, func(next native.Transfer) {
+		if next.Step != native.TransferStepAsk {
+			j.isNotServed()
+		}
+	})
+	for _, number := range onTheWayThere {
 		want[number] = []string{cameNew}
 	}
 
 	h.givesItsList(session)
 	h.leaves(replaced)
 	h.takesOver(session, replaced)
+	want[j.arrives(onBrought)] = []string{cameNew}
 	j.finishes(j.hearsOnNewPath())
 	finished, unfinished := j.mail(), j.mail()
 	page := j.hearsOnNewPath()
 	want[finished], want[unfinished] = []string{cameNew}, []string{cameNew, cameOld}
-	want[j.arrives(eventOf("ALPHA", "ALPHA-7", "{}"))] = []string{topicEnded}
+	want[j.arrives(onBrought)] = []string{topicEnded}
 	want[j.arrives(directTo(replaced))] = []string{leftBehind}
-	h.session(session).insists(native.SessionListStatusStored, leaves(h.bases[session], ended), h.service)
+	h.session(session).insists(native.SessionListStatusStored, leaves(h.bases[session], brought), h.service)
 
-	for _, number := range j.moves(native.SideLegacy, func() { j.finishes(page[:1]) }) {
+	onTheWayBack := j.moves(native.SideLegacy, func(next native.Transfer) {
+		if next.Step == native.TransferStepRead {
+			j.finishes(page[:1])
+		}
+	})
+	for _, number := range onTheWayBack {
 		want[number] = []string{cameOld}
 	}
+	j.isNotServed()
 	for unread := j.unreadOnOldPath(); unread > 0; unread = j.unreadOnOldPath() {
 		j.hearsOnOldPath(unread, unread)
 	}
@@ -117,17 +130,24 @@ func (h *fullHub) journeyOf(session string, topics ...string) *journey {
 	return j
 }
 
-func (j *journey) moves(to native.Side, asTheLoginsEnd func()) (numbers []uint64) {
+func (j *journey) moves(to native.Side, atWrite func(next native.Transfer)) (numbers []uint64) {
 	j.t.Helper()
 	j.atWrite = func(next native.Transfer) {
-		if next.Step == native.TransferStepRead {
-			asTheLoginsEnd()
-		}
+		atWrite(next)
 		numbers = append(numbers, j.mail())
 	}
 	result := j.mover.Run(testwait.Context(j.t), sessionmove.Command{Session: j.id, To: to})
 	require.Equal(j.t, sessionmove.ExitDone, result.Code, result.Text)
 	return numbers
+}
+
+func (j *journey) isNotServed() {
+	j.t.Helper()
+	program := j.session(j.id)
+	program.waits(wholeAfter(native.SessionListResult{}, nil, j.topicOf(j.id)))
+	got := program.asksForMail(native.SessionMailRequest{})()
+	require.NotNil(j.t, got.Refusal, "%+v", got.Result)
+	require.Equal(j.t, native.SessionCallRefusalNoList, got.Refusal.Code)
 }
 
 func (j *journey) record() native.Transfer {
