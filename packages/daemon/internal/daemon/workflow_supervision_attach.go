@@ -88,6 +88,38 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 	return runner
 }
 
+func (w *workflowRuntime) outboxOf(supervision *supervision) *outbox {
+	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
+	runner := w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
+		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
+		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	runner.reportSender = publisher.Send
+	runner.readNoticeSession = publisher.ReadSessionRegistration
+	runner.hold, runner.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	runner.passedStartStop, runner.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
+	runner.readRunReport = w.readRunReport
+	runner.prepareReport = w.prepareReport
+	runner.laneCount = supervision.plan.outboxLaneCount
+	runner.coreClock = supervision.plan.clock
+	runner.beforeStatusWrite, runner.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
+	runner.issueLocks = w.issueLocks
+	runner.release = supervision.plan.release
+	runner.releaseStopped = supervision.releaseStopped
+	runner.gitOrigin = supervision.cfg.GitOrigin
+	runner.alerts, runner.sendAlerts = w.alerts, supervision.alerts
+	runner.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
+	runner.prepareHandover = w.prepareHandover
+	runner.sweepEvery = w.outboxSweep
+	runner.engine = w.engine
+	if w.engine != nil {
+		runner.ownerStepWorkingCopy = func(ctx context.Context, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
+			return w.ownerStepWorkingCopy(ctx, supervision.runtime, supervision.plan.codexIssues, issue, owner, task)
+		}
+	}
+	runner.catchUps = w.catchUps
+	return runner
+}
+
 func (w *workflowRuntime) attach(supervision *supervision) {
 	if pods, ok := supervision.runtime.(interface {
 		VirtualWorkspaceOf(runtime.Locator) (bool, error)
@@ -95,14 +127,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
-	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
-		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
-		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
-	w.outbox.reportSender = publisher.Send
-	w.outbox.readNoticeSession = publisher.ReadSessionRegistration
-	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
-	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
+	w.outbox = w.outboxOf(supervision)
 	w.completeReport = api.NewReportCompleter(api.Options{
 		Pool: w.pool, Record: w.records, Handlers: w.handlers,
 		Project: w.projectID, Completions: w.runner,
@@ -111,37 +136,19 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
 		WorkingCopyArg: w.engine.WorkingCopyArg,
 	})
-	w.outbox.readRunReport = w.readRunReport
-	w.outbox.prepareReport = w.prepareReport
-	w.outbox.laneCount = supervision.plan.outboxLaneCount
-	w.outbox.coreClock = supervision.plan.clock
-	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
-	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
-	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.releaseMark = supervision.plan.release
 	w.taskEnds = supervision.plan.taskEnds
 	w.releaseStopped = supervision.releaseStopped
-	w.outbox.releaseStopped = w.releaseStopped
-	w.outbox.gitOrigin = supervision.cfg.GitOrigin
-	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
-	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
-	w.outbox.prepareHandover = w.prepareHandover
-	w.outbox.sweepEvery = w.outboxSweep
-	w.outbox.engine = w.engine
 	if w.engine != nil {
-		w.outbox.ownerStepWorkingCopy = func(ctx context.Context, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
-			return w.ownerStepWorkingCopy(ctx, supervision.runtime, supervision.plan.codexIssues, issue, owner, task)
-		}
 		supervision.finalKept = w.engine.CountLateFinal
 		supervision.olderPluginTasks = w.olderPluginTasks
 	}
-	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
 		w.outbox.runs = everyLaneButGatewayClass
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
-	supervision.supervisor.deps.RefreshHeld = w.noticeHeldRefresh
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	w.owedWorkerEvents = supervision.supervisor.writeOwedWorkerEvents
 	if w.pauses != nil {
