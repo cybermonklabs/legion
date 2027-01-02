@@ -23,6 +23,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
     "../test-fixtures/src/timer-record.ts": [],
+    "web/scripts/contributions/render.ts": ["web/scripts/contributions/kinds/"],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -84,6 +85,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
+    "web/scripts/contributions/render.ts",
     "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",

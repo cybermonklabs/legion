@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
+import { type AnswerAgentStream, agentStreamTest } from "./agent-stream-test";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -49,7 +50,6 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
-import { answerAgentStream } from "./stack-bus";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -166,8 +166,6 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
-let stopAgentStream: (() => Promise<void>) | undefined;
-
 type Surface = "comment" | "ask" | "message" | "document" | "agent";
 
 interface Written {
@@ -185,7 +183,11 @@ async function showSessionBesideAPrivateProject(sessionID: string, project: stri
   await sql(`insert into session_owners (session_id, login) values ('${sessionID}', 'carol')`);
 }
 
-async function writeEverywhere(text: string, project = "SNIP"): Promise<Written> {
+async function writeEverywhere(
+  answerAgent: AnswerAgentStream,
+  text: string,
+  project = "SNIP"
+): Promise<Written> {
   await setLiveSessions([referenceSession]);
   await showSessionBesideAPrivateProject(SESSION_ID, project);
   const issue = await createIssue({ project, spec: text, title: "Snippets" });
@@ -195,8 +197,7 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
     issue: issue.key,
     message: (await createMessage(issue.key, { body: text })).id,
   };
-  await stopAgentStream?.();
-  stopAgentStream = await answerAgentStream(SESSION_ID, {
+  await answerAgent(SESSION_ID, {
     history: {},
     replay: {
       frames: [
@@ -286,23 +287,18 @@ test.beforeEach(async ({ page }) => {
   await watchSnippetAnswers(page.context());
 });
 
-test.afterEach(async () => {
-  await stopAgentStream?.();
-  stopAgentStream = undefined;
-});
-
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {
   // SLOW(>=2s): opens one surface as two readers and reads four highlighted snippets.
-  test(`a GitHub line link draws its lines in a ${surface} for a reader of a project that names its repository, and a link for another reader`, async ({
-    browser,
-    page,
-  }) => {
-    const pinned = randomBytes(20).toString("hex");
-    await seedSnippets(pinned, { [PATH]: goFile(30) });
-    const written = await writeEverywhere(textAt(pinned));
-    await checkDrawn(await openSurface(page, surface, written), pinned);
-    await checkPlainForBob(browser, surface, written, pinned);
-  });
+  agentStreamTest(
+    `a GitHub line link draws its lines in a ${surface} for a reader of a project that names its repository, and a link for another reader`,
+    async ({ answerAgent, browser, page }) => {
+      const pinned = randomBytes(20).toString("hex");
+      await seedSnippets(pinned, { [PATH]: goFile(30) });
+      const written = await writeEverywhere(answerAgent, textAt(pinned));
+      await checkDrawn(await openSurface(page, surface, written), pinned);
+      await checkPlainForBob(browser, surface, written, pinned);
+    }
+  );
 }
 
 async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> {
@@ -582,7 +578,7 @@ test("public project filter", async ({ page }) => {
 });
 
 // SLOW(>=2s): links alice and bob to two GitHub users and opens five surfaces as each.
-test("private and internal reader authority", async ({ page }) => {
+agentStreamTest("private and internal reader authority", async ({ answerAgent, page }) => {
   const sources = await seedSources([
     { label: "private-v1", visibility: "PRIVATE" },
     { label: "private-v2", visibility: "PRIVATE" },
@@ -624,6 +620,7 @@ test("private and internal reader authority", async ({ page }) => {
     const internalHref = linkTo(internalV1);
     const sentence = linkTo(privateV1, privateV1.commit, "L1-L2");
     const written = await writeEverywhere(
+      answerAgent,
       [href, internalHref, `The vault opens at ${sentence} inside a sentence.`].join("\n\n"),
       talk
     );

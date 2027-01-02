@@ -26,7 +26,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
   A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists and judges the address of each route that `/api/v2` is meant to have.
-  A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
+
+- A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
 
@@ -50,7 +51,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
   For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/access`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
-  A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and the four shards of `//packages/envoy/infra/gcp:gcp_test`.
+  A change to `packages/envoy/natsgrant` selects each shard of `//packages/envoy/infra/core:core_test` and of `//packages/envoy/infra/gcp:gcp_test`.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
   A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
@@ -211,6 +212,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
@@ -290,6 +292,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It leaves out two tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, and `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog.
   It refuses new or changed test failures and missing test results.
   On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
   A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
@@ -300,16 +303,18 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
   It drops the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the replay's own markers, testdb's migrated-template line, and, in the package output, the final `PASS` and `FAIL` lines and the sqlcheck summaries.
   It keeps `=== ATTR` and every other framing line.
-  The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
+
+- The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
   Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
   The hook fails, and so does the name's draw, when `LEGION_ROLLBACK_DATABASES` names no file.
   testdb draws a migrated template's name, `<prefix>_template_<16 hex>`, through `RandomName` before it prints `testdb: migrated template <prefix>`, so the check prints, for each run, how many names the file holds and how many such lines it read.
   It refuses as UNKNOWN when, for one prefix, the file holds fewer names with that prefix and `_template_` than lines, however many other names it holds.
-  It judges each package process's file on its own when that process ends, and again after it merges the packages.
+  It judges each package process's file on its own when that process ends, and only then: the comparison after it merges the packages prints the counts and does not judge them again.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
-  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+
+- For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
   Without PostgreSQL that run refuses each new index whose check needs the previous release's catalog (a non-unique B-tree or other non-hash index without a predicate or expression key); add `--static` to list those as left to the replay instead.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
@@ -323,21 +328,24 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
   `go test -json` names for such a record whichever test wrote output last, so for each package the check compares the records of all its tests and of its package output as one collection, in any order.
   A record in an output event that names no package would join no package, so the check refuses it as UNKNOWN.
+  Each replay of the previous releases holds such records, so when no replay package holds one on either schema, as after a change of the logger's format, the check says UNKNOWN and refuses.
   A record's key is everything after its timestamp, which must be a valid time, with the run's own database names replaced.
+  The check looks for those names in each field's value on its own, and in a quoted value after it undoes slog's quoting, so a name inside `error="database <name> does not exist"` or `error="relation \"<name>\" does not exist"` is replaced too.
   A key that is on one schema more often than on the other refuses, and the refusal prints each such record in full.
   The tree lock writes `tree lock: retrying transaction` with the fields `operation` and `reason` once for each retry of a transaction (`internal/treelock/stats.go:90` in the previous releases), so the number of these records depends on timing.
   From legion-v42.0.24 the record has a third field, `cause`, the text of the error that ended the attempt.
   It compares these records by text alone, the cause included: a text on one schema only refuses, and the check prints the count of each text on each schema.
-  The store writes five records about a transaction whose commit reply was lost (`internal/platform/pg/commit.go:435`, `:442`, `:542`, `:546` and `:549` in the previous releases), and their text holds the server's transaction ID, the number of commit hooks and the errors of the commit and of the read of its status.
-  The check takes out a record with one of these messages only when its fields are exactly those of that line, in that order, and prints the count of each message on each schema.
-  Its `transaction` must be a positive decimal number with no leading zero, as PostgreSQL writes an assigned `xid8` as text, and its `hooks` a decimal count with no leading zero, as slog writes `len(hooks)`; a record with any other value stays among the compared records.
-  The goroutine that commits writes nothing when the transaction has no ID; otherwise it writes `:435` when its read of the status says committed, nothing when it says aborted, and `:442` when it cannot say; after `:442` it starts one watcher, which writes at most one of `:542` (committed), `:546` (aborted) and `:549` (the pool closed), and the test process can exit before it writes.
-  So on each schema C, the count of `:435` and `:542`, is the number of lost replies proved committed, and U, the count of `:442` less those of `:542` and `:546`, is the number left unresolved.
-  The check refuses when U is negative or smaller than the count of `:549` on either schema, and when no number from C to C + U on one schema is also in that range on the other.
-  It does not compare the transaction IDs, the hook counts or the errors in these records.
   Apart from those records, the replay compares no passing test's output: its oracle is the test's own assertions.
   A logger record that a test prints itself, indented, is compared as a line of that test's output only when the test fails on both schemas.
   In the output of a test that fails on both schemas, it refuses any other unindented line, even one that is the same on both schemas.
+
+- Among the records that the check takes out, the store writes five about a transaction whose commit reply was lost (in `internal/platform/pg/commit.go` of the previous releases), which the check names read-committed, unread, watched-committed, watched-aborted and watched-closed in its receipts and refusals; their text holds the server's transaction ID, the number of commit hooks and the errors of the commit and of the read of its status.
+  The check takes out a record with one of these messages only when its fields are exactly those that the previous releases write with that message, in that order, and prints the count of each message on each schema.
+  Its `transaction` must be a positive decimal number with no leading zero, as PostgreSQL writes an assigned `xid8` as text, and its `hooks` a decimal count with no leading zero, as slog writes `len(hooks)`; a record with any other value stays among the compared records.
+  The goroutine that commits writes nothing when the transaction has no ID; otherwise it writes read-committed when its read of the status says committed, nothing when it says aborted, and unread when it cannot say; after unread it starts one watcher, which writes at most one of watched-committed, watched-aborted and watched-closed (the pool closed), and the test process can exit before it writes.
+  So on each schema C, the count of read-committed and watched-committed, is the number of lost replies proved committed, and U, the count of unread less those of watched-committed and watched-aborted, is the number left unresolved.
+  The check refuses when U is negative or smaller than the count of watched-closed on either schema, and when no number from C to C + U on one schema is also in that range on the other.
+  It does not compare the transaction IDs, the hook counts or the errors in these records.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

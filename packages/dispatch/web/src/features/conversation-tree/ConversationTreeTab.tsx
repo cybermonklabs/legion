@@ -58,6 +58,7 @@ interface MovePlaces {
   readonly back: NodePlace;
 }
 
+import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
@@ -98,6 +99,7 @@ import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
+import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError, useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
@@ -105,10 +107,6 @@ import { useTreeLines } from "./useTreeLines";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
-
-function placeOf(element: HTMLElement | null): number | undefined {
-  return element === null ? undefined : element.getBoundingClientRect().top;
-}
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   const box = whatScrolls(element);
@@ -156,7 +154,7 @@ function ReadersTree({
     (line: Line, edit: FrozenEdit, answer: unknown) => edited.current(line, edit, answer),
     []
   );
-  const lines = useTreeLines({
+  const keptLines = useTreeLines({
     issueKey,
     login: reader,
     onCreated,
@@ -165,6 +163,7 @@ function ReadersTree({
     readAt: read.readAt,
     treeNow,
   });
+  const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
   const { drop, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
@@ -224,7 +223,9 @@ function ReadersTree({
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
   useKeepTreePlace(tab);
 
-  const drawn = useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree]);
+  const drawn = useSameItems(
+    useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree])
+  );
   const items = useMemo(() => zoomedItems(drawn, zoom), [drawn, zoom]);
   const crumbs = useMemo(
     () => (items === drawn ? [] : crumbTrail(tree, zoom)),
@@ -232,6 +233,10 @@ function ReadersTree({
   );
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
+  const places = useMemo(() => siblingPlaces(items), [items]);
+  const serves = useMemo(() => servedRowsOf(tree), [tree]);
+  const [keptRow] = useState(keptRows);
+  const [sameKinds] = useState(sameLists<LineKind>);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
   const rowEdits = useMemo(
     () =>
@@ -483,7 +488,7 @@ function ReadersTree({
       const { list: drawn, visible: shownNow } = anchorState.current;
       if (before === undefined || drawn === null || !shownNow) return;
       const element = document.getElementById(rowDomId(before.id));
-      const top = placeOf(element);
+      const top = element?.getBoundingClientRect().top;
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
       if (Math.abs(moved) < 1) return;
@@ -535,7 +540,7 @@ function ReadersTree({
                 .find((child) => child.getBoundingClientRect().bottom > 0)
                 ?.getAttribute(ROW_ATTRIBUTE);
       const element = id == null ? null : document.getElementById(rowDomId(id));
-      const top = placeOf(element);
+      const top = element?.getBoundingClientRect().top;
       const box = element === null ? null : scrollerOf(element);
       anchor.current =
         id == null || top === undefined ? undefined : { box, id, scroll: box?.scrollTop ?? 0, top };
@@ -929,7 +934,7 @@ function ReadersTree({
     });
   }, []);
 
-  const hands = useMemo<RowHands>(
+  const handsNow = useMemo<RowHands>(
     () => ({
       quote: (id: string, blocks: readonly string[]) => {
         const row = treeNow.current.rows.get(id);
@@ -1020,6 +1025,7 @@ function ReadersTree({
       zoomTo,
     ]
   );
+  const hands = useSteadyHands(handsNow);
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
   linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
@@ -1280,7 +1286,7 @@ function ReadersTree({
     if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
   };
 
-  const pick = (id: string) => showRow(id, true);
+  const pick = useCallback((id: string) => showRow(id, true), [showRow]);
 
   if (read.error !== null && read.first === undefined) {
     return (
@@ -1299,14 +1305,6 @@ function ReadersTree({
   while (current !== undefined && !mapped.has(current)) {
     current = tree.rows.get(current)?.parent ?? undefined;
   }
-  const servesOf = (row: TreeRow) =>
-    (row.node.serves ?? []).flatMap((address) => {
-      const id = tree.byAddress.get(address);
-      const served = id === undefined ? undefined : tree.rows.get(id);
-      if (served === undefined || served.id === row.parent) return [];
-      return [{ id: served.id, words: firstLineIn(tree, served, 60) }];
-    });
-  const places = siblingPlaces(items);
   const level = items === drawn || zoom === null ? null : placeFor(zoom);
   const lastAtLevel = places.siblings.get(level)?.at(-1) ?? null;
   const blank = (id: string | null | undefined): boolean => {
@@ -1432,10 +1430,9 @@ function ReadersTree({
                               here={marks.get(item.id)}
                               issueKey={issueKey}
                               key={item.id}
-                              kinds={kindsReachable(
+                              kinds={sameKinds(
                                 item.id,
-                                (id) => itemOf.get(id)?.parent,
-                                kindsAt
+                                kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)
                               )}
                               line={line}
                               live={lines.live === item.id}
@@ -1480,11 +1477,9 @@ function ReadersTree({
                               (edit !== undefined && lines.sending.has(edit.key))
                             }
                             position={position}
-                            row={
-                              kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
-                            }
+                            row={kept && !editing ? keptRow(row, edit.text) : row}
                             selected={selected === item.id}
-                            serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
+                            serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
                             unsaved={unsavedRows.has(row.id)}

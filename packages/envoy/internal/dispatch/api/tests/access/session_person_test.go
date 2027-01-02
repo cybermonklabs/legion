@@ -459,6 +459,25 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	}
 }
 
+// TestATokensTieIsTheServersOwnWork: a request's token is proved before its reader is known, so a server whose store serves
+// requests writes the tie as its own work.
+func TestATokensTieIsTheServersOwnWork(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "alices-session-broker-token"
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	deps := rig.Deps
+	deps.Store = storetest.Request(t, rig.Database)
+	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+	if err := core.ServerRecordSessionTokenForTest(testserver.DirectServer(deps).Server, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil), proof); err != nil {
+		t.Fatalf("tie the session on a request store: %v", err)
+	}
+	if ties := apitest.CountRows(t, rig.Database, `select count(*) from session_owners where session_id = $1`, apitest.BrokerTestSession); ties != 1 {
+		t.Errorf("the token left %d ties of its session, want one", ties)
+	}
+}
+
 func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)

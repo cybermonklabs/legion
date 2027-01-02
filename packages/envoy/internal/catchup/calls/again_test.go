@@ -122,6 +122,22 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		require.Nil(t, box.numbers.GivenAgain, "nothing of it is left")
 	})
 
+	t.Run("what_nobody_could_bring_ends_72_hours_after_its_marking", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.stands[2] = chains.Single{Found: chains.NoAnswer, Why: chains.ForOld}
+		record := recordAt(2)
+		givesAgain(&record, 2, 2)
+		box := p.lists(replacer, record, rowOn(0, 1, 2), ofReplica())
+		require.Empty(t, givenOf(p.reads()))
+		require.NotNil(t, box.numbers.GivenAgain)
+		p.now, p.boxes, p.asked = p.now+77, nil, nil
+		box = p.lists(replacer, record, rowOn(0, 1, 2), ofReplica())
+		require.Empty(t, givenOf(p.reads()))
+		require.Nil(t, box.numbers.GivenAgain)
+		require.Empty(t, p.asked)
+	})
+
 	t.Run("a_late_copy_stays_until_it_ends", func(t *testing.T) {
 		t.Parallel()
 		for name, store := range map[string]bus.StreamInfo{"its first message is old": firstStored(hoursAgo(72)), "it is young": firstStored(lossNow), "there is none": {}} {

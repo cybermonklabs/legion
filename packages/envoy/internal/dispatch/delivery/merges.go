@@ -22,7 +22,7 @@ import (
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
-// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
+// rows refreshes first (checkkit's Server.fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
 // that a write left unread (UpsertPullRequestHead, StalePullRequestHeads). RepositoryID is
 // GitHub's id of the pull request's own repository as the row carries it (pull_repository_id), with
@@ -55,7 +55,7 @@ type MergedPullRequest struct {
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
-// (api's fillMergeTimes), as AttributedHead.MergeTime is a head's.
+// (checkkit's Server.fillMergeTimes), as AttributedHead.MergeTime is a head's.
 func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }

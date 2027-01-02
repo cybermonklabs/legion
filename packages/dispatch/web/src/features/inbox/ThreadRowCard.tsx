@@ -1,11 +1,10 @@
+import type { MyReplyRow, UserAgentState } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";

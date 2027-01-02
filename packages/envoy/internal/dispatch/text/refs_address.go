@@ -332,7 +332,7 @@ func parseBlock(document, fragment string) (Ref, bool) {
 		}
 		encoded, pin = unpinned, parsed
 	}
-	id, ok := DecodeBlockID(encoded)
+	id, ok := blockID(encoded)
 	if !ok {
 		return Ref{}, false
 	}
@@ -350,8 +350,7 @@ func parseBlock(document, fragment string) (Ref, bool) {
 	return ref, true
 }
 
-// DecodeBlockID reads a block id as a reference's `#b-` fragment carries it, with no pin.
-func DecodeBlockID(encoded string) (string, bool) {
+func blockID(encoded string) (string, bool) {
 	if encoded == "" || strings.Contains(encoded, "@") {
 		return "", false
 	}

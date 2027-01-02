@@ -323,7 +323,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			fake.Set(apitest.DatabaseClock(t, database))
 			if row.conflict {
-				(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration { return 0 }
+				api.SetServerWriteAttemptWaitForTest(served, func() time.Duration { return 0 })
 				plantWithdrawalConflicts(t, database, 1)
 			}
 			input := conversations.AgentInterruptInputForTest{TurnID: turn}

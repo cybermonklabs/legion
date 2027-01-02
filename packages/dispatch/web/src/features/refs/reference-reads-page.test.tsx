@@ -474,7 +474,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
 function faceBytes(number: number): string {
-  return `${FACE_READ}/versions/${number}`;
+  return `/api/v2/artifacts/artifact-face/versions/${number}`;
 }
 
 function faceVersion(number: number): Version {

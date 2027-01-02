@@ -352,7 +352,7 @@ type pendingRestore struct {
 
 var createdIndex = regexp.MustCompile(`(?im)^create index concurrently if not exists ([a-z_][a-z_0-9]*)\s`)
 
-const pendingRestoreName = "20261120004317_events_created_at.up.sql"
+const pendingRestoreName = "20261223213700_issues_project_status.up.sql"
 
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()

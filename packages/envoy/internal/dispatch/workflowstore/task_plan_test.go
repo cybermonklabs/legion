@@ -168,7 +168,7 @@ func TestExplicitPlanNamesDeliveryAndRejectsInvalidMergeEdges(t *testing.T) {
 		}, want: "cycle of task dependencies through merge delivery"},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			err := validatePlanTasks(check.tasks, ExplicitMerges)
+			err := validatePlanTasks("LEG-1", check.tasks, ExplicitMerges)
 			if check.want != "" {
 				if err == nil || !strings.Contains(err.Error(), check.want) {
 					t.Fatalf("validation returned %v, want %q", err, check.want)

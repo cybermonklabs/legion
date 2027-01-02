@@ -88,7 +88,7 @@ function useDeliveryRetry(
   });
 }
 
-const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap) flex";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);

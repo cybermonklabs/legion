@@ -34,7 +34,8 @@
 //     must not see any more is taken back in any case.
 //   - After a NotNow it answers NotNow for each later item that it has, and for each item whose PutOffs is
 //     lower than the last number that it was given back. Until it has that number, it shows nothing that
-//     comes later than what it put off. An item that it has handled before keeps its own answer.
+//     comes later than what it put off. An item that it has handled before keeps its own answer. A message with a
+//     SessionMessage.GivenAt stands outside of all this: it is put off alone, and no other item with it.
 //   - It answers for its own failures. If it fails after it has taken an item, it answers NotNow.
 //   - It answers Handled only once its own record is durable. The record lasts through a restart and a
 //     restore of NATS, for at least 72 hours after the handling and the clocks' margin, with no limit on
@@ -60,12 +61,12 @@
 //     what it has not shown.
 //   - For the session's own mail it stores each SessionNews in one write, and hands on every change that it
 //     stored before that write before it answers it. A message that it knows it answers as it did before, also
-//     where it comes under another number. It signs in anew once it hears WordRightsWanted. It calls Stop where
-//     its program ends and the session goes on later, and End only where the session is over for good.
-//   - It names the native path for an agent only in a build whose library carries both parts of session
-//     mail. The second part is the mail of a replaced session, a project that is taken away, CI events that
-//     come as references, and the move. For a role's agent the library has to carry role mail as well. This
-//     package carries role mail and the first part of session mail, and not the second.
+//     where it comes under another number. Only with a SessionMessage.GivenAt it shows the message again, once for
+//     each such time. It asks for new rights once it hears WordRightsWanted, and puts off what it has not shown of a
+//     project once it hears WordProjectGone. It calls Stop where its program ends and the session goes on later, and
+//     End only where the session is over for good.
+//   - It names the native path for an agent only in a build whose library carries all of session mail, and role mail
+//     too where the agent holds a role. This package carries both.
 //
 // # What a host stores for the session's own mail
 //

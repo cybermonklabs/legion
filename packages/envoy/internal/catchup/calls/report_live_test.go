@@ -99,6 +99,14 @@ func (s *reported) storedAt(stream, subject string) *int64 {
 	return new(message.Time.UnixMilli())
 }
 
+func (s *reported) givesHandled(session string, next, to uint64) {
+	s.t.Helper()
+	s.changeRecord(session, func(record *stores.Session) {
+		record.Place = stores.CopyPosition{Seq: to, LogSeq: 1}
+		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":%d}`, mailIdentity, next, to, s.clock.Now().UnixMilli()))
+	})
+}
+
 func fullOfGaps(session string) []stores.StoredGap {
 	gaps := make([]stores.StoredGap, native.SessionMailPageMaxGaps)
 	for i := range gaps {
@@ -113,6 +121,7 @@ type state struct {
 	// ofMailbox says that the same can stand in the mailbox of a replaced session.
 	ofMailbox bool
 	holdsBack bool
+	unread    string
 	stands    func(session string) []ReportReason
 }
 
@@ -126,6 +135,27 @@ func (s *reported) states() []state {
 			s.holds(session, nil)
 			s.isRead(session)
 			return []ReportReason{}
+		}},
+		{name: "a copy to give again needs a right", ofMailbox: true, unread: "private_projects", stands: func(session string) []ReportReason {
+			seq := s.needsTheList(session)
+			s.givesHandled(session, seq, seq)
+			s.isRead(session)
+			return at("right_unread", seq)
+		}},
+		{name: "a server has to be asked for a copy to give again", ofMailbox: true, unread: "mailboxes", stands: func(session string) []ReportReason {
+			seq := s.holds(session, damaged).Seq
+			s.givesHandled(session, seq, seq)
+			s.isRead(session)
+			return []ReportReason{{Code: "copy_unread", Seq: &seq, Since: new(atTheReport)}}
+		}},
+		{name: "the reader of old copies has to bring those to give again", ofMailbox: true, unread: "old_copy", stands: func(session string) []ReportReason {
+			first, last := s.holds(session, nil).Seq, s.holds(session, nil).Seq
+			s.givesHandled(session, first, last)
+			row := s.rowOf(session)
+			row.Steps = nil
+			s.fanoutReads(session, row)
+			s.fanoutPasses(s.lastNumber())
+			return at("old_mail", last)
 		}},
 		{name: "the next copy needs a right", ofMailbox: true, holdsBack: true, stands: func(session string) []ReportReason {
 			seq := s.needsTheList(session)
@@ -430,6 +460,9 @@ func TestEachReasonHasItsSession(t *testing.T) {
 			}
 		}
 		require.Equal(t, want, got.Reasons)
+		if each.unread != "" {
+			require.Equal(t, []string{each.unread}, got.Unread)
+		}
 		page, err := s.mailOf(s.context(), s.replica, session, nil)
 		require.Equal(t, each.holdsBack, err != nil || page.RetryAfterMs != 0 || page.GapsFull, "%v", err)
 		if each.holdsBack {
@@ -756,6 +789,36 @@ func TestAReportSaysThatTheMoveOfAReplacedSessionIsUnread(t *testing.T) {
 	require.Equal(t, []string{"moves"}, got.Unread)
 }
 
+func TestAReportNamesWhatTheLossOfAMoveWaitsFor(t *testing.T) {
+	const session, replaced = "ses_a", "ses_b"
+	for _, row := range []struct {
+		name, word string
+		move       func(s *reported) native.Transfer
+	}{
+		{"a list that is not whole", "private_projects", func(s *reported) native.Transfer {
+			return s.moveThatLost(7, lossOf(s.t, "ALPHA", time.Hour, false))
+		}},
+		{"an open move", "moves", func(*reported) native.Transfer { return openMove(7) }},
+		{"a move that nobody knows", "moves", func(*reported) native.Transfer { return native.Transfer{State: native.TransferUnknown} }},
+	} {
+		for _, mover := range []string{session, replaced} {
+			t.Run(row.name+", for "+mover, func(t *testing.T) {
+				s := startReports(t)
+				s.works(session)
+				s.replaces(session, replaced)
+				s.notes(session, stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentBack, Session: "ses_x", MailboxID: mailIdentity, Since: 6})
+				s.changeRecord(mover, func(record *stores.Session) { record.MoveLost = 7 })
+				s.moved(mover, row.move(s))
+				s.isRead(replaced)
+				s.isRead(session)
+				got := s.report(session, "")
+				require.Equal(t, []string{row.word}, got.Unread)
+				require.Len(t, got.Gaps, 1, "the gap that is known stands")
+			})
+		}
+	}
+}
+
 func TestALaterLookHidesNoUnreadPart(t *testing.T) {
 	s := startReports(t)
 	const session = "ses_a"
@@ -826,33 +889,34 @@ func TestAMessageWithABrokenHeaderHasAnAge(t *testing.T) {
 	require.NotNil(t, got.Fanout[0].LagMS)
 }
 
-func TestAMailboxThatOnlyWaitsForAQuestionTakesNoPlaceInTheReport(t *testing.T) {
+func TestAMailboxWithoutAnythingToGiveTakesNoPlaceInTheReport(t *testing.T) {
 	s := startReports(t)
-	const session = "ses_a"
-	s.works(session)
-	names := make([]string, native.SessionMaxMailboxes)
-	for i := range names {
-		names[i] = fmt.Sprintf("ses_old_%02d", i)
+	for session, newest := range map[string]func(*stores.Session){
+		"ses_asks": func(record *stores.Session) {
+			record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, s.clock.Now().UnixMilli()))
+		},
+		"ses_wrong": func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: 900, LogSeq: 1} },
+	} {
+		s.works(session)
+		names := make([]string, native.SessionMaxMailboxes)
+		for i := range names {
+			names[i] = fmt.Sprintf("%s_%02d", session, i)
+		}
+		s.keepsNames(session, nil, names...)
+		s.replaces(session, names...)
+		s.changeRecord(names[0], newest)
+		for _, name := range names[1:] {
+			s.changeRecord(name, func(record *stores.Session) { record.Late = lateAt(1) })
+		}
+		s.isRead(session)
+		got := s.report(session, "")
+		var shown []string
+		for _, box := range got.Mailboxes {
+			shown = append(shown, box.Session)
+		}
+		require.ElementsMatch(t, append([]string{session}, names[1:]...), shown)
+		require.Equal(t, uint64(1), *got.MailboxesLeftOut)
 	}
-	s.keepsNames(session, nil, names...)
-	s.replaces(session, names...)
-	for i, name := range names {
-		s.changeRecord(name, func(record *stores.Session) {
-			if i == 0 {
-				record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, s.clock.Now().UnixMilli()))
-			} else {
-				record.Late = lateAt(1)
-			}
-		})
-	}
-	s.isRead(session)
-	got := s.report(session, "")
-	var shown []string
-	for _, box := range got.Mailboxes {
-		shown = append(shown, box.Session)
-	}
-	require.ElementsMatch(t, append([]string{session}, names[1:]...), shown)
-	require.Equal(t, uint64(1), *got.MailboxesLeftOut)
 }
 
 func TestAHostHasNoCopyThatNoPageGivesOut(t *testing.T) {
@@ -1043,6 +1107,7 @@ func TestAReportNamesWhatWaitsAndWhatAHostHas(t *testing.T) {
 	own := []native.SessionPlace{s.holds(session, nil), s.holds(session, nil), s.holds(session, nil)}
 	handled, waits := s.holds(older, nil), s.holds(older, nil)
 	others := []native.SessionPlace{s.holds(newer, nil), s.holds(newer, nil), s.holds(newer, nil)}
+	givenAt := s.clock.Now().UnixMilli()
 	changes := func(session string, change func(*mailrules.MailboxNumbers)) {
 		t.Helper()
 		s.changeRecord(session, func(record *stores.Session) { require.NoError(t, changeNumbers(session, record, change)) })
@@ -1056,7 +1121,7 @@ func TestAReportNamesWhatWaitsAndWhatAHostHas(t *testing.T) {
 	})
 	changes(older, func(numbers *mailrules.MailboxNumbers) {
 		numbers.Place = mailrules.Position(handled)
-		numbers.GivenAgain = &mailrules.ReplayStretch{MailboxID: mailIdentity, Next: handled.Seq, To: handled.Seq, Since: 3, GivenAt: 4}
+		numbers.GivenAgain = &mailrules.ReplayStretch{MailboxID: mailIdentity, Next: handled.Seq, To: handled.Seq, Since: 3, GivenAt: givenAt}
 	})
 	changes(newer, func(numbers *mailrules.MailboxNumbers) { numbers.OthersPlace = mailrules.Position(others[0]) })
 	s.hears(session, Heard{Programs: []Program{
@@ -1101,7 +1166,7 @@ func TestAReportNamesWhatWaitsAndWhatAHostHas(t *testing.T) {
 	require.Equal(t, []ReportRefused{{Seq: own[2].Seq, Notice: notice}}, got.RefusedAbovePlace)
 	require.Zero(t, *got.RefusedLeftOut)
 	require.Equal(t, []ReportGap{{GapID: noted.ID, Kind: noted.Kind, Session: noted.Session, MailboxID: mailIdentity, Since: 6, Noted: true}}, got.Gaps)
-	require.Equal(t, []ReportStretch{{Session: older, Since: 3, GivenAt: 4, Next: handled.Seq, To: handled.Seq}}, got.GivenAgain)
+	require.Equal(t, []ReportStretch{{Session: older, Since: 3, GivenAt: givenAt, Next: handled.Seq, To: handled.Seq}}, got.GivenAgain)
 	require.Equal(t, uint64(1), *got.Late)
 	var named []string
 	for _, at := range got.Fanout {

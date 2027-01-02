@@ -677,7 +677,7 @@ func (w *window) runningHolder(i int) bool {
 }
 
 func (w *window) botUnread(i int) string {
-	if w.s.Bot == nil || !w.maySetRank(i) {
+	if w.s.Bot == nil || !w.maySetRank(i) || w.botExcludes(i) {
 		return ""
 	}
 	return w.s.Bot.Takes[w.prs[i].Number].Unread

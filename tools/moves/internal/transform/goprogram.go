@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -21,10 +25,11 @@ type goPrograms struct {
 }
 
 // WithGoPrograms returns a context under which a splitter or joiner that go run runs is built once
-// for the content of its source files, and the function that removes the built programs. Without it
-// each run links the program again wherever GOCACHEPROG is set, as in a Bazel test: go keeps the
-// executable of a go run only in a cache on its own disk (updateBuildID in
-// cmd/go/internal/work/buildid.go).
+// for the content of its source files, and the function that removes the built programs. go run still
+// runs a program that embeds a file, since it needs the files beside it, and one that does not build,
+// so that it says what is wrong. Without the context each run links the program again wherever
+// GOCACHEPROG is set, as in a Bazel test: go keeps the executable of a go run only in a cache on its
+// own disk (updateBuildID in cmd/go/internal/work/buildid.go).
 func WithGoPrograms(ctx context.Context) (context.Context, func() error, error) {
 	dir, err := os.MkdirTemp("", "legion-carry-programs-")
 	if err != nil {
@@ -34,9 +39,6 @@ func WithGoPrograms(ctx context.Context) (context.Context, func() error, error) 
 	return context.WithValue(ctx, goProgramsKey{}, programs), func() error { return os.RemoveAll(dir) }, nil
 }
 
-// command returns the command that runs argv from the registry directory: the built program where
-// argv is a go run of source files that build on their own, and argv itself in every other case, so
-// that go run says what is wrong with a program that does not build.
 func (p *goPrograms) command(ctx context.Context, registry string, argv, env []string) ([]string, error) {
 	files, args := goRunFiles(argv)
 	if len(files) == 0 {
@@ -49,7 +51,7 @@ func (p *goPrograms) command(ctx context.Context, registry string, argv, env []s
 	key := sha256.New()
 	for _, file := range files {
 		source, err := os.ReadFile(filepath.Join(registry, file))
-		if err != nil {
+		if err != nil || !buildsAlone(source) {
 			return argv, nil
 		}
 		sources[file] = source
@@ -74,8 +76,6 @@ func (p *goPrograms) command(ctx context.Context, registry string, argv, env []s
 	return append([]string{program}, args...), nil
 }
 
-// build compiles the files in a directory that holds nothing else, since the key names their content
-// alone. Its answer is empty where they do not build there.
 func (p *goPrograms) build(ctx context.Context, files []string, sources map[string][]byte, env []string) (string, error) {
 	dir, err := os.MkdirTemp(p.dir, "")
 	if err != nil {
@@ -96,13 +96,20 @@ func (p *goPrograms) build(ctx context.Context, files []string, sources map[stri
 	return program, nil
 }
 
+func buildsAlone(source []byte) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.ImportsOnly)
+	return err == nil && !slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
+		return strings.Trim(spec.Path.Value, "`\"") == "embed"
+	})
+}
+
 func goRunFiles(argv []string) (files, args []string) {
 	if len(argv) < 3 || argv[0] != "go" || argv[1] != "run" {
 		return nil, nil
 	}
 	args = argv[2:]
 	for len(args) > 0 && strings.HasSuffix(args[0], ".go") {
-		if filepath.Base(args[0]) != args[0] {
+		if filepath.Base(args[0]) != args[0] || strings.HasSuffix(args[0], "_test.go") {
 			return nil, nil
 		}
 		files, args = append(files, args[0]), args[1:]

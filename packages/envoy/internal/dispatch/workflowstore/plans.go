@@ -408,7 +408,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if write.MergeMode != "" && write.MergeMode != ExplicitMerges {
 			return "", nil, refusal(ErrPlanInput, "unknown merge mode %q", write.MergeMode)
 		}
-		if err := validatePlanTasks(write.Tasks, write.MergeMode); err != nil {
+		if err := validatePlanTasks(write.Issue, write.Tasks, write.MergeMode); err != nil {
 			return "", nil, err
 		}
 		if write.MergeMode != "" {

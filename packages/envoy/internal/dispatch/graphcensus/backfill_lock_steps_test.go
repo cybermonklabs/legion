@@ -66,7 +66,7 @@ func requireTheBlockRefBatchLockOrder(t *testing.T) {
 		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "insert into graph_tuples (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: backfillActor, SourceEvent: sourceSeq, Asserted: true,
 	}})
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode},
@@ -140,7 +140,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	now := time.Now()
 	commentNode := func(id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: graphstore.KindComment, ID: id, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: now, MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
 		}
@@ -171,14 +171,14 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 		Name: "comment c1's state tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: c1.id, Kind: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+		FromKind: graphstore.KindComment, FromID: c1.id, Attribute: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: c1.by, SourceEvent: c1.event, Asserted: true,
 	}})
 	amyAuthored := holdWrite(t, database, &lockstep.Hold{
 		Name: "comment c3's authored_by tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: c3.id, Kind: graphstore.TupleAuthoredBy, ToKind: graphstore.KindPerson, ToID: "amy",
+		FromKind: graphstore.KindComment, FromID: c3.id, Kind: graphstore.LinkAuthoredBy, ToKind: graphstore.KindPerson, ToID: "amy",
 		At: now, Who: c3.by, SourceEvent: c3.event, Asserted: true,
 	}})
 	row := lockstep.HoldRow(t, database, &lockstep.Hold{
@@ -243,7 +243,7 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with graph_nodes_written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
+		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
 	}})
 

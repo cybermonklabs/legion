@@ -33,8 +33,6 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
-
 func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	for _, allow := range grant.Publish {
 		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
@@ -45,27 +43,37 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	return false
 }
 
-// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
-// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
-// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
-// other entry names the stream.
-func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
-	for _, id := range []string{"example-dispatch", "example-hub"} {
-		grant := natsgrant.Dispatch(id, storeWords)
-		for _, read := range controlReads {
-			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
-		}
-		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
-			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
-		}
-		var named []string
-		for _, entry := range grant.Publish {
-			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
-				named = append(named, entry)
+func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
+	t.Parallel()
+	const infoOfTheRemovedPrivacyAnswer = "$JS.API.STREAM.INFO.KV_envoy_privacy_answer"
+	stores := map[string]bool{}
+	for _, step := range []natslayout.Step{natslayout.StepContainment, natslayout.StepNative} {
+		layout, err := natslayout.Declared(step, natslayout.Inputs{})
+		require.NoError(t, err)
+		for _, account := range layout.StoreAccounts() {
+			for _, stream := range account.JetStream.Streams {
+				stores[stream] = true
 			}
 		}
-		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
 	}
+	outside := map[string][]string{}
+	for name, grant := range grantTable(t) {
+		for _, entry := range grant.Publish {
+			tokens := strings.Split(entry, ".")
+			switch tokens[0] {
+			case "$KV":
+				tokens = []string{"KV_" + tokens[1]}
+			case "$O":
+				tokens = []string{"OBJ_" + tokens[1]}
+			}
+			if slices.ContainsFunc(tokens, func(token string) bool {
+				return (strings.HasPrefix(token, "ENVOY_") || strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "OBJ_")) && !stores[token]
+			}) {
+				outside[name] = append(outside[name], entry)
+			}
+		}
+	}
+	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
@@ -148,6 +156,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+			"envoy.catchup.v1.move_end.tool.*",
 		},
 		Subscribe: []string{"_INBOX_envoy._session_move.>"},
 	}, natsgrant.SessionMove())
@@ -565,11 +574,16 @@ func topologyPublish(t *testing.T) []string {
 		}
 	}
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-	return append(publish, fanoutLogReaderCalls()...)
+	publish = append(publish, topologyLogCalls()...)
+	return append(publish, leftoverCalls()...)
 }
 
-func fanoutLogReaderCalls() []string {
-	calls := []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
+func leftoverCalls() []string {
+	return []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS", "$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions"}
+}
+
+func topologyLogCalls() []string {
+	calls := []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"}
 	for slice := range 8 {
 		for _, reader := range []string{"fanout-log-", "fanout-oldlog-"} {
 			durable := "ENVOY_NOTIFICATIONS." + reader + strconv.Itoa(slice)
@@ -580,7 +594,7 @@ func fanoutLogReaderCalls() []string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyTheLeftover(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
@@ -598,10 +612,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 			log = append(log, entry)
 		}
 	}
-	require.Equal(t, fanoutLogReaderCalls(), log, "what Topology() may do on the notification stream")
+	require.Equal(t, topologyLogCalls(), log, "what Topology() may do on the notification stream")
 	forbidden := []string{
 		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.INFO.KV_envoy_interests",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -625,7 +638,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",
 	}
-	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	require.Equal(t, []string{"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*"}, collisions(grant, forbidden),
+		"Topology() publishes a subject past the declared stores and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
@@ -1169,8 +1183,8 @@ func listenerStreamOwners() []string {
 // grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
 // and updates from serving grants in production and in the grant table. The held operator keeps
 // those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
-// refuses every other client. Topology() keeps its stream calls too, and is walked and holds none of
-// these, since each names a declared stream, and Host() holds none at all
+// refuses every other client. Topology() keeps its stream calls too. Of these it holds the log's update
+// alone, for the lanes that it adds, and it reads no message of any stream. Host() holds none at all
 // (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
@@ -1186,8 +1200,9 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	const (
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
+		job  = "no cut: the topology Job adds lanes to the log and reads no message"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -1200,7 +1215,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 			got[name] = found
 		}
 	}
-	require.Empty(t, got["Topology()"], "Topology() creates or updates a stream outside topology.Declared()")
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"}, got["Topology()"], "what Topology() creates or updates outside topology.Declared()")
 	for name, entries := range got {
 		_, named := want[name]
 		require.True(t, named, "%s creates or updates a stream outside topology.Declared() (%q), and this inventory names no cut that removes it", name, entries)

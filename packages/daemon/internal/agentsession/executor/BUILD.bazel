@@ -98,6 +98,7 @@ go_test(
     embed = [":executor"],
     env = TOOLWRAP_ENV,  # keep
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,
     deps = [
         "//packages/daemon/internal/agentsession/event",

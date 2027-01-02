@@ -1010,7 +1010,7 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 		}
 		probe := func(frame *relayFrame, data string) error {
 			ctx := testwait.Context(t)
-			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses())
+			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses(), nil)
 			return err
 		}
 		requireProbe := func(frame *relayFrame, data string) {

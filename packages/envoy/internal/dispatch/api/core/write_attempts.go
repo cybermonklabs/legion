@@ -96,9 +96,7 @@ func (s *Server) RepeatAfterConflict(ctx context.Context, limit time.Duration, w
 			return err
 		}
 		s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(err))
-		if s.WriteConflicted != nil {
-			s.WriteConflicted(route[1], err)
-		}
+		s.Hooks.RunAfterWriteConflict(route[1], err)
 		if number == MaxWriteAttempts || !s.AwaitNextWriteAttempt(ctx, ctx, until, attempt) {
 			s.WriteConflicts.Inc(route)
 			return err
@@ -116,10 +114,7 @@ func (s *Server) AwaitNextWriteAttempt(ctx, client context.Context, until time.T
 	if err := attempt.RoomsRecovered(ctx); err != nil {
 		return false
 	}
-	wait := rand.N(maxWriteAttemptWait + 1)
-	if s.WriteAttemptWait != nil {
-		wait = s.WriteAttemptWait()
-	}
+	wait := s.Hooks.WaitOfNextAttempt(rand.N(maxWriteAttemptWait + 1))
 	return s.Clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
 }
 

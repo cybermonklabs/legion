@@ -28,12 +28,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	waits := ""
-	if waiting := waitingRows(name); waiting != "" {
-		waits = " and not (" + waiting + ")"
-	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
-		` and ` + plannedAsFewRows("t")
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t")
 }
 
 func plannedAsFewRows(t string) string {
@@ -140,13 +135,6 @@ func (l RowSecurityList) staleKeys(name string, copying bool) (keys, stale strin
 		}
 	}
 	return keys, stale, nil
-}
-
-func waitingRows(name string) string {
-	if name == "going_request_sources" {
-		return unnamedHolderWaits
-	}
-	return ""
 }
 
 func (t RowSecurityTable) holdsMarker(target string, markers []string) string {
@@ -334,7 +322,7 @@ func (l RowSecurityList) reachableMarkers() map[string][]string {
 	for _, marker := range reservedTargets {
 		holds := map[string]bool{}
 		for name, table := range l {
-			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missingTarget(name, nil) != "" {
+			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missesSource(name) {
 				holds[name] = true
 			}
 		}

@@ -83,7 +83,13 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	renewal := control.Await(t, seq, "an empty renewal published by the old run while the loop is held", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPullRequest && event.RunID == first.RunID && event.Request != nil && event.Request.Kind == "renewal"
 	})
-	for uint64(len(wire)) < renewal.Request.Ordinal {
+	sentThrough := 0
+	for _, event := range control.Events(t, 0) {
+		if event.Seq <= renewal.Seq && event.Kind == listenertest.EventPullRequest && event.SessionID == sessionID && event.Request != nil && event.Request.Error == "" && event.Request.Consumer == renewal.Request.Consumer {
+			sentThrough++
+		}
+	}
+	for len(wire) < sentThrough {
 		wire = append(wire, tap.next(t, "the old run's actual empty renewal"))
 	}
 	if renewal.Request.Error != "" || wire[len(wire)-1].Reply != renewal.Request.Inbox {

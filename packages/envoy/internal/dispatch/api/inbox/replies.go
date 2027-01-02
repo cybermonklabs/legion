@@ -821,9 +821,15 @@ func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
+	return writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
+}
+
+func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
+	login := model.CanonicalLogin(actor.ID)
+	moved, err := tx.Exec(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves, login, threadID, readThrough); err != nil {
+		where `+threadReadMoves+` and project_key = $4`, login, threadID, readThrough, project)
+	if err != nil || moved.RowsAffected() == 0 {
 		return nil, err
 	}
 	event := model.UserThreadStateUpdated.New(
