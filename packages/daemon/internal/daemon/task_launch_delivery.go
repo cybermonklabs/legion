@@ -39,6 +39,9 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	retired := w.retireUnrecordedEndsOfDroppedTasks(ctx, snapshot)
+	if retired != nil {
+		return retired
+	}
 	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
 	var tasks []string
 	for _, slot := range snapshot.Tasks {
