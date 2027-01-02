@@ -42,7 +42,8 @@
         "not_judged",
         "fact_not_read",
         "left_staging",
-        "cooling_down"
+        "cooling_down",
+        "github_silent"
       ],
       "type": "string"
     }

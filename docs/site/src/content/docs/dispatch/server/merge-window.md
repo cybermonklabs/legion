@@ -169,6 +169,7 @@ After a push to the default branch, the last read of a pull request into it coun
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
 GitHub's own conflict result (`mergeable`) decides nothing, whatever it answers: Dispatch's git worker answers each head's conflict with the head of the default branch, and the window asks it again at each new head of the default branch, so an answer at an older head counts for nothing.
 A Legion task's pull request is the exception: its native readiness still takes GitHub's `MERGEABLE`, and GitHub computes the result only once asked, so a read that gets `UNKNOWN` for a task's open pull request that could land is read again after 5 seconds, and later after each such read in a row at the same base, at most at the sweep's interval.
+For such a pull request, a new head or base commit, and an event that makes its facts unread again, as a title edit or a review request does, start the questions again at 5 seconds.
 A required check counts only at the head, never at GitHub's test merge, which GitHub can keep on an older base for hours after another pull request merges.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
@@ -215,6 +216,7 @@ A sweep that leaves a retry mark wakes the readiness repair, which can run in an
 Where GitHub fails a batch of the readiness repair's reads, the repair still reads the repository's other batches, unless GitHub refused the batch for its rate limit or the run is out of time.
 It then runs again within a minute: the failure also takes away the run after 2 seconds that a member of a landing in that repository asks for.
 A read that succeeds and still keeps facts unread marks the pull request for the readiness repair to read again, at a time it records: a minute later, and after each such read in a row twice as long, at most an hour.
+Those recorded times and the ones of the questions for a Legion task's conflict result count apart: the first such read after a run of conflict questions records a minute, and the first conflict question after such a read records 5 seconds.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 

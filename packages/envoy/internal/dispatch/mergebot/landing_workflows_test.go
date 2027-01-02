@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -79,33 +78,37 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 		}
 		return rows
 	}
-	failed := func(reason string) func(*testing.T, *stagingRig, *landingGitHub) {
-		return func(t *testing.T, r *stagingRig, g *landingGitHub) {
-			t.Helper()
-			if got, rows := g.merges(), journalRows(t, r); len(got) != 0 || len(g.prepares) != 0 || rows != 0 {
-				t.Fatalf("the retry merged %v, took %d merge grants and journalled %d units; calls=%v", got, len(g.prepares), rows, g.calls)
-			}
-			for _, m := range r.group.Members {
-				if g.check(m.Head) == "success" {
-					t.Fatalf("head %s holds merge-bot success after the retry: calls=%v", m.Head, g.calls)
-				}
-			}
-			if failure := landingFailure(t, r); !strings.Contains(failure, reason) || landed(t, r) || !discarded(t, r) {
-				t.Fatalf("the retry's landing failure = %q, want one saying %q and the staging discarded: staging=%+v logs=%s", failure, reason, r.first(t), r.logs.String())
-			}
-		}
-	}
 	for _, row := range []struct {
 		name   string
 		change func(*landingGitHub)
 		want   func(*testing.T, *stagingRig, *landingGitHub)
 	}{
-		{"main moved", (*landingGitHub).pushMain, failed("main moved")},
+		{"main moved", (*landingGitHub).pushMain, func(t *testing.T, r *stagingRig, g *landingGitHub) {
+			t.Helper()
+			if got, rows := g.merges(), journalRows(t, r); len(got) != 0 || rows != 0 || landingFailure(t, r) != "" {
+				t.Fatalf("before the window judged the moved main: merges=%v journal rows=%d failure=%q; want a wait", got, rows, landingFailure(t, r))
+			}
+			r.landSteps(t, g, 5)
+			requireLanded(t, r, g, "merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4")
+			if !slices.Equal(g.workflows, []bool{true, false, false, false}) {
+				t.Fatalf("on the moved main the merges asked for workflows %v; want #1's workflows and three plain", g.workflows)
+			}
+		}},
 		{"member head changed", func(g *landingGitHub) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.pulls[1].head = "head-1-pushed"
-		}, failed("member head, state or base changed")},
+		}, func(t *testing.T, r *stagingRig, g *landingGitHub) {
+			t.Helper()
+			r.landSteps(t, g, 2)
+			d := departures(t, r, r.first(t).ID)[1]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) ||
+				d.reason != mergebot.LeftNotReady || d.test != "member head, state or base changed" || g.check("head-1") == "success" ||
+				!slices.Equal(g.workflows, []bool{false, false, false}) {
+				t.Fatalf("after #1's push: merges=%v workflows=%v #1 departure=%+v head-1 %q; want #1 gone and three plain merges; staging=%+v logs=%s",
+					got, g.workflows, d, g.check("head-1"), r.first(t), r.logs.String())
+			}
+		}},
 		{"control: nothing changed", func(*landingGitHub) {}, func(t *testing.T, r *stagingRig, g *landingGitHub) {
 			t.Helper()
 			if !landed(t, r) || !slices.Equal(g.workflows, []bool{true, false, false, false}) || !slices.Equal(g.prepared, g.workflows) {
@@ -149,23 +152,31 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 
 func TestMergeBotLandReadsMainAfterTheChangeLists(t *testing.T) {
 	r, g := newLandingRig(t)
-	moved := false
+	withLandingGit(r, g)
+	moved := ""
 	restartReading(r, landingChanges{landingGitHub: g, read: func() {
-		if !moved {
-			moved = true
+		if moved == "" {
 			g.pushMain()
+			moved = g.main
 		}
 	}})
 	r.step(t)
-	if !moved {
+	if moved == "" {
 		t.Fatal("the landing read no change list")
 	}
-	if got := g.merges(); len(got) != 0 || landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
-		t.Fatalf("main moved during a change list's read, and the landing merged %v: staging=%+v failure=%q calls=%v", got, r.first(t), landingFailure(t, r), g.calls)
+	if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("main moved during a change list's read, and the landing merged %v with failure %q; want a wait for the window's judgment of the moved main: calls=%v",
+			got, landingFailure(t, r), g.calls)
 	}
 	for _, m := range r.group.Members {
 		if g.check(m.Head) == "success" {
 			t.Fatalf("head %s holds merge-bot success after main moved during the change list's read: calls=%v", m.Head, g.calls)
 		}
+	}
+	r.landSteps(t, g, 5)
+	check, merge := callIndex(g.calls, "git check #1 on "+moved, 0), callIndex(g.calls, "merge #1 head-1", 0)
+	if check < 0 || merge < check || !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("want git to check #1 on the moved main %s before its merge and the group landed: staging=%+v failure=%q calls=%v",
+			moved, r.first(t), landingFailure(t, r), g.calls)
 	}
 }
