@@ -19,7 +19,7 @@ import {
 import type { PostDeletion } from "../refs/post-marks";
 import { nodeRouteFromHref } from "../refs/routes";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { latestAttempts } from "./conversation-model";
+import { latestAttempts, shownState } from "./conversation-model";
 import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   type CommentDeliveryAttempt,
@@ -32,6 +32,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  type TargetAgents,
   targetPart,
   withdrawnText,
   withGuidance,
@@ -81,7 +82,7 @@ export function CommentDeliveryList({
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   fit?: "whole" | "line";
-  hasPost: (delivery: CommentDeliveryAttempt) => boolean;
+  hasPost: (delivery: CommentDeliveryAttempt, agents: TargetAgents) => boolean;
   onRetry: MentionRetryPress;
   retrying: boolean;
 }): ReactNode {
@@ -108,8 +109,9 @@ export function CommentDeliveryList({
     >
       {deliveries.map((delivery) => {
         const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const actionable =
-          offered && latest.get(delivery.target) === delivery.attempt && !hasPost(delivery);
+        const taken = hasPost(delivery, agents);
+        const state = shownState(delivery.state, taken);
+        const actionable = offered && latest.get(delivery.target) === delivery.attempt && !taken;
         const canRetry = takesMode(capabilities, delivery.delivery);
         const guidance = actionable && !line ? failureGuidance(delivery) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
@@ -131,7 +133,7 @@ export function CommentDeliveryList({
               <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
               {withdrawn ? (
                 withdrawnText
-              ) : delivery.state === "queued" ? (
+              ) : state === "queued" ? (
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
@@ -143,7 +145,7 @@ export function CommentDeliveryList({
               ) : ended ? (
                 endedByDeleteText
               ) : (
-                delivery.state
+                state
               )}
               {failure === undefined
                 ? ""

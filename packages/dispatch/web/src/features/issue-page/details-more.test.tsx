@@ -2248,6 +2248,47 @@ test("a queued mention kept for a role reads as kept for the role's next session
   }
 });
 
+test.each([
+  ["a session", "session:reviewer", queuedWait],
+  ["a role", "role:legion-p-core-1-reviewer", keptForRoleWait],
+])(
+  "a queued mention of %s stops reading as queued once its agent answers",
+  async (_name, target, wait) => {
+    const states = spyOn(api, "listAgentStates").mockImplementation(
+      statesOf([runningAgent({ roles: ["legion-p-core-1-reviewer"], session_id: "reviewer" })])
+    );
+    const mentioned = bobsComment("comment-2", {
+      deliveries: [attempt(target, { state: "queued" })],
+    });
+    const facts = drawCommentFacts(mentioned);
+    const words = () => document.querySelector("[data-deliveries] > li")?.textContent;
+    try {
+      await facts.landed();
+      await waitFor(() => expect(words()).toContain(wait));
+      facts.read(
+        mentioned,
+        bobsComment("comment-3", {
+          author: { id: "planner", kind: "session" },
+          reply_to: "comment-2",
+        })
+      );
+      expect(words(), "another agent's answer ends the wait").toContain(wait);
+      facts.read(
+        mentioned,
+        bobsComment("comment-3", {
+          author: { id: "reviewer", kind: "session" },
+          reply_to: "comment-2",
+        })
+      );
+      await waitFor(() => expect(words()).toContain(DELIVERY_STATE_WORDS.sent));
+      expect(words()).not.toContain(wait);
+    } finally {
+      facts.unmount();
+      states.mockRestore();
+    }
+  }
+);
+
 test("a withdrawn attempt reads withdrawn in the focused comment's facts", async () => {
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
