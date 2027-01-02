@@ -236,6 +236,7 @@ type campaignState struct {
 	WalkDepth       *campaignWalkDepth       `json:"walk_depth,omitempty"`
 	FirstPassed     string                   `json:"first_passed,omitempty"`
 	FirstGate       *campaignFirstGate       `json:"first_gate,omitempty"`
+	WordRuns        []campaignWordRun        `json:"word_runs,omitempty"`
 	CatalogPair     *campaignCatalogPair     `json:"catalog_pair,omitempty"`
 	StopResolutions []string                 `json:"stop_resolutions,omitempty"`
 	CaseNone        []string                 `json:"case_none,omitempty"`
@@ -2088,7 +2089,7 @@ func (c *campaign) waitsForClones(ctx context.Context, d *campaignDump, cp *camp
 		made := slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
 			return j.Role == campaignRoleShape && j.Dump == d.Index && j.Shape == shape && j.State != jobQueued
 		})
-		if !made && !c.firstHolds(shape) {
+		if !made && !c.firstHolds(shape) && !c.awaitsWord(shape) {
 			return true, nil
 		}
 	}
@@ -3282,6 +3283,9 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 			if made {
 				busy++
 			}
+		}
+		if err := c.takeRunWord(ctx); err != nil {
+			return err
 		}
 		d := c.st.Dumps[len(c.st.Dumps)-1]
 		for _, cp := range d.Copies {
@@ -5498,7 +5502,9 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 	if c.firstHolds("") {
 		return c.reviewFirst(ctx, d, jobs, c.places(under))
 	}
-	if err := c.drive(ctx, jobs, c.places(under), func() bool { return slices.ContainsFunc(c.st.Jobs, c.settles) }); err != nil || c.st.Outcome != nil {
+	if err := c.drive(ctx, jobs, c.places(under), func() bool {
+		return slices.ContainsFunc(c.st.Jobs, c.settles) || slices.ContainsFunc(c.st.WordRuns, campaignWordRun.due)
+	}); err != nil || c.st.Outcome != nil {
 		return err
 	}
 	if c.rulingWaits() && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) && !slices.ContainsFunc(c.st.Jobs, c.settles) {
@@ -6899,6 +6905,9 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	dumpStart := c.dumpStart(d)
 	runs, outcome, done := c.decide(rep, d, dumpStart)
+	for i := range c.st.WordRuns {
+		c.st.WordRuns[i].Decided = true
+	}
 	if runs == nil && outcome == nil && done == "" {
 		if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return !j.Fetched && j.State != jobLate }) {
 			return fmt.Errorf("%w: %s", errCampaignWaits, c.waitsFor(d))
@@ -7339,8 +7348,13 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 			}
 		}
 	}
+	for _, w := range c.st.WordRuns {
+		if w.due() {
+			add(w.Shape, w.Kind, nil)
+		}
+	}
 	for _, s := range c.table.Shapes {
-		if reported[s.Name] {
+		if reported[s.Name] || c.awaitsWord(s.Name) {
 			continue
 		}
 		kind := shapeKindFirst

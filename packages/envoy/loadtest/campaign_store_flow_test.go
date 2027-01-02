@@ -81,6 +81,55 @@ func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing
 	}
 }
 
+func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) {
+	t.Parallel()
+	slow := []string{"slow"}
+	tc := newTestCampaign(t, map[string][]string{"alone-32/first": slow, "n4-48/first": slow})
+	table := testShapeTable()
+	alone, n4, cache := testTableShapeAt(table, 2), testTableShapeAt(table, 3), testTableShapeAt(table, 5)
+	cache["on_word"] = true
+	table["shapes"] = []any{alone, n4, cache}
+	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	runOf := func(shape string, kind shapeRunKind) *fakeCampaignJob {
+		for _, j := range tc.cluster.jobs {
+			if j.role == campaignRoleShape && j.shape == shape && j.kind == kind {
+				return j
+			}
+		}
+		return nil
+	}
+	reads := 0
+	tc.cluster.runWord = func() *campaignFirstWord {
+		if runOf("alone-32", shapeKindFirst) == nil {
+			return nil
+		}
+		if reads++; reads == 3 && runOf("ep-32-cache", shapeKindFirst) != nil {
+			t.Errorf("the run that waits for a word was made before the word")
+		}
+		if reads <= 3 {
+			return nil
+		}
+		return &campaignFirstWord{Shapes: []string{"alone-32", "ep-32-cache"}, Reference: "the architect's word"}
+	}
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	first := runOf("alone-32", shapeKindFirst)
+	for shape, kind := range map[string]shapeRunKind{"alone-32": shapeKindSecond, "ep-32-cache": shapeKindFirst} {
+		if j := runOf(shape, kind); j == nil || !j.createdAt.Before(first.endedAt) {
+			t.Errorf("the word brought no %s run of %s before alone-32's first run ended at %s: %+v", kind, shape, first.endedAt, j)
+		}
+	}
+	seen := map[string]int{}
+	for _, j := range tc.stateNow().Jobs {
+		if seen[j.Shape+"/"+string(j.Kind)]++; j.Role == campaignRoleShape && seen[j.Shape+"/"+string(j.Kind)] > 1 {
+			t.Errorf("%s's %s run was made more than once for one word", j.Shape, j.Kind)
+		}
+	}
+}
+
 func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFour(t *testing.T) {
 	t.Parallel()
 	long := []string{"last-ends-after-measured"}

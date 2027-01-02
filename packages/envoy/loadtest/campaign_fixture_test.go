@@ -283,6 +283,7 @@ type fakeCampaignCluster struct {
 	outcomes         map[string][]string
 	givenFlags       func() (*productionFlags, error)
 	firstWord        func(*campaignState) (*campaignFirstWord, error)
+	runWord          func() *campaignFirstWord
 	attempts         map[string]int
 	jobs             map[string]*fakeCampaignJob
 	creates          []string
@@ -549,6 +550,12 @@ func (f *fakeCampaignCluster) GivenFlags(_ context.Context, configMap string) (*
 }
 
 func (f *fakeCampaignCluster) FirstWord(_ context.Context, configMap string) (*campaignFirstWord, error) {
+	if strings.HasSuffix(configMap, campaignRunWordConfigMap) {
+		if f.runWord == nil {
+			return nil, nil
+		}
+		return f.runWord(), nil
+	}
 	st, err := readCampaignState(f.state)
 	if err != nil || configMap != st.ID+campaignFirstWordConfigMap {
 		f.t.Errorf("the word is read from the ConfigMap %s, want <campaign>%s of the state (%v)", configMap, campaignFirstWordConfigMap, err)

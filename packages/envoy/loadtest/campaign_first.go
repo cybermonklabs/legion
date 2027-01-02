@@ -32,8 +32,63 @@ const (
 	campaignFirstPriority = "ep-32-cache"
 
 	campaignFirstWordConfigMap = "-first-word"
+	campaignRunWordConfigMap   = "-run-word"
 	campaignFirstWordFile      = "first-word.json"
 )
+
+// campaignWordRun is a run that a person's word asks for before any report does: the second run of a shape
+// whose first goes on, or the first of a shape that the table starts on a word alone.
+type campaignWordRun struct {
+	Shape     string       `json:"shape"`
+	Kind      shapeRunKind `json:"kind"`
+	Reference string       `json:"reference"`
+	Decided   bool         `json:"decided"`
+}
+
+func (w campaignWordRun) due() bool { return !w.Decided }
+
+func (c *campaign) awaitsWord(shape string) bool {
+	s, _ := c.table.shape(shape)
+	return s.OnWord && !slices.ContainsFunc(c.st.WordRuns, func(w campaignWordRun) bool { return w.Shape == shape })
+}
+
+// takeRunWord takes each shape that the word in the ConfigMap names, once for the whole campaign, since the
+// ConfigMap stays after its word is taken.
+func (c *campaign) takeRunWord(ctx context.Context) error {
+	if len(c.st.Waves) == 0 || c.st.Config.DryRun {
+		return nil
+	}
+	name := c.st.ID + campaignRunWordConfigMap
+	word, err := c.kube.FirstWord(ctx, name)
+	if err == nil && word == nil {
+		return nil
+	}
+	if err == nil && (strings.TrimSpace(word.Reference) == "" || slices.ContainsFunc(word.Shapes, func(shape string) bool { _, known := c.table.shape(shape); return !known })) {
+		err = fmt.Errorf("it has no reference, or the table lacks one of its shapes %q", word.Shapes)
+	}
+	if err != nil {
+		if err.Error() != c.wordRefused {
+			c.wordRefused = err.Error()
+			c.say("the word in the ConfigMap %s is not taken: %v", name, err)
+		}
+		return nil
+	}
+	for _, shape := range word.Shapes {
+		if slices.ContainsFunc(c.st.WordRuns, func(w campaignWordRun) bool { return w.Shape == shape }) {
+			continue
+		}
+		w := campaignWordRun{Shape: shape, Kind: shapeKindFirst, Reference: word.Reference}
+		if slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.Shape == shape }) {
+			w.Kind = shapeKindSecond
+		}
+		c.st.WordRuns = append(c.st.WordRuns, w)
+		c.say("the word %s starts %s's %s run", w.Reference, shape, w.Kind)
+		if err := c.save(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // campaignFirstWord is a person's word, after the first run's measured step and while its later steps go
 // on, on whether the other runs start. Word alone decides: Verdict is what the judge found, kept beside it,
