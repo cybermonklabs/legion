@@ -72,10 +72,14 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 		}
 	case *typedDirective:
 		err := typedDirectiveRefusal(current)
-		if errors.Is(err, ErrBlockPointer) {
-			return fmt.Errorf("line %d: %w", firstLine+bytes.Count(source[:current.opener], []byte("\n")), err)
+		if err == nil {
+			return nil
 		}
-		return err
+		if errors.Is(err, ErrBlockPointer) {
+			err = fmt.Errorf("line %d: %w", firstLine+bytes.Count(source[:current.opener], []byte("\n")), err)
+		}
+		id, _ := current.Attrs[BlockIDAttr].(string)
+		return &BlockFault{Block: id, Err: err}
 	case *unsupportedDirective:
 		return refuse(current.Reason)
 	case *extensionast.Table:
