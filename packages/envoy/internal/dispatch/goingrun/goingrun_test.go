@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -154,6 +155,142 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 	}
 }
 
+// TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim: an agent holds two runs whose leases
+// ended, as a step that gave up its lease leaves them, and one whose lease is live. When it exits,
+// the live run goes back to the queue with nothing counted against it, and the other two stay for
+// the next claim, which counts each as a stop of its work. After the server's stop for a deploy one
+// agent takes all three again, so the claim after the third stop ends both AGENT_KILLED and takes
+// the live run. After a crash each run is taken alone, by an agent that holds no other run.
+func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		crashed bool
+		exits   int
+	}{{"the agent exited", true, 1}, {"the server stopped it for a deploy", false, 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), storetest.Open(t).Pool
+			ended := []string{createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID}
+			live := createTestRun(t, pool, "carol").ID
+			for exit := range tc.exits {
+				instance := fmt.Sprintf("agent-%d", exit)
+				for _, id := range append(slices.Clone(ended), live) {
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("claim %d of %s: %+v, %v; want %s", exit+1, instance, claimed, err, id)
+					}
+				}
+				execTest(t, pool, `update going_runs set lease_ends_at = statement_timestamp() - interval '1 second' where id = any($1::uuid[])`, ended)
+				if freed, alone, err := ReleaseInstance(ctx, pool, instance, tc.crashed); err != nil || freed != 3 || alone {
+					t.Fatalf("release %s: %d freed, alone %t, %v; want its 3 runs freed", instance, freed, alone, err)
+				}
+			}
+			if tc.crashed {
+				for i, id := range append(slices.Clone(ended), live) {
+					instance := fmt.Sprintf("alone-%d", i)
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("the claim of %s after the crash: %+v, %v; want %s", instance, claimed, err, id)
+					}
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed != nil {
+						t.Fatalf("%s took %+v, %v beside run %s; want nothing until that run saves a step", instance, claimed, err, id)
+					}
+				}
+				for id, want := range map[string]int{ended[0]: 1, ended[1]: 1, live: 0} {
+					var kills int
+					if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+						t.Fatal(err)
+					}
+					if kills != want {
+						t.Errorf("after the crash and the claim of each run alone, run %s counts %d stops of its work; want %d", id, kills, want)
+					}
+				}
+				return
+			}
+			for range ended {
+				if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed != nil {
+					t.Fatalf("the claim after three exits took %+v, %v; want each run whose lease ended three times ended", claimed, err)
+				}
+			}
+			if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed == nil || claimed.ID != live {
+				t.Fatalf("the claim after the ended runs took %+v, %v; want the run whose lease was live at each exit", claimed, err)
+			}
+			for _, id := range ended {
+				var state, reason string
+				if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, id).Scan(&state, &reason); err != nil {
+					t.Fatal(err)
+				}
+				if state != "failed" || reason != killedUnended {
+					t.Errorf("run %s is %s, %q; want failed, %q", id, state, reason, killedUnended)
+				}
+			}
+			var kills int
+			if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, live).Scan(&kills); err != nil {
+				t.Fatal(err)
+			}
+			if kills != 0 {
+				t.Errorf("the run whose lease was live at each of three exits counts %d stops of its work, want none", kills)
+			}
+		})
+	}
+}
+
+// TestRecoverPutsARunWhoseLeaseRanOutBackInTheQueue puts back in the queue, with one stop counted,
+// a run whose lease ran out an hour ago, and leaves a run asked a day ago whose lease is live: a
+// run has no time limit, so neither its age nor the time its agent was away ends it.
+func TestRecoverPutsARunWhoseLeaseRanOutBackInTheQueue(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	lost, old := createTestRun(t, pool, "alice"), createTestRun(t, pool, "carol")
+	claimTestRun(t, pool, "first", lost.ID)
+	claimTestRun(t, pool, "third", old.ID)
+	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 hour' where id = $1`, lost.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1`, old.ID)
+	if err := Recover(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id, state string
+		kills     int
+		held      bool
+	}{
+		{lost.ID, "queued", 1, false},
+		{old.ID, "working", 0, true},
+	} {
+		var state, reason string
+		var kills int
+		var held bool
+		if err := pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), kills, lease_token is not null from going_runs where id = $1`,
+			want.id).Scan(&state, &reason, &kills, &held); err != nil {
+			t.Fatal(err)
+		}
+		if state != want.state || reason != "" || kills != want.kills || held != want.held {
+			t.Errorf("after Recover the run is %s %q with %d stops, held %t; want %s with no reason, %d stops, held %t",
+				state, reason, kills, held, want.state, want.kills, want.held)
+		}
+	}
+}
+
+// TestRenewKeepsTheLeaseOfARunAskedOverAnHourAgo renews the live lease of a run asked two hours
+// ago: a run has no time limit, so its age refuses no renewal.
+func TestRenewKeepsTheLeaseOfARunAskedOverAnHourAgo(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	run := createTestRun(t, pool, "alice")
+	claimed := claimTestRun(t, pool, "first", run.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '2 hours' where id = $1`, run.ID)
+	until, err := Renew(t.Context(), pool, run.ID, "first", claimed.LeaseToken)
+	if err != nil || until.Before(claimed.LeaseEndsAt) {
+		t.Fatalf("the renewal of a run asked two hours ago = %s, %v; want its lease kept, to end at or after %s", until, err, claimed.LeaseEndsAt)
+	}
+	var state, token string
+	if err := pool.QueryRow(t.Context(), `select state, lease_token::text from going_runs where id = $1`, run.ID).Scan(&state, &token); err != nil {
+		t.Fatal(err)
+	}
+	if state != "working" || token != claimed.LeaseToken {
+		t.Errorf("after the renewal the run is %s with token %s; want working with its token %s", state, token, claimed.LeaseToken)
+	}
+}
+
 func TestClaimSkipsAPersonWhoseRunLockIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -217,7 +354,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
+	state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 	if err != nil || state != "done" || len(frames) != 1 || frames[0].Name != "end" || frames[0].Sequence != 2 {
 		t.Fatalf("state and frames after step: %q %+v %v", state, frames, err)
 	}
@@ -249,9 +386,9 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appendFrame("tool", `{}`)
+	appendFrame("call", `{}`)
 	if first := read(); first.FirstStepAt != nil || first.FirstTextAt != nil {
-		t.Fatalf("tool frame set first times: %+v", first)
+		t.Fatalf("call frame set first times: %+v", first)
 	}
 	step(1, Frame{Name: "reply", Data: []byte(`{"text":""}`)})
 	first := read()
@@ -275,7 +412,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	var records bytes.Buffer
 	ctx := WithRecordLogger(t.Context(), slog.New(slog.NewJSONHandler(&records, nil)), "3482759d")
-	for _, finishBy := range []string{"finish", "stop", "recover"} {
+	for _, finishBy := range []string{"finish", "stop", "third stop"} {
 		t.Run(finishBy, func(t *testing.T) {
 			records.Reset()
 			run := createTestRun(t, pool, "alice")
@@ -297,7 +434,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, refused) {
 					t.Fatalf("injected terminal commit failure: %v", err)
 				}
-				state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
+				state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				if err != nil || state != "working" || len(frames) != 0 || records.Len() != 0 {
 					t.Fatalf("failed commit escaped: state=%q frames=%+v err=%v records=%s", state, frames, err, &records)
 				}
@@ -311,21 +448,16 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 					t.Fatal(err)
 				}
-			case "recover":
-				execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '6 minutes' where id = $1`, run.ID)
-				if extra, err := Claim(ctx, pool, "another worker", 1); err != nil || extra != nil {
-					t.Fatalf("claim after working budget: %+v, %v", extra, err)
-				}
+			case "third stop":
+				wantOutcome = "failed"
+				execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '6 minutes', kills = 2 where id = $1`, run.ID)
 				if err := Recover(ctx, pool); err != nil {
 					t.Fatal(err)
 				}
-				if err := Recover(ctx, pool); err != nil {
-					t.Fatal(err)
-				}
-				_, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
-				var end struct{ Offers []string }
-				if err != nil || len(frames) != 1 || json.Unmarshal(frames[0].Data, &end) != nil || !slices.Equal(end.Offers, []string{"continue"}) {
-					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)
+				for range 2 {
+					if extra, err := Claim(ctx, pool, "another worker", 1); err != nil || extra != nil {
+						t.Fatalf("claim the run at its third stop: %+v, %v; want it ended", extra, err)
+					}
 				}
 			}
 			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop"); err != nil {
@@ -360,16 +492,27 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
-		name, kind, second, plan string
-		undone, changed, dropped bool
+		name, kind, second, plan, reversal string
+		changed, dropped                   bool
 	}{
-		{"all made", "field", "done", "done", false, true, false},
-		{"one failed", "field", "failed", "done", false, false, false},
-		{"one never written", "field", "approved", "approved", false, false, false},
-		{"one failed after a new issue was made", "create", "failed", "done", false, true, false},
-		{"the rest left out by its person", "field", "skipped", "done", false, true, false},
-		{"turned down by its person", "", "skipped", "rejected", false, false, true},
-		{"made and undone", "field", "skipped", "done", true, false, true},
+		{"all made", "field", "done", "done", "", true, false},
+		{"one failed", "field", "failed", "done", "", false, false},
+		{"one never written", "field", "approved", "approved", "", false, false},
+		{"one whose outcome is not known", "field", "unknown", "approved", "", false, false},
+		{"one failed after a new issue was made", "create", "failed", "done", "", true, false},
+		{"the rest left out by its person", "field", "skipped", "done", "", true, false},
+		{"turned down by its person", "", "skipped", "rejected", "", false, true},
+		{"made and undone", "field", "skipped", "done", `{}`, false, true},
+		{"made and undone field by field", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": true, "message": "reversed"}]}`, false, true},
+		{"made and its undo refused", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": false, "message": "kept; Dispatch refused to reverse it"}]}`, true, false},
+		{"made and undone in part", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": true, "message": "reversed"}, {"field": "priority", "ok": false, "message": "kept; the field is no longer the run's change"}]}`, true, false},
+		{"a new issue undone beside the issue it leaves closed", "create", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "status", "ok": true, "message": "reversed"}, {"field": "issue", "ok": false, "beside": true, "message": "the issue it made stays, closed; Undo does not delete an issue"}]}`, false, true},
+		{"a new issue kept beside the issue it leaves", "create", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "status", "ok": false, "message": "kept; Dispatch refused to reverse it"}, {"field": "issue", "ok": false, "beside": true, "message": "the issue it made stays, closed; Undo does not delete an issue"}]}`, true, false},
 	} {
 		login := strings.ReplaceAll(tc.name, " ", "-")
 		run := createTestRun(t, pool, login)
@@ -380,8 +523,8 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 			execTest(t, pool, `insert into going_plan_landings (run_id, plan, row, step, call, answer, effect)
 			values ($1, 1, 0, 1, 1, '{}', jsonb_build_object('kind', $2::text))`, run.ID, tc.kind)
 		}
-		if tc.undone {
-			execTest(t, pool, `update going_plan_landings set reversal = '{}' where run_id = $1`, run.ID)
+		if tc.reversal != "" {
+			execTest(t, pool, `update going_plan_landings set reversal = $2::jsonb where run_id = $1`, run.ID, tc.reversal)
 		}
 		if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
 			t.Fatal(err)
@@ -397,26 +540,217 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 	}
 }
 
-func TestARunWhoseChangesCannotBeWrittenIsTriedThreeTimes(t *testing.T) {
+func TestAParkedPlanCountsWhatItsTurnSpent(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
-	run := createTestRun(t, pool, "alice")
-	for try := 1; try <= 3; try++ {
-		claimed := claimTestRun(t, pool, "planner", run.ID)
-		if err := ReleaseUnfinished(ctx, pool, run.ID, uuid.NewString()); !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("give back a run with another's lease: %v", err)
-		}
-		if err := ReleaseUnfinished(ctx, pool, run.ID, claimed.LeaseToken); err != nil {
-			t.Fatal(err)
-		}
-		var state, reason string
-		if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&state, &reason); err != nil {
-			t.Fatal(err)
-		}
-		if want := map[bool]string{true: "queued", false: "failed"}[try < 3]; state != want || (try == 3) != strings.HasPrefix(reason, "CALL_FAILED") {
-			t.Fatalf("after try %d the run is %s %q, want %s", try, state, reason, want)
+	run := createTestRun(t, pool, "parked")
+	claimed := claimTestRun(t, pool, "planner", run.ID)
+	execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'waiting', 1, 's', 'v', '{}')`, run.ID)
+	if err := ParkPlan(ctx, pool, run.ID, claimed.LeaseToken, Used{Calls: 2, WorkingMS: 1500, Tokens: 340, ModelMS: 900}); err != nil {
+		t.Fatal(err)
+	}
+	var calls, tokens int
+	var working, modelMS int64
+	if err := pool.QueryRow(ctx, `select coalesce((budget_used->>'calls')::int, 0), coalesce((budget_used->>'working_ms')::bigint, 0),
+		coalesce((budget_used->>'tokens')::int, 0), coalesce((budget_used->>'model_ms')::bigint, 0) from going_runs where id = $1`, run.ID).
+		Scan(&calls, &working, &tokens, &modelMS); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || working != 1500 || tokens != 340 || modelMS != 900 {
+		t.Fatalf("after its plan was parked the run counts %d calls, %d ms working, %d tokens and %d model ms; want the turn's 2, 1500, 340 and 900",
+			calls, working, tokens, modelMS)
+	}
+}
+
+func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rows []int
+		want string
+	}{
+		{nil, "the work on this run stopped three times"},
+		{[]int{1}, "approved change 2 was not made"},
+		{[]int{0, 2, 3}, "approved changes 1, 3 and 4 were not made"},
+	} {
+		if got := unmadeChanges(tc.rows); got != tc.want {
+			t.Errorf("unmadeChanges(%v) = %q, want %q", tc.rows, got, tc.want)
 		}
 	}
 }
 
+func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	const unmade = "approved changes 2 and 3 were not made; approved change 4 is possibly done"
+	for _, tc := range []struct {
+		name, login string
+		end         func(t *testing.T, id string)
+		want        func(reason string) bool
+	}{
+		{"its lease ran out a third time", "alice", func(t *testing.T, id string) {
+			execTest(t, pool, `update going_runs set state = 'working', lease_owner = 'gone', lease_token = gen_random_uuid(),
+				lease_ends_at = statement_timestamp() - interval '1 second', kills = 2 where id = $1`, id)
+			if claimed, err := Claim(ctx, pool, "planner", 1); err != nil || claimed != nil {
+				t.Fatalf("claim the run whose lease ran out a third time: %+v, %v; want it ended", claimed, err)
+			}
+		}, func(reason string) bool { return reason == killedUnended+"; "+unmade }},
+		{"its worker died a third time", "bob", func(t *testing.T, id string) {
+			claimTestRun(t, pool, "planner", id)
+			execTest(t, pool, `update going_runs set kills = 2 where id = $1`, id)
+			if _, _, err := ReleaseInstance(ctx, pool, "planner", true); err != nil {
+				t.Fatal(err)
+			}
+		}, func(reason string) bool { return reason == killedAlone+"; "+unmade }},
+	} {
+		run := createTestRun(t, pool, tc.login)
+		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
+		execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}'),
+			($1, 1, 3, '{}', '{}', 'unknown', '{}')`, run.ID)
+		tc.end(t, run.ID)
+		var reason string
+		if err := pool.QueryRow(ctx, `select coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		if !tc.want(reason) || !DispatchReason(reason) {
+			t.Errorf("%s: the run ends with %q (known %t), want a reason Dispatch knows that names %q", tc.name, reason, DispatchReason(reason), unmade)
+		}
+	}
+}
+
+func TestAClaimTakesARunThatWasSetAsideAfterEveryOtherReadyRun(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	aside := createTestRun(t, pool, "alice")
+	held := claimTestRun(t, pool, "planner", aside.ID)
+	if err := HoldClaim(ctx, pool, aside.ID, held.LeaseToken, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, pool, `update going_runs set lease_ends_at = statement_timestamp() - interval '1 second' where id = $1`, aside.ID)
+	ready := createTestRun(t, pool, "bob")
+	claimTestRun(t, pool, "planner", ready.ID)
+	claimTestRun(t, pool, "another-planner", aside.ID)
+}
+
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+func TestAnEarlierTurnHoldsEveryReplyOfItsRun(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	login := "every-reply"
+	run := createTestRun(t, pool, login)
+	execTest(t, pool, `insert into going_run_events (run_id, sequence, name, data) values
+		($1, 1, 'reply', jsonb_build_object('text', 'The first answer.')),
+		($1, 2, 'reply', jsonb_build_object('text', 'The question back.'))`, run.ID)
+	if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := createRun(t.Context(), pool, login, &run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := EarlierTurns(t.Context(), pool, next.ID, atSignIn(login), 8)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("earlier turns = %+v, %v; want one", turns, err)
+	}
+	if !strings.Contains(turns[0].Reply, "The first answer.") || !strings.Contains(turns[0].Reply, "The question back.") {
+		t.Errorf("the earlier turn holds %q, want both replies of its run", turns[0].Reply)
+	}
+}
+
+func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{
+		planRejected, historyTooLarge, killedUnended, killedAlone,
+		"CALL_FAILED: " + unmadeChanges(nil), "CALL_FAILED: " + unmadeChanges([]int{0}),
+		"CALL_FAILED: " + unmadeChanges([]int{0, 1}), "CALL_FAILED: " + unmadeChanges([]int{0, 4, 11}),
+		fmt.Sprintf(timeBudgetWords, 90*time.Second, "fast") + timeBudgetNext, fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + timeBudgetNext,
+		fmt.Sprintf(timeBudgetWords, 20*time.Minute, "deep") + timeBudgetNext, fmt.Sprintf(agentLostWords, 3*time.Minute) + agentLostNext,
+		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
+		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
+		killedUnended + "; " + unmadeChanges([]int{1}) + "; " + possiblyDone([]int{3}), killedAlone + "; " + possiblyDone([]int{0, 2}),
+	} {
+		if !DispatchReason(reason) {
+			t.Errorf("DispatchReason(%q) = false, want true", reason)
+		}
+	}
+	for _, reason := range []string{
+		"", "CALL_FAILED: could not read vault", "PLAN_REJECTED: by VAULT-1", "upstream transport failure",
+		"CALL_FAILED: approved changes 1 and VAULT-1 were not made",
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
+		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
+		killedAlone + "; " + possiblyDone([]int{3}) + "; " + unmadeChanges([]int{1}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + possiblyDone([]int{0}) + timeBudgetNext,
+		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + possiblyDone([]int{0, 1, 4}) + agentLostNext,
+		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, 3*time.Minute),
+	} {
+		if DispatchReason(reason) {
+			t.Errorf("DispatchReason(%q) = true, want false", reason)
+		}
+	}
+}
+
+// TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep: an agent dies holding two runs,
+// and neither is counted. Each is then taken only by an agent that holds no other run, and that agent
+// takes no other run, nor one queued after them, until the run saves a new step. A death while the
+// run is alone counts against it.
+func TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	first, second := createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '2 minutes' where id = $1`, first)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, second)
+	claim := func(instance, want string) *Claimed {
+		t.Helper()
+		claimed, err := Claim(ctx, pool, instance, 8)
+		switch {
+		case err != nil:
+			t.Fatalf("claim for %s: %v", instance, err)
+		case want == "" && claimed != nil:
+			t.Fatalf("claim for %s took run %s; want nothing", instance, claimed.ID)
+		case want != "" && (claimed == nil || claimed.ID != want):
+			t.Fatalf("claim for %s took %+v; want run %s", instance, claimed, want)
+		}
+		return claimed
+	}
+	kills := func(id string) int {
+		t.Helper()
+		var kills int
+		if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+			t.Fatal(err)
+		}
+		return kills
+	}
+	saveStep := func(id string, held *Claimed) {
+		t.Helper()
+		if _, err := Step(ctx, pool, id, held.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claim("agent-1", first)
+	claim("agent-1", second)
+	if freed, alone, err := ReleaseInstance(ctx, pool, "agent-1", true); err != nil || freed != 2 || alone {
+		t.Fatalf("the death of agent-1: %d freed, alone %t, %v; want its 2 runs freed", freed, alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 0 || b != 0 {
+		t.Fatalf("the runs that agent-1 held side by side when it died count %d and %d deaths; want none", a, b)
+	}
+	later := createTestRun(t, pool, "carol").ID
+	claim("agent-2", first)
+	claim("agent-2", "")
+	if _, alone, err := ReleaseInstance(ctx, pool, "agent-2", true); err != nil || !alone {
+		t.Fatalf("the death of agent-2: alone %t, %v; want it alone with the first run", alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 1 || b != 0 {
+		t.Fatalf("after agent-2 died holding the first run alone, the runs count %d and %d deaths; want 1 and 0", a, b)
+	}
+	saveStep(first, claim("agent-3", first))
+	claim("agent-3", "")
+	held := claim("agent-4", second)
+	claim("agent-4", "")
+	saveStep(second, held)
+	claim("agent-4", later)
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -104,7 +105,7 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 	return parts
 }
 
-func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, keptRun string) ([]string, windowState) {
+func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie string, keptRun keptPlace) ([]string, windowState) {
 	t.Helper()
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
@@ -123,7 +124,7 @@ func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, k
 	}
 	problems := apitest.RefusedWriteProblems(judgedBefore, judgedAfter, w.before.proofs, after.proofs, w.before.owners, after.owners, proof, carried, tie)
 	named := w.key.Values(t, w.database, w.writes)
-	if keptRun != "" {
+	if keptRun.run != "" {
 		kept, problem := w.keptContext(t, keptRun)
 		if problem != "" {
 			problems = append(problems, problem)
@@ -160,17 +161,23 @@ func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, k
 	return problems, after
 }
 
-func (w *keyWindow) keptContext(t *testing.T, run string) (string, string) {
+type keptPlace struct{ run, field string }
+
+func (w *keyWindow) keptContext(t *testing.T, kept keptPlace) (string, string) {
 	t.Helper()
 	var runContext map[string]any
-	if err := w.database.Pool.QueryRow(context.Background(), `select context from going_runs where id::text = $1`, run).Scan(&runContext); err != nil {
-		return "", fmt.Sprintf("read the context of its run %q: %v", run, err)
+	if err := w.database.Pool.QueryRow(context.Background(), `select context from going_runs where id::text = $1`, kept.run).Scan(&runContext); err != nil {
+		return "", fmt.Sprintf("read the context of its run %q: %v", kept.run, err)
 	}
-	if issue, _ := runContext["issue"].(string); issue != w.key.key {
-		return "", fmt.Sprintf("kept %q as the context.issue of its run %q, want %s", issue, run, w.key.key)
+	var want any = w.key.key
+	if kept.field == "issues" {
+		want = []any{w.key.key}
+	}
+	if held := runContext[kept.field]; !reflect.DeepEqual(held, want) {
+		return "", fmt.Sprintf("kept %v as the context.%s of its run %q, want %v", held, kept.field, kept.run, want)
 	}
 	rest := maps.Clone(runContext)
-	delete(rest, "issue")
+	delete(rest, kept.field)
 	if text, readable := readableText(rest); readable && w.key.in(text) {
 		return "", ""
 	}

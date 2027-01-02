@@ -2600,6 +2600,7 @@ async function askAfterAPause(answerCard: boolean) {
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
     can_change: false,
+    can_answer: false,
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2639,6 +2640,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
     can_change: false,
+    can_answer: false,
     model_configured: false,
   });
   try {

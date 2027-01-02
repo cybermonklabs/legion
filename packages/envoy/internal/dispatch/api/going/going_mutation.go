@@ -4,12 +4,11 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func withGoingMutation(ctx context.Context, m *core.GoingRouteMutation) context.Context {
 	if m == nil {
 		return ctx
 	}
-	return asking.WithUndo(context.WithValue(ctx, core.GoingMutationKey{}, m), m.UndoFollower())
+	return context.WithValue(ctx, core.GoingMutationKey{}, m)
 }

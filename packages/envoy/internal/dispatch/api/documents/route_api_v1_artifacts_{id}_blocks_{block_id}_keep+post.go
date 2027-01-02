@@ -18,7 +18,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).keepDecision(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},

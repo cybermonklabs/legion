@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -17,6 +18,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Kept: goingapi.KeptMade, Auto: true, Row: "Create an issue", Example: "open a new issue: the login page is slow"},
+
 		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+

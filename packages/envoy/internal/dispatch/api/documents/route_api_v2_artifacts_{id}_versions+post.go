@@ -6,12 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Name the current version of", Example: "name this version of the spec v2"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/versions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Name a document's current version, a bearer naming its session in actor: a new " +

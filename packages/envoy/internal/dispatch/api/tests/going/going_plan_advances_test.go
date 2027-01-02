@@ -72,8 +72,7 @@ func requireIssueUnder(t *testing.T, w testserver.CommandWitness, stage, key, ti
 
 func leaveTheGoal(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "title": "Summer timetable", "advances": []string{}})}
+	return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": "Summer timetable", "advances": []string{}})
 }
 
 func seedAliceOnEveryProject(t *testing.T, w testserver.CommandWitness, kind string) {
@@ -163,8 +162,8 @@ func TestALimitedMembersCommandPlanTakesALabelOffAClosedIssue(t *testing.T) {
 			"/api/v2/issues/"+issue.Key, fields, ""), http.StatusOK)
 	}
 	seedAliceOnEveryProject(t, w, "restricted")
-	path, client := w.Propose(t, "Take the label off the ferry work", agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue.Key, "labels": []string{}, "advances": []string{}})})
+	path, client := w.Propose(t, "Take the label off the ferry work", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue.Key,
+		map[string]any{"labels": []string{}, "advances": []string{}}))
 	apitest.ApplyCommandRows(t, client, approveThePlan(t, w, path).Run, []int{0})
 	if left := requireIssueUnder(t, w, "after the change", issue.Key, "Ferry timetable", goalOfTheFerry).Labels; len(left) != 0 {
 		t.Errorf("the plan leaves the labels %v, want none", left)

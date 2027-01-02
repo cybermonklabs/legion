@@ -238,7 +238,7 @@ SQL
       models=()
       while IFS= read -r name; do
         case "$name" in
-          DISPATCH_ANSWERER* | DISPATCH_CHAT_* | DISPATCH_COMMAND_BAR_MODEL_*) models+=("${name}=${!name}") ;;
+          DISPATCH_ANSWERER* | DISPATCH_CHAT_* | DISPATCH_COMMAND_BAR_MODEL_* | DISPATCH_DECISION_MODEL*) models+=("${name}=${!name}") ;;
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"

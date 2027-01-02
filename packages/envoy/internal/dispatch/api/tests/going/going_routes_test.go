@@ -258,7 +258,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	facts.Exec(t, base.Pool, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+	facts.Exec(t, base.Pool, `update going_requests set lease_ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
 		run.ID, apitest.PastTheRun.Seconds())
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
@@ -435,7 +435,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""},"can_change":false}`,
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""},"can_change":false,"can_answer":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":false}`,
 	} {
 		if response := apitest.SessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
@@ -444,7 +444,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	}
 	configured, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{}, AnswerModel: "claude-opus-5-5"})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"},"can_change":false}`,
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"},"can_change":false,"can_answer":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":true}`,
 	} {
 		if response := apitest.SessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {

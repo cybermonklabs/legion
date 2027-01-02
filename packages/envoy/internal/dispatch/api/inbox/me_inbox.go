@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -35,7 +38,7 @@ type meInboxQuery struct {
 	Shape          string   `query:"shape" enum:"list,counts" default:"list"`
 	State          string   `query:"state" enum:"inbox,unread" default:"inbox"`
 	WaitingOn      string   `query:"waiting_on"`
-	Type           []string `query:"type" enum:"question,decision,approval,thread"`
+	Type           []string `query:"type" enum:"question,decision,approval,thread,plan"`
 	Issue          string   `query:"issue"`
 	Artifact       string   `query:"artifact"`
 	CheckIns       bool     `query:"check_ins"`
@@ -50,13 +53,27 @@ type MeInbox struct {
 }
 
 type meInboxEntry struct {
-	Kind         string                   `json:"kind" enum:"ask,thread"`
-	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
+	Kind         string                   `json:"kind" enum:"ask,thread,plan"`
+	Type         string                   `json:"type" enum:"question,decision,approval,thread,plan"`
 	At           string                   `json:"at"`
 	Ask          *meInboxAsk              `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
+	Plan         *meInboxPlan             `json:"plan,omitempty"`
 	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
 	Labels       []string                 `json:"labels" nullable:"false"`
+}
+
+type meInboxPlan struct {
+	Run          string            `json:"run"`
+	Conversation string            `json:"conversation"`
+	Title        string            `json:"title"`
+	Words        string            `json:"words"`
+	Context      *goingrun.Context `json:"context"`
+	Plan         int               `json:"plan"`
+	Version      string            `json:"version"`
+	Changes      int               `json:"changes"`
+	Waiting      int               `json:"waiting"`
+	Issues       int               `json:"issues"`
 }
 
 type meInboxAsk struct {
@@ -73,15 +90,18 @@ type meInboxPriorityRank struct {
 type meInboxCounts struct {
 	AsksWaiting   int            `json:"asks_waiting"`
 	ThreadsUnread int            `json:"threads_unread"`
+	PlansWaiting  int            `json:"plans_waiting"`
 	NeedsYou      int            `json:"needs_you"`
 	ByType        map[string]int `json:"by_type"`
 }
 
 func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
+	reader, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
+	caller := reader
+	caller.Credential = nil
 	ctx := r.Context()
 	query := core.V2Query[meInboxQuery](r)
 	if query.Issue != "" && query.Artifact != "" {
@@ -99,7 +119,8 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := inbox.Request{
-		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
+		Reader: caller.ID, Who: caller, Credential: credential, AtOwnSignIn: access.AtOwnSignIn(reader), Writer: access.WriterMark(reader),
+		State: query.State,
 		Types: query.Type, Issue: issue, CheckIns: query.CheckIns,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
 	}
@@ -134,6 +155,13 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	entries, err := s.readableInboxPlans(ctx, reader, &page)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	page.Total -= len(page.Entries) - len(entries)
+	page.Entries = entries
 	if !request.CountsOnly {
 		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
 		if err != nil {
@@ -142,6 +170,9 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, err := s.shapeMeInbox(ctx, page, request)
+	if err == nil {
+		err = s.hideLostInboxPlaces(r.Context(), reader, body)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -218,7 +249,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		Items: []meInboxEntry{},
 		Counts: meInboxCounts{
 			AsksWaiting: page.Counts.AsksWaiting, ThreadsUnread: page.Counts.ThreadsUnread,
-			NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
+			PlansWaiting: page.Counts.PlansWaiting, NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
 		},
 	}
 	if request.CountsOnly {
@@ -307,6 +338,10 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err := group.Wait(); err != nil {
 		return MeInbox{}, err
 	}
+	plans, err := s.decodeInboxPlans(page.Plans)
+	if err != nil {
+		return MeInbox{}, err
+	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {
 		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At), Labels: []string{}}
@@ -328,10 +363,65 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 		case inbox.KindAgent:
 			item.Thread = &agents[entry.Index]
+		case inbox.KindPlan:
+			item.Kind, item.Plan = inbox.KindPlan, &plans[entry.Index]
 		}
 		body.Items = append(body.Items, item)
 	}
 	return body, nil
+}
+
+func (s *Server) hideLostInboxPlaces(ctx context.Context, reader model.Actor, body MeInbox) error {
+	var places []**goingrun.Context
+	for _, item := range body.Items {
+		if item.Plan != nil {
+			places = append(places, &item.Plan.Context)
+		}
+	}
+	return s.GoingPlans.HideLostPlaces(ctx, reader, places...)
+}
+
+func (s *Server) readableInboxPlans(ctx context.Context, who model.Actor, page *inbox.Page) ([]inbox.Entry, error) {
+	runs := page.WaitingPlans
+	if len(runs) == 0 {
+		return page.Entries, nil
+	}
+	refused, err := s.GoingPlans.RefusedGoingPlans(ctx, who, runs)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range runs {
+		if refused[run] {
+			page.Counts.PlansWaiting--
+			page.Counts.NeedsYou--
+			page.Counts.ByType[inbox.TypePlan]--
+		}
+	}
+	if page.Counts.ByType[inbox.TypePlan] == 0 {
+		delete(page.Counts.ByType, inbox.TypePlan)
+	}
+	return slices.DeleteFunc(slices.Clone(page.Entries), func(entry inbox.Entry) bool {
+		return entry.Kind == inbox.KindPlan && refused[page.Plans[entry.Index].RunID]
+	}), nil
+}
+
+func (s *Server) decodeInboxPlans(rows []inbox.PlanRow) ([]meInboxPlan, error) {
+	plans := make([]meInboxPlan, len(rows))
+	for index, row := range rows {
+		plan := &plans[index]
+		var context []byte
+		var at time.Time
+		if err := row.Row.Scan(&plan.Run, &plan.Conversation, &plan.Words, &context, &plan.Plan, &plan.Version,
+			&plan.Changes, &plan.Waiting, &plan.Issues, &at); err != nil {
+			return nil, fmt.Errorf("read the waiting plan of run %s: %w", row.RunID, err)
+		}
+		var err error
+		if plan.Context, err = goingrun.DecodeContext(context); err != nil {
+			return nil, err
+		}
+		plan.Title, _ = refs.FirstLine(plan.Words, s.Deps.Origins)
+	}
+	return plans, nil
 }
 
 func meInboxAskPlaces(entries []inbox.Entry) func(int) string {

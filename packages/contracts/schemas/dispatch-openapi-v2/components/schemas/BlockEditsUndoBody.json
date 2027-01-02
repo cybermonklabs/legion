@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "delete_count": {
+      "type": "integer"
+    },
+    "edits": {
+      "items": {
+        "$ref": "#/components/schemas/BlockEditInput"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "edits"
+  ],
+  "type": "object"
+}

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -28,7 +31,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+var seededTemplate = storetest.Filled{Key: "going/eval seed", Fill: func(ctx context.Context, database *store.Store) error {
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
+		return fmt.Errorf("drop the older role-holder table: %w", err)
+	}
+	written, err := WriteSeed(ctx, database, seed)
+	if err == nil && !written {
+		err = errors.New("WriteSeed wrote nothing on an empty database")
+	}
+	return err
+}}
+
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m, seededTemplate)) }
 
 // If this test fails because it is brittle, delete it.
 func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
@@ -37,14 +55,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
-		t.Fatalf("drop the older role-holder table: %v", err)
-	}
-	written, err := WriteSeed(ctx, database, seed)
-	if err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 
 	for _, want := range seed.Issues {
 		var title, status, route, claimedBy string
@@ -300,15 +311,20 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Errorf("these events are numbered after a later event of their owner: %v", disordered)
 	}
 	for _, artifact := range seed.Artifacts {
-		var stored string
+		var content []byte
+		var markdown *string
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(convert_from(v.content, 'UTF8'), v.markdown) from artifact_versions v
+			select v.content, v.markdown from artifact_versions v
 			join artifacts a on a.id = v.artifact_id where a.slug = $1 and v.number = 1
-		`, artifact.Slug).Scan(&stored); err != nil {
+		`, artifact.Slug).Scan(&content, &markdown); err != nil {
 			t.Fatalf("read %s/%s: %v", artifact.Owner, artifact.Slug, err)
 		}
-		if artifact.Kind == ArtifactFile && stored != artifact.Body {
-			t.Errorf("the file %s holds %q, want %q", artifact.Slug, stored, artifact.Body)
+		stored := value(markdown)
+		if content != nil {
+			stored = string(content)
+		}
+		if artifact.Kind != ArtifactDocument && stored != artifact.Body {
+			t.Errorf("the %s %s holds %d bytes, want the %d of its seed", artifact.Kind, artifact.Slug, len(stored), len(artifact.Body))
 		}
 		if first := strings.SplitN(artifact.Body, "\n", 2)[0]; artifact.Kind == ArtifactDocument && !strings.Contains(stored, strings.TrimPrefix(first, "# ")) {
 			t.Errorf("the document %s holds %q, which lacks its first line %q", artifact.Slug, stored, first)
@@ -379,16 +395,21 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	}
 }
 
+func readerOf(seed *Seed, key string) string {
+	for _, project := range seed.Projects {
+		if project.Key == key && project.Private() {
+			return project.Owner
+		}
+	}
+	return seed.People[0].Login
+}
+
 func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
-	ctx := context.Background()
 	seed, err := LoadSeed(Files)
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	server := seededServer(t, database)
 	titles := rosterTitles(seed)
 	claims := 0
@@ -402,7 +423,7 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 			t.Fatalf("session %s, which claims %s, has no title on the seed's roster", issue.Claim.Session, issue.Key)
 		}
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/issues/"+issue.Key, nil)
-		request.Header.Set("X-Dispatch-User", seed.People[0].Login)
+		request.Header.Set("X-Dispatch-User", readerOf(seed, projectOf(issue.Key)))
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
@@ -422,6 +443,253 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	}
 	if claims == 0 {
 		t.Fatal("the seed holds no claim to read")
+	}
+}
+
+func TestTheSeedPlacesEachSessionInTheProjectsItActedIn(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.OpenFilled(t, seededTemplate)
+	var filled int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from session_projects_filled`).Scan(&filled); err != nil {
+		t.Fatal(err)
+	}
+	if filled != 1 {
+		t.Errorf("session_projects_filled holds %d rows, want 1: without it the roster of a deployment with a private project shows no other session", filled)
+	}
+	rows, err := database.Pool.Query(ctx, `select session_id, project_key from session_projects`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := map[string][]string{}
+	for rows.Next() {
+		var session, project string
+		if err := rows.Scan(&session, &project); err != nil {
+			t.Fatal(err)
+		}
+		placed[session] = append(placed[session], project)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]bool{}
+	for _, session := range seed.Sessions {
+		sessions[session.ID] = true
+	}
+	projects := map[string]bool{}
+	for _, project := range seed.Projects {
+		projects[project.Key] = true
+	}
+	for session, keys := range placed {
+		for _, key := range keys {
+			if !sessions[session] || !projects[key] {
+				t.Errorf("session_projects places %s in %s, which are not a session and a project of the seed", session, key)
+			}
+		}
+	}
+	claims := 0
+	for _, issue := range seed.Issues {
+		if issue.Claim == nil {
+			continue
+		}
+		claims++
+		if project := projectOf(issue.Key); !slices.Contains(placed[issue.Claim.Session], project) {
+			t.Errorf("session %s claims %s but session_projects places it in %v, not %s", issue.Claim.Session, issue.Key, placed[issue.Claim.Session], project)
+		}
+	}
+	if claims == 0 || len(placed) == 0 {
+		t.Fatalf("the seed holds %d claims and places %d sessions, so the test proves nothing", claims, len(placed))
+	}
+	for _, project := range seed.Projects {
+		if project.Visibility != ProjectPrivate {
+			continue
+		}
+		for session, keys := range placed {
+			if slices.Contains(keys, project.Key) && !actsIn(seed, session, project.Key) {
+				t.Errorf("session %s is placed in the private project %s, where it did nothing", session, project.Key)
+			}
+		}
+	}
+}
+
+func TestEachPersonOfTheSeedSeesEverySessionThatActedInTheirProjects(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.OpenFilled(t, seededTemplate)
+	placed, err := pgx.CollectRows(must(database.Pool.Query(ctx, `select session_id, project_key from session_projects`)),
+		pgx.RowToStructByPos[struct{ Session, Project string }])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, len(seed.Sessions))
+	for index, session := range seed.Sessions {
+		ids[index] = session.ID
+	}
+	checked, hidden := 0, 0
+	for _, person := range seed.People {
+		var holds []string
+		for _, project := range seed.Projects {
+			if !project.Private() || project.Owner == person.Login || slices.Contains(project.Members, person.Login) {
+				holds = append(holds, project.Key)
+			}
+		}
+		viewer := model.Viewer{Person: person.Login, Open: true, Sees: holds, AnyPrivate: true}
+		listed, err := pgx.CollectRows(must(database.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))), pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		hidden += len(ids) - len(listed)
+		for _, pair := range placed {
+			if !slices.Contains(holds, pair.Project) {
+				continue
+			}
+			checked++
+			if !slices.Contains(listed, pair.Session) {
+				var in []string
+				for _, other := range placed {
+					if other.Session == pair.Session {
+						in = append(in, other.Project)
+					}
+				}
+				t.Errorf("session %s acted in %v and %s holds %s, but the roster hides the session from %s: a task that %s asks about it has no answer but \"no such session\"",
+					pair.Session, in, person.Login, pair.Project, person.Login, person.Login)
+			}
+		}
+	}
+	if checked == 0 || hidden == 0 {
+		t.Fatalf("checked %d pairs and the roster hid %d sessions from the people of the seed: the check cannot fail", checked, hidden)
+	}
+}
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func actsIn(seed *Seed, session, project string) bool {
+	for _, issue := range seed.Issues {
+		if projectOf(issue.Key) != project {
+			continue
+		}
+		if (issue.Claim != nil && issue.Claim.Session == session) || issue.Route == session {
+			return true
+		}
+		for _, holder := range issue.RoleHolders {
+			if holder.Session == session {
+				return true
+			}
+		}
+	}
+	for _, message := range seed.Messages {
+		if message.Author == session && projectOf(message.Issue) == project {
+			return true
+		}
+	}
+	for _, comment := range seed.Comments {
+		if comment.Author == session && projectOfReference(comment.Owner) == project {
+			return true
+		}
+	}
+	for _, ask := range seed.Asks {
+		if ask.AskedBy == session && projectOfReference(ask.Owner) == project {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing.T) {
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.OpenFilled(t, seededTemplate)
+	server := seededServer(t, database)
+	files := 0
+	for _, artifact := range seed.Artifacts {
+		if artifact.Kind == ArtifactDocument {
+			continue
+		}
+		files++
+		path := "/api/v1/issues/" + artifact.Owner + "/artifacts/" + artifact.Slug + "/versions/1"
+		if !strings.Contains(artifact.Owner, "-") {
+			path = "/api/v1/projects/" + artifact.Owner + "/artifacts/" + artifact.Slug + "/versions/1"
+		}
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		request.Header.Set("X-Dispatch-User", readerOf(seed, projectOf(artifact.Owner)))
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s answered %d: %s", path, response.Code, clip(response.Body.String()))
+			continue
+		}
+		if got := response.Body.String(); got != artifact.Body {
+			t.Errorf("GET %s gave %d bytes, want the %d of the seed", path, len(got), len(artifact.Body))
+		}
+		if got := response.Header().Get("Content-Type"); got != artifact.ContentType {
+			t.Errorf("GET %s gave the content type %q, want %q", path, got, artifact.ContentType)
+		}
+	}
+	if files == 0 {
+		t.Fatal("the seed holds no file or picture to read")
+	}
+}
+
+func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(seed.Projects, func(p Project) bool { return p.Private() })
+	if at < 0 {
+		t.Fatal("the seed holds no private project")
+	}
+	private := seed.Projects[at]
+	database := storetest.OpenFilled(t, seededTemplate)
+	server := seededServer(t, database)
+	count := func(route, field, person string) (int, int) {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+route+"?project="+private.Key+"&limit=5", nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			return response.Code, 0
+		}
+		var read map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+			t.Fatalf("decode the read of %s as %s: %v", private.Key, person, err)
+		}
+		var rows []json.RawMessage
+		if err := json.Unmarshal(read[field], &rows); err != nil {
+			t.Fatalf("the read of %s as %s holds no %s: %s", private.Key, person, field, clip(response.Body.String()))
+		}
+		return response.Code, len(rows)
+	}
+	for _, person := range append([]string{private.Owner}, private.Members...) {
+		if status, rows := count("/api/v2/issues", "items", person); rows == 0 {
+			t.Errorf("GET /api/v2/issues answered %d and %d rows to %s, who holds project %s: the check cannot see rows at all",
+				status, rows, person, private.Key)
+		}
+	}
+	for _, person := range seed.People {
+		if person.Login == private.Owner || slices.Contains(private.Members, person.Login) {
+			continue
+		}
+		if status, rows := count("/api/v2/issues", "items", person.Login); rows > 0 {
+			t.Errorf("GET /api/v2/issues answered %d and %d rows of project %s to %s, who holds no part of it: every answer of the command bar is made from this route",
+				status, rows, private.Key, person.Login)
+		}
+		status, rows := count("/api/v1/issues", "issues", person.Login)
+		t.Logf("GET /api/v1/issues answers %d and %d rows of project %s to %s, who holds no part of it. A sightUntilPrivate row admits every full member until INFRA-6168's row policies and Wave E's E3 hold those rows; see the walk in internal/dispatch/api/sight_walk_test.go, lines 183-188. No answer of the command bar is made from this route.",
+			status, rows, private.Key, person.Login)
 	}
 }
 

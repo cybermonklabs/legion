@@ -7,11 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{QueryDefaults: map[string]string{"include": "text"}},
+
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:        routing.SightPath,
 		Read:         core.AnswersAtACut(ArtifactIncludeRead, documentAtACut+" version= reads that version as it stood then, and one made after the cut is 404 VERSION_NOT_FOUND."),

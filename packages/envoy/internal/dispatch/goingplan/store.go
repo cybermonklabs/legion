@@ -35,7 +35,7 @@ func readGoingPlan(ctx context.Context, q planQueryer, run, login string, step *
 			where p.run_id = $1::uuid and r.author_login = $2 and ($3::integer is null or p.step = $3)
 			order by p.plan desc limit 1
 		)
-		select p.plan, p.state, p.summary, p.version, p.mode, n.row, n.state, n.change, n.needs, n.shown
+		select p.plan, p.state, p.summary, p.version, p.mode, n.row, n.state, n.change, n.needs, n.shown, n.review, n.tries
 		from latest p join going_plan_rows n on n.run_id = $1::uuid and n.plan = p.plan
 		order by n.row`, run, login, step)
 	if err != nil {
@@ -64,14 +64,22 @@ type storedChange struct {
 	Tool      string                `json:"tool"`
 	Class     goingtools.WriteClass `json:"class"`
 	Arguments json.RawMessage       `json:"arguments"`
+	Unknown   bool                  `json:"outcome_unknown,omitempty"`
+	Changed   bool                  `json:"changed_since_approval,omitempty"`
+	Key       string                `json:"call_key,omitempty"`
+}
+
+func changeOf(row Row) storedChange {
+	return storedChange{row.Tool, row.Class, row.Arguments, row.OutcomeUnknown, row.ChangedSinceApproval, row.CallKey}
 }
 
 func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	var r Row
 	var change storedChange
 	err := row.Scan(&plan.Number, &plan.State, &plan.Summary, &plan.Version, &plan.Mode,
-		&r.Number, &r.State, &change, &r.Needs, &r.Observation)
+		&r.Number, &r.State, &change, &r.Needs, &r.Observation, &r.Review, &r.Tries)
 	r.Tool, r.Class, r.Arguments = change.Tool, change.Class, change.Arguments
+	r.OutcomeUnknown, r.ChangedSinceApproval, r.CallKey = change.Unknown, change.Changed, change.Key
 	return r, err
 }
 
@@ -137,7 +145,7 @@ func insertPlan(ctx context.Context, tx pgx.Tx, step int, input []byte, plan *Pl
 	}
 	rows := make([]storedRow, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
-		rows = append(rows, storedRow{row.Number, storedChange{row.Tool, row.Class, row.Arguments}, row.Needs, row.State, row.Observation})
+		rows = append(rows, storedRow{row.Number, changeOf(row), row.Needs, row.State, row.Observation})
 	}
 	encoded, err := json.Marshal(rows)
 	if err != nil {

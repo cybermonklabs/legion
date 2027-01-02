@@ -508,8 +508,30 @@ func readPageSummaries(ctx context.Context, q core.Queryer, viewer []byte, moved
 		pageKeys,
 		len(pageKeys) + 1, 0,
 	}
-	page, err := scanIssuePageV2(ctx, q, text, arguments, order)
+	var page v2FilteredPage
+	err = inGenericPlan(ctx, q, func() error {
+		var err error
+		page, err = scanIssuePageV2(ctx, q, text, arguments, order)
+		return err
+	})
 	return page.items, err
+}
+
+var pageSummariesPlan = newKeyStatementSettings(keyStatementSetting{"plan_cache_mode", "force_generic_plan"})
+
+func inGenericPlan(ctx context.Context, q core.Queryer, read func() error) error {
+	tx, inTransaction := q.(pgx.Tx)
+	if !inTransaction {
+		return read()
+	}
+	if _, err := tx.Exec(ctx, pageSummariesPlan.set); err != nil {
+		return err
+	}
+	if err := read(); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, pageSummariesPlan.restore)
+	return err
 }
 
 func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {

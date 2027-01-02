@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,6 +16,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/agents/{session_id}", After: "after", Noun: "agent session", Label: "title", Unfilled: map[string]string{"include": "the command bar reads the list of agents without the pods and the asks it brings only on request"}},
+
 		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},

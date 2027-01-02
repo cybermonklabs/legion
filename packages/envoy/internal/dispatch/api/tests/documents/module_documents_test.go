@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
@@ -84,6 +85,10 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.replacement("/api/v2/projects/TEST/artifacts", f.projectNotes, "Project notes at v2.\n")},
 			{"POST /api/v2/artifacts/{id}/edits", f.spec, http.StatusOK,
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.spec+"/edits", f.insert("Added at v2."))},
+			{"POST /api/v2/artifacts/{id}/block-edits", f.spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.spec+"/block-edits",
+					testserver.BlockEditBody(t, f.handler, f.spec, "Written over at v2."), "alice")
+			}},
 			{"POST /api/v2/artifacts/{id}/rebuilds", f.rebuiltV2, http.StatusOK,
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.rebuiltV2+"/rebuilds", map[string]any{"markdown": "Rebuilt at v2.\n"})},
 			{"PATCH /api/v2/artifacts/{id}", f.notes.ID, http.StatusOK,

@@ -29,17 +29,6 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner core.Owner,
 		}
 		return nil, "", s.Deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
 	}
-	mutation := core.GoingMutation(ctx)
-	if mutation != nil && kind == docs.MarkSuggestion {
-		if input.Quote == nil {
-			return nil, "", core.ErrGoingMutation
-		}
-		ctx, err = mutation.GuardDocument(ctx, artifact)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
 	if input.Quote != nil || input.BlockRange != nil {

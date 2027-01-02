@@ -74,7 +74,16 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.RoomFaults = boot.RoomFaults
 }
 
+// documentServiceForTest, where a test file of this package sets it in the test binary that serves
+// as the Dispatch server, is handed the server's document service once it is built (the memory
+// tests close the unused document rooms with it instead of waiting out their idle minute). It is
+// handed over with the test hooks off as well, as the memory tests' servers run.
+var documentServiceForTest func(*docs.Service)
+
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
+	if documentServiceForTest != nil {
+		documentServiceForTest(documents)
+	}
 	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
 		return nil
 	}
@@ -90,6 +99,22 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	if boot.ClockOffset != 0 {
+		built.Clock = clock.Offset(clock.Real(), boot.ClockOffset)
+		slog.Warn("dispatch: this test process's clock reads the real time moved by its offset", "setting", clockOffsetSetting,
+			"offset", boot.ClockOffset.String(), "now", built.Clock.Now().UTC().Format(time.RFC3339))
+	}
+}
+
+// testHookAgentClock is the command bar agent's clock under DISPATCH_TEST_CLOCK_OFFSET, the real
+// clock moved by the offset its server was started with, or nil for the real clock where none is
+// set.
+func testHookAgentClock(env settingValues) clock.Clock {
+	var by time.Duration
+	if err := testHookClockOffset(env, &by); err != nil || by == 0 {
+		return nil
+	}
+	return clock.Offset(clock.Real(), by)
 }
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each

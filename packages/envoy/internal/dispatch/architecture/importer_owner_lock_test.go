@@ -53,7 +53,7 @@ func (w importWindow) sync(ctx context.Context) importAnswer {
 }
 
 func (w importWindow) syncProject(ctx context.Context) importAnswer {
-	results, err := w.importer.SyncProject(ctx, "CORE")
+	results, err := w.importer.SyncProject(ctx, "CORE", nil)
 	if err != nil || len(results) != 1 {
 		return importAnswer{err: err}
 	}

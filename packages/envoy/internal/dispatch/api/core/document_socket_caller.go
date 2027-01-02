@@ -14,7 +14,7 @@ type PageCaller struct {
 	Human  bool        `json:"-" dispatch:"private"`
 }
 
-var errNoPagePerson = Errorf(apicode.Unauthorized,
+var ErrNoPagePerson = Errorf(apicode.Unauthorized,
 	"this request's credential does not hold the "+model.ScopePerson+" scope, so it signs no person in to the page")
 
 func (s *Server) PageCallerOf(r *http.Request) (PageCaller, error) {
@@ -24,7 +24,7 @@ func (s *Server) PageCallerOf(r *http.Request) (PageCaller, error) {
 	}
 	page := PageCaller{Caller: caller, Human: human}
 	if !caller.Credential.Holds(model.ScopePerson) {
-		return page, errNoPagePerson
+		return page, ErrNoPagePerson
 	}
 	return page, nil
 }

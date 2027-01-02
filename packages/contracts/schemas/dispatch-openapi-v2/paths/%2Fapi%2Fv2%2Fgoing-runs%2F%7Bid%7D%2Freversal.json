@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them.",
+    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them. It reports the fields kept because a later writer changed them, and each change whose reversal Dispatch refused, with the reason. A refused change keeps its Undo, so a later Undo tries it again. A run that made a change before an update of Dispatch in a form the update cannot reverse is 409 GOING_PLAN_FROM_EARLIER, in the words its read gives in no_undo, and none of its changes is reversed.",
     "operationId": "putApiV2GoingRunsByIdReversal",
     "parameters": [
       {
@@ -161,6 +161,7 @@
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_PLAN_CHANGED": 409,
+      "GOING_PLAN_FROM_EARLIER": 409,
       "GOING_PLAN_REVIEW_INPUT": 400,
       "GOING_REQUEST_NOT_FOUND": 404,
       "GOING_RUN_NOT_ENDED": 409,
@@ -179,8 +180,11 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PARENT_CONTENDED": 409,
+      "PARENT_STATUS_CONFLICT": 409,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "RANK_CONTENDED": 409,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,

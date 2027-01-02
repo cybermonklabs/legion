@@ -5,11 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Row: "Change", Words: map[string]string{"default_assignee": "default assignee", "default_repository": "default repository", "proven_sessions": "proven sessions"}, Example: "rename the WEB project to Operations"},
+
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
 		Description: "Change a project, a " +

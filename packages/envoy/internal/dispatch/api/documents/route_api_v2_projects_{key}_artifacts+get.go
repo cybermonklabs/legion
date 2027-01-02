@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 	"slices"
 
@@ -12,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
+
 		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read: core.AnswersAtACut(ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, "+

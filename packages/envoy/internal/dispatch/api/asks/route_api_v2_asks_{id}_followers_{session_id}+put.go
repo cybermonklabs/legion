@@ -5,12 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Make an agent session follow", Words: core.GoingFollowWords, Example: "have the reviewer agent follow this ask"},
+
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +

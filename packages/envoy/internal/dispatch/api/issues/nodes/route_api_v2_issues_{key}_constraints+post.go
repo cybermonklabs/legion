@@ -7,11 +7,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{
+			Row: "Record an outside constraint on", Example: "record a constraint: checkout latency measured 900 ms at p95 on the staging load test",
+			Words: map[string]string{
+				"standard": "standard", "reference": "reference", "measurement": "measurement", "value": "measured value",
+				"taken_where": "place of measurement",
+			},
+		},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/constraints", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write one constraint under the issue, {standard, reference} or {measurement, value, taken_where}, " +

@@ -8,11 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Change", Words: goingAskWords, Example: "reword my question about the deadline so it asks about Friday",
+			Unfilled: map[string]string{"words_revision": "it holds the revision of the words that a read answered, and the bar rewords an ask as it stands"}},
+
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Change an open ask: reword it, " +

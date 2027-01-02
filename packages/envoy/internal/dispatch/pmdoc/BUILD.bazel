@@ -79,6 +79,7 @@ go_library(
         "display.go",
         "display_body.go",
         "display_bounded.go",
+        "display_cache_held.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",

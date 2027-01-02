@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -133,8 +134,8 @@ func (startup *startupState) configureRuntime() {
 	}
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
+	pacer := modelpace.New(modelpace.Config{Quotas: barQuotas(boot.Writing.DeploymentQuotas, boot.Writing.CommandBarModel, answerQuotaShare)})
+	answerer, _, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		startup.exitBoot()
@@ -205,9 +206,18 @@ func (startup *startupState) configureRuntime() {
 	}
 	if answerer != nil {
 		built.Answerer = answerer
-		built.ChangeWriter = changeWriter
+		built.WritesChanges = true
+		built.WouldDeliver = outbox.WouldDeliver
+		built.WouldDeliverStored = outbox.WouldDeliverStored
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
+	barModel, _ := boot.Writing.CommandBarModel.agentloopModel()
+	webSearch, err := newWebSearch(boot.WebSearch, barModel)
+	if err != nil {
+		slog.Error("dispatch: build the web search", "error", err)
+		startup.exitBoot()
+	}
+	built.WebSearch = webSearch
 	if boot.PodView.Enabled() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
@@ -235,6 +245,7 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	registerProcessMetrics(met)
 	met.NewGaugeFunc("envoy_dispatch_live_heap_bytes", "Bytes of this process's Go heap that the last collection found in use", func() int64 {
 		heap := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		runtimemetrics.Read(heap)

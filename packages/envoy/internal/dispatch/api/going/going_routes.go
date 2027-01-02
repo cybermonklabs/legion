@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,8 +42,6 @@ import (
 )
 
 const goingStreamPoll = 200 * time.Millisecond
-
-const goingStreamGrace = 5 * time.Second
 
 const shortCardSlots = 32
 
@@ -75,6 +75,7 @@ type goingCapability struct {
 	ModelConfigured bool                  `json:"model_configured"`
 	Answer          goingAnswerCapability `json:"answer"`
 	CanChange       bool                  `json:"can_change"`
+	CanAnswer       bool                  `json:"can_answer"`
 }
 
 type goingAnswerCapability struct {
@@ -124,7 +125,18 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	var page string
 	if input.Context != nil {
-		page = strings.TrimSpace(input.Context.Issue)
+		place := &goingrun.Context{Issue: strings.TrimSpace(input.Context.Issue)}
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err == nil {
+			err = s.HideLostPlacesSeenBy(r.Context(), caller, viewer, &place)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if place != nil {
+			page = place.Issue
+		}
 	}
 	answering, err := poolguard.ForConcurrentRead(core.DetachedFrom(r.Context()))
 	if err != nil {
@@ -143,14 +155,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	windowed, endWindow := s.Clock().WithDeadline(answering, request.EndsAt)
-	card, cancel := context.WithCancelCause(windowed)
+	card, cancel := context.WithCancelCause(answering)
 	s.ShortCardSlotsOnce.Do(func() { s.ShortCardSlots = make(chan struct{}, shortCardSlots) })
 	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
 	core.GoReserved(r.Context(), worker, func() {
-		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
@@ -162,20 +172,20 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
-	storing, endStoring := s.Clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
-	defer endStoring()
-	if s.Deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+	if !s.AnswersCard() {
+		if _, err := endGoingRun(ctx, s.Deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
-		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := endGoingRun(ctx, s.Deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("dispatch going: store the card's ending", append([]any{"request", request.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}
+	stopLease := s.keepGoingRunLeased(answering, cancel, request.ID)
+	defer stopLease()
 	hold := s.HoldShortCard(answering, cancel, request)
 	if hold == nil {
 		finish(contracts.GoingErrorServerBusy)
@@ -203,7 +213,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			if code := shortCardEnding(answering, ""); code != "" {
 				event = going.Fault(code)
 			}
-			_, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, event)
+			_, err := endGoingRun(ctx, s.Deps.Store.Pool, request.ID, event)
 			terminal = err == nil
 			if err == nil && event.Name == contracts.GoingEventEnd {
 				record.Outcome, record.Whole = "answered", s.Clock().Now().Sub(record.Started)
@@ -213,7 +223,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		if err := answering.Err(); err != nil {
 			return err
 		}
-		_, err := appendGoingEvent(storing, s.Deps.Store.Pool, request.ID, event)
+		_, err := appendGoingEvent(ctx, s.Deps.Store.Pool, request.ID, event)
 		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
 			record.FirstText = s.Clock().Now().Sub(record.Started)
 		}
@@ -221,8 +231,18 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 	search := s.goingSeed(request.ID, request.Project, request.Words, s.GoingSearch(origin, request.Project, request.Author, caller))
 	err := s.Deps.Answerer.Run(answering, going.Request{
-		Words:  request.Words,
-		Page:   page,
+		Words: request.Words,
+		Page:  page,
+		Look: func(ctx context.Context) (going.Look, error) {
+			ctx, cancel := context.WithTimeout(ctx, goingLineTime)
+			defer cancel()
+			return question.LookAtWords(ctx, decideBy(s.Deps.Decider), request.Words, page, request.Project)
+		},
+		Held: func(ctx context.Context, hits []going.Hit) (bool, error) {
+			ctx, cancel := context.WithTimeout(ctx, goingLineTime)
+			defer cancel()
+			return question.HitsHold(ctx, decideBy(s.Deps.Decider), request.Words, hits)
+		},
 		Search: search,
 		Bodies: s.GoingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),
@@ -260,7 +280,7 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}, nil
+		return goingFound(found), nil
 	}
 }
 
@@ -272,6 +292,10 @@ func (s *Server) goingNamed(project string, caller model.Actor) func(context.Con
 		}
 		return goingNamedIssues(ctx, s.Deps.Store.Pool, keys, project, viewer)
 	}
+}
+
+func goingFound(found displaymodel.SearchResponse) going.Found {
+	return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}
 }
 
 func goingHits(found displaymodel.SearchResponse) []going.Hit {
@@ -362,16 +386,10 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	until := request.EndsAt.Add(goingStreamGrace)
-	if soonest := s.Clock().Now().Add(goingStreamGrace); until.Before(soonest) {
-		until = soonest
-	}
-	reading, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stopShutdown := core.OnContextEnd(s.Lifetime, cancel)
 	defer stopShutdown()
-	ctx, done := s.Clock().WithDeadline(reading, until)
-	defer done()
 	endWithdrawn := func(state GoingRunState) {
 		ending, err := s.goingWithdrawal(ctx, id, state)
 		if err != nil {
@@ -459,10 +477,14 @@ func GoingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *Server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	configured := s.Deps.Answerer != nil
+	if s.Deps.Decider != nil {
+		s.Deps.Decider.Warm()
+	}
+	configured := s.AnswersCard()
 	routing.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
 		CanChange:       s.PlansChanges(),
+		CanAnswer:       s.answersQuestions(),
 	})
 }

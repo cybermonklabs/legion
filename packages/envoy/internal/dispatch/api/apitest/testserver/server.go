@@ -476,6 +476,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = app.MountForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	installGoingWrites(served, atEnd)
 	failOnConflict(t, served)
 	noteMountedWrites(served)
 	if options.EnvoyTimeout > core.RouteRosterTimeout {

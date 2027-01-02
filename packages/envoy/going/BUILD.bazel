@@ -14,6 +14,9 @@ go_library(
         "estimate.go",
         "events.go",
         "filter.go",
+        "groups.go",
+        "page.go",
+        "prose.go",
         "record.go",
         "search.go",
         "stop.go",
@@ -27,7 +30,9 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )
 
@@ -36,6 +41,7 @@ go_test(
     size = "small",
     srcs = [
         "answer_check_test.go",
+        "answer_page_test.go",
         "answer_steps_test.go",
         "answer_text_test.go",
         "answerer_test.go",
@@ -45,6 +51,8 @@ go_test(
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
+        "page_test.go",
+        "prose_test.go",
         "search_test.go",
         "token_test.go",
         "transform_test.go",
@@ -56,8 +64,10 @@ go_test(
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",
     ],

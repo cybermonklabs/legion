@@ -4,11 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Kept: goingapi.KeptClaim, Auto: true, Row: "Release the claim on", Example: "drop my claim on this"},
+
 		Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Release the issue's claim: its holder, a caller whose credential holds the person scope, or " +

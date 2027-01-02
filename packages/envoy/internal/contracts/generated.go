@@ -349,6 +349,12 @@ const GoingErrorSearchFailed = "SEARCH_FAILED"
 const GoingErrorServerBusy = "SERVER_BUSY"
 const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
+// GoingGrantEndCodes are the reasons a run stops when the credential it acts with no longer lets it
+// go on; the server writes SCOPE_MISSING with ":" and the scope the token lacks. Generated from
+// GOING_GRANT_END_CODES in packages/contracts so the codes the server writes and the words the page
+// gives each of them cannot drift apart.
+var GoingGrantEndCodes = []string{"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST", "SCOPE_MISSING"}
+
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -18,6 +19,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/issues/{key} makes the same status change and keeps the issue's values for its Undo, and one act takes one name"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},
@@ -47,9 +50,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. The Legion " +
 			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
-		Handler:     (&Server{Server: s}).createIssueStatusWrite,
-		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
-		Resource:    "status-writes", Kind: routing.KindCollection,
+		Handler:  (&Server{Server: s}).createIssueStatusWrite,
+		Resource: "status-writes", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issueStatusWriteInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},

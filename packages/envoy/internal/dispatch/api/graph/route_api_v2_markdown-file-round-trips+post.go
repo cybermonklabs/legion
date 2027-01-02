@@ -7,11 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it renders the markdown file its body holds and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for file, base64, the bytes of a file an upload "+

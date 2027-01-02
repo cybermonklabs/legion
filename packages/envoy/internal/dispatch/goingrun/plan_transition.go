@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,22 +12,31 @@ import (
 )
 
 // LockOwned obtains the same retained run lock used by Stop.
-func LockOwned(ctx context.Context, tx pgx.Tx, id string, caller model.Actor) (string, time.Time, error) {
+func LockOwned(ctx context.Context, tx pgx.Tx, id string, caller model.Actor) (string, error) {
 	args, err := readBy(id, caller)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", err
 	}
 	var state string
-	var until time.Time
-	err = tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
-		greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
-		from going_runs r where `+visibleRun+` for no key update`, args...).Scan(&state, &until)
-	return state, until, err
+	err = tx.QueryRow(ctx, `select r.state
+		from going_runs r where `+visibleRun+` for no key update`, args...).Scan(&state)
+	return state, err
 }
 
 // LockLease holds the same lease fence as a worker step through a route's commit.
 func LockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	return lockLease(ctx, tx, id, token)
+}
+
+// LockEnded takes the run row lock that Stop takes and reports whether the run has ended. A
+// worker whose route wrote a change before the run ended, and whose lease the end took, keeps
+// that change's landing under this lock, so the run says what was made.
+func LockEnded(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	var state string
+	if err := tx.QueryRow(ctx, `select state from going_runs where id = $1::uuid for no key update`, id).Scan(&state); err != nil {
+		return false, err
+	}
+	return Ended(state), nil
 }
 
 // PlanFrame announces a revision without putting reviewed values in the event stream.
@@ -45,22 +53,44 @@ func PlanFrame(ctx context.Context, tx pgx.Tx, id string, number int, state stri
 	return err
 }
 
+// RowFrame announces what became of one approved change: done, failed or skipped
+// when it was carried out, reversed or kept when an Undo reached it, and its state
+// still when it is tried again. Reason, when
+// given, says in words why it was not made or not reversed. The caller holds the
+// run row lock and stores the change's new state in the same transaction.
+func RowFrame(ctx context.Context, tx pgx.Tx, id string, plan, row int, state, reason string) error {
+	body, err := json.Marshal(struct {
+		Plan   int    `json:"plan"`
+		Row    int    `json:"row"`
+		State  string `json:"state"`
+		Reason string `json:"reason,omitempty"`
+	}{plan, row, state, reason})
+	if err != nil {
+		return err
+	}
+	_, err = appendFrames(ctx, tx, id, []Frame{{Name: frameRow, Data: body}})
+	return err
+}
+
 // ResumePlan releases the previous worker's lease and makes the original run
-// claimable, or parks it for review. The caller holds the run row lock.
+// claimable, or parks it for review. A claimable run starts its work with no crash of its
+// planning counted. The caller holds the run row lock.
 func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 	if state != "queued" && state != "waiting" {
 		return fmt.Errorf("invalid plan run state %q", state)
 	}
 	if _, err := tx.Exec(ctx, `update going_runs set state = $2, lease_owner = null,
-		lease_token = null, lease_ends_at = null where id = $1::uuid`, id, state); err != nil {
+		lease_token = null, lease_ends_at = null, kills = case when $2 = 'queued' then 0 else kills end
+		where id = $1::uuid`, id, state); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, id)
 	return err
 }
 
-// ParkPlan accepts a worker's waiting result only when there is a waiting plan.
-func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
+// ParkPlan accepts a worker's waiting result only when there is a waiting plan, and adds what the
+// turn spent to the run's budget, as an end does.
+func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, used Used) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -77,6 +107,10 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
 	if !waiting {
 		return fmt.Errorf("the run has no waiting plan")
 	}
+	if _, err := tx.Exec(ctx, `update going_runs set budget_used = `+usedAdded(2)+` where id = $1::uuid`,
+		id, used.Calls, used.WorkingMS, used.Tokens, used.ModelMS, used.PaceMS, used.ToolMS); err != nil {
+		return err
+	}
 	if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
 		return err
 	}
@@ -87,7 +121,7 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
 func FinishPlanReview(ctx context.Context, tx pgx.Tx, id string, rejected bool) error {
 	end := End{State: "done"}
 	if rejected {
-		end = End{State: "stopped", Reason: "PLAN_REJECTED"}
+		end = End{State: "stopped", Reason: planRejected}
 	}
 	_, err := endRun(ctx, tx, id, end)
 	return err

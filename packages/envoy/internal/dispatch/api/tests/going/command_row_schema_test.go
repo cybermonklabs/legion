@@ -22,10 +22,11 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 	waiting := pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
 	f := newCommandDocument(t)
-	path, client := f.Propose(t, testserver.CommandDocumentWords, agentwire.PlanChange{Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]string{
-		"issue": f.Issue, "artifact": f.Artifact, "quote": testserver.CommandDocumentQuote,
-		"replace_with": testserver.CommandDocumentReplacement, "body": ":::ask{#q-install}\nA newly waiting question.\n:::\n",
-	})})
+	path, client := f.Propose(t, testserver.CommandDocumentWords, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", map[string]any{
+		"body":       ":::ask{#q-install}\nA newly waiting question.\n:::\n",
+		"anchor":     map[string]string{"artifact": f.Artifact, "quote": testserver.CommandDocumentQuote},
+		"suggestion": map[string]string{"replace_with": testserver.CommandDocumentReplacement},
+	}))
 	plan := f.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the suggestion's row", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
@@ -85,9 +86,9 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 	w := testserver.NewCommandWitness(t)
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
 	const title = "Test the emergency navigation beacon"
-	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+	add := apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
-	})}
+	})
 	var checks atomic.Int32
 	w.Server.Hooks.NearCopyGateRun = func() {
 		if checks.Add(1) == 2 {

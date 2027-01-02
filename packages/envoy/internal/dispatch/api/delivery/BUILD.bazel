@@ -109,6 +109,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/mergebot",

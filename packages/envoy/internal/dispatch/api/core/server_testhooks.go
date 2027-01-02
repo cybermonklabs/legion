@@ -130,6 +130,14 @@ func (h *serverTestHooks) RunAfterRoomReadAnswer() { h.RoomReadsAnswered.Add(1) 
 
 func (h *serverTestHooks) RunAfterHeartbeatCheck() { h.HeartbeatChecks.Add(1) }
 
+func (s *Server) aroundNewIssueSettings(read func(context.Context) (NewIssueSettings, error)) func(context.Context) (NewIssueSettings, error) {
+	set := s.Hooks.NewIssueOverride.Load()
+	if set == nil {
+		return read
+	}
+	return func(context.Context) (NewIssueSettings, error) { return *set, nil }
+}
+
 // DecodeJSONTestHook is DecodeJSON for a route this tree alone calls: the test hooks, mounted only
 // under Deps.TestHooks.Enabled. No page or command of another build reaches one, so a member the
 // hook does not declare is a mistake in the test that sent it, and is refused by name rather than

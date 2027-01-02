@@ -192,6 +192,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
@@ -248,6 +249,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingagent",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -306,6 +308,7 @@ go_library(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/websearch",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
@@ -1401,6 +1404,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/githubreads/githubreadstest",
+        "//packages/envoy/internal/dispatch/goingagent",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
@@ -1476,6 +1481,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/websearch",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubappjwt",
@@ -1524,6 +1530,7 @@ go_test(
         "//packages/envoy/testwait/slotwait",
         "//packages/envoy/topology",
         "@com_github_google_go_github_v93//github",
+        "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -1539,6 +1546,7 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
+        "@org_uber_go_goleak//:goleak",
     ],
 )
 
@@ -1802,6 +1810,19 @@ _MEMORY_SMALL_PARTS = {
 }
 
 # keep
+_RUN_BOUNDS_MEMORY = [
+    "TestBackgroundRunsHoldNoMemory",
+    "TestRunsLeaveTheServerItsSpeed",
+    "TestTheServerHeapWithEveryRunPlaceInUse",
+]
+
+# keep
+_AGENT_PROCESS_MEMORY = [
+    "TestAPanicInTheAgentStopsNoRequestOfTheServer",
+    "TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain",
+]
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1809,12 +1830,12 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
+        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases] + _RUN_BOUNDS_MEMORY + _AGENT_PROCESS_MEMORY),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
     local_tag = True,
-    shard_count = 4,
+    shard_count = 1,
     shared_inner = True,
     tag = "memory",
     tags = [
@@ -1836,6 +1857,66 @@ go_tagged_test(
         shared = True,
     )
     for name, cases in _MEMORY_PARTS.items()
+]
+
+# keep
+# The run bounds checks (c19, c21, c26, c29) each take one of the shards that dispatch_memory_test
+# gave up: they keep its size, timeout and deadline (bazel/test-size-exceptions.tsv).
+[
+    go_test_part(
+        name = name,
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        case_caps = caps,
+        deadline = 300,
+        shared = True,
+    )
+    for name, case, caps in [
+        (
+            "dispatch_run_bounds_soak_test",
+            _RUN_BOUNDS_MEMORY[0],
+            "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_soak_test.tsv",
+        ),
+        (
+            "dispatch_run_bounds_speed_test",
+            _RUN_BOUNDS_MEMORY[1],
+            None,
+        ),
+        (
+            "dispatch_run_bounds_heap_test",
+            _RUN_BOUNDS_MEMORY[2],
+            "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_heap_test.tsv",
+        ),
+    ]
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in [
+        (
+            "dispatch_agent_panic_test",
+            _AGENT_PROCESS_MEMORY[0],
+        ),
+        (
+            "dispatch_agent_stuck_test",
+            _AGENT_PROCESS_MEMORY[1],
+        ),
+    ]
 ]
 
 # keep
@@ -2386,6 +2467,7 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestTwoBuildsRoomWritersExcludeEachOther",
         "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
+    ["TestARunSurvivesTheReleaseBeforeIt"],
 ]
 
 # keep
@@ -2425,6 +2507,7 @@ _TWOBUILD_SAME_DEDICATED = [
         "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
         "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
     ],
+    ["TestARunSurvivesTheReleaseBeforeIt"],
 ]
 
 # keep

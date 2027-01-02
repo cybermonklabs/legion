@@ -253,12 +253,10 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
-			Setup: asAlice(nil),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/going-actions", Name: "a page of it", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
+			Method: http.MethodPost, Pattern: "/going-lines", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
@@ -281,12 +279,38 @@ func miscTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/going-conversations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.goingRun(t)
+				return TourRequest{As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				if read := tour.Send(t, tour.RequireMounted(t, http.MethodGet, "/me"), TourRequest{As: TourBearer(tour.PersonToken)}, ""); read.Code != http.StatusOK {
 					t.Fatalf("read /me with the person's token: %d %s", read.Code, read.Body.String())
 				}
 				return TourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/approval-mode", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/me/approval-mode", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]string{"mode": "auto_review"}, As: TourBearer(tour.PersonToken)}
 			},
 		},
 		{

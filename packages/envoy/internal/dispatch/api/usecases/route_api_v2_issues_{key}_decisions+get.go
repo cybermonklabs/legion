@@ -7,10 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading", Content: []string{"heading"}},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistoryNoted(core.DocsCompactionNote),

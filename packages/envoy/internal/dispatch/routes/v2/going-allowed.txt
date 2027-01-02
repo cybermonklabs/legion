@@ -191,6 +191,8 @@ GET /api/v2/definitions/{id}/stream
 GET /api/v2/design-gate-changes
 GET /api/v2/events/pages
 GET /api/v2/going-actions
+GET /api/v2/going-conversations
+GET /api/v2/going-conversations/{id}
 GET /api/v2/going-requests/{id}/stream
 GET /api/v2/going-runs/{id}
 GET /api/v2/going-runs/{id}/events
@@ -234,6 +236,7 @@ GET /api/v2/limit-set
 GET /api/v2/machine-logins
 GET /api/v2/me/agent-tokens
 GET /api/v2/me/answers
+GET /api/v2/me/approval-mode
 GET /api/v2/me/asks/waiting-count
 GET /api/v2/me/definitions
 GET /api/v2/me/github-account
@@ -391,6 +394,7 @@ POST /api/v2/agents/{session_id}/comments
 POST /api/v2/agents/{session_id}/messages
 POST /api/v2/artifacts/{id}/approval-requests
 POST /api/v2/artifacts/{id}/asks
+POST /api/v2/artifacts/{id}/block-edits
 POST /api/v2/artifacts/{id}/comments
 POST /api/v2/artifacts/{id}/restores
 POST /api/v2/artifacts/{id}/reviews
@@ -400,6 +404,7 @@ POST /api/v2/comments/{id}/deliveries
 POST /api/v2/comments/{id}/direct-replies
 POST /api/v2/comments/{id}/replies
 POST /api/v2/delivery-rank
+POST /api/v2/going-lines
 POST /api/v2/going-requests
 POST /api/v2/going-runs
 POST /api/v2/issues/{key}/artifacts
@@ -501,6 +506,7 @@ PUT /api/v2/issues/{key}/workflow/import
 PUT /api/v2/issues/{key}/workflow/import/continuation
 PUT /api/v2/issues/{key}/workflow/waits/{id}
 PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement
+PUT /api/v2/me/approval-mode
 PUT /api/v2/members/{email}
 PUT /api/v2/messages/{id}/deliveries/{attempt}/state
 PUT /api/v2/projects/{key}/access/persons/{email}

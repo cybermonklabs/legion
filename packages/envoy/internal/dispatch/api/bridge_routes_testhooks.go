@@ -13,6 +13,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -58,6 +59,14 @@ var OpenAPIHookRoutesForTest = openAPIHookRoutes
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+func PlanWritePolicyForTest(route core.ApiRoute, planWrites map[[2]string]bool) (policed, refusesChangedPlan bool) {
+	base := routeRefusalPolicy(route)
+	if base == nil {
+		return false, false
+	}
+	return true, planWritePolicy(route, planWrites, base).HandlerCodes.Has(apicode.GoingPlanChanged)
+}
 
 type RawFieldForTest = rawField
 

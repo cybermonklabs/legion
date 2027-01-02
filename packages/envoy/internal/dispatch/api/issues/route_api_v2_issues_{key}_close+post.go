@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -20,6 +21,8 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}, Example: "close this issue, it duplicates WEB-3", Same: "PATCH /issues/{key}"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},

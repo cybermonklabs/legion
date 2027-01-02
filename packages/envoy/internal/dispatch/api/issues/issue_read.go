@@ -164,16 +164,6 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
-	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
-	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := form.Scan(row)
-		if errors.Is(err, pgx.ErrNoRows) {
-			missing = true
-			return nil
-		}
-		read.Issue, read.Progress = issue, progress
-		return err
-	})
 	first.Queue(issuekit.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := issuekit.ScanExternalLinks(rows)
 		links = scanned
@@ -280,6 +270,19 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.CommentCount)
 		})
 	}
+	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
+	if !atCut {
+		store.QueueLocalSetting(first, "plan_cache_mode", "force_generic_plan")
+	}
+	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
+		issue, progress, err := form.Scan(row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			missing = true
+			return nil
+		}
+		read.Issue, read.Progress = issue, progress
+		return err
+	})
 	if parts.ReferencedByCount && !atCut {
 		store.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
 		store.QueueLocalSetting(first, "work_mem", "8MB")

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A command-bar plan that an earlier server made and that still waits for approval stays readable, but it can no longer be approved: `PUT /api/v2/going-runs/{id}/plan-review` answers 409 `GOING_PLAN_FROM_EARLIER`, and the bar says to ask again. An Undo (`PUT /api/v2/going-runs/{id}/reversal`) of a run that an earlier server carried out reverses what can be reversed, and answers the same 409 before it changes anything where it cannot reverse the run.
+time: 2027-01-01T15:38:40Z
+custom:
+  Issue: INFRA-1588

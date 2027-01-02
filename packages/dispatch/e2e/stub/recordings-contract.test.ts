@@ -163,6 +163,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentWriteResponseWithWriteAdvice.body",
   "CreatedAskV2.question",
   "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "GoingConversationTurn.words",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",

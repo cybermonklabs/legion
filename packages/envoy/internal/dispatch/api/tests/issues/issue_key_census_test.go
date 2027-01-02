@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -55,12 +54,13 @@ var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 // the publish and claim bookkeeping columns of events, comment and message deliveries and delivery
 // intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
 // and a request may add only its own proof and its session's tie. A write that changes tables by
-// design names them, and leaves the key in no value there, but for the issue of the run context
-// that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
-// answered, and for the relay and the outbox; work they do not track is not judged. The path parts
-// cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
-// checks that the parts together run each case once and every row of the census.
+// design names them, and leaves the key in no value there, but for the issue or the selected issues
+// of the run context that POST /api/v2/going-runs records. The window waits for the detached work
+// of the servers that answered, and for the relay and the outbox; work they do not track is not
+// judged. The path parts cover the wildcards of the routes' paths, test hooks' included, and the
+// body parts the fields of their bodies, each part a fixed slice of its cases;
+// TestTheIssueKeyCensusPartsHoldEveryRow checks that the parts together run each case once and every
+// row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
@@ -307,13 +307,10 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	cases := []issueKeyCase{{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := testserver.NewCookieCommandWitness(t, tour.Database, false)
+		api.ServerDepsForTest(w.Server).Decider, api.ServerDepsForTest(w.Server).ChangeWriter = &core.Decider{}, apitest.ScriptedTitles("")
 		issue, blocker, replacement := tour.Issue(t), tour.Issue(t), tour.Issue(t)
-		path, _ := w.Propose(t, "Review an issue blocker", agentwire.PlanChange{
-			Tool: "dispatch_issue_blocker_add",
-			Arguments: apitest.CommandJSON(t, map[string]any{
-				"issue": issue.Key, "blocked_by": []string{blocker.Key},
-			}),
-		})
+		path, _ := w.Propose(t, "Review an issue blocker",
+			apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"needs_add": []string{blocker.Key}}))
 		plan := w.ReadPlan(t, path)
 		unborn := apitest.NextIssueKey(t, tour.Database, projectOfKey(t, issue.Key))
 		ticked := true
@@ -321,7 +318,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
-				Values: map[string]json.RawMessage{"blocked_by": apitest.CommandJSON(t, []string{unborn})},
+				Values: map[string]json.RawMessage{"needs_add": apitest.CommandJSON(t, []string{unborn})},
 			}},
 		}
 		issues.Run(t, w.Server, reviewRow, tour.MountedRoute(t, reviewRow.route), testserver.TourRequest{
@@ -331,15 +328,17 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			!goingplan.SameValue(kept.Rows[0].Arguments, plan.Rows[0].Arguments) {
 			t.Fatalf("the refused review changed the waiting plan: %+v", kept)
 		}
-		input.Rows[0].Values["blocked_by"] = apitest.CommandJSON(t, []string{replacement.Key})
+		input.Rows[0].Values["needs_add"] = apitest.CommandJSON(t, []string{replacement.Key})
 		accepted := apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/plan-review", input, "")
 		apitest.RequireCommandStatus(t, "review an existing replacement blocker", accepted, http.StatusOK)
 		reviewed := apitest.DecodeBody[goingplan.Plan](t, accepted)
 		var arguments struct {
-			BlockedBy []string `json:"blocked_by"`
+			Body struct {
+				NeedsAdd []string `json:"needs_add"`
+			} `json:"body"`
 		}
 		if err := json.Unmarshal(reviewed.Rows[0].Arguments, &arguments); err != nil ||
-			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
+			reviewed.State != "approved" || !slices.Equal(arguments.Body.NeedsAdd, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
 	}}}
@@ -500,16 +499,16 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	case row.namesKey && !window.key.in(answered.Error):
 		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
 	}
-	keptRun := ""
+	var keptRun keptPlace
 	if slices.Contains(row.writes, "going_runs") {
-		keptRun = answered.ID
+		keptRun = keptPlace{run: answered.ID, field: strings.TrimSuffix(strings.TrimPrefix(row.field, "context."), "[]")}
 	}
 	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) > 0 {
-		if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
+		if later, _ := window.Since(after).Problems(t, nil, "", "", keptPlace{}); len(later) > 0 {
 			t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 		}
 	}
@@ -930,7 +929,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, writer, "", "")
+				found, _ := opened.Problems(t, nil, writer, "", keptPlace{})
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {

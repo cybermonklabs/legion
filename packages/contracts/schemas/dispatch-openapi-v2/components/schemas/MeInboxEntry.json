@@ -10,7 +10,8 @@
     "kind": {
       "enum": [
         "ask",
-        "thread"
+        "thread",
+        "plan"
       ],
       "type": "string"
     },
@@ -19,6 +20,9 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "plan": {
+      "$ref": "#/components/schemas/MeInboxPlan"
     },
     "priority_rank": {
       "$ref": "#/components/schemas/MeInboxPriorityRank"
@@ -31,7 +35,8 @@
         "question",
         "decision",
         "approval",
-        "thread"
+        "thread",
+        "plan"
       ],
       "type": "string"
     }

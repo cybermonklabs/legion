@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -18,9 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+// The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
+const (
+	// AskShape is the shape of a run in Ask: each row of its plans waits for the person and calls
+	// the dispatch tool. A server before the dispatch tool claims runs up to
+	// store.GoingRunShapeWithSources and fails such a row, so this shape is above it. The run row
+	// notes the projects of what the run is given (NoteSources), as from that shape on.
+	AskShape = store.GoingRunShapeWithSources + 1
+	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
+	// approved beside rows that wait for the person, which a build that claims only AskShape runs
+	// would end as done, so only a build that knows Auto-review claims it. Its run row notes its
+	// sources as an AskShape run's does.
+	AutoReviewShape = AskShape + 1
+)
+
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 2
+	Shape         = AutoReviewShape
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
@@ -28,38 +43,53 @@ const (
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
 
-	// keptRun holds a run to its person and to the sweep's window, which counts from the conversation's newest run.
+	keptWindow = `greatest(r.created_at, r.finished_at, (select max(greatest(c.created_at, c.finished_at)) from going_runs c
+		  where c.conversation_id = r.conversation_id))
+		> now() - make_interval(secs => `
 	keptRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
-		greatest(r.created_at, (select max(c.created_at) from going_runs c where c.conversation_id = r.conversation_id))
-		> now() - make_interval(secs => $3)`
+		` + keptWindow + `$3)`
 )
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
 // the credential which started it may read, whichever project it was asked in. So once a project is private, and always
 // for a limited member, the run goes only to its person at their own sign-in and to the agent or the personal token that
 // asked it, and only while they see each project that it, or a run that it continues, names or was given something of
-// (NoteSources). An agent or a token also loses a run while its own list names a project
-// that it doesn't see. A run of an earlier shape than store.GoingRunShapeWithSources can lack projects of what it was
-// given, since a server of that shape notes none, so on the same conditions nobody gets such a run or one that continues it.
+// (NoteSources), and some project that has each repository it read as its default repository. An agent or a token also
+// loses a run while its own list names a project that it doesn't see. A run of an earlier shape than
+// store.GoingRunShapeWithSources can lack projects of what it was given, since a server of that shape notes none, so on
+// the same conditions nobody gets such a run or one that continues it.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
-	), conversation as (
-		select r.continues, r.context, r.copied_project_keys, r.shape, true as stored
+	), ` + conversationContexts + `
+	select ` + runSeenBy("reading.viewer", "$5", "$6") + `
+	from reading)`
+
+const conversationContexts = `conversation as (
+		select r.continues, r.context, r.copied_project_keys, r.copied_repositories, r.shape, true as stored
 		union all
-		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.shape, earlier.id is not null
+		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.copied_repositories, earlier.shape, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
-	)
-	select ` + access.SeesEveryRowClause("reading.viewer") + ` or (($5::boolean
-			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
+	)`
+
+func runSeenBy(viewer, atOwnSignIn, writer string) string {
+	return access.SeesEveryRowClause(viewer) + ` or ((` + atOwnSignIn + `::boolean
+			or (r.asked_by = ` + writer + `::text and not ` + access.MissesListedProjectClause(viewer) + `)) and not exists (
 		select 1 from conversation where not conversation.stored
 			or (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true
-			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `
+			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
+			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `
 			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
-				where noted.key is not null and not ` + access.ProjectClause("noted.key", "reading.viewer") + `)))
-	from reading)`
+				where noted.key is not null and not ` + access.ProjectClause("noted.key", viewer) + `)
+			or exists (select 1 from unnest(conversation.copied_repositories) as noted_repository(key)
+				where ` + access.RepositoryHiddenClause("noted_repository.key", viewer) + `)))`
+}
+
+func seenRun(viewer, atOwnSignIn, writer string) string {
+	return `(with recursive ` + conversationContexts + `
+	select ` + runSeenBy(viewer, atOwnSignIn, writer) + `)`
+}
 
 func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 	credential, err := access.CredentialArgument(caller)
@@ -70,6 +100,14 @@ func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 		credential, access.AtOwnSignIn(caller), access.WriterMark(caller)}, more...), nil
 }
 
+func listedBy(caller model.Actor, more ...any) ([]any, error) {
+	args, err := readBy("", caller, more...)
+	if err != nil {
+		return nil, err
+	}
+	return args[1:], nil
+}
+
 var (
 	ErrQueueFull = errors.New("this person's queue of runs is full")
 	ErrNotLatest = errors.New("continue the conversation from its newest run")
@@ -78,6 +116,36 @@ var (
 	ErrProjectUnseen = errors.New("the asker sees no project of that name")
 	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
+
+// Repeated is the run of the same person, kind, words and page that was started within the last
+// `within`, "" for none. It holds the person's run lock through the caller's transaction, so a
+// second Enter on the same line finds the run the first Enter made.
+func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) (string, error) {
+	if run.Kind == "" {
+		return "", nil
+	}
+	if err := lockPersonRuns(ctx, tx, model.CanonicalLogin(run.Asker.ID)); err != nil {
+		return "", fmt.Errorf("lock the person's runs: %w", err)
+	}
+	var chip any
+	if run.Context != nil {
+		encoded, err := json.Marshal(run.Context)
+		if err != nil {
+			return "", err
+		}
+		chip = encoded
+	}
+	var id string
+	err := tx.QueryRow(ctx, `select id::text from going_runs
+		where author_login = $1 and kind = $2 and words = $3
+		  and context is not distinct from $4::jsonb
+		  and created_at > statement_timestamp() - make_interval(secs => $5)
+		order by created_at desc limit 1`, model.CanonicalLogin(run.Asker.ID), run.Kind, run.Words, chip, within.Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
 
 // requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
 // private, and always for a limited member. A name that nobody made counts as unseen: a run about a hidden project isn't
@@ -102,20 +170,60 @@ func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 	return nil
 }
 
+// Continued is the run that already follows run.Continues with that run's own words, where
+// run asks with those words too: a second Continue of an ended run, from the same tab or
+// another, is the run the first one made.
+func Continued(ctx context.Context, tx pgx.Tx, run NewRun) (string, error) {
+	if run.Continues == nil {
+		return "", nil
+	}
+	login := model.CanonicalLogin(run.Asker.ID)
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
+		return "", fmt.Errorf("lock the person's runs: %w", err)
+	}
+	var id string
+	err := tx.QueryRow(ctx, `select r.id::text from going_runs r join going_runs c on c.id = r.continues
+		where r.author_login = $1 and r.continues = $2::uuid and r.words = $3 and c.words = $3
+		order by r.created_at limit 1`, login, *run.Continues, run.Words).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
 	return err
 }
 
-// Context is the page and optional item named on the command bar when the person asked.
+// Context is what was on screen when the person asked: the page, its project and issue, the
+// blocks the selected text touches in document order with Block the first of them, the selected
+// text, the issues ticked in a list, and the agent session shown on it.
 type Context struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
+	Path      string   `json:"path"`
+	Project   string   `json:"project"`
+	Issue     string   `json:"issue"`
+	Block     string   `json:"block"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
-// Used is the run's budget consumption and its queue, model, pacer and tool timings.
+// Page is the page of the context as the command bar's decisions read it: its path, its project
+// and issue, the selected block and the agent session shown.
+func (c Context) Page() going.Page {
+	return going.Page{Path: c.Path, Project: c.Project, Issue: c.Issue, Block: c.Block, Session: c.Session}
+}
+
+// Used is the whole of what a run has spent: the sum over every period of work on it, served as
+// the run's `used` and held in going_runs.budget_used. A period adds its figures when it ends
+// the run AND when it parks the run to wait for its person, so WorkingMS counts the planning of
+// a run that waits for approval. ModelMS is time inside model calls, typed decisions and prose
+// both; PaceMS is time waiting for the model pacer before such a call, which only prose waits
+// on today; ToolMS is time in reads and writes of Dispatch's routes; QueuedMS is the wait
+// before the run was first claimed. A run has no bound on WorkingMS: what a level bounds is
+// Calls.
 type Used struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`
@@ -145,8 +253,9 @@ type Run struct {
 	FinishedAt   *time.Time `json:"finished_at"`
 }
 
-// NewRun names the validated request. Create derives its conversation from Continues. Asker is the person, with the
-// credential that they ask with.
+// NewRun names the validated request. Create derives its conversation from Continues. An empty
+// Mode takes the mode of the run it continues, else the person's saved mode (SavedMode). Asker is
+// the person, with the credential that they ask with.
 type NewRun struct {
 	ID, Words               string
 	Asker                   model.Actor
@@ -188,6 +297,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var saved string
 	var at time.Time
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
@@ -195,8 +305,9 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
 			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid), now(),
-			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &at, &sees)
+			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end,
+			  `+savedModeSQL("$1")+`
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &at, &sees, &saved)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -214,14 +325,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	conversation := run.ID
+	var continuedMode string
 	if run.Continues != nil {
 		var state string
 		args, err := readBy(*run.Continues, run.Asker)
 		if err != nil {
 			return Run{}, err
 		}
-		if err := tx.QueryRow(ctx, `select coalesce(r.conversation_id, r.id)::text, r.state from going_runs r where `+visibleRun,
-			args...).Scan(&conversation, &state); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(r.conversation_id, r.id)::text, r.state, coalesce(r.mode, '') from going_runs r where `+visibleRun,
+			args...).Scan(&conversation, &state, &continuedMode); err != nil {
 			return Run{}, err
 		}
 		if followed {
@@ -230,6 +342,12 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if !Ended(state) {
 			return Run{}, ErrNotEnded
 		}
+	}
+	if run.Mode == "" {
+		run.Mode = continuedMode
+	}
+	if run.Mode == "" {
+		run.Mode = saved
 	}
 
 	var chip any
@@ -249,7 +367,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		values ($1::uuid, null, null, null, $2, $3::jsonb, $4::uuid, nullif($5, ''), $6, $7, nullif($8, ''),
 		  'queued', $9, $10, $11, $12, nullif($13, ''))
 		returning `+runColumns,
-		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, shapeOf(run.Mode),
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID(), access.WriterMark(run.Asker)))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
@@ -269,6 +387,23 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	return written, nil
 }
 
+// MoveGrant makes grant the credential reference the run acts with from now on, in place of the
+// one that started it: the person's approval of its plan, from another sign-in of theirs, moves it.
+func MoveGrant(ctx context.Context, tx pgx.Tx, id string, grant Grant) error {
+	tag, err := tx.Exec(ctx, `
+		update going_run_grants
+		set kind = $2, login = $3, generation = $4, expires_at = $5, token_id = $6::uuid, granted_at = now()
+		where run_id = $1::uuid and login = $3
+	`, id, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+	if err != nil {
+		return fmt.Errorf("move the run's grant: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("move the run's grant: the run holds no grant of that person")
+	}
+	return nil
+}
+
 // Read returns a run only to a caller who may read it (visibleRun), while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Run, error) {
 	args, err := readBy(id, caller)
@@ -276,6 +411,21 @@ func Read(ctx context.Context, q store.Queryer, id string, caller model.Actor) (
 		return Run{}, err
 	}
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, args...))
+}
+
+// ReadReplied is Read with the words of each reply that the run has given, the oldest first (Replies), in the same read.
+func ReadReplied(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Run, []string, error) {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return Run{}, nil, err
+	}
+	var replies []string
+	run, err := scanRun(q.QueryRow(ctx, `select `+runColumns+`, coalesce((select array_agg(e.data->>'text' order by e.sequence)
+		from going_run_events e where e.run_id = r.id and `+replyWords+`), '{}') from going_runs r where `+visibleRun, args...), &replies)
+	if err != nil {
+		return Run{}, nil, err
+	}
+	return run, replies, nil
 }
 
 // ReadLeased returns a run to the worker that holds its lease, never to a caller. The worker goes on with the rights
@@ -290,13 +440,7 @@ func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Conte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+keptRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
 		return nil, err
 	}
-	var hints *Context
-	if chip != nil {
-		if err := json.Unmarshal(chip, &hints); err != nil {
-			return nil, fmt.Errorf("decode run context: %w", err)
-		}
-	}
-	return hints, nil
+	return DecodeContext(chip)
 }
 
 const runColumns = `r.id::text, coalesce(r.conversation_id, r.id)::text, r.continues::text, r.words,
@@ -323,4 +467,19 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 // Ended reports whether state can no longer change.
 func Ended(state string) bool {
 	return state == "done" || state == "stopped" || state == "failed"
+}
+
+// SettleLine records the line that a working run settled on, ask or do, under its live lease. A run
+// with no line takes either. A run that was asked as ask may go over to do. Any other line stays, and
+// SettleLine says false.
+func SettleLine(ctx context.Context, pool *store.Pool, id, token, line string) (bool, error) {
+	tag, err := pool.Exec(ctx, `
+		update going_runs set line = $3
+		where id = $1::uuid and lease_token = $2::uuid and state = 'working' and lease_ends_at > clock_timestamp()
+		  and (line is null or line = $3 or (line = 'ask' and $3 = 'do'))
+	`, id, token, line)
+	if err != nil {
+		return false, fmt.Errorf("settle the run's line: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }

@@ -99,6 +99,85 @@ func TestAFiltersValueMayBeANumber(t *testing.T) {
 	}
 }
 
+func TestATableShowsTheProjectThatAnIssuesKeyTells(t *testing.T) {
+	issues := issueList(t, 2, "DEMO", []map[string]any{{"key": "DEMO-1", "title": "Board"}, {"key": "BIG-2", "title": "Shards"}})
+	const spec = `{"kind":"table","title":"Issues by project","steps":[{"step":2,"call":1}],"chain":[{"op":"sort","field":"project"}],"columns":["key","project"]}`
+	if got, err := draw(t, spec, issues); err != nil || got != `[{"key":"BIG-2","project":"BIG"},{"key":"DEMO-1","project":"DEMO"}]` {
+		t.Errorf("the table of the issues with their projects drew %s, %v", got, err)
+	}
+}
+
+func TestATableShowsWhoHoldsTheClaimOfAnIssue(t *testing.T) {
+	issues := issueList(t, 2, "DEMO", []map[string]any{
+		{"key": "DEMO-1", "claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "s-1", "origin": map[string]any{"session_title": "First agent"}}}},
+		{"key": "DEMO-2", "claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "s-2"}}},
+		{"key": "DEMO-3", "claim": nil}, {"key": "DEMO-4"}})
+	const steps = `{"kind":"table","title":"Claims","steps":[{"step":2,"call":1}],`
+	if got, err := draw(t, steps+`"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","key":"DEMO-1"},{"claim":"s-2","key":"DEMO-2"},{"claim":null,"key":"DEMO-3"},{"claim":null,"key":"DEMO-4"}]` {
+		t.Errorf("the table of the issues with their claims drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"group","field":"claim.actor.origin.session_title","as":"claim"},{"op":"count","as":"issues"}]}`, issues); err != nil ||
+		!strings.Contains(got, `{"claim":"First agent","issues":1}`) {
+		t.Errorf("the table of the claims by holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","issues":1},{"claim":"none","issues":2},{"claim":"s-2","issues":1}]` {
+		t.Errorf("the count of the claims of each holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim","order":"desc"}],"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"s-2","key":"DEMO-2"},{"claim":"First agent","key":"DEMO-1"}]` {
+		t.Errorf("the claimed issues in the order of their holders drew %s, %v", got, err)
+	}
+}
+
+func TestAClaimIsCountedToTheOneWhoHoldsItAndNotToTheirName(t *testing.T) {
+	holder := func(id, title, at string) map[string]any {
+		return map[string]any{"at": at, "actor": map[string]any{"kind": "session", "id": id, "origin": map[string]any{"session_title": title}}}
+	}
+	const early, late = "2026-12-01T09:00:00Z", "2026-12-01T09:00:00.5Z"
+	const first, second, third = "01a2be39-e8b2-75ca-ad23-721d75814379", "01a2be39-e8b7-7001-9c51-0b8d5e6a1f20", "01a2c0ff-1111-7001-9c51-0b8d5e6a1f20"
+	const steps = `{"kind":"table","title":"Claims","steps":[{"step":2,"call":1}],`
+	const count = `"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`
+	const listed = `"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim"}],"columns":["key","claim"]}`
+	twoWorkers := []map[string]any{
+		{"key": "DEMO-1", "claim": holder(third, "Worker", early)}, {"key": "DEMO-2", "claim": holder(first, "Worker", early)}, {"key": "DEMO-3", "claim": holder(third, "Worker", early)},
+		{"key": "DEMO-4", "claim": holder("s-3", "Other", early)}, {"key": "DEMO-5", "claim": holder("s-3", "Other", early)}, {"key": "DEMO-6", "claim": nil}}
+	renamed := []map[string]any{{"key": "DEMO-1", "claim": holder(first, "Planner", early)}, {"key": "DEMO-2", "claim": holder(first, "Builder", late)}, {"key": "DEMO-3", "claim": holder(first, "Planner", early)}}
+	person := func(id string) map[string]any {
+		return map[string]any{"at": early, "actor": map[string]any{"kind": "user", "id": id}}
+	}
+	for _, c := range []struct {
+		name, rest string
+		issues     []map[string]any
+		want       string
+	}{
+		{"the count of each holder", count, twoWorkers,
+			`[{"claim":"Other","issues":2},{"claim":"Worker (01a2be39)","issues":1},{"claim":"Worker (01a2c0ff)","issues":2},{"claim":"none","issues":1}]`},
+		{"the issues in the order of their holders", listed, twoWorkers,
+			`[{"claim":"Other","key":"DEMO-4"},{"claim":"Other","key":"DEMO-5"},{"claim":"Worker (01a2be39)","key":"DEMO-2"},{"claim":"Worker (01a2c0ff)","key":"DEMO-1"},{"claim":"Worker (01a2c0ff)","key":"DEMO-3"}]`},
+		{"the issues of the holders of one name", `"chain":[{"op":"filter","field":"claim","is":"Worker"}],"columns":["key","claim"]}`, twoWorkers,
+			`[{"claim":"Worker (01a2c0ff)","key":"DEMO-1"},{"claim":"Worker (01a2be39)","key":"DEMO-2"},{"claim":"Worker (01a2c0ff)","key":"DEMO-3"}]`},
+		{"the count of two holders whose ids start alike", count, []map[string]any{{"key": "DEMO-1", "claim": holder(first, "Worker", early)}, {"key": "DEMO-2", "claim": holder(second, "Worker", early)}},
+			`[{"claim":"Worker (01a2be39-e8b2)","issues":1},{"claim":"Worker (01a2be39-e8b7)","issues":1}]`},
+		{"the count of a holder whose title changed", count, renamed, `[{"claim":"Builder","issues":3}]`},
+		{"the count of a holder whose newest claim, and whose first, hold no title", count,
+			[]map[string]any{{"key": "DEMO-1", "claim": holder(first, "", early)}, {"key": "DEMO-2", "claim": holder(first, "Planner", early)}, {"key": "DEMO-3", "claim": holder(first, " ", late)}},
+			`[{"claim":"Planner","issues":3}]`},
+		{"the issues of a holder whose title changed", listed, renamed, `[{"claim":"Builder","key":"DEMO-1"},{"claim":"Builder","key":"DEMO-2"},{"claim":"Builder","key":"DEMO-3"}]`},
+		{"the count of people", count, []map[string]any{{"key": "DEMO-1", "claim": person("ana@example.com")}, {"key": "DEMO-2", "claim": person("ana@example.org")}, {"key": "DEMO-3", "claim": holder("s-1", "ana@example.com", early)}},
+			`[{"claim":"ana@example.com","issues":1},{"claim":"ana@example.com (s-1)","issues":1},{"claim":"ana@example.org","issues":1}]`},
+		{"the count of claims that hold no id", count, []map[string]any{{"key": "DEMO-1", "claim": person("")}, {"key": "DEMO-2", "claim": map[string]any{"at": early}}, {"key": "DEMO-5", "claim": person(" ")}, {"key": "DEMO-3", "claim": holder("", "Worker", early)}, {"key": "DEMO-4", "claim": holder("s-1", "Worker", early)}},
+			`[{"claim":"Worker","issues":1},{"claim":"Worker (s-1)","issues":1},{"claim":"unknown holder","issues":3}]`},
+		{"the issues whose claims hold no id", listed, []map[string]any{{"key": "DEMO-1", "claim": person("")}, {"key": "DEMO-2", "claim": holder("s-1", "Worker", early)}},
+			`[{"claim":"Worker","key":"DEMO-2"},{"claim":"unknown holder","key":"DEMO-1"}]`},
+	} {
+		if got, err := draw(t, steps+c.rest, issueList(t, 2, "DEMO", c.issues)); err != nil || got != c.want {
+			t.Errorf("%s drew %s, %v, want %s", c.name, got, err, c.want)
+		}
+	}
+}
+
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	const chain = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"priority"},{"op":"count","as":"issues"},{"op":"sort","field":"priority"}]`
 	const steps = `"steps":[{"step":4,"call":1,"rows":""},{"step":5,"call":1,"rows":""}]`
@@ -290,5 +369,48 @@ func TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes(t *testing.T) {
 	if got, err := draw(t, `{"kind":"table","title":"In progress","steps":[{"step":2,"call":1}],"chain":[{"op":"filter","field":"status","is":"in_progress"}],"columns":["key","estimate"]}`, issuePage(t, 2, 0, 50)); err != nil ||
 		got != `[{"estimate":8,"key":"DEMO-4"}]` {
 		t.Errorf("the table of a filter's rows drew %s, %v; want DEMO-4 with its estimate", got, err)
+	}
+}
+
+func TestAChartOfCountReadsDrawsTheTotalOfEachRead(t *testing.T) {
+	counted := func(step int, status string, total any) going.Result {
+		body, err := json.Marshal(map[string]any{"items": []map[string]any{{"key": "BIG-1", "status": status}}, "total": total, "limit": 1, "offset": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		arguments, _ := json.Marshal(map[string]any{"method": "GET", "path": "/api/v2/issues", "query": map[string]string{"project": "BIG", "status": status, "limit": "1"}})
+		return going.Result{Step: step, Call: 1, Tool: "dispatch", Arguments: arguments, Status: 200, Body: body}
+	}
+	results := []going.Result{counted(3, "todo", 370), counted(4, "done", 277), counted(5, "triage", 93)}
+	spec := `{"kind":"chart","title":"Issues of BIG by status","x":"status","y":"issues","chain":[{"op":"sort","field":"issues","order":"desc"}],"steps":[` +
+		`{"step":3,"total":"issues","with":{"status":"todo"}},{"step":4,"total":"issues","with":{"status":"done"}},{"step":5,"total":"issues","with":{"status":"triage"}}]}`
+	block, err := going.ParseRunBlock(json.RawMessage(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn, err := block.Draw(results)
+	if err != nil {
+		t.Fatalf("a chart of three count reads is refused: %v", err)
+	}
+	got := map[string]string{}
+	for _, row := range drawn.Rows {
+		got[fmt.Sprint(row["status"])] = fmt.Sprint(row["issues"])
+	}
+	if want := map[string]string{"todo": "370", "done": "277", "triage": "93"}; len(drawn.Rows) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the chart draws %v, want %v", drawn.Rows, want)
+	}
+	for _, refused := range []struct{ name, step string }{
+		{"a read with no total", `{"step":6,"total":"issues","with":{"status":"testing"}}`},
+		{"rows and a total of one step", `{"step":3,"rows":"items","total":"issues"}`},
+		{"with but no total", `{"step":3,"with":{"status":"todo"}}`},
+	} {
+		results := append(slices.Clone(results), going.Result{Step: 6, Call: 1, Tool: "dispatch", Arguments: results[0].Arguments, Status: 200, Body: []byte(`{"items":[],"has_more":true}`)})
+		block, err := going.ParseRunBlock(json.RawMessage(`{"kind":"chart","title":"Issues","x":"status","y":"issues","chain":[],"steps":[` + refused.step + `]}`))
+		if err == nil {
+			_, err = block.Draw(results)
+		}
+		if err == nil {
+			t.Errorf("%s is drawn, want it refused", refused.name)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package goingtest
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -98,6 +99,71 @@ func NewModel(t testing.TB, replies ...Reply) *Model {
 func NewInProcessModel(replies ...Reply) (*Model, http.RoundTripper) {
 	model := &Model{URL: "http://model.invalid", replies: replies}
 	return model, modelTransport{model: model}
+}
+
+// NewStreamingInProcessModel is NewInProcessModel whose replies reach the caller piece by piece,
+// as the model writes them, rather than whole once it has written them all, so a test can hold a
+// caller that reads a reply while it is still coming.
+func NewStreamingInProcessModel(replies ...Reply) (*Model, http.RoundTripper) {
+	model := &Model{URL: "http://model.invalid", replies: replies}
+	return model, streamingTransport{model: model}
+}
+
+type streamingTransport struct{ model *Model }
+
+func (m streamingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	read, write := io.Pipe()
+	w := &pipedResponse{header: http.Header{}, body: write, started: make(chan struct{})}
+	go func() {
+		if req.Body != nil {
+			defer req.Body.Close()
+		}
+		m.model.serve(w, req)
+		w.WriteHeader(http.StatusOK)
+		_ = write.Close()
+	}()
+	select {
+	case <-w.started:
+	case <-req.Context().Done():
+		_ = read.CloseWithError(req.Context().Err())
+		return nil, req.Context().Err()
+	}
+	stop := context.AfterFunc(req.Context(), func() { _ = read.CloseWithError(req.Context().Err()) })
+	return &http.Response{StatusCode: w.status, Header: w.header, Body: stoppedBody{read, stop}, Request: req}, nil
+}
+
+type pipedResponse struct {
+	header  http.Header
+	body    *io.PipeWriter
+	status  int
+	once    sync.Once
+	started chan struct{}
+}
+
+func (w *pipedResponse) Header() http.Header { return w.header }
+
+func (w *pipedResponse) WriteHeader(status int) {
+	w.once.Do(func() {
+		w.status = status
+		close(w.started)
+	})
+}
+
+func (w *pipedResponse) Write(b []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return w.body.Write(b)
+}
+
+func (w *pipedResponse) Flush() {}
+
+type stoppedBody struct {
+	*io.PipeReader
+	stop func() bool
+}
+
+func (b stoppedBody) Close() error {
+	b.stop()
+	return b.PipeReader.Close()
 }
 
 type modelTransport struct{ model *Model }

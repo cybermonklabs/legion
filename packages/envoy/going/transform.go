@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -224,6 +226,7 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	for _, row := range table {
 		answer = append(answer, row.columns)
 	}
+	labelGroups(answer)
 	return answer, nil
 }
 
@@ -231,6 +234,9 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	value, _ := chainValue(row, t.Field)
 	text, isText := valueText(value)
 	operand := Operand(text)
+	if group, isGroup := row[t.Field].(groupValue); isGroup && group.key.kind != groupNoValue && text == GroupNone {
+		isText = false
+	}
 	switch {
 	case t.Present != nil:
 		list, isList := value.([]any)
@@ -267,13 +273,18 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 	if !groupsHold(table, t.Field) && slices.ContainsFunc(table, func(group chainRow) bool { return len(group.members) > 0 }) {
 		return nil, t.unheldField(table)
 	}
+	var members []map[string]any
+	for _, group := range table {
+		members = append(members, group.members...)
+	}
+	names := holderNames(members, t.Field)
 	var groups []chainRow
-	at := map[string]int{}
+	at := map[groupKey]int{}
 	var joined []int
 	for _, group := range table {
 		clear(at)
 		for index, row := range group.members {
-			keys, err := t.groupKeys(row)
+			values, err := t.groupValues(row, names)
 			if err != nil && len(group.columns) == 0 {
 				err = fmt.Errorf("row %d: %w", index+1, err)
 			}
@@ -281,15 +292,14 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 				return nil, err
 			}
 			joined = joined[:0]
-			for _, key := range keys {
-				text, _ := valueText(key)
-				place, held := at[text]
+			for _, value := range values {
+				place, held := at[value.key]
 				if !held {
 					place = len(groups)
-					at[text] = place
+					at[value.key] = place
 					columns := make(map[string]any, len(group.columns)+1)
 					maps.Copy(columns, group.columns)
-					columns[column] = key
+					columns[column] = value
 					groups = append(groups, chainRow{columns: columns})
 				}
 				if slices.Contains(joined, place) {
@@ -317,38 +327,44 @@ func (t Transform) unheldField(table []chainRow) error {
 	return errors.New(refusal)
 }
 
-func (t Transform) groupKeys(row map[string]any) ([]any, error) {
-	value, _ := chainValue(row, t.Field)
-	values := []any{value}
+func (t Transform) groupValues(row map[string]any, names map[groupKey]string) ([]groupValue, error) {
+	value, _ := typedValue(row, t.Field)
+	if t.Per != "" {
+		value, _ = chainValue(row, t.Field)
+	}
+	values := []any{named(value, names)}
 	if list, isList := value.([]any); isList {
 		if len(list) == 0 {
-			return []any{GroupNone}, nil
+			return []groupValue{noValue}, nil
 		}
 		values = list
 	}
-	keys := make([]any, 0, len(values))
+	grouped := make([]groupValue, 0, len(values))
 	for _, value := range values {
 		if t.Per != "" {
 			at, isTime := valueTime(value)
 			if !isTime {
 				return nil, fmt.Errorf("%s holds %s, which is no time to group by %s: filter on present first to keep only the rows that hold one", t.Field, valueShown(value), t.Per)
 			}
-			keys = append(keys, period(at, t.Per))
+			grouped = append(grouped, groupOf(groupText, period(at, t.Per)))
 			continue
 		}
-		switch value.(type) {
+		switch value := value.(type) {
+		case groupValue:
+			grouped = append(grouped, value)
 		case nil:
-			keys = append(keys, GroupNone)
-		case string, json.Number:
-			keys = append(keys, value)
+			grouped = append(grouped, noValue)
+		case string:
+			grouped = append(grouped, groupOf(groupText, value))
+		case json.Number:
+			grouped = append(grouped, groupValue{key: groupKey{kind: groupNumber, id: value.String()}, shown: value})
 		case bool:
-			text, _ := valueText(value)
-			keys = append(keys, text)
+			grouped = append(grouped, groupOf(groupTruth, strconv.FormatBool(value)))
 		default:
 			return nil, fmt.Errorf("%s holds %s, which no group is made of: group by one field of it, as %s.<field>", t.Field, valueShown(value), t.Field)
 		}
 	}
-	return keys, nil
+	return grouped, nil
 }
 
 func period(at time.Time, per string) string {
@@ -442,10 +458,15 @@ func (t Transform) sort(table []chainRow) {
 		row   chainRow
 		order orderKey
 	}
+	members := make([]map[string]any, len(table))
+	for index, row := range table {
+		members[index] = row.columns
+	}
+	names := holderNames(members, t.Field)
 	rows := make([]placed, len(table))
 	for index, row := range table {
-		value, _ := chainValue(row.columns, t.Field)
-		rows[index] = placed{row: row, order: orderOf(value)}
+		value, _ := typedValue(row.columns, t.Field)
+		rows[index] = placed{row: row, order: orderOf(named(value, names))}
 	}
 	slices.SortStableFunc(rows, func(a, b placed) int {
 		switch {
@@ -472,10 +493,15 @@ type orderKey struct {
 	rank   int
 	number float64
 	text   string
+	id     string
 }
 
 func orderOf(value any) orderKey {
 	switch value := value.(type) {
+	case groupValue:
+		order := orderOf(value.shown)
+		order.id = value.key.id
+		return order
 	case nil:
 		return orderKey{}
 	case json.Number:
@@ -494,7 +520,7 @@ func (k orderKey) compare(other orderKey) int {
 	if k.rank == 0 {
 		return cmp.Compare(k.number, other.number)
 	}
-	return strings.Compare(k.text, other.text)
+	return cmp.Or(strings.Compare(k.text, other.text), strings.Compare(k.id, other.id))
 }
 
 func fieldValue(row map[string]any, path string) (any, bool) {
@@ -515,7 +541,21 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 }
 
 func chainValue(row map[string]any, field string) (any, bool) {
+	value, held := typedValue(row, field)
+	if group, isGroup := value.(groupValue); isGroup {
+		return group.shown, held
+	}
+	return value, held
+}
+
+func typedValue(row map[string]any, field string) (any, bool) {
 	value, held := fieldValue(row, field)
+	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {
+		return claimHolder(claim), true
+	}
+	if field == FieldProject && !held {
+		return keyProject(row)
+	}
 	if field != FieldPriority || value != nil {
 		return value, held
 	}
@@ -523,6 +563,16 @@ func chainValue(row map[string]any, field string) (any, bool) {
 		return resolved, true
 	}
 	return value, held
+}
+
+func keyProject(row map[string]any) (any, bool) {
+	for _, field := range []string{"key", "issue_key"} {
+		if key, isText := row[field].(string); isText && text.IsIssueKey(key) {
+			project, _, _ := strings.Cut(key, "-")
+			return project, true
+		}
+	}
+	return nil, false
 }
 
 func valueText(value any) (string, bool) {
@@ -585,6 +635,7 @@ type resultPage struct {
 	result        Result
 	rows          []map[string]any
 	paged         bool
+	counted       bool
 	offset, total int
 	next          string
 	more          bool
@@ -606,6 +657,19 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 		return resultPage{}, fmt.Errorf("going: step %d's result is no JSON, so it holds no rows a chain reads", ref.Step)
 	}
 	page := resultPage{ref: ref, result: result}
+	if ref.Total != "" {
+		object, _ := body.(map[string]any)
+		total, counted := nonnegativeJSONInt(object["total"])
+		if !counted {
+			return resultPage{}, fmt.Errorf("going: step %d's result gives no total, so it holds no count to show: read the rows, or a read the server counts", ref.Step)
+		}
+		row := map[string]any{ref.Total: json.Number(strconv.Itoa(total))}
+		for field, value := range ref.With {
+			row[field] = value
+		}
+		page.rows = []map[string]any{row}
+		return page, nil
+	}
 	list, err := rowsOf(body, ref)
 	if err != nil {
 		return resultPage{}, err
@@ -621,9 +685,10 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 	if object, isObject := body.(map[string]any); isObject {
 		total, hasTotal := nonnegativeJSONInt(object["total"])
 		offset, hasOffset := nonnegativeJSONInt(object["offset"])
-		page.paged, page.total, page.offset = hasTotal && hasOffset, total, offset
+		more, saysMore := object["has_more"].(bool)
+		page.paged, page.counted, page.total, page.offset = hasOffset && (hasTotal || saysMore), hasTotal, total, offset
 		page.next, _ = object["next_cursor"].(string)
-		page.more, _ = object["has_more"].(bool)
+		page.more = more
 	}
 	return page, nil
 }
@@ -680,7 +745,7 @@ func wholeRows(pages []resultPage) ([]map[string]any, error) {
 		case page.next != "" && !slices.ContainsFunc(pages, func(other resultPage) bool { return readWithCursor(other.result.Arguments, page.next) }):
 			return nil, fmt.Errorf("going: the data was not whole: step %d read a page of %s whose rows go on past it, and no step this block names read its next page (cursor %q). Read it, name it among the steps, and ask for the block again",
 				page.ref.Step, page.result.Tool, page.next)
-		case page.next == "" && page.more:
+		case page.next == "" && page.more && !page.paged:
 			return nil, fmt.Errorf("going: the data was not whole: step %d read a page of %s that says more rows follow it. Read the rest, name each step, and ask for the block again", page.ref.Step, page.result.Tool)
 		}
 	}
@@ -698,16 +763,24 @@ func wholeRows(pages []resultPage) ([]map[string]any, error) {
 	for _, read := range slices.Sorted(maps.Keys(reads)) {
 		indexes := reads[read]
 		slices.SortStableFunc(indexes, func(a, b int) int { return cmp.Compare(pages[a].offset, pages[b].offset) })
-		covered, total := 0, pages[indexes[0]].total
+		covered, total, counted, goesOn := 0, pages[indexes[0]].total, false, false
 		for _, index := range indexes {
 			page := pages[index]
 			if page.offset > covered {
-				return nil, fmt.Errorf("going: the data was not whole: of the %d rows %s lists, rows %d to %d were read by no step this block names. Read them, name each step, and ask for the block again",
-					page.total, page.result.Tool, covered+1, page.offset)
+				return nil, fmt.Errorf("going: the data was not whole: of the rows %s lists, rows %d to %d were read by no step this block names. Read them, name each step, and ask for the block again",
+					page.result.Tool, covered+1, page.offset)
 			}
 			kept[index] = page.rows[min(covered-page.offset, len(page.rows)):]
-			covered = max(covered, page.offset+len(page.rows))
-			total = max(total, page.total)
+			if end := page.offset + len(page.rows); end > covered {
+				covered, goesOn = end, page.more
+			} else if end == covered {
+				goesOn = goesOn || page.more
+			}
+			total, counted = max(total, page.total), counted || page.counted
+		}
+		if last := pages[indexes[len(indexes)-1]]; !counted && goesOn {
+			return nil, fmt.Errorf("going: the data was not whole: the last page of %s that a step this block names read, up to row %d, says more rows follow it. Read the rest, name each step, and ask for the block again",
+				last.result.Tool, covered)
 		}
 		if covered < total {
 			last := pages[indexes[len(indexes)-1]]
@@ -742,6 +815,11 @@ func argumentsBesidePaging(arguments json.RawMessage) string {
 	}
 	delete(fields, "offset")
 	delete(fields, "limit")
+	if query, held := fields["query"].(map[string]any); held {
+		delete(query, "offset")
+		delete(query, "limit")
+		delete(query, "cursor")
+	}
 	delete(fields, "all")
 	delete(fields, "json")
 	encoded, _ := json.Marshal(fields)

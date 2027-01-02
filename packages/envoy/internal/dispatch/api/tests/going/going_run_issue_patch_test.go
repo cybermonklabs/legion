@@ -38,7 +38,7 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 
 	resent := apitest.RequestForRun(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"labels": held}, "alice", run.ID)
 	t.Logf("alice's PATCH of the labels the issue holds, under the run: status=%d body=%s", resent.Code, resent.Body.String())
@@ -76,7 +76,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	if err != nil {
 		t.Fatalf("record bob's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 
 	takeNode := func(why string) {
 		t.Helper()

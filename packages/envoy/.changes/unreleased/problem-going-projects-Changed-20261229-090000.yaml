@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   These `/api/v2` routes answer each refusal the API writes as an RFC 9457 problem under
   `application/problem+json`, and their route policy and the `/api/v2` guard hold every such
-  refusal: going requests, going runs and `GET /api/v2/going-actions`, a Legion run's report,
+  refusal: going requests and going runs, a Legion run's report,
   reports, report applications, report returns and launches under an issue, the merge bot and the
   merge window, delivery rank, deploys, `ci-reconcile-passes`, `ci-verification`, `dashboard-builds`,
   `design-gate-changes`, `near-copy-checks`, `related-check-stats`, `workflow-changes`,

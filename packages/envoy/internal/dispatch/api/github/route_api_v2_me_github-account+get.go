@@ -5,11 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
+
 		Method: http.MethodGet, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser},
 		Sight: routing.SightOwn, OnRequestPool: true,
 		Read: core.ReadNoHistory,

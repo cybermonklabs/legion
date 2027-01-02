@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -12,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}, Row: "Change who may see", Example: "make the WEB project visible to everyone"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, AdminsReach: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
@@ -26,13 +29,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
 			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
 			"to private that is not cancelled yet. Answers the project's access as the write left it.",
-		Handler:     (&Server{Server: s}).putProjectAccess,
-		GoingExempt: GoingWriteProjectAccess,
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: projectAccessInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       routing.ScopeProject,
-		ProjectOf:   routing.ProjectPathProject,
-		Resource:    "access", Kind: routing.KindSingleton,
+		Handler:   (&Server{Server: s}).putProjectAccess,
+		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: projectAccessInput{}},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:     routing.ScopeProject,
+		ProjectOf: routing.ProjectPathProject,
+		Resource:  "access", Kind: routing.KindSingleton,
 		Refusals: projectAccessWriteRefusals(core.OwnerBusyRefusal, accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
 	}
 })

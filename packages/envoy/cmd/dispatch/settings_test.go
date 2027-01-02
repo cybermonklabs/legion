@@ -46,6 +46,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestNoSettingIsDeclaredTwice holds the settings table to one row a name, a file variable
+// counted as a name, so the settings that the server prints and reads say one thing of each.
+func TestNoSettingIsDeclaredTwice(t *testing.T) {
+	t.Parallel()
+	declared := map[string]int{}
+	for _, row := range settings() {
+		declared[row.Name]++
+		if row.File {
+			declared[row.fileVariable()]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		if declared[name] > 1 {
+			t.Errorf("%s is declared %d times, want once", name, declared[name])
+		}
+	}
+}
+
 func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

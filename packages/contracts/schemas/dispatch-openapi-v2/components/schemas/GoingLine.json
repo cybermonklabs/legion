@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "decided": {
+      "type": "boolean"
+    },
+    "file_second": {
+      "type": "boolean"
+    },
+    "line": {
+      "enum": [
+        "search",
+        "ask",
+        "do",
+        "file"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "line",
+    "decided",
+    "file_second"
+  ],
+  "type": "object"
+}

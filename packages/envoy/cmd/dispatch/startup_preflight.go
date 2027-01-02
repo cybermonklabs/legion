@@ -35,8 +35,9 @@ func prepareStartup(build buildOptions) *startupState {
 	setDefaultLogger(log)
 	env := processSettings()
 	slog.Info("dispatch: starting", "processor", processor.Name())
-	memory, goLimit := memorybudget.SetGoLimit(env.get("GOMEMLIMIT"))
-	slog.Info("dispatch: memory limits", "memory_bytes", memory, "go_memory_limit_bytes", goLimit)
+	memory, goLimit, split := memorybudget.SetGoLimit(env.get("GOMEMLIMIT"))
+	slog.Info("dispatch: memory limits", "memory_bytes", memory, "go_memory_limit_bytes", goLimit,
+		"agent_ceiling_bytes", split.AgentCeiling, "agent_limit_bytes", split.AgentLimit)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -103,6 +104,7 @@ func prepareStartup(build buildOptions) *startupState {
 	state := &startupState{
 		env:             env,
 		boot:            boot,
+		memory:          split,
 		envoyConfig:     envoyConfig,
 		serverURL:       serverURL,
 		dataDir:         dataDir,

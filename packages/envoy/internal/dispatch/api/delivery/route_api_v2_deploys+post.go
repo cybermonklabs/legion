@@ -6,12 +6,15 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}, Example: "record that build 812 is deployed to production"},
+
 		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +

@@ -24,9 +24,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putProjectDefaultRepository(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  routing.ScopeDeployment,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass: routing.ScopeDeployment,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: projectDefaultRepository{}, Request: ProjectDefaultRepositoryInput{},
 	},

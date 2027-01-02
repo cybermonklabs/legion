@@ -17,11 +17,16 @@ var (
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = shared("going run missing", GoingRunNotFound)
 	// GoingPlanMissing names an owned run that has not proposed a plan.
-	GoingPlanMissing         = shared("going plan missing", GoingPlanNotFound)
-	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
-	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
-	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
-	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
+	GoingPlanMissing           = shared("going plan missing", GoingPlanNotFound)
+	GoingPlanReviewMalformed   = Condition{"going plan review malformed"}
+	GoingPlanReviewChanged     = Condition{"going plan or authority changed"}
+	GoingPlanSourceUnseen      = Condition{"going plan approved after its person lost a source of it"}
+	GoingPlanFromEarlierServer = Condition{"going plan approved that an earlier server stored"}
+	// GoingReversalFromEarlierServer is an Undo of a run that landed a change before an update of
+	// Dispatch in a form the update cannot reverse.
+	GoingReversalFromEarlierServer = Condition{"going reversal of a change an earlier server landed in a form this one cannot reverse"}
+	GoingPlanSignInRequired        = Condition{"going review or reversal without the person's current sign-in"}
+	GoingReversalBeforeEnd         = Condition{"going reversal before the run ends"}
 	// GoingReversalMetAnotherWrite is a reversal that Postgres ended for another write after it had
 	// reversed some of the run's rows, or whose write of one row met others at each of its attempts.
 	GoingReversalMetAnotherWrite = Condition{"going reversal that met another write in the database"}

@@ -7,11 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}, Example: "interrupt the agent that is running now", Outside: true},
+
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: routing.Caller{Kind: routing.CallerPerson},
 		Sight: routing.SightOpenOnly,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
@@ -52,9 +55,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
-		Recovery:    core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentInterrupt, Replay: (&Server{Server: s}).replayAgentInterrupt, KeepsAnswer: true}.On(s),
-		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
-		Resource:    "interrupts", Kind: routing.KindCollection,
+		Recovery: core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentInterrupt, Replay: (&Server{Server: s}).replayAgentInterrupt, KeepsAnswer: true}.On(s),
+		Resource: "interrupts", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},

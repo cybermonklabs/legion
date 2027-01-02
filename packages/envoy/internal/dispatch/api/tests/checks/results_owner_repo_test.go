@@ -143,7 +143,7 @@ func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 // still carries repo, in both answers.
 func TestAReadAtACommitTakesTheRepositoryFromItsReadOfTheVerificationDocument(t *testing.T) {
 	t.Parallel()
-	statements := &requestStatements{}
+	statements := &apitest.RequestStatements{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements})
 	issue := testserver.IssueInRepository(t, handler, "ROWA", "acme/widgets", "A check read at a commit").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", ownerRepoParentChecks)

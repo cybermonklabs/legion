@@ -371,7 +371,7 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
 			facts.Exec(t, r.Database.Pool, `
-				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
+				update going_requests set created_at = now() - interval '61 minutes', lease_ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
 			`, run.ID)
 			return apitest.StoreWriterRun{
@@ -415,7 +415,7 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the PATCH is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Type: graphstore.TypeIssue, ID: r.Issue},
@@ -453,7 +453,7 @@ func (r *StoreWriterRig) AskEditForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the ask's edit is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Type: graphstore.TypeAsk, ID: ask},
@@ -496,7 +496,7 @@ func (r *StoreWriterRig) CommentEditForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's edit is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Type: graphstore.TypeComment, ID: comment},
@@ -539,7 +539,7 @@ func (r *StoreWriterRig) CommentDeleteForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's delete is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Type: graphstore.TypeComment, ID: comment},
 				Write: func() error {

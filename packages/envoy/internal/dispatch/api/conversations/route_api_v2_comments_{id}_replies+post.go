@@ -6,12 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "only a session of its own may reply in a comment thread"},
+
 		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +

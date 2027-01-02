@@ -7,12 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Keep", Words: map[string]string{"text_sha256": "fingerprint of the decision text"}, Arms: []goingapi.Arm{{Value: "kept", Example: "keep the decision to use Postgres"}}},
+
 		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +

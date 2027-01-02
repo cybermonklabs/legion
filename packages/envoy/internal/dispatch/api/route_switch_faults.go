@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -57,7 +56,7 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, fault := range slices.Concat(apiusecases.UndecodableRoutes(alone), requestkit.ShapelessRoutes(alone)) {
 		refuse("%s", strings.TrimPrefix(fault, route.Method+" "+route.Pattern+": "))
 	}
-	if route.Method == http.MethodGet && going.GoingAgentReadRoute(route.Pattern) || going.GoingWriteRoute(route.Method, route.Pattern) {
+	if goingMounted(route.Method, route.Pattern) {
 		refuse("it states Cases and stands in the lists of a run of the command bar, which would reach each of them")
 	}
 	if route.Version != core.ApiV2 {

@@ -50,7 +50,8 @@ type modelTransport struct {
 	final       json.RawMessage
 	log         *slog.Logger
 	clock       Clock
-	end         time.Time
+	end         func() time.Time
+	attempted   func()
 	onWait      func(until time.Time)
 	tools       toolRewrite
 	prompt      *wirePrompt
@@ -93,7 +94,7 @@ func (t *modelTransport) contentFilterWords() string {
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
+		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: func() time.Time { return end },
 	}
 }
 
@@ -140,6 +141,14 @@ func shownFailure(base string, err error) error {
 
 const defaultRetryWait = time.Second
 
+type gateKey struct{}
+
+// WithGate has gate asked before each request that a model call under the context sends, a try
+// again included. The call sends nothing after gate refuses.
+func WithGate(ctx context.Context, gate func(context.Context) error) context.Context {
+	return context.WithValue(ctx, gateKey{}, gate)
+}
+
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
@@ -158,6 +167,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, &ownFailure{err}
 	}
 	ctx := req.Context()
+	gate, gated := ctx.Value(gateKey{}).(func(context.Context) error)
 	unauthorized := false
 	for attempt := 0; ; attempt++ {
 		t.status.Store(0)
@@ -169,6 +179,11 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			var err error
 			if key, err = t.readToken(ctx); err != nil {
 				return nil, &ownFailure{fmt.Errorf("reading the %s token: %w", t.kind, err)}
+			}
+		}
+		if gated {
+			if err := gate(ctx); err != nil {
+				return nil, &ownFailure{err}
 			}
 		}
 		wireCtx, cancel := context.WithCancel(ctx)
@@ -209,6 +224,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			r.URL.RawQuery = q.Encode()
 		}
+		if t.attempted != nil {
+			t.attempted()
+		}
 		resp, err := t.base.RoundTrip(r)
 		noRetry := err == nil && resp.Header.Get("X-Should-Retry") == "false"
 		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized && !noRetry {
@@ -221,7 +239,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.status.Store(int32(resp.StatusCode))
 		}
 		wait, retry := retryable(resp, err, t.clock)
-		retry = retry && !noRetry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
+		retry = retry && !noRetry && attempt == 0 && waitable(ctx, wait, t.clock, t.end())
 		limited := err == nil && resp.StatusCode == http.StatusTooManyRequests
 		if limited {
 			t.rateLimited(attempt, wait, retry)

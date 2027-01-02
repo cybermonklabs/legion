@@ -4,16 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const frameEnd = "end"
 const framePlan = "plan"
+const frameRow = "row"
+
+var workerFrames = []string{"reply", "text", "call", "block", "replace"}
+
+var serverFrames = []string{framePlan, frameRow, frameEnd}
+
+// WorkerFrame is true where name is one of the event names a worker may write.
+func WorkerFrame(name string) bool {
+	return slices.Contains(workerFrames, name)
+}
+
+// KnownFrame is true where name is one of the event names Dispatch keeps for a run.
+func KnownFrame(name string) bool {
+	return WorkerFrame(name) || slices.Contains(serverFrames, name)
+}
 
 // Frame is an event and its stored sequence. Writers supply Name and Data; the store assigns Sequence.
 type Frame struct {
@@ -22,16 +38,43 @@ type Frame struct {
 	Data     []byte
 }
 
-// Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
-// A terminal state cannot be observed before the frames of the transaction that ended it.
-func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor, after int64) (string, []Frame, error) {
+// WordsThroughout says whether the frame holds nothing but what Dispatch said, as a reply or the label of
+// a read does. A plan, row or end frame holds numbers and states beside its words.
+func (f Frame) WordsThroughout() bool {
+	return f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd
+}
+
+// Withheld is what is left of the frame for a reader who may not see something that its words name. A
+// plan, row or end frame keeps its numbers and states and loses its reason. Of a frame that is words
+// throughout nothing is left, and ok is false.
+func (f Frame) Withheld() (left Frame, ok bool, err error) {
+	if f.WordsThroughout() {
+		return Frame{}, false, nil
+	}
+	var held map[string]json.RawMessage
+	if err := json.Unmarshal(f.Data, &held); err != nil {
+		return Frame{}, false, fmt.Errorf("read %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	delete(held, "reason")
+	if f.Data, err = json.Marshal(held); err != nil {
+		return Frame{}, false, fmt.Errorf("encode %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	return f, true, nil
+}
+
+// Frames reads the run's state, up to FrameBatch frames after the cursor and whether its caller sees every row
+// (access.SeesEveryRow), in one snapshot. A terminal state cannot be observed before the frames of the transaction that
+// ended it.
+func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor, after int64) (string, []Frame, bool, error) {
 	args, err := readBy(id, caller, after, FrameBatch)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	rows, err := pool.Query(ctx, `
-		select r.state, e.sequence, e.name, e.data
+		select r.state, `+access.ViewerFlag("seeing.viewer", "open")+` and not `+access.ViewerFlag("seeing.viewer", "private")+`,
+			e.sequence, e.name, e.data
 		from going_runs r
+		cross join lateral (select `+access.ResolveArgumentSQL("$4")+` as viewer) seeing
 		left join lateral (
 			select sequence, name, data from going_run_events
 			where run_id = r.id and sequence > $7 order by sequence limit $8
@@ -39,38 +82,39 @@ func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor
 		where `+visibleRun+` order by e.sequence
 	`, args...)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	defer rows.Close()
 	var state string
+	var everyRow bool
 	var frames []Frame
 	for rows.Next() {
 		var sequence *int64
 		var name *string
 		var data []byte
-		if err := rows.Scan(&state, &sequence, &name, &data); err != nil {
-			return "", nil, err
+		if err := rows.Scan(&state, &everyRow, &sequence, &name, &data); err != nil {
+			return "", nil, false, err
 		}
 		if sequence != nil {
 			frames = append(frames, Frame{Sequence: *sequence, Name: *name, Data: data})
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	if state == "" {
-		return "", nil, pgx.ErrNoRows
+		return "", nil, false, pgx.ErrNoRows
 	}
-	return state, frames, nil
+	return state, frames, everyRow, nil
 }
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if frame.Name == framePlan {
-			return fmt.Errorf("worker frame %q is reserved for stored plans", frame.Name)
+		if slices.Contains(serverFrames, frame.Name) {
+			return fmt.Errorf("worker frame %q is reserved for what the server stores", frame.Name)
 		}
-		if frame.Name == "" || frame.Name == frameEnd || strings.ContainsAny(frame.Name, "\r\n") || !json.Valid(frame.Data) {
-			return fmt.Errorf("invalid worker frame %q: it must have a non-terminal name and JSON data", frame.Name)
+		if !WorkerFrame(frame.Name) || !json.Valid(frame.Data) {
+			return fmt.Errorf("invalid worker frame %q: it must have a name Dispatch knows and JSON data", frame.Name)
 		}
 	}
 	return nil

@@ -321,6 +321,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		batch.StoredEvent(event.ID)
 		if ownerProject != nil {
 			event.Project = *ownerProject
 		}

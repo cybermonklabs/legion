@@ -396,6 +396,8 @@ func (s *server) background() Background {
 		Stop:                      s.stopAdmission,
 		Running:                   s.running,
 		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
+		ListenPlanner:             (&apigoing.Server{Server: s.Server}).ListenPlannerAtItsDirectory,
+		PlansChanges:              s.PlansChanges,
 		ArmExit:                   s.NatsExit.Arm,
 		SettleDeliveries:          (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
 		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
@@ -412,13 +414,10 @@ func (s *server) background() Background {
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
 		WrapWriteMount:            s.wrapWriteMount,
-		RunChangePlanner: func(ctx context.Context) {
-			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
-		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		Mux:                       s.mux,
+		Server:                    s.Server,
+		Chain:                     s.operationChain,
+		Request:                   s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -426,6 +425,10 @@ func (s *server) background() Background {
 		},
 		StartHorizonObserver:     (&platform.Server{Server: s.Server}).StartHorizonObserver,
 		StartSocketAccessRefresh: apiaccess.Of(s.Server).StartSocketAccessRefresh,
+		GoingRunCounts:           s.goingRunCounts,
+		GoingCallsInUse:          s.GoingCallsInUse.Load,
+		ListAnswerBytes:          s.listAnswerBytes,
+		CommentListBytes:         s.commentListBytes,
 	}
 }
 
@@ -444,7 +447,14 @@ type Background struct {
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*apigoing.AgentListener, error)
-	ArmExit     func(time.Time)
+	// ListenPlanner binds the private socket of the agent process that plans the command bar's
+	// runs: its claims carry what planning a run needs, and the server keeps what each run read
+	// (listenPlannerAtItsDirectory).
+	ListenPlanner func(runtime string) (*apigoing.AgentListener, error)
+	// PlansChanges says that a decision model and a writing model are configured, so the process
+	// starts the agent that plans the command bar's runs.
+	PlansChanges func() bool
+	ArmExit      func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
 	// delivery. RunDeliveryResume runs it under a lease of its own.
@@ -518,9 +528,6 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
-	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
-	// ones, until ctx ends (going.Server.RunChangePlanner). Wait joins it.
-	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -541,6 +548,15 @@ type Background struct {
 	// lifetime. Each process that serves live sockets calls it once, on a server registered with a
 	// Store.
 	StartSocketAccessRefresh func()
+	// GoingRunCounts counts the database's command-bar runs that work, wait in the queue and wait
+	// for their person (goingRunCounts), which GET /metrics shows.
+	GoingRunCounts func(context.Context) (GoingRunCounts, error)
+	// GoingCallsInUse is how many command-bar calls hold one of the planner's call slots now.
+	GoingCallsInUse func() int64
+	// ListAnswerBytes and CommentListBytes are the bytes the list-answer cache and the
+	// comment-list cache hold.
+	ListAnswerBytes  func() int64
+	CommentListBytes func() int64
 }
 
 func (s *server) stopAdmission() {
@@ -648,7 +664,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	apigoing2.RegisterGoingRunEvents(s.Server, deps)
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
 	s.NearestAsks = searchkit.NewNearestAsks(s.Server)
-	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
+	s.NameSteps = usecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
 	apigraph.RegisterQuestionsState(s.Server, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)
@@ -748,10 +764,11 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
+	registerGoingAPI(s, requestkit.ServedAt(core.ApiV2, routes))
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the server does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
-	served := servedMux{RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
+	served := servedMux{RouteMux: mux, mounts: s.GoingMounts, agentReads: apigoing2.RegisterGoingAgentReads(s.Server, goingReadSources()), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
 	s.mux = served
 	for _, route := range rows {
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
@@ -766,7 +783,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
 	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
-		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
+		documentSocketPath.Handle(mux, usecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }
 
@@ -793,7 +810,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
 	refuse("api.Register: the route table holds a row with no request and response shape: ", requestkit.ShapelessRoutes(routes))
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
-	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", apiusecases.UndecodableRoutes(routes))
+	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", usecases.UndecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
@@ -809,7 +826,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// GitHub tagged as the API's (routeContext).
 	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
 	if route.Method != http.MethodGet {
-		handler = apiusecases.Of(s.Server).TrackWriteCredential(handler)
+		handler = usecases.Of(s.Server).TrackWriteCredential(handler)
 	}
 	if route.StatusChangeForm {
 		handler = requestkit.AddChangedToRefusals(handler)
@@ -845,7 +862,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = requestkit.LinkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, apiusecases.NameCaller(served))
+	return withMountedRoute(route, s.GoingMounts, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, usecases.NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -1175,10 +1192,10 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 	serve := func(w http.ResponseWriter, r *http.Request) {
 		open(w, core.ObserveAndClearAuthTime(r))
 	}
-	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(apiusecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
-		apiaccess.CarryViewer(s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
+	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(usecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
+		apiaccess.CarryViewer(s.liveSocketViewer, usecases.Of(s.Server).WriteSocketRefusal,
 			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.LiveSocketPattern, serve)))))
-	return apiusecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(apiusecases.Of(s.Server).WhileCallerResolves(
+	return usecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(usecases.Of(s.Server).WhileCallerResolves(
 		s.CallerStillResolves, nil, requestkit.Of(s.Server).TimeAuth(requestkit.Of(s.Server).DecideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 

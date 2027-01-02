@@ -1,20 +1,27 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "goingrun",
     srcs = [
+        "conversations.go",
         "frames.go",
         "interaction.go",
         "lease.go",
+        "levels.go",
+        "mode.go",
         "plan_transition.go",
         "run.go",
         "sources.go",
         "terminal.go",
+        "testhooks.go",
         "turns.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/going",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -29,6 +36,9 @@ go_library(
 go_test(
     name = "goingrun_test",
     srcs = [
+        "claim_shape_test.go",
+        "claim_steps_test.go",
+        "conversations_test.go",
         "goingrun_test.go",
         "grant_owner_rule_test.go",
         "limits_owner_rule_test.go",
@@ -40,6 +50,7 @@ go_test(
     embed = [":goingrun"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",

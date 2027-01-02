@@ -7,11 +7,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{
+			Row:     "Record a pre-mortem risk on",
+			Records: map[string]string{"lens": "GET /lenses?on=dispatch://{key}"},
+			Example: "add a pre-mortem risk: the migration could lock the orders table, seen coming by slow checkouts, kept off by running it at night",
+			Words: map[string]string{
+				"lens": "pre-mortem lens", "heading": "risk", "early_warning": "early warning sign", "prevention": "prevention",
+				"prevented_by": "check that prevents it",
+			},
+		},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/risks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write one risk under a pre-mortem lens of the issue {lens, heading, early_warning, prevention, " +

@@ -14,13 +14,13 @@ import (
 
 // TestNoBoundGoingWriteIsUnservedOrLeftOut holds the going catalogue's table to the composed
 // server, every module's: each row names a route the server serves at /api/v2, the declaration of
-// that route states no reason why the catalogue leaves it out (GoingExempt), and no row binds a
+// that route states no reason why the catalogue leaves it out (Going.LeftOut), and no row binds a
 // tool the catalogue leaves out on purpose, whose exclusion stands.
 func TestNoBoundGoingWriteIsUnservedOrLeftOut(t *testing.T) {
 	t.Parallel()
-	exemptions := map[string]string{}
+	leftOut := map[string]string{}
 	for _, route := range apptest.New(t, apptest.WithoutTestHooks()).Composed {
-		exemptions[route.Key()] = core.RouteRouteForTest(&route.Route).GoingExempt
+		leftOut[route.Key()] = core.RouteRouteForTest(&route.Route).Going.LeftOut
 	}
 	for tool, rows := range goingtools.WritesV2() {
 		if slices.ContainsFunc(going.GoingToolsLeftOutForTest, func(left struct{ Tool, Reason string }) bool { return left.Tool == tool }) {
@@ -28,11 +28,11 @@ func TestNoBoundGoingWriteIsUnservedOrLeftOut(t *testing.T) {
 		}
 		for _, row := range rows {
 			write := row.Method + " " + row.Pattern
-			switch exempt, served := exemptions[write]; {
+			switch reason, served := leftOut[write]; {
 			case !served:
 				t.Errorf("%s binds %s, which the composed server does not serve", tool, write)
-			case exempt != "":
-				t.Errorf("%s binds %s, whose declaration states the going exemption %q", tool, write, exempt)
+			case reason != "":
+				t.Errorf("%s binds %s, whose declaration leaves it out of the catalogue: %q", tool, write, reason)
 			}
 		}
 	}

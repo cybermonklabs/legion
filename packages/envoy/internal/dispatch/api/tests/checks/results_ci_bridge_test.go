@@ -492,7 +492,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			if eventMode {
 				eventView = &savedHeadReader{}
 			}
-			statements := &requestStatements{}
+			statements := &apitest.RequestStatements{}
 			f := &apitest.ListenerBridgeFixture{}
 			options := testserver.TestServerOptions{CiRecords: f, StagedCI: true, Tracer: statements}
 			if eventMode {

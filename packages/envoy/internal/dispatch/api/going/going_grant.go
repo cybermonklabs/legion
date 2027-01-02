@@ -8,12 +8,18 @@ import (
 	"context"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -33,13 +39,45 @@ const (
 	goingGrantTokenRevoked    = "TOKEN_REVOKED"
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
+	goingGrantSourceLost      = "SOURCE_LOST"
+	goingGrantScopeMissing    = "SCOPE_MISSING"
 )
+
+func goingGrantEndCodes() []string {
+	var codes []string
+	for _, code := range contracts.GoingGrantEndCodes {
+		codes = append(codes, code)
+		if code != goingGrantScopeMissing {
+			continue
+		}
+		for _, scope := range model.Scopes {
+			codes = append(codes, code+":"+scope)
+		}
+	}
+	return codes
+}
+
+func goingScopeEnded(answer agentwire.CallAnswer) *apirefusal.AgentRefusal {
+	if answer.Challenge == nil {
+		return nil
+	}
+	reason := goingGrantScopeMissing
+	challenge, _ := strings.CutPrefix(*answer.Challenge, `Bearer error="insufficient_scope", scope="`)
+	if scope := strings.TrimSuffix(challenge, `"`); slices.Contains(model.Scopes, scope) {
+		reason += ":" + scope
+	}
+	return apirefusal.AgentError(apicode.AgentGrantEnded, GoingGrantEnded{Reason: reason}.Error(), reason)
+}
 
 type GoingGrantEnded struct {
 	Reason string
 }
 
 func (e GoingGrantEnded) Error() string {
+	if scope, missing := strings.CutPrefix(e.Reason, goingGrantScopeMissing+":"); missing {
+		return goingGrantScopeMissing + ": the agent token this run acts with does not hold the scope " + scope +
+			"; give the token that scope, or Continue with your sign-in to go on"
+	}
 	switch e.Reason {
 	case goingGrantSessionEnded:
 		return "SESSION_ENDED: the person this run acts for signed out"
@@ -51,32 +89,27 @@ func (e GoingGrantEnded) Error() string {
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
+	case goingGrantSourceLost:
+		return "SOURCE_LOST: the person this run acts for can no longer see something it read"
+	case goingGrantScopeMissing:
+		return "SCOPE_MISSING: the agent token this run acts with does not hold a scope this needs; " +
+			"give the token that scope, or Continue with your sign-in to go on"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }
 
-func (s *Server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (core.ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
+func (s *Server) goingGrantCaller(ctx context.Context, run string, leaseEnds time.Time) (core.ResolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, leaseEnds, false, refreshGoingMembership)
 }
 
-func (s *Server) GoingGrantCallerOn(ctx context.Context, q core.Queryer, run string, budgetEnds time.Time, hold bool) (core.ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, CurrentGoingMembership)
+func (s *Server) GoingGrantCallerOn(ctx context.Context, q core.Queryer, run string, leaseEnds time.Time, hold bool) (core.ResolvedCaller, error) {
+	return s.goingGrantCallerChecked(ctx, q, run, leaseEnds, hold, CurrentGoingMembership)
 }
 
-func (s *Server) goingGrantCallerChecked(ctx context.Context, q core.Queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (core.ResolvedCaller, error) {
-	lock := ""
-	if hold {
-		lock = " for share"
-	}
-	var grant core.GoingGrant
-	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `
-			select kind, login, generation, expires_at, token_id::text
-			from going_run_grants
-			where run_id = $1::uuid
-		`+lock, run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token)
-	}); err != nil {
-		return core.ResolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
+func (s *Server) goingGrantCallerChecked(ctx context.Context, q core.Queryer, run string, leaseEnds time.Time, hold bool, check goingMembershipCheck) (core.ResolvedCaller, error) {
+	grant, err := ReadGoingGrant(ctx, q, run, hold)
+	if err != nil {
+		return core.ResolvedCaller{}, err
 	}
 	switch grant.Kind {
 	case core.GoingGrantSignIn:
@@ -84,20 +117,42 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q core.Queryer, ru
 			return core.ResolvedCaller{}, err
 		}
 	case core.GoingGrantIAP:
-		if !time.Now().Before(budgetEnds) {
+		if !time.Now().Before(leaseEnds) {
 			return core.ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantSignInExpired}
 		}
 		if err := s.goingMembershipStands(ctx, q, grant.Login, check); err != nil {
 			return core.ResolvedCaller{}, err
 		}
 	case core.GoingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
-	case core.GoingGrantHeader:
-	default:
-		return core.ResolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.Kind)
+		return s.goingTokenCaller(ctx, q, grant, run, goingShareLock(hold))
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: core.PersonCredential, Proven: true}
 	return GoingBarCaller(person, true, run), nil
+}
+
+func ReadGoingGrant(ctx context.Context, q core.Queryer, run string, hold bool) (core.GoingGrant, error) {
+	var grant core.GoingGrant
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select kind, login, generation, expires_at, token_id::text
+			from going_run_grants
+			where run_id = $1::uuid
+		`+goingShareLock(hold), run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token)
+	}); err != nil {
+		return core.GoingGrant{}, fmt.Errorf("read the run's grant: %w", err)
+	}
+	switch grant.Kind {
+	case core.GoingGrantSignIn, core.GoingGrantIAP, core.GoingGrantToken, core.GoingGrantHeader:
+		return grant, nil
+	}
+	return core.GoingGrant{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.Kind)
+}
+
+func goingShareLock(hold bool) string {
+	if hold {
+		return " for share"
+	}
+	return ""
 }
 
 func (s *Server) GoingSignInStands(ctx context.Context, q core.Queryer, grant core.GoingGrant, hold bool, check goingMembershipCheck) error {

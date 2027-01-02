@@ -3,7 +3,6 @@
 package checks_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,14 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -324,22 +319,6 @@ func ciMapReads(counter *apitest.StatementCounter, since int) int {
 	return reads
 }
 
-type requestStatements struct{ apitest.StatementCounter }
-
-func (c *requestStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if accesslog.TimingOf(ctx) == nil {
-		return ctx
-	}
-	return c.StatementCounter.TraceQueryStart(ctx, conn, data)
-}
-
-func (c *requestStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if accesslog.TimingOf(ctx) == nil {
-		return ctx
-	}
-	return c.StatementCounter.TraceBatchStart(ctx, conn, data)
-}
-
 // TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead: a results read of an issue
 // whose check CI proves is read at two heads, of two repositories, reads the CI checks maps of
 // both in one statement, the one statement of the read that reads ci_check_map_heads or
@@ -357,7 +336,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.CiRecord = record
-	statements := &requestStatements{}
+	statements := &apitest.RequestStatements{}
 	options.Tracer = statements
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")
@@ -426,7 +405,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	options, requests := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRunsRoute(github.Serve))
 	options.StagedCI, options.CiRecords = true, github.record.Reader
-	statements := &requestStatements{}
+	statements := &apitest.RequestStatements{}
 	options.Tracer = statements
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")

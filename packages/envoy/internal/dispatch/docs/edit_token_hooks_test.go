@@ -165,12 +165,6 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 		}
 		return token, err
 	}
-	preview := func(guard model.EditPrecondition) func(context.Context) (string, error) {
-		return func(ctx context.Context) (string, error) {
-			_, _, token, err := service.PreviewEdit(ctx, artifactID, replace, guard)
-			return orRefusal(token, err)
-		}
-	}
 	apply := func(ops []model.EditOp, guard model.EditPrecondition) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
 			outcome, err := service.ApplyOps(ctx, artifactID, ops, editingSession, &guard)
@@ -187,8 +181,6 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 		made       int
 		mismatched []model.EditPreconditionMismatch
 	}{
-		{"a preview under a guard that names the document", preview(ofDocument), 1, nil},
-		{"a preview under a guard that names a block", preview(ofBlock), 1, nil},
 		{"no operations under a guard that names the document", apply(nil, ofDocument), 1, nil},
 		{"no operations under a guard that names a block", apply(nil, ofBlock), 1, nil},
 		{"an edit that changes nothing, under a guard that names the document", apply(nothing, ofDocument), 2, nil},
@@ -199,7 +191,6 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 		{"an edit refused by its guard on the document", apply(replace, model.EditPrecondition{Document: "sha256:another"}), 1, []model.EditPreconditionMismatch{
 			{Scope: "document", Expected: "sha256:another", Current: &document},
 		}},
-		{"a preview refused by its guard on a block", preview(ofAnotherBlock), 1, anotherBlock},
 		{"no operations, refused by their guard on a block", apply(nil, ofAnotherBlock), 1, anotherBlock},
 	} {
 		t.Run(row.name, func(t *testing.T) {

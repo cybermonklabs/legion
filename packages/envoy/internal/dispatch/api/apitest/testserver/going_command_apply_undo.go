@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -36,16 +34,6 @@ type CommandWitness struct {
 	AliceCookie *http.Cookie
 	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
-	writes      *atomic.Pointer[http.ServeMux]
-}
-
-func swappableWrites(server *api.ServerForTest) *atomic.Pointer[http.ServeMux] {
-	held, front := new(atomic.Pointer[http.ServeMux]), http.NewServeMux()
-	routes := api.ServerGoingWritesForTest(server)
-	held.Store(*routes)
-	front.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) { held.Load().ServeHTTP(out, r) })
-	*routes = front
-	return held
 }
 
 func NewCommandWitness(t *testing.T) CommandWitness {
@@ -53,12 +41,12 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 	return NewCookieCommandWitness(t, storetest.Open(t), false)
 }
 
-func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
+func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool, adjust ...func(*TestServerOptions)) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks}, adjust...)
 }
 
-func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions, adjust ...func(*TestServerOptions)) CommandWitness {
 	t.Helper()
 	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
@@ -66,6 +54,9 @@ func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 	options.Identity = identity.CookieIdentity{
 		SigningKey: apitest.TestSigningKey, Sessions: sessions, Principals: people,
 		Membership: &identity.Membership{People: people},
+	}
+	for _, change := range adjust {
+		change(&options)
 	}
 	mux, _, _, served := NewRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
@@ -95,7 +86,7 @@ func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 	}
 	aliceCookie, alice := signIn(apitest.CommandWitnessAlice)
 	_, bob := signIn(apitest.CommandWitnessBob)
-	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served, writes: swappableWrites(served)}
+	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served}
 }
 
 func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
@@ -114,7 +105,7 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 			mux.ServeHTTP(w, r)
 		})
 	}
-	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served, writes: swappableWrites(served)}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {
@@ -174,12 +165,31 @@ func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire
 	return w.ProposeAsked(t, going.GoingRunInputForTest{Words: words}, changes...)
 }
 
+// ProposeFrom is Propose for a run that reads each of reads as its person before it proposes.
+func (w CommandWitness) ProposeFrom(t *testing.T, words string, reads []string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	return w.proposeAfterReads(t, going.GoingRunInputForTest{Words: words}, reads, changes)
+}
+
 func (w CommandWitness) ProposeAsked(t *testing.T, input going.GoingRunInputForTest, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	return w.proposeAfterReads(t, input, nil, changes)
+}
+
+func (w CommandWitness) proposeAfterReads(t *testing.T, input going.GoingRunInputForTest, reads []string, changes []agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
 	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
+	for _, path := range reads {
+		read, err := client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken, Step: request.Step, Call: 1,
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
+		if err != nil || read.Status != http.StatusOK || read.Cut {
+			t.Fatalf("the run reads %s: HTTP %d %s, %v", path, read.Status, read.Body, err)
+		}
+		request.Step++
+	}
 	request.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
@@ -190,7 +200,7 @@ func (w CommandWitness) ProposeAsked(t *testing.T, input going.GoingRunInputForT
 		t.Fatalf("Ask proposal must store all rows and release none for execution: %s, %v", answer.Body, err)
 	}
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
-		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
+		Step: request.Step + 1, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
 	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	return apitest.CommandBarRuns + "/" + id, client
@@ -212,10 +222,7 @@ const (
 	CommandDocumentQuote       = "North gate opens at eight. See the old ferry map."
 	CommandDocumentReplacement = "See the current ferry map.\n\nNorth gate opens at nine."
 	CommandDocumentRationale   = "Put the map before the opening time. Give the updated time and map."
-	CommandDocumentWords       = "Revise the spec so the current ferry map is before the north gate opening time, and change the time to nine."
-	CommandDocumentSummary     = "Place the current map before the new opening time"
-	CommandSuggestTool         = "dispatch_suggest"
-	CommandDocumentEditTool    = "dispatch_doc_edit"
+	CommandDocumentWords       = "Suggest that the current ferry map comes before the north gate opening time, and that the time is nine."
 )
 
 type CommandDocumentFixture struct {
@@ -244,8 +251,7 @@ func SeedCommandDocument(t *testing.T, w CommandWitness) CommandDocumentFixture 
 
 func (f CommandDocumentFixture) Document(t *testing.T) CommandDocumentState {
 	t.Helper()
-	path := strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)
-	res := apitest.DispatchRequest(t, f.Alice, http.MethodGet, path+"?include=text", nil, "")
+	res := apitest.DispatchRequest(t, f.Alice, http.MethodGet, "/api/v2/artifacts/"+f.Artifact+"?include=text", nil, "")
 	apitest.RequireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
 	got := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, res)
 	if got.ID != f.Artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
@@ -288,7 +294,7 @@ func (f CommandDocumentFixture) RequireOpenRevision(t *testing.T) string {
 	t.Helper()
 	var id string
 	if err := f.Db.Pool.QueryRow(t.Context(), `select id::text from comments
-		where anchor->>'artifact_id' = $1 and anchor->>'quote' = $2 and suggestion is not null`,
+		where anchor->>'artifact_id' = $1 and anchor->>'quote' = $2 and suggestion is not null and deleted_at is null`,
 		f.Artifact, CommandDocumentQuote).Scan(&id); err != nil {
 		t.Fatalf("find the suggestion on both target blocks: %v", err)
 	}
@@ -312,22 +318,30 @@ func (f CommandDocumentFixture) Accept(t *testing.T, id string) {
 
 func (f CommandDocumentFixture) DirectEdit() map[string]any {
 	return map[string]any{
-		"ops": []map[string]string{
-			{"op": "move", "block": f.Blocks[2].ID, "before": "block:" + f.Blocks[1].ID},
-			{"op": "replace", "find": "See the old ferry map.", "with": "See the current ferry map."},
-			{"op": "replace", "find": "North gate opens at eight.", "with": "North gate opens at nine."},
+		"version": 1,
+		"edits": []map[string]string{
+			{"block": f.Blocks[1].ID, "markdown": "See the current ferry map."},
+			{"block": f.Blocks[2].ID, "markdown": "North gate opens at nine."},
 		},
-		"precondition": map[string][]apitest.DocumentPreconditionBlock{"blocks": f.Blocks[1:3]},
-		"summary":      CommandDocumentSummary,
+	}
+}
+
+func (f CommandDocumentFixture) EditChange(t *testing.T) agentwire.PlanChange {
+	t.Helper()
+	return apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/block-edits", f.DirectEdit())
+}
+
+func (f CommandDocumentFixture) Suggestion(quote, replacement string) map[string]any {
+	return map[string]any{
+		"body":       CommandDocumentRationale,
+		"anchor":     map[string]string{"artifact": f.Artifact, "quote": quote},
+		"suggestion": map[string]string{"replace_with": replacement},
 	}
 }
 
 func (f CommandDocumentFixture) SuggestChange(t *testing.T) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]string{
-		"issue": f.Issue, "artifact": f.Artifact, "quote": CommandDocumentQuote,
-		"replace_with": CommandDocumentReplacement, "body": CommandDocumentRationale,
-	})}
+	return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", f.Suggestion(CommandDocumentQuote, CommandDocumentReplacement))
 }
 
 func (f CommandDocumentFixture) ApproveDocument(t *testing.T, words string, change agentwire.PlanChange, openBefore int) goingplan.Plan {
@@ -335,21 +349,13 @@ func (f CommandDocumentFixture) ApproveDocument(t *testing.T, words string, chan
 	before := f.Document(t)
 	path, client := f.Propose(t, words, change)
 	plan := f.ReadPlan(t, path)
-	if plan.State != agentwire.StateWaiting || len(plan.Rows) != 1 || plan.Rows[0].Tool != change.Tool || plan.Rows[0].State != agentwire.StateWaiting {
-		t.Fatalf("want one waiting %s row, got %+v", change.Tool, plan)
-	}
-	var preview struct {
-		Diff string `json:"diff"`
-	}
-	if err := json.Unmarshal(plan.Rows[0].After, &preview); err != nil ||
-		!strings.Contains(preview.Diff, "+See the current ferry map.\n") ||
-		!strings.Contains(preview.Diff, "+North gate opens at nine.\n") ||
-		strings.Index(preview.Diff, "+See the current ferry map.\n") > strings.Index(preview.Diff, "+North gate opens at nine.\n") {
-		t.Fatalf("review must show the actual reordered document diff: %q (%v)", preview.Diff, err)
+	if plan.State != agentwire.StateWaiting || len(plan.Rows) != 1 || plan.Rows[0].Class != goingtools.Call || !plan.Rows[0].Undoable ||
+		plan.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want one waiting undoable call row, got %+v", plan)
 	}
 	f.RequireDocument(t, "before Approve", before)
 	f.RequireSuggestions(t, openBefore, openBefore)
-	apitest.RequireCommandStatus(t, "approve only the displayed doc row", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.RequireCommandStatus(t, "approve only the displayed row", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	f.RequireDocument(t, "after Approve, before the leased worker runs", before)
 	f.RequireSuggestions(t, openBefore, openBefore)
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
@@ -358,23 +364,12 @@ func (f CommandDocumentFixture) ApproveDocument(t *testing.T, words string, chan
 
 func (f CommandDocumentFixture) PostSuggestion(t *testing.T, quote, replacement string) string {
 	t.Helper()
-	tool, ok := goingtools.Lookup(CommandSuggestTool)
-	if !ok {
-		t.Fatalf("%s is absent from the route inventory", CommandSuggestTool)
-	}
-	for _, route := range tool.Routes {
-		if route.Path["key"] != "issue" {
-			continue
-		}
-		path := strings.ReplaceAll(route.Pattern, "{key}", f.Issue)
-		res := apitest.DispatchRequest(t, f.Alice, route.Method, path, map[string]any{
-			"body":       CommandDocumentRationale,
-			"anchor":     map[string]string{"artifact": f.Artifact, "quote": quote},
-			"suggestion": map[string]string{"replace_with": replacement},
-		}, "")
-		apitest.RequireCommandStatus(t, "post a standard suggestion", res, http.StatusCreated)
-		return apitest.DecodeBody[model.Comment](t, res).ID
-	}
-	t.Fatalf("%s has no registered issue route", CommandSuggestTool)
-	return ""
+	return f.PostComment(t, f.Suggestion(quote, replacement))
+}
+
+func (f CommandDocumentFixture) PostComment(t *testing.T, comment map[string]any) string {
+	t.Helper()
+	res := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", comment, "")
+	apitest.RequireCommandStatus(t, "post a comment outside the bar", res, http.StatusCreated)
+	return apitest.DecodeBody[model.Comment](t, res).ID
 }

@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -10,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/messages/{id}", Noun: "message", Label: "body", Content: []string{"body"}},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/messages", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/messages"),

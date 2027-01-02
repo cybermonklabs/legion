@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,9 +129,18 @@ type Found struct {
 	Incomplete bool
 }
 
+// Look is what a typed decision reads in a question's words alone, before anything is read: whether
+// general knowledge answers it, and whether Dispatch's or GitHub's records do.
+type Look struct {
+	General bool
+	Records bool
+}
+
 type Request struct {
 	Words     string
 	Page      string
+	Look      func(ctx context.Context) (Look, error)
+	Held      func(ctx context.Context, hits []Hit) (bool, error)
 	Search    func(ctx context.Context, q string) (Found, error)
 	Bodies    func(ctx context.Context, hits []Hit) (map[string]Body, error)
 	Named     func(ctx context.Context, keys []string) ([]Hit, error)
@@ -161,11 +171,18 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		run.steps.log(run.ending, a.pacer)
 		run.tellUsage()
 	}()
-	deadline := started.Add(contracts.GoingRunWindow)
+	looked := run.lookBeside(ctx)
 	items, incomplete, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
 		return run.send(Fault(run.readFault(ctx, err)))
+	}
+	look := looked()
+	if request.Look != nil {
+		run.steps.looked(time.Now())
+	}
+	if look.General && !look.Records && !incomplete && !run.heldByHits(ctx) {
+		return run.handOn()
 	}
 
 	filter := newAnswerFilter(run.citations, run.send)
@@ -173,6 +190,9 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	defer stopCalls()
 	run.stop = stopCalls
 	run.input = run.ask(items, incomplete)
+	if look.General {
+		run.input += "\n\n" + generalAlso
+	}
 	call := agentloop.Request{
 		Model:       a.paced(run),
 		System:      answerRules,
@@ -185,7 +205,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	calls := contracts.GoingModelCallMax
 	prose := a.formatRefused.Load()
 	if !prose {
-		result, runErr = run.attempt(answering, call, deadline, calls, filter, true)
+		result, runErr = run.attempt(answering, call, calls, filter, true)
 		calls -= run.steps.callsMade()
 		again := a.refusedAgain(run, result, runErr)
 		structuredRefused := !again && a.refused(run, result, runErr)
@@ -221,7 +241,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		}
 	}
 	if prose {
-		result, runErr = run.attempt(answering, call, deadline, calls, filter, false)
+		result, runErr = run.attempt(answering, call, calls, filter, false)
 	}
 	if run.emitErr != nil {
 		return run.emitErr
@@ -311,10 +331,10 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 			cause = runErr.Error()
 		}
 		if !run.callOut.Load() {
-			slog.Warn("going: the run's window ended with no model call waiting on its reply", "cause", cause)
+			slog.Warn("going: the run's time ran out with no model call waiting on its reply", "cause", cause)
 			return contracts.GoingErrorServerBusy
 		}
-		slog.Warn("going: the run's window ended while a model call waited on its reply", "cause", cause)
+		slog.Warn("going: a model call went past its time while it waited on its reply", "cause", cause)
 		return contracts.GoingErrorAnswerDidNotArrive
 	case runErr != nil:
 		slog.Warn("going: the answer call could not be made", "error", runErr)
@@ -326,7 +346,7 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 	case agentloop.FaultProviderError:
 		switch {
 		case run.paceFailed.Load():
-			slog.Warn("going: the quota could not pace a call inside what was left of the window")
+			slog.Warn("going: the quota could not pace a call inside the call's time")
 			return contracts.GoingErrorServerBusy
 		case result.Status == http.StatusTooManyRequests:
 			slog.Warn("going: the model service answered 429, which the run could not wait out")
@@ -361,6 +381,7 @@ type answerRun struct {
 	named           []string
 	asked           []int64
 	aboutLinks      bool
+	onPage          string
 	input           string
 	prompt          int
 	paceFailed      atomic.Bool
@@ -378,13 +399,12 @@ type answerRun struct {
 	steps   answerSteps
 }
 
-func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
+func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	r.callOut.Store(false)
 	r.paceFailed.Store(false)
-	left := time.Until(deadline)
-	if left <= 0 {
-		return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the run's window was spent before the call"}, nil
+	if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+		return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the caller's time was spent before the call"}, nil
 	}
 	input := r.input
 	if structured {
@@ -395,7 +415,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	r.pace.Lock()
 	r.reservation, r.drawn = nil, 0
 	r.pace.Unlock()
-	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
+	call.Bounds = agentloop.Bounds{Time: ProseTime, Restarts: true, Calls: calls, OutputTokens: answerOutputTokens}
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema
@@ -561,4 +581,58 @@ func readFaultCode(ctx context.Context, err error) string {
 
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (r *answerRun) lookBeside(ctx context.Context) func() Look {
+	if r.request.Look == nil {
+		return func() Look { return Look{Records: true} }
+	}
+	done := make(chan Look, 1)
+	go func() {
+		look, err := r.request.Look(ctx)
+		if err != nil {
+			slog.Warn("going: the card's look at the words failed, so it reads them as a question about Dispatch", "error", err)
+			look = Look{Records: true}
+		}
+		done <- look
+	}()
+	return func() Look { return <-done }
+}
+
+func (r *answerRun) heldByHits(ctx context.Context) bool {
+	hits := r.hitsFound()
+	if len(hits) == 0 {
+		return false
+	}
+	if r.request.Held == nil {
+		return true
+	}
+	held, err := r.request.Held(ctx, hits)
+	if err != nil {
+		slog.Warn("going: the card's look at its hits failed, so it answers from them", "error", err)
+		return true
+	}
+	return held
+}
+
+func (r *answerRun) hitsFound() []Hit {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hits := make([]Hit, 0, len(r.citations))
+	for at := 1; at <= len(r.citations); at++ {
+		if hit, held := r.citations[strconv.Itoa(at)]; held {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
+}
+
+func (r *answerRun) handOn() error {
+	r.ended(endedAnswered, "")
+	return r.end(Outcome{}, func() error {
+		if err := r.send(Text(GeneralHandOn)); err != nil {
+			return err
+		}
+		return r.send(End(len(strings.Fields(GeneralHandOn)), 0))
+	})
 }

@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,21 +32,48 @@ import (
 )
 
 const (
-	goingRunStreamIdle   = 5 * time.Minute
-	goingRunStreamCheck  = 15 * time.Second
-	goingRunCallerCheck  = 200 * time.Millisecond
-	goingStoppedByPerson = "STOPPED: its person stopped it"
+	goingRunStreamIdle      = 5 * time.Minute
+	goingRunStreamCheck     = 15 * time.Second
+	goingRunCallerCheck     = 200 * time.Millisecond
+	goingStoppedByPerson    = "STOPPED: its person stopped it"
+	goingSupersededByPerson = "SUPERSEDED: its person's next message replaced it"
+	goingEndFrame           = "end"
 )
+
+var goingStopReasons = map[string]string{
+	"":                    goingStoppedByPerson,
+	goingCancelStopped:    goingStoppedByPerson,
+	goingCancelSuperseded: goingSupersededByPerson,
+}
 
 func NewGoingRunEventSignal() *core.GoingRunEventSignal {
 	return &core.GoingRunEventSignal{Runs: map[string]*core.GoingRunWaiters{}}
 }
 
+const (
+	goingContextBlocksMax    = 20
+	goingContextSelectionMax = 4000
+)
+
+// errContextPastBound is the cause of a refusal of a context that is longer, or holds more items,
+// than its bound: a route that answers the case of a value past its bound reads it.
+var errContextPastBound = errors.New("context past its bound")
+
+func contextPastBound(format string, args ...any) error {
+	refused := core.Errorf(apicode.GoingInput, format, args...)
+	refused.Cause = errContextPastBound
+	return refused
+}
+
 type goingContextInput struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
+	Path      string   `json:"path"`
+	Project   string   `json:"project"`
+	Issue     string   `json:"issue"`
+	Block     string   `json:"block" description:"The reference of the block of a document that holds the start of the selected text, such as dispatch://KEY/spec#b-c1. When blocks is sent too, block must be the first of blocks."`
+	Blocks    []string `json:"blocks" maxItems:"20" description:"The references of the blocks of documents that the selected text touches, in document order, at most 20; a longer list is refused. Each is at most 2,000 UTF-16 code units. The blocks are what the person sees: Dispatch reads each as the person and leaves out a block the person may not read."`
+	Selection string   `json:"selection" maxLength:"4000" description:"The text the person selected, at most 4,000 UTF-16 code units; longer text is refused, and so is a selection without blocks. Dispatch keeps it only when the person may read every block in blocks and those blocks still hold the text."`
+	Issues    []string `json:"issues"`
+	Session   string   `json:"session"`
 }
 
 type goingRunInput struct {
@@ -59,21 +90,62 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 	if input == nil {
 		return nil, nil
 	}
+	if len(input.Issues) > goingplan.MaxRows {
+		return nil, contextPastBound("context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
+	}
+	if len(input.Blocks) > goingContextBlocksMax {
+		return nil, contextPastBound("context.blocks holds %d blocks, and a selection touches at most %d; select less text", len(input.Blocks), goingContextBlocksMax)
+	}
+	if text.Units16(input.Selection) > goingContextSelectionMax {
+		return nil, contextPastBound("context.selection is longer than %d characters; select less text", goingContextSelectionMax)
+	}
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
-		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block)}
+		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Selection: strings.TrimSpace(input.Selection),
+		Session: strings.TrimSpace(input.Session)}
+	for _, key := range input.Issues {
+		if key = strings.TrimSpace(key); !slices.Contains(chip.Issues, key) {
+			chip.Issues = append(chip.Issues, key)
+		}
+	}
+	for _, ref := range input.Blocks {
+		if ref = strings.TrimSpace(ref); !slices.Contains(chip.Blocks, ref) {
+			chip.Blocks = append(chip.Blocks, ref)
+		}
+	}
 	switch {
-	case chip == (goingrun.Context{}):
+	case chip.Block != "" && len(chip.Blocks) != 0 && chip.Block != chip.Blocks[0]:
+		return nil, core.Errorf(apicode.GoingInput, "context.block must be the first of context.blocks, or empty")
+	case len(chip.Blocks) == 0 && chip.Block != "":
+		chip.Blocks = []string{chip.Block}
+	case len(chip.Blocks) != 0:
+		chip.Block = chip.Blocks[0]
+	}
+	switch {
+	case chip.Path == "" && chip.Project == "" && chip.Issue == "" && chip.Block == "" && chip.Selection == "" && len(chip.Issues) == 0 && chip.Session == "":
 		return nil, nil
 	case chip.Project != "" && !core.ProjectKeyPattern.MatchString(chip.Project):
 		return nil, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("context.project", chip.Project))
 	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, core.Errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
+	case slices.ContainsFunc(chip.Issues, func(key string) bool { return !text.IsIssueKey(key) }):
+		return nil, core.Errorf(apicode.GoingInput, "context.issues must hold issue keys only")
+	case chip.Session != "" && !text.IsSessionID(chip.Session):
+		return nil, core.Errorf(apicode.GoingInput, "context.session must be an agent session id or empty")
 	case text.Units16(chip.Path) > 2000:
-		return nil, core.Errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
-	case text.Units16(chip.Block) > 200:
-		return nil, core.Errorf(apicode.GoingInput, "context.block is longer than 200 characters")
+		return nil, contextPastBound("context.path is longer than 2000 characters")
+	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return text.Units16(ref) > 2000 }):
+		return nil, contextPastBound("context.block and context.blocks hold references of at most 2000 characters")
+	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return !documentBlockRef(ref) }):
+		return nil, core.Errorf(apicode.GoingInput, "context.block and context.blocks must hold references of blocks of documents, such as dispatch://KEY/spec#b-<block id>")
+	case chip.Selection != "" && len(chip.Blocks) == 0:
+		return nil, core.Errorf(apicode.GoingInput, "context.selection needs context.blocks, the blocks that hold the selected text")
 	}
 	return &chip, nil
+}
+
+func documentBlockRef(value string) bool {
+	ref, ok := text.CanonicalBlockRef(value)
+	return ok && text.InBound(ref)
 }
 
 func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -125,11 +197,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := input.Mode
-	switch mode {
-	case "":
-		mode = "ask"
-	case "ask", "auto_review":
-	default:
+	if mode != "" && !goingrun.KnownMode(mode) {
 		core.WriteError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
 		return
 	}
@@ -157,6 +225,28 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	again, err := goingrun.Repeated(ctx, tx, run, goingNewIssueRepeat)
+	if err == nil && again == "" {
+		again, err = goingrun.Continued(ctx, tx, run)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if again != "" {
+		made, err := goingrun.Read(ctx, tx, again, asker)
+		if err == nil {
+			err = tx.Commit(ctx)
+			if err == nil {
+				core.WriteJSON(w, http.StatusOK, made)
+				return
+			}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
 		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
 	switch {
@@ -240,16 +330,24 @@ func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string
 }
 
 type stopGoingRunStateInput struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty" enum:",stopped,superseded"`
 }
 
 func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[stopGoingRunStateInput](r)
+	reason, known := goingStopReasons[input.Reason]
+	if !known {
+		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("reason %q is no reason of a stop: %s (the person stopped the run, the reason of a stop that names none) or %s (the person's next message replaced the run)",
+			input.Reason, goingCancelStopped, goingCancelSuperseded))
+		return
+	}
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, reason); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -261,35 +359,51 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
-// The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
-// change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
-// longer sees.
-func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return nil, false
 	}
-	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
+	if !ok {
+		return nil, false
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader.Text(&answer.WordsTree, answer.Words)
+	reader.Resolve()
+	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
-	if !hides {
-		return stored, true
+	var held struct {
+		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	s.writeGoingRun(w, r, id, caller)
+	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
+		core.WriteJSON(w, http.StatusOK, answer)
+		return nil, false
+	}
+	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: encoded, Recipients: s.ReplayedWriteRecipients(r.Context(), held.Recipients)})
 	return nil, false
 }
 
-func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingrun.Run, bool) {
+	run, err := s.ownGoingRun(r.Context(), id, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return run, err == nil
+}
+
+func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) (goingrun.Run, error) {
 	stop := core.AuthTimeOf(ctx).Span()
-	_, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
+	run, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
 	stop()
 	if errors.Is(err, pgx.ErrNoRows) {
-		return goingRunNotFound()
+		return run, goingRunNotFound()
 	}
-	return err
+	return run, err
 }
 
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
@@ -309,7 +423,8 @@ func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 		return err
 	}
 	person.Credential = caller.Credential
-	return s.ownGoingRun(ctx, started.ID, person)
+	_, err = s.ownGoingRun(ctx, started.ID, person)
+	return err
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +432,8 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.ownGoingRun(r.Context(), id, caller); err != nil {
-		s.WriteHandlerError(w, r, err)
+	run, ok := s.requireOwnGoingRun(w, r, id, caller)
+	if !ok {
 		return
 	}
 	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))
@@ -345,23 +460,38 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := clock.NewTicker(waits, goingRunStreamCheck, false)
 	defer check.Stop()
+	told := false
 	callerCheck := clock.NewTicker(waits, goingRunCallerCheck, false)
 	defer callerCheck.Stop()
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
+		state, frames, everyRow, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
 		if err != nil {
 			return false
 		}
-		for _, frame := range frames {
-			if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
+		if len(frames) > 0 {
+			readable, lost, err := s.readableGoingFrames(r, caller, run, frames, !everyRow)
+			if err != nil {
 				return false
 			}
-			after = frame.Sequence
-		}
-		if len(frames) > 0 {
-			idle.Reset(goingRunStreamIdle)
+			tell := lost && !told
+			if tell {
+				if !s.sendFrame(w, r, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
+					question.FrameReplace, GoingReplyFrame, GoingWordsHidden) {
+					return false
+				}
+				told = true
+			}
+			for _, frame := range readable {
+				if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
+					return false
+				}
+			}
+			after = frames[len(frames)-1].Sequence
+			if tell || len(readable) > 0 {
+				idle.Reset(goingRunStreamIdle)
+			}
 		}
 		if len(frames) == goingrun.FrameBatch {
 			return true
@@ -395,4 +525,102 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for pass() {
 	}
+}
+
+func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
+	caller, err := s.goingStreamCaller(r, admitted)
+	if err != nil {
+		return nil, false, err
+	}
+	return s.goingFramesFor(r.Context(), caller, run, frames, hiding)
+}
+
+func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
+	texts := make([]GoingSaid, len(frames))
+	for at := range frames {
+		if frames[at].Name == goingEndFrame {
+			var err error
+			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	hides := make([]bool, len(frames))
+	unread := false
+	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	hidden := sights[run.ID].Hidden
+	if hiding {
+		reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+		if err != nil {
+			return nil, false, err
+		}
+		reader.Run = run.ID
+		if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
+			if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		for at := range frames {
+			if texts[at], err = GoingFrameWords(frames[at].Data); err != nil {
+				return nil, false, err
+			}
+		}
+		if hides, err = reader.SaidHidden(ctx, run.Words, texts); err != nil {
+			return nil, false, err
+		}
+	}
+	readable := make([]goingrun.Frame, 0, len(frames))
+	for at, frame := range frames {
+		if !goingrun.KnownFrame(frame.Name) || (unread && goingrun.WorkerFrame(frame.Name)) {
+			continue
+		}
+		if hides[at] || hidden && frame.WordsThroughout() {
+			left, some, err := frame.Withheld()
+			if err != nil {
+				return nil, false, err
+			}
+			if !some {
+				continue
+			}
+			frame = left
+		}
+		readable = append(readable, frame)
+	}
+	return readable, hidden, nil
+}
+
+func goingKnownEnd(frame goingrun.Frame) (goingrun.Frame, error) {
+	var held map[string]json.RawMessage
+	if err := json.Unmarshal(frame.Data, &held); err != nil {
+		return frame, err
+	}
+	var reason string
+	if json.Unmarshal(held["reason"], &reason) != nil || reason == "" || goingReasonDispatchWrote(reason) {
+		return frame, nil
+	}
+	held["reason"], _ = json.Marshal(GoingEndUnknown)
+	data, err := json.Marshal(held)
+	if err != nil {
+		return frame, err
+	}
+	frame.Data = data
+	return frame, nil
+}
+
+func (s *Server) goingStreamCaller(r *http.Request, admitted model.Actor) (model.Actor, error) {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return admitted, s.BrokerTokenCheck(r)
+	}
+	current, _, err := s.OptionalActor(core.WithoutResolvedCaller(r))
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if !current.Credential.Holds(model.ScopePerson) {
+		return model.Actor{}, core.ErrNoPagePerson
+	}
+	admitted.Credential = current.Credential
+	return admitted, nil
 }

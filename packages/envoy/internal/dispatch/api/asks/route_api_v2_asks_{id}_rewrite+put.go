@@ -7,11 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it asks a model to rewrite an ask"},
+
 		Method: http.MethodPut, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, rewrite} and rewrites " +
@@ -48,8 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.AskRewriteInput{}, Optional: true},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
-		GoingExempt: core.GoingWriteNoToolYet,
-		IDs:         v2AskIDs(),
+		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, core.ValuePastBoundRefusal,

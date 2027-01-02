@@ -6,12 +6,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
+			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
+				Compare: []string{"body", "edited_at", "suggestion"}}}},
+			Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "leave a comment on the project charter document"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Comment on a project document or one of its quotes, " +
@@ -26,10 +32,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
-		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: append(core.AnchorRefusalAnswers(), documentkit.UploadPreconditionRefusalAnswers()...)},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs:      documentkit.V2DocumentIDs(),
-		Refusals: conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
+		Refusals: conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal, documentkit.DocumentPreconditionRefusal)...),
 	}
 })

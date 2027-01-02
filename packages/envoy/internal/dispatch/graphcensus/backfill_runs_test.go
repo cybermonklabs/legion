@@ -180,6 +180,23 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	}
 }
 
+func TestTheCensusCountsARunWhoseRowEndsAtIsNotItsNodes(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	id := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "What does a run whose copy moved ask?", "One.")
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the store: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = ends_at + interval '30 seconds' where id = $1::uuid`, id); err != nil {
+		t.Fatalf("move the row's copy of its node's ends_at: %v", err)
+	}
+	interactions := censusKind(t, storeCensusOf(t, database), graphstore.KindInteraction)
+	if !hasDifference(interactions.ReportedRows, "interaction "+id, "the row and its node disagree") || interactions.RowDifferences != 1 {
+		t.Errorf("the census reads %d row difference(s) %+v of interaction, want one, at run %s, whose row's ends_at is not its node's",
+			interactions.RowDifferences, interactions.ReportedRows, id)
+	}
+}
+
 func hasDifference(found []Difference, at, cause string) bool {
 	for _, difference := range found {
 		if difference.At == at && strings.HasPrefix(difference.Cause, cause) {

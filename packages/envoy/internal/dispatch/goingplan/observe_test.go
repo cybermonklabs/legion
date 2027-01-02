@@ -3,155 +3,82 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestE3ObserveFieldReads(t *testing.T) {
-	t.Parallel()
-	reads := e3ReadFixtures()
-	before := reads[e3ReadKey{"issue", e3IssueSlug}].(model.Issue)
-	blocked := before
-	blocked.BlockedBy = []string{"DSP-5", "DSP-8"}
-	claim := &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "owner@example.test"}}
-	claimed := before
-	claimed.Claim = claim
+const keptIssuePatch = `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":`
 
-	for _, tc := range []struct {
-		name, tool, arguments string
-		current               model.Issue
-		fields                []string
-		before                string
-	}{
-		{"field values as read", "dispatch_issue_update",
-			`{"issue":"acme/worker#42","title":"Proposed title","status":"testing","priority":1,"labels_add":["urgent"],"advances":["delivery"],"advances_revision":81}`,
-			before, []string{"advances", "labels", "priority", "status", "title"},
-			`{"advances":{"ids":["cleanup"],"revision":81},"labels":["kept"],"priority":null,"resolved_priority":2,"priority_from":"DSP-4","status":"todo","title":"Original title"}`},
-		{"move observes the parent only", "dispatch_issue_update", `{"issue":"acme/worker#42","parent":"DSP-8"}`,
-			before, []string{"parent"}, `{"parent":"DSP-4"}`},
-		{"rank comes from the issue snapshot", "dispatch_issue_update", `{"issue":"acme/worker#42","before":"DSP-8"}`,
-			before, []string{"rank"}, `{"rank":"h"}`},
-		{"external links keep their kind", "dispatch_issue_update", `{"issue":"acme/worker#42","external_links":["https://example.test/new"]}`,
-			before, []string{"external_links"},
-			`{"external_links":[{"url":"https://example.test/held","kind":"pull_request"}]}`},
-		{"add reads the blockers", "dispatch_issue_blocker_add", `{"issue":"acme/worker#42","blocked_by":["DSP-8"]}`,
-			before, []string{"blocked_by"}, `{"blocked_by":["DSP-5"]}`},
-		{"remove reads the blockers", "dispatch_issue_blocker_remove", `{"issue":"acme/worker#42","blocked_by":["DSP-8"]}`,
-			blocked, []string{"blocked_by"}, `{"blocked_by":["DSP-5","DSP-8"]}`},
-		{"claim reads no holder", "dispatch_claim", `{"issue":"acme/worker#42"}`,
-			before, []string{"claim"}, `null`},
-		{"release reads the holder", "dispatch_claim", `{"issue":"acme/worker#42","release":true}`,
-			claimed, []string{"claim"}, `{"kind":"user","id":"owner@example.test"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			found := e3ReadFixtures()
-			found[e3ReadKey{"issue", e3IssueSlug}] = tc.current
-			found[e3ReadKey{"issue", "DSP-17"}] = tc.current
-			lookups := newE3Lookups(t, found)
-			row := e3Row(tc.tool, tc.arguments)
-			shown, err := Observe(e3Context(t), lookups, row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkE3ObservedItem(t, shown, "DSP-17", "DSP-17", tc.fields)
-			checkE3JSON(t, "before", shown.Before, tc.before)
-			if tc.current.Claim != nil && (shown.Claim == nil || shown.Claim.Kind != "user" || shown.Claim.ID != "owner@example.test") {
-				t.Fatalf("claim compared for plan approval = %+v; want the holder from the read", shown.Claim)
-			}
-		})
-	}
-}
-
-func checkE3ObservedItem(t *testing.T, got Observation, item, issue string, fields []string) {
+func observeReadIssue(t *testing.T, read, call string) (Observation, error) {
 	t.Helper()
-	gotFields := slices.Clone(got.Fields)
-	slices.Sort(gotFields)
-	if got.Item != item || got.Issue != issue || !slices.Equal(gotFields, fields) {
-		t.Fatalf("observation identifies %s/%s %v; want %s/%s %v", got.Item, got.Issue, got.Fields, item, issue, fields)
+	var reads []string
+	lookups := keptLookups(t, &reads)
+	lookups.Read = func(_ context.Context, kind, _ string) (json.RawMessage, error) {
+		if kind == "project" {
+			return json.RawMessage(`{"key":"DEMO"}`), nil
+		}
+		return json.RawMessage(read), nil
 	}
+	return Observe(t.Context(), lookups, callRow(t, 0, call))
 }
 
-func TestE3ObserveFollowerReads(t *testing.T) {
+func TestAKeptChangeShowsTheFieldsItChangesAsTheIssueReads(t *testing.T) {
 	t.Parallel()
-	type followersRead struct {
-		Followers []model.AskFollower `json:"followers"`
-	}
-	for _, tc := range []struct {
-		tool, before string
-		following    bool
-	}{
-		{"dispatch_follow", `{"following":false}`, false},
-		{"dispatch_unfollow", `{"following":true}`, true},
+	const read = `{"key":"DEMO-1","title":"Original title","status":"todo","rank":"h","labels":["kept"],"parent":"DEMO-4",
+		"blocked_by":["DEMO-5"],"priority_from":"DEMO-4","resolved_priority":2,"advances_revision":81,
+		"advances":[{"id":"cleanup"},{"id":"inherited","inherited":true}],
+		"external_links":[{"url":"https://example.test/held","kind":"pull_request"}],
+		"claim":{"actor":{"kind":"user","id":"owner@example.test"}}}`
+	for _, tc := range []struct{ name, call, before string }{
+		{"field values", keptIssuePatch + `{"title":"Proposed title","status":"testing","priority":1,"labels_add":["urgent"],"advances":["delivery"]}}`,
+			`{"advances":{"ids":["cleanup"],"revision":81},"labels":["kept"],"priority":null,"priority_from":"DEMO-4","resolved_priority":2,"status":"todo","title":"Original title"}`},
+		{"a move reads the parent only", keptIssuePatch + `{"parent":"DEMO-8"}}`, `{"parent":"DEMO-4"}`},
+		{"a rank reads the issue's rank", keptIssuePatch + `{"rank":{"before":"DEMO-8"}}}`, `{"rank":"h"}`},
+		{"external links keep their kind", keptIssuePatch + `{"external_links":["https://example.test/new"]}}`,
+			`{"external_links":[{"url":"https://example.test/held","kind":"pull_request"}]}`},
+		{"an added blocker reads the blockers", keptIssuePatch + `{"needs_add":["DEMO-8"]}}`, `{"blocked_by":["DEMO-5"]}`},
+		{"a claim reads the holder", `{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{}}`, `{"kind":"user","id":"owner@example.test"}`},
 	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			t.Parallel()
-			found := e3ReadFixtures()
-			followers := []model.AskFollower{{SessionID: "1fded2be-c9f2-451d-8e5c-c4a1ffcf89bf"}}
-			if tc.following {
-				followers = append(followers, model.AskFollower{SessionID: e3Session})
-			}
-			found[e3ReadKey{"ask_followers", e3AskID}] = followersRead{Followers: followers}
-			row := e3Row(tc.tool, `{"ask":"ab12cd34"}`)
-			lookups := newE3Lookups(t, found)
-			shown, err := Observe(e3Context(t), lookups, row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkE3ObservedItem(t, shown, e3AskID, "DSP-17", []string{"following"})
-			checkE3JSON(t, "before", shown.Before, tc.before)
-		})
+		shown, err := observeReadIssue(t, read, tc.call)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if shown.Item != "DEMO-1" || shown.Issue != "DEMO-1" || string(shown.Before) != tc.before {
+			t.Errorf("%s: the change shows %s/%s before as %s, want DEMO-1 and %s", tc.name, shown.Item, shown.Issue, shown.Before, tc.before)
+		}
+		if shown.Claim == nil || *shown.Claim != (Holder{Kind: "user", ID: "owner@example.test"}) {
+			t.Errorf("%s: the claim compared for plan approval is %+v, want the holder from the read", tc.name, shown.Claim)
+		}
 	}
 }
 
-func TestE3ObservePlainCreate(t *testing.T) {
+func TestAKeptChangeShowsMissingAndNullIssueFieldsAsEmpty(t *testing.T) {
 	t.Parallel()
-	row := e3Row("dispatch_issue", `{"project":"DSP","title":"New parent"}`)
-	lookups := newE3Lookups(t, e3ReadFixtures())
-	shown, err := Observe(e3Context(t), lookups, row)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkE3ObservedItem(t, shown, "DSP", "", []string{"issue"})
-	checkE3JSON(t, "before", shown.Before, `null`)
-	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent","assignee":"owner@example.test"}`)
-}
-
-func TestObserveKeepsMissingAndNullResponseFields(t *testing.T) {
-	t.Parallel()
-	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","priority":1,"labels":[],"parent":null,"components":{"mode":"inherit"},"external_links":[],"advances":[],"after":"DSP-7","title":"New title"}`)
+	const body = `{"priority":1,"labels":[],"parent":null,"components":{"mode":"inherit"},"external_links":[],"advances":[],"rank":{"after":"DEMO-7"},"title":"New title"}`
 	const want = `{"advances":{"ids":[],"revision":0},"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"rank":"","resolved_priority":null,"title":""}`
-	for _, body := range []string{
-		`{"key":"DSP-17"}`,
-		`{"key":"DSP-17","advances":null,"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"rank":null,"resolved_priority":null,"title":null,"ignored":{"new":true}}`,
+	for _, read := range []string{
+		`{"key":"DEMO-1"}`,
+		`{"key":"DEMO-1","advances":null,"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"rank":null,"resolved_priority":null,"title":null,"ignored":{"new":true}}`,
 	} {
-		found := e3ReadFixtures()
-		found[e3ReadKey{"issue", "DSP-17"}] = json.RawMessage(body)
-		shown, err := Observe(e3Context(t), newE3Lookups(t, found), row)
+		shown, err := observeReadIssue(t, read, keptIssuePatch+body+`}`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if string(shown.Before) != want {
-			t.Errorf("response %s gave %s, want %s", body, shown.Before, want)
+			t.Errorf("the read %s gave %s, want %s", read, shown.Before, want)
 		}
 	}
 }
 
-func TestObserveRefusesWrongResponseFieldTypes(t *testing.T) {
+func TestAKeptChangeRefusesAnIssueReadOfWrongFieldTypes(t *testing.T) {
 	t.Parallel()
-	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","title":"New title"}`)
 	for _, member := range []string{
 		`"title":1`, `"priority":"one"`, `"labels":{}`, `"parent":false`,
 		`"external_links":[1]`, `"advances":{}`, `"advances_revision":"one"`,
 	} {
-		body := `{"key":"DSP-17",` + member + `}`
-		found := e3ReadFixtures()
-		found[e3ReadKey{"issue", "DSP-17"}] = json.RawMessage(body)
-		shown, err := Observe(e3Context(t), newE3Lookups(t, found), row)
+		read := `{"key":"DEMO-1",` + member + `}`
+		shown, err := observeReadIssue(t, read, keptIssuePatch+`{"title":"New title"}}`)
 		if err == nil || len(shown.After) != 0 {
-			t.Errorf("response %s gave %+v and %v, want a refusal and no after value", body, shown, err)
+			t.Errorf("the read %s gave %+v and %v, want a refusal and no after value", read, shown, err)
 		}
 	}
 }

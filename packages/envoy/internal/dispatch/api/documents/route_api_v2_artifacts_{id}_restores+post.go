@@ -6,12 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "a restore a person may make is never one the bar reaches: it always refuses"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +

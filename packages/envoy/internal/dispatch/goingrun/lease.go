@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,27 +18,30 @@ import (
 const (
 	leaseTerm        = 30 * time.Second
 	workingPerPerson = 3
+	stopsToEnd       = 3
 	claimBatch       = 32
 	historyFullTurns = 8
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
+	killedUnended    = "AGENT_KILLED: the work on this run stopped three times without an end"
+	killedAlone      = "AGENT_KILLED: the command-bar worker died three times while working on this run alone"
 
-	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
-	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
-	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
-	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
-		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
+	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
+
+var raisedShape = `case when r.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + ` or not exists (
+	  select 1 from going_run_steps where run_id = r.id union all select 1 from going_run_events where run_id = r.id
+	  union all select 1 from going_plans where run_id = r.id)
+	then greatest(r.shape, case when r.mode = '` + ModeAutoReview + `' then ` + strconv.Itoa(AutoReviewShape) + ` else ` + strconv.Itoa(AskShape) + ` end)
+	else r.shape end`
 
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	_, err := advisorystore.LockGoingAgent(instance).Exec(ctx, tx)
 	return err
 }
 
-var (
-	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
-	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
-)
+// ErrCallBudget refuses a model call of a run that has made the calls of its level.
+var ErrCallBudget = errors.New("the run has spent its model calls")
 
 // Claimed holds the run and the lease that permits its worker to write.
 type Claimed struct {
@@ -61,7 +66,17 @@ type SavedStep struct {
 // Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
 // instance's live leases. Every takeover gives the run a new token, even for the same instance.
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
+// So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
+// crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold,
+// and Claim then takes it after every other ready run. Claim raises a run's shape to its mode's,
+// so a build that knows neither the dispatch tool nor that mode takes it no more, unless the run
+// holds records saved at a shape below store.GoingRunShapeWithSources, which must stay closed.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
+	return claim(ctx, pool, instance, limit, savedHistory)
+}
+
+func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
+	read func(context.Context, pgx.Tx, string) ([]SavedStep, bool, error)) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
 	}
@@ -70,35 +85,38 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if limit > 0 {
-		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
-			return nil, fmt.Errorf("lock the instance's runs: %w", err)
-		}
-		var held int64
-		if err := tx.QueryRow(ctx, `
-			select count(*) from going_runs where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
-		`, instance).Scan(&held); err != nil {
-			return nil, fmt.Errorf("count the instance's working runs: %w", err)
-		}
-		if held >= limit {
-			return nil, nil
-		}
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
+		return nil, fmt.Errorf("lock the instance's runs: %w", err)
+	}
+	var held int64
+	var heldAlone bool
+	if err := tx.QueryRow(ctx, `
+		select count(*), coalesce(bool_or(claim_alone), false) from going_runs
+		where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
+	`, instance).Scan(&held, &heldAlone); err != nil {
+		return nil, fmt.Errorf("count the instance's working runs: %w", err)
+	}
+	if heldAlone || (limit > 0 && held >= limit) {
+		return nil, nil
 	}
 
 	rows, err := tx.Query(ctx, `
-		select r.id::text, r.author_login from going_runs r
+		select r.id::text, r.author_login, coalesce(r.claim_alone, false) from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
-		  and (r.state = 'queued' or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
-		order by r.created_at, r.id
+		  and ((r.state = 'queued' and `+notHeld+`) or r.lease_ends_at <= statement_timestamp())
+		order by r.state = 'queued' and r.lease_ends_at is not null, r.created_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, claimBatch)
 	if err != nil {
 		return nil, fmt.Errorf("read ready runs: %w", err)
 	}
-	type candidate struct{ id, login string }
+	type candidate struct {
+		id, login string
+		alone     bool
+	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.id, &c.login)
+		err := row.Scan(&c.id, &c.login, &c.alone)
 		return c, err
 	})
 	if err != nil {
@@ -128,15 +146,18 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			unavailable[c.login] = true
 			continue
 		}
+		if c.alone && held > 0 {
+			return nil, nil
+		}
 		claimed := Claimed{Login: c.login}
 		var kills int
 		claimed.Run, err = scanRun(tx.QueryRow(ctx, `
 			update going_runs r set state = 'working', kills = kills + (state = 'working')::int, lease_token = gen_random_uuid(), lease_owner = $2,
-			  lease_ends_at = statement_timestamp() + make_interval(secs => $3),
+			  lease_ends_at = statement_timestamp() + make_interval(secs => $3), shape = `+raisedShape+`,
 			  budget_used = case when budget_used ? 'queued_ms' then budget_used
 			    else budget_used || jsonb_build_object('queued_ms',
 			      greatest(floor(extract(epoch from statement_timestamp() - created_at) * 1000), 0)::bigint) end
-			where id = $1::uuid and (state = 'queued' or `+abandonedUntil+` > statement_timestamp())
+			where id = $1::uuid and (state = 'queued' or lease_ends_at <= statement_timestamp())
 			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at, `+modelCallLimit+`, r.kills
 		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt, &claimed.CallLimit, &kills)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -145,13 +166,17 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if err != nil {
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
-		if kills >= 3 {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: "AGENT_KILLED: the work on this run stopped three times without an end"})
+		if kills >= stopsToEnd {
+			reason, err := withUnmadeChanges(ctx, tx, c.id, killedUnended)
+			if err != nil {
+				return nil, err
+			}
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: reason})
 		}
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
 		}
-		history, tooLarge, err := savedHistory(ctx, tx, c.id)
+		history, tooLarge, err := read(ctx, tx, c.id)
 		if err != nil {
 			return nil, err
 		}
@@ -171,12 +196,12 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
 	rows, err := tx.Query(ctx, `
 		with tail as (
-			select step from going_run_steps where run_id = $1::uuid and kind = 'model'
+			select step from going_run_steps where run_id = $1::uuid and step > 0 and kind = 'model'
 			order by step desc offset $2 limit 1
 		), history as (
 			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
 			  case when kind = 'tool' then body->'call' end as source
-			from going_run_steps where run_id = $1::uuid
+			from going_run_steps where run_id = $1::uuid and step > 0
 			union all
 			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
 			from going_plan_landings l where l.run_id = $1::uuid
@@ -212,8 +237,48 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 	return history, false, rows.Err()
 }
 
+// ClaimSteps claims as Claim does, for a worker that goes on from the number of its last step and
+// reads nothing that the steps hold: the History it gives has each step's number and kind alone, so
+// the size of the saved bodies ends no run.
+func ClaimSteps(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
+	return claim(ctx, pool, instance, limit, savedSteps)
+}
+
+func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
+	rows, err := tx.Query(ctx, `
+		select step, kind from going_run_steps where run_id = $1::uuid and step > 0
+		union all
+		select distinct l.step, 'plan-row' from going_plan_landings l where l.run_id = $1::uuid
+		and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
+		order by step
+	`, id)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the saved steps: %w", err)
+	}
+	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedStep, error) {
+		var step SavedStep
+		err := row.Scan(&step.Number, &step.Kind)
+		return step, err
+	})
+	return steps, false, err
+}
+
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.
 func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (time.Time, error) {
+	return holdFor(ctx, pool, id, instance, token, leaseTerm)
+}
+
+// GiveUp ends the live lease its holder gives up, so the holder saves no step and makes no call
+// under it, and the next claim takes the run and counts that stop of its work as it counts any
+// lease that ran out. A lease that already ended gives up nothing.
+func GiveUp(ctx context.Context, pool *store.Pool, id, instance, token string) error {
+	if _, err := holdFor(ctx, pool, id, instance, token, 0); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
+func holdFor(ctx context.Context, pool *store.Pool, id, instance, token string, term time.Duration) (time.Time, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -239,7 +304,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		update going_runs set lease_ends_at = statement_timestamp() + make_interval(secs => $3)
 		where id = $1::uuid and lease_owner = $2 and lease_ends_at > statement_timestamp()
 		returning lease_ends_at
-	`, id, instance, leaseTerm.Seconds()).Scan(&until); err != nil {
+	`, id, instance, term.Seconds()).Scan(&until); err != nil {
 		return time.Time{}, err
 	}
 	return until, tx.Commit(ctx)
@@ -337,8 +402,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 			on conflict (run_id, step) do nothing
 			returning created_at
 		), stamped as (
-			update going_runs r set first_step_at = saved.created_at from saved
-			where r.id = $1::uuid and r.first_step_at is null
+			update going_runs r set first_step_at = coalesce(r.first_step_at, saved.created_at), claim_alone = null from saved
+			where r.id = $1::uuid and (r.first_step_at is null or r.claim_alone)
 		)
 		select created_at from saved
 	`, id, step.Number, step.Kind, []byte(step.Body), step.Note, step.Whole)
@@ -358,6 +423,37 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 		return 0, err
 	}
 	return sequence, tx.Commit(ctx)
+}
+
+// ReadRecordStep is the number of the step that holds what the server read for a worker. No worker
+// numbers it, and no history gives it.
+const ReadRecordStep = 0
+
+// KeepReadRecord writes what the server read for a worker into the run's ReadRecordStep, under the
+// worker's lease. keep gets the body stored there, nil when there is none, and gives the body to store.
+func KeepReadRecord(ctx context.Context, pool *store.Pool, id, token, kind, note string, keep func(stored []byte) ([]byte, error)) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	var stored []byte
+	err = tx.QueryRow(ctx, `select body from going_run_steps where run_id = $1::uuid and step = $2`, id, ReadRecordStep).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	body, err := keep(stored)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, $5)
+		on conflict (run_id, step) do update set body = excluded.body`, id, ReadRecordStep, kind, []byte(body), note); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Append saves frames without a step, for example the start of a tool call. It uses the same
@@ -381,10 +477,12 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	return sequence, tx.Commit(ctx)
 }
 
-// ActiveLease is the authority and work window attached to a live lease.
+// ActiveLease is the authority attached to a live lease.
 type ActiveLease struct {
-	Login      string
-	BudgetEnds time.Time
+	Login string
+	// LeaseEnds is when the lease now held ends. The authority the server acts on lasts while
+	// the run holds its lease, however long ago the run was asked.
+	LeaseEnds time.Time
 }
 
 // ReadLease verifies a lease without holding a database lock during an external call.
@@ -392,50 +490,48 @@ type ActiveLease struct {
 func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
 	err := q.QueryRow(ctx, `
-		select author_login, statement_timestamp() + make_interval(secs =>
-		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
+		select author_login, lease_ends_at
 		from going_runs r where id = $1::uuid and lease_token = $2::uuid
 		  and state = 'working' and lease_ends_at > clock_timestamp()
-	`, id, token).Scan(&lease.Login, &lease.BudgetEnds)
+	`, id, token).Scan(&lease.Login, &lease.LeaseEnds)
 	return lease, err
 }
 
-// ReserveDecision charges one batch to a live run before Dispatch contacts the provider.
-// The lease's row lock serializes competing batches and Stop.
-func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, time.Duration, error) {
+// ReserveCall charges one model call, a typed decision or a prose call, to a live run before
+// Dispatch contacts the provider. It answers the run's count of model calls after this one. The
+// lease's row lock serializes competing calls and Stop. A run's model calls are bounded by its
+// level; a run has no time limit, and each call has a deadline of its own.
+func ReserveCall(ctx context.Context, pool *store.Pool, id, token string) (int, error) {
 	var spent *int
-	var workLeft int64
 	err := pool.QueryRow(ctx, `
 		with held as materialized (
 			select id, lease_ends_at, `+modelCallLimit+` as call_limit,
-			  coalesce((r.budget_used->>'calls')::int, 0) as calls,
-			  `+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0) as work_left
+			  coalesce((r.budget_used->>'calls')::int, 0) as calls
 			from going_runs r where id = $1::uuid and lease_token = $2::uuid and state = 'working'
 			for no key update
 		), live as materialized (
 			select * from held where lease_ends_at > clock_timestamp()
 		), charged as (
 			update going_runs r set budget_used = jsonb_set(r.budget_used, '{calls}', to_jsonb(live.calls + 1))
-			from live where r.id = live.id and live.calls < live.call_limit and live.work_left > 0
+			from live where r.id = live.id and live.calls < live.call_limit
 			returning live.calls + 1 as spent
 		)
-		select spent, work_left from live left join charged on true
-	`, id, token).Scan(&spent, &workLeft)
+		select spent from live left join charged on true
+	`, id, token).Scan(&spent)
 	switch {
 	case err != nil:
-		return 0, 0, err
-	case workLeft <= 0:
-		return 0, 0, ErrDecisionTimeBudget
+		return 0, err
 	case spent == nil:
-		return 0, 0, ErrDecisionCallBudget
+		return 0, ErrCallBudget
 	default:
-		return *spent, time.Duration(workLeft) * time.Millisecond, nil
+		return *spent, nil
 	}
 }
 
-// ReleaseClaim returns an unhanded run to the queue only under the exact live lease Claim made.
-// It leaves the saved steps, budget and crash count alone.
-func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error {
+// HoldClaim returns an unhanded run to the queue only under the exact live lease Claim made, and
+// keeps every claim from taking it until hold passes; Claim then takes it after every other ready
+// run. It leaves the saved steps, budget and crash count alone.
+func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold time.Duration) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -444,82 +540,130 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
+	if _, err := tx.Exec(ctx, `update going_runs set state = 'queued', lease_owner = null, lease_token = null,
+		lease_ends_at = statement_timestamp() + make_interval(secs => $2) where id = $1::uuid`, id, hold.Seconds()); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
-
-const unfinishedTries = 3
 
 const countKillQuery = `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`
 
-// ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
-// Each return counts against the run as a crash does, and the third ends the run instead.
-func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) error {
-	tx, err := pool.Begin(ctx)
+func unmadeRows(ctx context.Context, tx pgx.Tx, id, state string) ([]int, error) {
+	rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
+		where r.run_id = $1::uuid and r.state = $2
+		  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
+		order by r.row`, id, state)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	var kills int
-	if err := tx.QueryRow(ctx, countKillQuery, id).Scan(&kills); err != nil {
-		return err
-	}
-	if kills >= unfinishedTries {
-		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"})
-	}
-	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
-// ReleaseUnfinishedEnds reports whether ReleaseUnfinished under this lease would end the run
-// instead of returning it to the queue.
-func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id, token string) (bool, error) {
-	var ends bool
-	err := q.QueryRow(ctx, `select kills + 1 >= $3 from going_runs
-		where id = $1::uuid and lease_token = $2::uuid and state = 'working'`, id, token, unfinishedTries).Scan(&ends)
-	return ends, err
+func withUnmadeChanges(ctx context.Context, tx pgx.Tx, id, reason string) (string, error) {
+	unmade, err := unmadeRows(ctx, tx, id, "approved")
+	if err != nil {
+		return reason, err
+	}
+	unknown, err := unmadeRows(ctx, tx, id, "unknown")
+	if err != nil {
+		return reason, err
+	}
+	if len(unmade) != 0 {
+		reason += "; " + unmadeChanges(unmade)
+	}
+	if len(unknown) != 0 {
+		reason += "; " + possiblyDone(unknown)
+	}
+	return reason, nil
 }
 
-// ReleaseInstance releases only this instance's leases. A crash while working on
-// one run counts against that run. On its third such crash the run ends instead.
+func unmadeChanges(rows []int) string {
+	if len(rows) == 0 {
+		return "the work on this run stopped three times"
+	}
+	return approvedChanges(rows, "was not made", "were not made")
+}
+
+func possiblyDone(rows []int) string {
+	return approvedChanges(rows, "is possibly done", "are possibly done")
+}
+
+func approvedChanges(rows []int, one, several string) string {
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		names[i] = strconv.Itoa(row + 1)
+	}
+	if len(names) == 1 {
+		return "approved change " + names[0] + " " + one
+	}
+	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " " + several
+}
+
+// ReleaseInstance gives back the runs this instance holds, and answers how many and whether it
+// held one alone. A run whose lease is live goes back to the queue with nothing counted against
+// it, so a deploy costs a run none of its tries. A run whose lease has ended, as a step that gave
+// up its lease leaves it, stays for Claim, which counts that stop of its work as it counts any
+// lease that ran out. A crash while working on one run alone counts against that run. On its
+// third such crash the run ends instead. A crash marks each run it held, so that Claim takes each
+// alone, for an instance that holds no other run and takes none beside it, until it saves a new step.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `select id::text from going_runs
+	type heldRun struct {
+		id    string
+		ended bool
+	}
+	rows, err := tx.Query(ctx, `select id::text, coalesce(lease_ends_at <= statement_timestamp(), false) from going_runs
 		where lease_owner = $1 and state = 'working' order by id for no key update`, instance)
 	if err != nil {
 		return 0, false, err
 	}
-	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(runs) == 0 {
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldRun, error) {
+		var run heldRun
+		err := row.Scan(&run.id, &run.ended)
+		return run, err
+	})
+	if err != nil || len(held) == 0 {
 		return 0, false, err
 	}
-	alone := len(runs) == 1
-	if alone && crashed {
-		var kills int
-		if err := tx.QueryRow(ctx, countKillQuery, runs[0]).Scan(&kills); err != nil {
+	alone := len(held) == 1
+	if crashed {
+		ids := make([]string, len(held))
+		for i, run := range held {
+			ids[i] = run.id
+		}
+		if _, err := tx.Exec(ctx, `update going_runs set claim_alone = true where id = any($1::uuid[])`, ids); err != nil {
 			return 0, alone, err
 		}
-		if kills >= 3 {
-			return 1, alone, commitEnd(ctx, tx, runs[0], End{
-				State: "failed", Reason: "AGENT_KILLED: the command-bar worker died three times while working on this run alone",
-			})
+	}
+	if alone && crashed {
+		var kills int
+		if err := tx.QueryRow(ctx, countKillQuery, held[0].id).Scan(&kills); err != nil {
+			return 0, alone, err
+		}
+		if kills >= stopsToEnd {
+			reason, err := withUnmadeChanges(ctx, tx, held[0].id, killedAlone)
+			if err != nil {
+				return 0, alone, err
+			}
+			return 1, alone, commitEnd(ctx, tx, held[0].id, End{State: "failed", Reason: reason})
+		}
+		held[0].ended = false
+	}
+	var live []string
+	for _, run := range held {
+		if !run.ended {
+			live = append(live, run.id)
 		}
 	}
-	if err := requeueRuns(ctx, tx, runs); err != nil {
+	if err := requeueRuns(ctx, tx, live); err != nil {
 		return 0, alone, err
 	}
-	return len(runs), alone, tx.Commit(ctx)
+	return len(held), alone, tx.Commit(ctx)
 }
 
 func requeueRuns(ctx context.Context, tx pgx.Tx, runs []string) error {

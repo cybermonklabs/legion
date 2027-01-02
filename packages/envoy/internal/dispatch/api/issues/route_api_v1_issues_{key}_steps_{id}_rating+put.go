@@ -19,10 +19,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putIssueStepRating(arg0, arg1)
 	},
-	GoingExempt: goingWriteLegionRecord,
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}/rating"),
-	WriteClass:  routing.ScopeProject,
-	ID:          &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
+	Successor:  core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}/rating"),
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepRatingInput{},
 	},

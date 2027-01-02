@@ -63,5 +63,7 @@ func TestWhatARunStoresIsClosedUnlessItsSourcesAreNoted(t *testing.T) {
 		}
 	}
 	require("a run that notes its sources", store(GoingRunShapeWithSources), []string{"HOME", "READ"})
+	require("an Ask run of the dispatch tool, of shape goingrun.AskShape", store(GoingRunShapeWithSources+1), []string{"HOME", "READ"})
+	require("an Auto-review run, of shape goingrun.AutoReviewShape", store(GoingRunShapeWithSources+2), []string{"HOME", "READ"})
 	require("an earlier run", store(GoingRunShapeWithSources-1), []string{NobodyTarget, "HOME", "READ"})
 }

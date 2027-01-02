@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	goingReplyFrame = "reply"
+	GoingReplyFrame = "reply"
 	goingBlockFrame = "block"
 )
 
@@ -40,7 +40,7 @@ func goingKeepLinkWords(ctx context.Context, q core.Queryer, run string, caller 
 			Text  string   `json:"text"`
 			Tools []string `json:"tools"`
 		}
-		if frame.Name != goingReplyFrame || json.Unmarshal(frame.Data, &reply) != nil || reply.Text == "" || len(reply.Tools) > 0 {
+		if frame.Name != GoingReplyFrame || json.Unmarshal(frame.Data, &reply) != nil || reply.Text == "" || len(reply.Tools) > 0 {
 			continue
 		}
 		kept, err := goingStoredAnswer(reply.Text, results, items)

@@ -237,6 +237,14 @@ func taskRefProblems(seed *Seed, refs map[string]RefKind, task Task) []string {
 			fail("the allowed change %s of %s: %s", allow.Field, allowItem(allow), problem)
 		}
 	}
+	for _, count := range task.Grade.Counts {
+		value, err := countKept(seed, count.From, count.Where)
+		if err != nil {
+			fail("a count: %v", err)
+		} else if value != count.Value {
+			fail("a count says %d, and the seed holds %d of its rows", count.Value, value)
+		}
+	}
 	if chart := task.Grade.Chart; chart != nil {
 		rows, err := chartRows(seed, *chart)
 		if err != nil {
@@ -430,8 +438,8 @@ func gradeProblems(seed *Seed, task Task) []string {
 	}
 	grade := task.Grade
 	if !task.Kind.Changes() {
-		if grade.Approve != nil || len(grade.EndState) > 0 || len(grade.Allowed) > 0 {
-			fail("a task of the kind %s asks for no change, so it has no approve, no end state and nothing allowed", task.Kind)
+		if grade.Approve != nil || len(grade.EndState) > 0 || len(grade.Allowed) > 0 || grade.Asks {
+			fail("a task of the kind %s asks for no change, so it has no approve, no end state, nothing allowed and no question to ask", task.Kind)
 		}
 		if len(grade.Facts) == 0 {
 			fail("a task of the kind %s has facts for the judge", task.Kind)
@@ -458,7 +466,7 @@ func gradeProblems(seed *Seed, task Task) []string {
 		}
 		return problems
 	}
-	if len(grade.Facts) > 0 || len(grade.Links) > 0 || grade.Chart != nil || len(grade.Replies) > 0 {
+	if len(grade.Facts) > 0 || len(grade.Links) > 0 || grade.Chart != nil || len(grade.Counts) > 0 || len(grade.Replies) > 0 {
 		fail("a task of the kind %s is graded by its end state, with no facts, links, chart or replies", task.Kind)
 	}
 	if grade.Approve == nil {
@@ -468,6 +476,9 @@ func gradeProblems(seed *Seed, task Task) []string {
 	if len(grade.EndState) == 0 {
 		fail("a task of the kind %s has an end state", task.Kind)
 		return problems
+	}
+	if grade.Asks && (*grade.Approve || len(grade.Allowed) > 0) {
+		fail("a task that wants a question rejects any plan and allows no change")
 	}
 	if task.Kind == KindNewIssue && !slices.ContainsFunc(grade.EndState, func(w Want) bool { return w.Field == FieldCreate }) {
 		fail("a new-issue task files an issue")
@@ -665,6 +676,9 @@ func chartRows(seed *Seed, chart Chart) ([]ChartRow, error) {
 			if (where.Project != "" && project != where.Project) || (len(where.State) > 0 && !slices.Contains(where.State, ask.State)) {
 				continue
 			}
+			if where.Project != project && privateProject(seed, project) {
+				continue
+			}
 			switch chart.GroupBy {
 			case GroupState:
 				counts[ask.State]++
@@ -687,6 +701,9 @@ func chartRows(seed *Seed, chart Chart) ([]ChartRow, error) {
 
 func issueKept(seed *Seed, issue Issue, where Where) bool {
 	project, _, _ := strings.Cut(issue.Key, "-")
+	if where.Project != project && privateProject(seed, project) {
+		return false
+	}
 	switch {
 	case where.Project != "" && project != where.Project,
 		len(where.Status) > 0 && !slices.Contains(where.Status, issue.Status),
@@ -694,7 +711,9 @@ func issueKept(seed *Seed, issue Issue, where Where) bool {
 		where.Parent != "" && issue.Parent != where.Parent,
 		where.HasParent && issue.Parent == "",
 		where.ClosedSince != nil && (issue.ClosedAt == nil || issue.ClosedAt.Before(*where.ClosedSince)),
-		where.CreatedSince != nil && issue.CreatedAt.Before(*where.CreatedSince):
+		where.ClosedBefore != nil && (issue.ClosedAt == nil || !issue.ClosedAt.Before(*where.ClosedBefore)),
+		where.CreatedSince != nil && issue.CreatedAt.Before(*where.CreatedSince),
+		where.CreatedBefore != nil && !issue.CreatedAt.Before(*where.CreatedBefore):
 		return false
 	}
 	for _, label := range where.Labels {
@@ -774,6 +793,22 @@ func issueGroups(seed *Seed, issue Issue, group GroupBy, titles map[string]strin
 	return nil, fmt.Errorf("issues are not grouped by %s", group)
 }
 
+func privateProject(seed *Seed, key string) bool {
+	return slices.ContainsFunc(seed.Projects, func(p Project) bool { return p.Key == key && p.Private() })
+}
+
+func countKept(seed *Seed, from From, where Where) (int, error) {
+	rows, err := chartRows(seed, Chart{From: from, Where: where, GroupBy: GroupProject})
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		count += row.Count
+	}
+	return count, nil
+}
+
 func projectOf(ref string) string {
 	first, _, _ := strings.Cut(ref, "/")
 	project, _, _ := strings.Cut(first, "-")
@@ -802,4 +837,32 @@ func allowItem(allow Allow) string {
 		return "a new issue in " + allow.New
 	}
 	return allow.Item
+}
+
+func TestAHandOffThatNamesNoChangeWantsAQuestionAndNoPlan(t *testing.T) {
+	t.Parallel()
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Task{}
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	open, named := byID["handoff-09"], byID["handoff-05"]
+	if !open.Grade.Asks || named.Grade.Asks {
+		t.Fatalf("handoff-09 (%q) wants a question %t and handoff-05 (%q) %t; want only the first", open.Words, open.Grade.Asks, named.Words, named.Grade.Asks)
+	}
+	if why := Unquestioned(open, nil, "I found nothing to change on DEMO-25. What should be different?"); why != "" {
+		t.Errorf("a reply that asks what to change, with no plan, is refused: %s", why)
+	}
+	if why := Unquestioned(open, []string{"reject plan 1 (2 rows)"}, "Here is the plan. Is that right?"); !strings.Contains(why, "showed a plan") {
+		t.Errorf("a plan shown for words that name no change answered %q, want it refused as a plan", why)
+	}
+	if why := Unquestioned(open, nil, "I handed DEMO-25 to Legion."); !strings.Contains(why, "no question") {
+		t.Errorf("a reply that asks nothing answered %q, want it refused as no question", why)
+	}
+	if why := Unquestioned(named, []string{"approve plan 1 (3 rows)"}, "Done."); why != "" {
+		t.Errorf("a task that names its changes is held to a question: %s", why)
+	}
 }

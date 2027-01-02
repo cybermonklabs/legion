@@ -6,11 +6,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{
+			Since:   goingapi.Since{Read: "GET /comments/{id}/body", Members: []string{"body"}, Match: true},
+			Undo:    goingapi.Undo{Method: http.MethodPut, Pattern: "/comments/{id}/body", Earlier: []string{"body"}},
+			Row:     "Rewrite",
+			Words:   map[string]string{"body": "comment"},
+			Example: "edit my comment so it says Friday",
+		},
+
 		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +

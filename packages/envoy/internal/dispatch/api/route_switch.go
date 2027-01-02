@@ -131,7 +131,7 @@ func (s *server) entryHandler(entry core.ApiRoute) http.HandlerFunc {
 	if entry.StatusChangeForm {
 		handler = requestkit.AddChangedToRefusals(handler)
 	}
-	return withMountedRoute(entry, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, handler)
+	return withMountedRoute(entry, s.GoingMounts, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, handler)
 }
 
 func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) http.HandlerFunc {
@@ -146,7 +146,7 @@ func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) 
 		}
 		handler = layer.wrap(s, entry, handler)
 	}
-	return withMountedRoute(entry, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.HoldServiceAccountToEntry(handler))
+	return withMountedRoute(entry, s.GoingMounts, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.HoldServiceAccountToEntry(handler))
 }
 
 func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {

@@ -119,6 +119,7 @@ var stepsSentByAToken = []string{
 	"PUT /api/v2/issues/{key}/workflow/import/continuation",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	"PUT /api/v2/me/approval-mode",
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/projects/{key}/legion/fence",
 }

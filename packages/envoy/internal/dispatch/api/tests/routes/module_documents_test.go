@@ -4,12 +4,15 @@ package routes_test
 
 import (
 	"maps"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,7 +38,17 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/projects/{key}/artifacts":      {postCall: v1PostCall("POST /api/v1/projects/{key}/artifacts")},
 	"POST /api/v2/agents/{session_id}/artifacts": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/artifacts")},
 	"POST /api/v2/artifacts/{id}/edits":          {postCall: v1PostCall("POST /api/v1/artifacts/{id}/edits")},
-	"POST /api/v2/artifacts/{id}/versions":       {postCall: v1PostCall("POST /api/v1/artifacts/{id}/versions")},
+	"POST /api/v2/artifacts/{id}/block-edits": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.issue, "block-edit.md",
+				"# Block edit\n\nWhat the block edit replaces.\n").Artifact.ID
+			return apitest.DispatchRequest(t, rig.Handler, method, strings.Replace(pattern, "{id}", document, 1),
+				testserver.BlockEditBody(t, rig.Handler, document, "What the block edit wrote."), "alice")
+		},
+	},
+	"POST /api/v2/artifacts/{id}/versions": {postCall: v1PostCall("POST /api/v1/artifacts/{id}/versions")},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		postCall: v1PostCall("POST /api/v1/artifacts/{id}/rebuild"),
 		id:       func(f everyKindFixture) string { return f.unloadable },

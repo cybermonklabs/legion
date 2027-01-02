@@ -1,5 +1,13 @@
 {
   "properties": {
+    "reason": {
+      "enum": [
+        "",
+        "stopped",
+        "superseded"
+      ],
+      "type": "string"
+    },
     "state": {
       "type": "string"
     }

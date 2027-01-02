@@ -142,6 +142,17 @@ def where_items(where):
     return [("issue", match.group(1), match.group(2))]
 
 
+def corpus_projects(items):
+    projects = set()
+    for item in items:
+        read = item["read"]
+        if item["kind"] in ("issue", "document"):
+            projects.add(read.get("project") or read.get("project_key"))
+        if item["kind"] == "issue":
+            projects.update(child["key"].rsplit("-", 1)[0] for child in read.get("children") or [] if child.get("key"))
+    return sorted(projects - {None})
+
+
 def frozen_answer(answer, project):
     """A search's answer in the form that LoadGoingFrozenSearch reads: its hits are `results`, and its
     filters name the one project that was asked."""
@@ -194,8 +205,7 @@ def read_corpus(args):
     if unread:
         problems.append("%d items the hits or where name could not be read (first: %s %s, %s)"
                         % (len(unread), unread[0]["kind"], unread[0]["id"], unread[0]["why"]))
-    projects = sorted({item["read"].get("project") or item["read"].get("project_key")
-                       for item in items if item["kind"] in ("issue", "document")} - {None})
+    projects = corpus_projects(items)
     listed, error = reader.get("/api/v1/projects") if projects else ([], None)
     if listed is None:
         problems.append("the projects could not be read: %s" % error)

@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:        AgentPodsRead,
 		Description: agentPodsDescription,
 		Handler:     (&Server{Server: s}).listAgentPods,
-		Resource:    "pods", Kind: routing.KindCollection,
+		Resource:    "pods", Kind: routing.KindCollection, Key: "{session_id}",
 		Query: agentPodsQuery{},
 		List:  routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{

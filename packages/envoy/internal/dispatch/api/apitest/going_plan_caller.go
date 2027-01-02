@@ -3,14 +3,17 @@
 package apitest
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
-const PlannerWitness = "planner-witness"
+const (
+	PlannerWitness = "planner-witness"
+)
 
 func GoingClose(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: CommandJSON(t, map[string]string{"issue": issue, "status": "done"})}
+	return CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})
 }

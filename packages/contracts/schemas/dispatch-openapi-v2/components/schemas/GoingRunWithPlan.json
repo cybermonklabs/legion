@@ -74,8 +74,20 @@
       ],
       "type": "string"
     },
+    "no_undo": {
+      "type": "string"
+    },
     "plan": {
       "$ref": "#/components/schemas/GoingPlan"
+    },
+    "reply": {
+      "type": "string"
+    },
+    "reversals": {
+      "items": {
+        "$ref": "#/components/schemas/UndoLine"
+      },
+      "type": "array"
     },
     "state": {
       "enum": [

@@ -3,6 +3,7 @@ package going_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -241,6 +242,36 @@ func TestAGroupHoldsEachRowOnce(t *testing.T) {
 			t.Fatalf("a group by an object was answered %q, want it refused in valid UTF-8", err)
 		}
 	})
+}
+
+func TestARowWithoutAProjectHasTheProjectOfItsKey(t *testing.T) {
+	for _, row := range []struct{ name, chain, rows, want string }{
+		{
+			name:  "issues by project",
+			chain: `[{"op":"group","field":"project"},{"op":"count"}]`,
+			rows:  `[{"key":"DEMO-1"},{"key":"OPS-2"},{"key":"DEMO-3"}]`,
+			want:  `[{"count":2,"project":"DEMO"},{"count":1,"project":"OPS"}]`,
+		},
+		{
+			name:  "asks by the project of their issue",
+			chain: `[{"op":"filter","field":"project","is":"OPS"},{"op":"count"}]`,
+			rows:  `[{"id":"a","issue_key":"OPS-4"},{"id":"b","issue_key":"DEMO-7"},{"id":"c","issue_key":null}]`,
+			want:  `[{"count":1}]`,
+		},
+		{
+			name:  "a project the row holds",
+			chain: `[{"op":"group","field":"project"},{"op":"count"}]`,
+			rows:  `[{"key":"DEMO-1","project":"MOVED"}]`,
+			want:  `[{"count":1,"project":"MOVED"}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := runChain(t, row.chain, row.rows)
+			if err != nil || got != row.want {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
 }
 
 func TestAFilterOnPresentReadsAnEmptyListAsNoValue(t *testing.T) {
@@ -581,6 +612,132 @@ func TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused(t *tes
 			if _, err := draw(t, fmt.Sprintf(count, steps(leftOut)), pages...); err == nil || !strings.Contains(err.Error(), "the data was not whole") {
 				t.Fatalf("%s: the pages but step %d were answered %v, want them refused as not whole", described, pages[leftOut].Step, err)
 			}
+		}
+	}
+}
+
+func TestPagesOfTheDispatchToolThatWereAllReadAreWholeWithOrWithoutATotal(t *testing.T) {
+	t.Parallel()
+	const count = `{"kind":"metric","title":"Open asks","steps":[{"step":1,"call":1},{"step":2,"call":1}],"chain":[{"op":"count"}],"field":"count"}`
+	page := func(step, offset int, rows string, more bool, total bool) going.Result {
+		body := fmt.Sprintf(`{"items":[%s],"limit":2,"offset":%d,"has_more":%t`, rows, offset, more)
+		if total {
+			body += `,"total":3`
+		}
+		arguments := fmt.Sprintf(`{"method":"GET","path":"/api/v2/asks","query":{"limit":"2","offset":"%d","state":"open"}}`, offset)
+		return going.Result{Step: step, Call: 1, Tool: "dispatch", Arguments: json.RawMessage(arguments), Status: 200, Body: json.RawMessage(body + "}")}
+	}
+	for _, total := range []bool{true, false} {
+		first, second := page(1, 0, `{"id":"a1"},{"id":"a2"}`, true, total), page(2, 2, `{"id":"a3"}`, false, total)
+		if got, err := draw(t, count, first, second); err != nil || got != `[{"count":3}]` {
+			t.Errorf("total %t: two pages that were both read drew %s, %v; want the count of all 3 rows", total, got, err)
+		}
+		lone := `{"kind":"metric","title":"Open asks","steps":[{"step":1,"call":1}],"chain":[{"op":"count"}],"field":"count"}`
+		if _, err := draw(t, lone, first); err == nil || !strings.Contains(err.Error(), "the data was not whole") {
+			t.Errorf("total %t: the first page alone was answered %v, want it refused as not whole", total, err)
+		}
+		goesOn := page(2, 2, `{"id":"a3"}`, true, false)
+		if _, err := draw(t, count, first, goesOn); !total && (err == nil || !strings.Contains(err.Error(), "the data was not whole")) {
+			t.Errorf("two pages whose last says more rows follow were answered %v, want them refused as not whole", err)
+		}
+	}
+}
+
+func TestNoGroupIsMergedWithOneThatIsShownByTheSameWords(t *testing.T) {
+	const counted = `{"op":"count","as":"n"}]`
+	session := func(id, title string) string {
+		return fmt.Sprintf(`{"claim":{"actor":{"kind":"session","id":%q,"origin":{"session_title":%q}}}}`, id, title)
+	}
+	const unclaimed = `{"claim":null}`
+	for _, row := range []struct{ name, chain, rows, want string }{
+		{"a session titled as the short id of another", `[{"op":"group","field":"claim"},` + counted,
+			session("session-a", "Worker") + "," + session("session-b", "Worker") + "," + session("session-c", "Worker (session-a)"),
+			`[{"claim":"Worker (session-a)","n":1},{"claim":"Worker (session-b)","n":1},{"claim":"Worker (session-a) (session-)","n":1}]`},
+		{"a session titled none, and an unclaimed issue", `[{"op":"group","field":"claim"},` + counted, session("session-a", "none") + "," + unclaimed,
+			`[{"claim":"none (session-)","n":1},{"claim":"none","n":1}]`},
+		{"holders of the names none and unknown holder alone", `[{"op":"group","field":"claim"},` + counted,
+			session("session-a", "none") + "," + session("session-b", "unknown holder") + `,{"claim":{"actor":{"kind":"user","id":"none"}}}`,
+			`[{"claim":"none (session-)","n":1},{"claim":"unknown holder (session-)","n":1},{"claim":"none (person)","n":1}]`},
+		{"a session titled unknown holder, and a claim that names nobody", `[{"op":"group","field":"claim"},` + counted, session("session-a", "unknown holder") + `,{"claim":{"actor":{}}}`,
+			`[{"claim":"unknown holder (session-)","n":1},{"claim":"unknown holder","n":1}]`},
+		{"a session titled as a person's address", `[{"op":"group","field":"claim"},` + counted, session("session-a", "ana@example.com") + `,{"claim":{"actor":{"kind":"user","id":"ana@example.com"}}}`,
+			`[{"claim":"ana@example.com (session-)","n":1},{"claim":"ana@example.com","n":1}]`},
+		{"a person and a session of one id", `[{"op":"group","field":"claim"},` + counted, `{"claim":{"actor":{"kind":"user","id":"ana"}}},{"claim":{"actor":{"kind":"session","id":"ana"}}}`,
+			`[{"claim":"ana","n":1},{"claim":"ana (ana)","n":1}]`},
+		{"a title with no id that is none, and an unclaimed issue", `[{"op":"group","field":"claim"},` + counted, session("", "none") + "," + unclaimed,
+			`[{"claim":"none (no id)","n":1},{"claim":"none","n":1}]`},
+		{"a person named none", `[{"op":"group","field":"assignee"},` + counted, `{"assignee":"none"},{"assignee":null}`, `[{"assignee":"none","n":1},{"assignee":"no value","n":1}]`},
+		{"a project named none", `[{"op":"group","field":"project"},` + counted, `{"project":"none"},{"project":null},{"key":"DEMO-1"}`,
+			`[{"n":1,"project":"none"},{"n":1,"project":"no value"},{"n":1,"project":"DEMO"}]`},
+		{"a label named none", `[{"op":"group","field":"labels"},` + counted, `{"labels":["none"]},{"labels":[]},{"labels":["none","bug"]}`,
+			`[{"labels":"none","n":2},{"labels":"no value","n":1},{"labels":"bug","n":1}]`},
+		{"labels named none, no value and no value 2", `[{"op":"group","field":"labels"},` + counted, `{"labels":[]},{"labels":["none","no value","no value 2"]}`,
+			`[{"labels":"no value 3","n":1},{"labels":"none","n":1},{"labels":"no value","n":1},{"labels":"no value 2","n":1}]`},
+		{"a status named none", `[{"op":"group","field":"status"},` + counted, `{"status":null},{"status":"none"}`, `[{"n":1,"status":"no value"},{"n":1,"status":"none"}]`},
+		{"a priority that is the text of another", `[{"op":"group","field":"priority"},` + counted, `{"priority":2},{"priority":"2"},{"priority":"none"},{"priority":null},{"priority":1}`,
+			`[{"n":1,"priority":"2 (number)"},{"n":1,"priority":"2"},{"n":1,"priority":"none"},{"n":1,"priority":"no value"},{"n":1,"priority":1}]`},
+		{"a truth and its text", `[{"op":"group","field":"blocked"},` + counted, `{"blocked":true},{"blocked":"true"},{"blocked":false}`,
+			`[{"blocked":"true (yes or no)","n":1},{"blocked":"true","n":1},{"blocked":"false","n":1}]`},
+		{"a filter of the group none after the group", `[{"op":"group","field":"labels"},{"op":"filter","field":"labels","is_not":"none"},` + counted, `{"labels":["none"]},{"labels":[]}`,
+			`[{"labels":"none","n":1}]`},
+		{"a renamed session in two projects", `[{"op":"group","field":"project"},{"op":"group","field":"claim"},` + counted,
+			`{"project":"DEMO","claim":{"at":"2026-12-01T09:00:00Z","actor":{"kind":"session","id":"s-1","origin":{"session_title":"Planner"}}}},` +
+				`{"project":"OPS","claim":{"at":"2026-12-02T09:00:00Z","actor":{"kind":"session","id":"s-1","origin":{"session_title":"Builder"}}}}`,
+			`[{"claim":"Builder","n":1,"project":"DEMO"},{"claim":"Builder","n":1,"project":"OPS"}]`},
+	} {
+		if got, err := runChain(t, row.chain, "["+row.rows+"]"); err != nil || got != row.want {
+			t.Errorf("%s: %s over %s gave %s, %v, want %s", row.name, row.chain, row.rows, got, err, row.want)
+		}
+	}
+}
+
+func TestEveryHolderOfAClaimIsOneRowWithALabelOfItsOwn(t *testing.T) {
+	titles := []string{"", "none", "none 2", "none (no id)", "no value", "no value 2", "unknown holder", "unknown holder (no name and no id)", "Worker", "Worker (s-1)", "Worker (s-1) (s-2)", "Worker (person)", "s-1", "x", "x (s-2"}
+	ids := []string{"", "s-1", "s-2", "s-2) (s-1", "none", "x", "Worker", "01a2be39-e8b2", "01a2be39-e8b7"}
+	random := rand.New(rand.NewPCG(1588, 30))
+	for range 3000 {
+		var rows []map[string]any
+		held := map[string]int{}
+		for range 2 + random.IntN(9) {
+			if random.IntN(6) == 0 {
+				rows, held["nobody"] = append(rows, map[string]any{"claim": nil}), held["nobody"]+1
+				continue
+			}
+			kind, id, title := []string{"session", "user"}[random.IntN(2)], ids[random.IntN(len(ids))], titles[random.IntN(len(titles))]
+			rows = append(rows, map[string]any{"claim": map[string]any{"actor": map[string]any{"kind": kind, "id": id, "origin": map[string]any{"session_title": title}}}})
+			switch {
+			case id != "":
+				held[kind+" "+id]++
+			case kind == "session" && title != "":
+				held["titled "+title]++
+			default:
+				held["unknown"]++
+			}
+		}
+		encoded, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := runChain(t, `[{"op":"group","field":"claim"},{"op":"count","as":"n"}]`, string(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var groups []struct {
+			Claim string `json:"claim"`
+			N     int    `json:"n"`
+		}
+		if err := json.Unmarshal([]byte(got), &groups); err != nil {
+			t.Fatal(err)
+		}
+		labels, counts := map[string]bool{}, []int{}
+		for _, group := range groups {
+			labels[group.Claim] = true
+			counts = append(counts, group.N)
+		}
+		want := slices.Sorted(maps.Values(held))
+		slices.Sort(counts)
+		if !slices.Equal(counts, want) || len(labels) != len(held) || labels[""] {
+			t.Fatalf("%s gives %s: want %d holders of %v claims, each with a label of its own", encoded, got, len(held), want)
 		}
 	}
 }

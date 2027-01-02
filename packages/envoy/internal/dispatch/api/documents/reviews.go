@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -104,12 +105,12 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		readVersion = &number
 	}
-	s.recordReview(w, r, actor, input, readVersion)
+	s.recordReview(w, r, actor, input, readVersion, nil)
 }
 
-func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int, readDocuments []model.AskApprovalDocument) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.recordReview(w, r, actor, input, readVersion)
+		s.recordReview(w, r, actor, input, readVersion, readDocuments)
 	}) {
 		return
 	}
@@ -167,22 +168,27 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
 	var request *model.AskApproval
 	if open != nil {
 		request = open.Approval
-		entry := request.Document(artifact.ID)
-		if entry == nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
-			return
-		}
-		reviewed = *entry
+	}
+	reviewed, named := core.ReviewedDocument(artifact.ID, artifact.Name, version, request)
+	if !named {
+		s.WriteHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
+		return
 	}
 	recorded := reviewed.Version
 	if readVersion != nil && *readVersion != recorded {
 		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
 			"the review would record version %d of %s, not version %d: read version %d and review it",
 			recorded, artifact.Name, *readVersion, recorded))
+		return
+	}
+	requested := core.ReviewedDocuments(request)
+	if readDocuments != nil && !sameReadDocuments(requested, readDocuments) {
+		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
+			"the review would record %s, not %s: read the document again and review it",
+			documentVersionWords(requested), documentVersionWords(readDocuments)))
 		return
 	}
 	appended := []*model.Event{}
@@ -217,6 +223,28 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	routing.WriteJSON(w, http.StatusCreated, *review)
+}
+
+func sameReadDocuments(requested, read []model.AskApprovalDocument) bool {
+	named := func(documents []model.AskApprovalDocument) map[string]model.AskApprovalDocument {
+		held := make(map[string]model.AskApprovalDocument, len(documents))
+		for _, document := range documents {
+			held[document.ArtifactID] = model.AskApprovalDocument{Name: document.Name, Version: document.Version}
+		}
+		return held
+	}
+	return len(requested) == len(read) && maps.Equal(named(requested), named(read))
+}
+
+func documentVersionWords(documents []model.AskApprovalDocument) string {
+	if len(documents) == 0 {
+		return "no other document"
+	}
+	words := make([]string, len(documents))
+	for at, document := range documents {
+		words[at] = fmt.Sprintf("%s version %d", document.Name, document.Version)
+	}
+	return strings.Join(words, " and ")
 }
 
 type ApprovalRequestInput struct {
@@ -351,7 +379,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		status = http.StatusCreated
 	}
 	read := texttrees.NewShapedAsk(ask.Wire(), trees)
-	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
+	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, artifact.ID, ask), trees)
 	return status, answer, true
 }
 
@@ -482,7 +510,7 @@ func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, artifactID string, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"
@@ -495,6 +523,11 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.A
 	if len(ask.Approval.Documents) > 1 {
 		approval.Documents = ask.Approval.Documents
 	}
+	approval.ReviewVersion = 0
+	if reviewed, named := core.ReviewedDocument(artifactID, "", approval.LatestVersion, ask.Approval); named {
+		approval.ReviewVersion = reviewed.Version
+	}
+	approval.ReviewDocuments = core.ReviewedDocuments(ask.Approval)
 	return approval
 }
 

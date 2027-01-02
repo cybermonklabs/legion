@@ -79,7 +79,6 @@ type RouteDecl struct {
 	AbsentFields       []asof.AbsentField
 	Freshness          routing.Freshness
 	Deadline           time.Duration
-	GoingExempt        string
 }
 
 var declaredRoutesByName = sync.OnceValue(func() map[string]*RouteDecl {

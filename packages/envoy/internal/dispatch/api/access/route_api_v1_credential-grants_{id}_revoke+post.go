@@ -17,7 +17,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).revokeCredentialGrant(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodDelete, "/credential-grants/{id}"),
 	WriteClass:  routing.ScopeDeployment,
 	ID:          &routing.IDRoute{Reason: "a credential grant id"},

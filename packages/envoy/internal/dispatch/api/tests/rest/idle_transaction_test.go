@@ -251,7 +251,7 @@ func TestAKeyedCommandWriteWhoseSignInCheckLostItsSessionRunsAgain(t *testing.T)
 		{"the review, at the run's sign-in after its writes", "plan-review",
 			[]string{"update going_plans set state", "from going_run_grants"}, "waiting"},
 		{"the review, at the reviewer's sign-in", "plan-review",
-			[]string{"update going_plans set state", "from going_run_grants", "from people where email", "from user_sessions", "from user_sessions"}, "waiting"},
+			[]string{"update going_plans set state", "from going_run_grants", "from user_sessions"}, "waiting"},
 		{"the undo, at the person's sign-in", "reversal", []string{"update going_plan_landings set reversal", "from user_sessions"}, revised},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -277,7 +277,7 @@ func TestAKeyedCommandWriteWhoseSignInCheckLostItsSessionRunsAgain(t *testing.T)
 					w.Alice.ServeHTTP(answer, request)
 					return answer
 				}
-				standing, done = func() string { return apitest.StoredText(t, plain, "the issue's title", titleOfIssue, issue) }, original
+				standing, done = func() string { return apitest.StoredText(t, plain, "the issue's title", apitest.TitleOfIssue, issue) }, original
 			}
 			endAt(row.endsAt...)
 			if lost := send(); !ended() || lost.Code < 500 || apitest.Replayed(lost) {
@@ -328,13 +328,13 @@ func TestAnApprovedRowWhoseSignInCheckLostItsSessionStaysApproved(t *testing.T) 
 				t.Fatalf("the call answered %d %s, %v without reaching the check", answer.Status, answer.Body, err)
 			}
 			apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
-			if state, title := w.ReadPlan(t, path).Rows[0].State, apitest.StoredText(t, plain, "the issue's title", titleOfIssue, issue); state != "approved" || title != original {
+			if state, title := w.ReadPlan(t, path).Rows[0].State, apitest.StoredText(t, plain, "the issue's title", apitest.TitleOfIssue, issue); state != "approved" || title != original {
 				t.Fatalf("the call whose session was ended left the row %s and the title %q, want it approved and %q", state, title, original)
 			}
 			if answer, err := call(); err != nil || answer.Status != http.StatusOK {
 				t.Fatalf("the same call again = %d %s, %v; want the row's 200", answer.Status, answer.Body, err)
 			}
-			if title := apitest.StoredText(t, plain, "the issue's title", titleOfIssue, issue); title != revised {
+			if title := apitest.StoredText(t, plain, "the issue's title", apitest.TitleOfIssue, issue); title != revised {
 				t.Fatalf("the same call again left the title %q, want %q", title, revised)
 			}
 		})
@@ -584,29 +584,6 @@ func TestAnApprovedRowOutwaitsItsWrite(t *testing.T) {
 	requireUsualIdleBound(t, database)
 }
 
-type slowPreviews struct {
-	docs.API
-	wait func()
-}
-
-func (s slowPreviews) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
-	s.wait()
-	return s.API.PreviewSuggestion(ctx, artifactID, quote, replacement, occurrence)
-}
-
-func TestAPlanAndItsReviewOutwaitTheDocumentTheyPreview(t *testing.T) {
-	t.Parallel()
-	database := apitest.WithShortIdleBound(t, storetest.Open(t), nil)
-	w := testserver.NewCookieCommandWitness(t, database, false)
-	api.ServerDepsForTest(w.Server).Docs = slowPreviews{api.ServerDepsForTest(w.Server).Docs, func() {
-		testwait.Span(t, 3*apitest.ShortIdleBound, "the plan's transaction sits idle while its document is read")
-	}}
-	document := testserver.SeedCommandDocument(t, w)
-	path, _ := w.Propose(t, "Suggest the new opening time", document.SuggestChange(t))
-	apitest.RequireCommandStatus(t, "approve the suggestion", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-	requireUsualIdleBound(t, database)
-}
-
 func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -617,7 +594,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
-			going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
+			going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil}, false)
 		return err
 	})
 	hold.Release()
@@ -664,7 +641,7 @@ func TestAPlanReviewWhoseCommitOutlastsItsLimitIsUnknown(t *testing.T) {
 	const limit = 3 * time.Second
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, person, signIn,
-			going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
+			going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
 		return err
 	})
 	answer := httptest.NewRecorder()
@@ -725,7 +702,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		gate.Arm(isCommit, atItsCommit)
 	})
 	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
-		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
+		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
 	var unknown *documentkit.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)

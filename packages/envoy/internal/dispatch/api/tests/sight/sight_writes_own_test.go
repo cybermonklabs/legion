@@ -75,6 +75,9 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	asked := sightMadeID(ask("a question to the command bar that cites a hidden issue", post, requests, requests, map[string]any{"words": "What of dispatch://" + cited + "?", "project": apitest.SightSeen, "context": about(visible, apitest.SightSeen)}))
 	pair("a question to the command bar about the hidden project", post, requests, requests, map[string]any{"words": "What stands there?", "project": apitest.SightHidden})
 	pair("a question to the command bar from a hidden issue's page", post, requests, requests, map[string]any{"words": "What stands there?", "context": about(above, apitest.SightHidden)})
+	const lines = "/api/v2/going-lines"
+	ask("the first line of the command bar for words that cite a hidden issue", post, lines, lines, map[string]any{"words": "What of dispatch://" + cited + "?", "context": about(visible, apitest.SightSeen)})
+	pair("the first line of the command bar on a hidden issue's page", post, lines, lines, map[string]any{"words": "What stands there?", "context": about(above, apitest.SightHidden)})
 	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 	if asked != "" {
 		ask("that question withdrawn", put, requests+"/{id}/cancellation", requests+"/"+asked+"/cancellation", map[string]any{"reason": "stopped"})

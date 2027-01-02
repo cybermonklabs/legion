@@ -70,6 +70,8 @@ const (
 	FieldPriority         = "priority"
 	FieldResolvedPriority = "resolved_priority"
 	FieldPriorityFrom     = "priority_from"
+	FieldProject          = "project"
+	FieldClaim            = "claim"
 )
 
 var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}
@@ -178,10 +180,15 @@ type RunBlock struct {
 	CompareLabel string    `json:"compare_label,omitempty"`
 }
 
+// StepRef names a saved tool result that a block reads. Rows names the field of the result that holds its
+// rows. Total makes the result one row instead: the fields of With and, under Total, the total the result
+// counted, so that a block can show the counts of narrow reads where no read lists every row.
 type StepRef struct {
-	Step int    `json:"step"`
-	Call int    `json:"call"`
-	Rows string `json:"rows,omitempty"`
+	Step  int               `json:"step"`
+	Call  int               `json:"call"`
+	Rows  string            `json:"rows,omitempty"`
+	Total string            `json:"total,omitempty"`
+	With  map[string]string `json:"with,omitempty"`
 }
 
 var standaloneNumber = regexp.MustCompile(`(^|[^\p{L}\p{N}_])[+-]?\p{Nd}[\p{Nd},.]*%?($|[^\p{L}\p{N}_])`)
@@ -217,6 +224,15 @@ func ParseRunBlock(spec json.RawMessage) (RunBlock, error) {
 		}
 		if slices.ContainsFunc(block.Steps[:index], func(other StepRef) bool { return other.Step == ref.Step && other.Call == ref.Call }) {
 			return RunBlock{}, fmt.Errorf("going: the block spec names step %d, call %d twice, which would read its rows twice", ref.Step, ref.Call)
+		}
+		ref.Total = strings.TrimSpace(ref.Total)
+		switch {
+		case ref.Total != "" && ref.Rows != "":
+			return RunBlock{}, fmt.Errorf("going: step %d names rows and a total: a step gives its rows, or one row of its total", ref.Step)
+		case ref.Total == "" && len(ref.With) > 0:
+			return RunBlock{}, fmt.Errorf("going: step %d names with but no total: with gives the fields of the one row of a step's total", ref.Step)
+		case ref.With[ref.Total] != "":
+			return RunBlock{}, fmt.Errorf("going: step %d's with names %q, the field of its total", ref.Step, ref.Total)
 		}
 	}
 	if err := block.Chain.check(); err != nil {
@@ -270,7 +286,7 @@ func (b *RunBlock) settle() error {
 	return nil
 }
 
-const RunBlockArguments = "draw_block takes kind (chart, table or metric), title, steps - each {step, call, rows} naming a saved tool result of this run - " +
+const RunBlockArguments = "draw_block takes kind (chart, table or metric), title, steps - each {step, call, rows} naming a saved tool result of this run, or {step, call, total, with} for one row of its counted total under total, beside the fields of with - " +
 	"and chain - each {op, ...} of filter (field and one of is, is_not, in, has, since, before or present), group (field, per, as), count (as), sum, mean, min and max (field, as) and sort (field, order) - " +
 	"then x, y and mark for a chart, columns for a table, or field, label, compare and compare_label for a metric"
 
@@ -437,19 +453,23 @@ func (b RunBlock) Draw(results []Result) (BlockData, error) {
 }
 
 func flattened(rows []map[string]any, columns ...string) []map[string]any {
-	nested := slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return !strings.Contains(column, ".") })
-	if len(nested) == 0 {
+	read := slices.DeleteFunc(slices.Clone(columns), func(column string) bool {
+		return !strings.Contains(column, ".") && column != FieldProject && column != FieldClaim
+	})
+	if len(read) == 0 {
 		return rows
 	}
+	names := holderNames(rows, FieldClaim)
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		copied := maps.Clone(row)
-		for _, column := range nested {
-			if value, held := fieldValue(row, column); held {
-				copied[column] = value
+		for _, column := range read {
+			if value, held := typedValue(row, column); held {
+				copied[column] = named(value, names)
 			}
 		}
 		out = append(out, copied)
 	}
+	labelGroups(out)
 	return out
 }

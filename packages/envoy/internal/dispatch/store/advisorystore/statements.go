@@ -170,6 +170,8 @@ const (
 	goingRunsTry                 = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL           = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	goingPlanWritesTry           = `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	goingPlanWritesSession       = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('going_plan_writes:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
+	goingPlanWritesUnlock        = `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('going_plan_writes:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
 	externalLinkSQL              = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	issueCreateExternalSQL       = `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
 	recipientsCatchUpTry         = `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`

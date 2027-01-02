@@ -43,6 +43,30 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 		{"its own priority moved too", goingtools.Field,
 			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":0,"resolved_priority":0,"priority_from":null}`, nil),
 			[]Landing{wrote("DEMO-9", "priority", `0`)}, false},
+		{"someone else moved its parent's priority after the plan wrote another issue's", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":1,"priority_from":"DEMO-9"}`, nil),
+			[]Landing{wrote("DEMO-5", "priority", `0`)}, false},
+		{"someone else moved its parent's priority after the plan did", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":1,"priority_from":"DEMO-9"}`, nil),
+			[]Landing{wrote("DEMO-9", "priority", `0`)}, false},
+		{"someone else moved its parent's priority after the plan moved another issue", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":1,"priority_from":"DEMO-9"}`, nil),
+			[]Landing{wrote("DEMO-5", "parent", `"DEMO-7"`)}, false},
+		{"the plan moved an issue between it and the issue it took its priority from", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":3,"priority_from":"DEMO-7"}`, nil),
+			[]Landing{wrote("DEMO-5", "parent", `"DEMO-7"`)}, true},
+		{"someone else set its own priority after the plan moved an issue above it", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":1,"resolved_priority":1,"priority_from":null}`, nil),
+			[]Landing{wrote("DEMO-5", "parent", `"DEMO-7"`)}, false},
+		{"the plan set the priority of an issue between it and its parent", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":1,"priority_from":"DEMO-5"}`, nil),
+			[]Landing{wrote("DEMO-5", "priority", `1`)}, true},
+		{"the plan cleared its parent's priority", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":3,"priority_from":"DEMO-12"}`, nil),
+			[]Landing{wrote("DEMO-9", "priority", `null`)}, true},
+		{"the plan moved it under another parent", goingtools.Field,
+			seen(`{"priority":null,"resolved_priority":2,"priority_from":"DEMO-9"}`, nil), seen(`{"priority":null,"resolved_priority":3,"priority_from":"DEMO-7"}`, nil),
+			[]Landing{wrote("DEMO-1", "parent", `"DEMO-7"`)}, true},
 		{"the person approved what someone else set after the plan did", goingtools.Field, seen(`{"status":"todo"}`, bob), seen(`{"status":"todo"}`, bob),
 			[]Landing{wrote("DEMO-1", "claim", aliceValue)}, true},
 		{"the blockers are kept as needs", goingtools.Field, seen(`{"needs":["DEMO-2"]}`, nil), seen(`{"blocked_by":["DEMO-2"]}`, nil), nil, true},
@@ -55,12 +79,12 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 			[]Landing{wrote("DEMO-2", "status", `"in_progress"`)}, false},
 	} {
 		row := Row{Number: 1, Class: tc.class, Observation: tc.shown}
-		if got := SameSinceShown(row, tc.now, Plan{Number: 1}, tc.earlier); got != tc.same {
+		if got := SameSinceShown(nil, row, tc.now, Plan{Number: 1}, tc.earlier); got != tc.same {
 			t.Errorf("%s: same = %t, want %t", tc.name, got, tc.same)
 		}
 	}
 	row := Row{Number: 1, Class: goingtools.Field, Observation: seen(`{"status":"todo"}`, nil)}
-	if SameSinceShown(row, seen(`{"status":"in_progress"}`, nil), Plan{Number: 2}, []Landing{wrote("DEMO-1", "status", `"in_progress"`)}) {
+	if SameSinceShown(nil, row, seen(`{"status":"in_progress"}`, nil), Plan{Number: 2}, []Landing{wrote("DEMO-1", "status", `"in_progress"`)}) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
 	}
 }

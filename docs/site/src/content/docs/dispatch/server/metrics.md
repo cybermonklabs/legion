@@ -167,6 +167,10 @@ The ages by destination are as of the count's start and do not advance between r
 The three have a sample together or not at all: none before the first read ends, after a read that failed, could not resolve every event or ran out of time, or once the read is more than 30 s old.
 An absent sample means unknown, not an empty backlog, and `envoy_dispatch_outbox_unsent_read_failures_total` counts the reads that answered nothing.
 
+`envoy_dispatch_going_runs{state}` counts the database's command-bar runs as `working`, `queued`, and `waiting` for their person.
+Each scrape counts them in one statement of at most 2 s, and a scrape whose statement fails or does not answer in time logs a warning and has no sample.
+Every process shows the same counts, the database's, so do not add them across replicas.
+
 ### Relation-size freshness
 
 Every process with the `worker` role reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection; no other process serves them.

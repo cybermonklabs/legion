@@ -7,6 +7,9 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
+// RunNewIssue is the kind of a run that files the words of the bar as a new issue.
+const RunNewIssue = "new_issue"
+
 const Version = "agent/v1"
 
 const SecretSize = 32
@@ -21,21 +24,30 @@ const (
 	CallEnd    = "end"
 )
 
-const (
-	ReadRoster       = "read_roster"
-	ReadProgress     = "read_progress"
-	ReadArchitecture = "read_architecture"
-)
+// ToolDispatch is the one tool of a command-bar run: each read and each write of the run is a
+// call of it, {method, path, query, body}, and a saved step and a plan row name it alike.
+const ToolDispatch = "dispatch"
 
 const (
-	KindRoute    = "route"
-	KindGitHub   = "github"
-	KindWeb      = "web"
-	KindPlan     = "plan"
-	KindReview   = "review"
-	KindBlock    = "block"
+	KindRoute = "route"
+	// KindGitHub is one GET of the GitHub API: CallRequest.Path is the whole API path, under
+	// /repos/{owner}/{repo} of a repository a project names, and CallRequest.Query its query.
+	KindGitHub = "github"
+	KindWeb    = "web"
+	// KindWebSearch searches the web for CallRequest.Query, through the provider the server is
+	// configured with; a server configured with none says it has no web search.
+	KindWebSearch = "web_search"
+	KindPlan      = "plan"
+	KindReview    = "review"
+	KindBlock     = "block"
+	// KindLine records CallRequest.Line, ask or do, as the line that a run with no line, or with the
+	// line ask, settled on.
 	KindLine     = "line"
 	KindDecision = "decision"
+	// KindGrant asks the server whether the person's grant still holds. A grant call with Prose set
+	// also starts one prose call: the server charges it to the run's model calls and answers the
+	// bound of the run's level in Bound.
+	KindGrant = "grant"
 )
 
 const (
@@ -50,9 +62,15 @@ type LineAnswer struct {
 	Line string `json:"line"`
 }
 
+// PlanProposal is a plan the agent asks the server to keep. Filed says that it is the one new
+// issue of the File line, planned after the agent's own reading of the words did not find a
+// change that needs a plan. The server approves such a plan at once only in a run of the kind
+// RunNewIssue, and only when it is the run's first plan and exactly one plain create; every other
+// plan waits.
 type PlanProposal struct {
 	Summary string       `json:"summary"`
 	Changes []PlanChange `json:"changes"`
+	Filed   bool         `json:"filed,omitempty"`
 }
 
 type PlanChange struct {
@@ -61,10 +79,14 @@ type PlanChange struct {
 	Needs     []int           `json:"needs,omitempty"`
 }
 
+// PlanAnswer is the plan the server kept. Run holds the rows Auto-review approved, which the agent
+// writes now; RowsWait says that other rows wait for the person, so that the plan waits for them
+// once the rows of Run are written.
 type PlanAnswer struct {
-	Plan int           `json:"plan"`
-	Rows []PlanRowRead `json:"rows"`
-	Run  []PlanRun     `json:"run,omitempty"`
+	Plan     int           `json:"plan"`
+	Rows     []PlanRowRead `json:"rows"`
+	Run      []PlanRun     `json:"run,omitempty"`
+	RowsWait bool          `json:"rows_wait,omitempty"`
 }
 
 type PlanRowRead struct {
@@ -87,11 +109,18 @@ type PlanRow struct {
 	Row  int `json:"row"`
 }
 
+// RowTries is how many times in all an approved change is sent. The server counts each try before
+// it sends the change and keeps the failure of the last as the change's outcome.
+const RowTries = 3
+
+// PlanRun is an approved change a run carries out. Tries is how many times the server already
+// sent it.
 type PlanRun struct {
 	PlanRow
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
 	Step      int             `json:"step,omitempty"`
+	Tries     int             `json:"tries,omitempty"`
 }
 
 type PersonStep struct {
@@ -175,6 +204,20 @@ func AnswerLimit(call string) int {
 	return helloAnswerLimit
 }
 
+// RequestFits is whether request, sent as call, makes a frame within the call's RequestLimit: the
+// frame Client sends for it, under this build's Version and a secret of SecretSize bytes.
+func RequestFits(call string, request any) (bool, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return false, err
+	}
+	frame, err := json.Marshal(Request{Version: Version, Secret: make([]byte, SecretSize), Call: call, Body: body})
+	if err != nil {
+		return false, err
+	}
+	return len(frame) <= RequestLimit(call), nil
+}
+
 type Request struct {
 	Version string          `json:"version"`
 	Secret  []byte          `json:"secret"`
@@ -197,6 +240,9 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+// RefusalLogFields names the refusal's code for a log line that holds no refusal's words.
+func (e *Error) RefusalLogFields() []any { return []any{"refusal_code", e.Code} }
+
 type HelloRequest struct {
 	Instance string `json:"instance"`
 }
@@ -213,6 +259,8 @@ type ClaimAnswer struct {
 	Run *ClaimedRun `json:"run"`
 }
 
+// Budget is what ONE period of work spent, which the server adds to the run's budget_used. A
+// worker reports it when the period ends the run and when it parks the run for its person.
 type Budget struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`
@@ -223,25 +271,73 @@ type Budget struct {
 }
 
 type ClaimedRun struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	Continues    string          `json:"continues,omitempty"`
-	Words        string          `json:"words"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	Kind         string          `json:"kind,omitempty"`
-	Line         string          `json:"line,omitempty"`
-	Decider      bool            `json:"decider,omitempty"`
-	Level        string          `json:"level"`
-	Mode         string          `json:"mode"`
-	Shape        int             `json:"shape"`
-	BudgetUsed   Budget          `json:"budget_used"`
-	CallLimit    int             `json:"call_limit,omitempty"`
-	LeaseToken   string          `json:"lease_token"`
-	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
-	History      []SavedStep     `json:"history"`
-	Rows         []PlanRun       `json:"rows,omitempty"`
-	Turns        []Turn          `json:"turns"`
+	ID           string                        `json:"id"`
+	Conversation string                        `json:"conversation"`
+	Continues    string                        `json:"continues,omitempty"`
+	Words        string                        `json:"words"`
+	Context      json.RawMessage               `json:"context,omitempty"`
+	Kind         string                        `json:"kind,omitempty"`
+	Line         string                        `json:"line,omitempty"`
+	Decider      bool                          `json:"decider,omitempty"`
+	Level        string                        `json:"level"`
+	Mode         string                        `json:"mode"`
+	Shape        int                           `json:"shape"`
+	BudgetUsed   Budget                        `json:"budget_used"`
+	CallLimit    int                           `json:"call_limit,omitempty"`
+	LeaseToken   string                        `json:"lease_token"`
+	LeaseEndsAt  time.Time                     `json:"lease_ends_at"`
+	History      []SavedStep                   `json:"history"`
+	Rows         []PlanRun                     `json:"rows,omitempty"`
+	Turns        []Turn                        `json:"turns"`
+	Person       string                        `json:"person"`
+	Replied      bool                          `json:"replied,omitempty"`
+	Answered     bool                          `json:"answered,omitempty"`
+	Shown        bool                          `json:"shown,omitempty"`
+	Plan         string                        `json:"plan,omitempty"`
+	Page         *RunPage                      `json:"page,omitempty"`
+	Earlier      []EarlierTurn                 `json:"earlier,omitempty"`
+	LineAnswers  map[string]agentloop.Decision `json:"line_answers,omitempty"`
+	RowsWait     bool                          `json:"rows_wait,omitempty"`
+	Carry        *PlanProposal                 `json:"carry,omitempty"`
 }
+
+// RunPage is the page the person had open when they asked: its path, the issue and project it
+// resolves to, the block selected on it and the agent session it shows, which the planner reads as
+// what words such as "this block" and "this agent" name. Issues are the issues ticked in a list on
+// the page. Selection is the text the person selected in a document, and Blocks the references of
+// the blocks it touches, in document order, with Block the first of them.
+type RunPage struct {
+	Path      string   `json:"path,omitempty"`
+	Issue     string   `json:"issue,omitempty"`
+	Project   string   `json:"project,omitempty"`
+	Block     string   `json:"block,omitempty"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
+}
+
+// EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
+// person approved its plan and did not undo it all, whether the person dropped it, whether its
+// reply is withheld because the person can no longer see what it was made from, whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch, and whether the bar
+// took its words as a question and answered it, so that it asked for no change.
+type EarlierTurn struct {
+	Words    string `json:"words"`
+	Reply    string `json:"reply,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Dropped  bool   `json:"dropped,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
+	Outside  bool   `json:"outside,omitempty"`
+	Question bool   `json:"question,omitempty"`
+}
+
+// PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
+// one that waits for its person, and one that no longer does.
+const (
+	PlanWaiting = "waiting"
+	PlanMade    = "made"
+)
 
 const EarlierTurns = 8
 
@@ -290,6 +386,7 @@ type Health struct {
 type RenewRequest struct {
 	Instance string  `json:"instance"`
 	Leases   []Lease `json:"leases"`
+	Given    []Lease `json:"given,omitempty"`
 	Health   Health  `json:"health"`
 }
 
@@ -297,6 +394,14 @@ type RenewAnswer struct {
 	Renewed []RenewedLease `json:"renewed"`
 	Stopped []string       `json:"stopped"`
 	Lost    []string       `json:"lost"`
+	Refused []RefusedRun   `json:"refused,omitempty"`
+}
+
+// RefusedRun is a run the server will no longer serve: the person may no longer see something the
+// run read. The agent ends the run with Error.
+type RefusedRun struct {
+	Run   string `json:"run"`
+	Error *Error `json:"error"`
 }
 
 type RenewedLease struct {
@@ -345,24 +450,45 @@ type CallRequest struct {
 	Row        *PlanRow         `json:"row,omitempty"`
 	Proposal   *PlanProposal    `json:"proposal,omitempty"`
 	Asked      []int            `json:"asked,omitempty"`
-	Repository string           `json:"repository,omitempty"`
 	Path       string           `json:"path,omitempty"`
+	Query      string           `json:"query,omitempty"`
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
+	Line       string           `json:"line,omitempty"`
+	Named      *Error           `json:"named,omitempty"`
+	Prose      bool             `json:"prose,omitempty"`
+	Projects   []string         `json:"projects,omitempty"`
 }
 
+// DecisionRequest is the typed questions of one decision. Long names, for a choice that the
+// server may ask in parts, the options that each part keeps and the option that says that the
+// request names none of a part's options; the model never reads them.
 type DecisionRequest struct {
 	State     json.RawMessage               `json:"state"`
 	Questions map[string]agentloop.Question `json:"questions"`
+	Long      map[string]LongChoice         `json:"long,omitempty"`
 }
 
+// LongChoice is what the server reads of a choice that it may ask in parts.
+type LongChoice struct {
+	Kept []string `json:"kept,omitempty"`
+	None string   `json:"none"`
+}
+
+// DecisionAnswer carries what the typed decision cost as well as its answers: CallsUsed is the
+// run's count of model calls after this one, and Tokens what the provider reported this call
+// spent, so a worker adds it to the tokens it reports when the run's period ends.
 type DecisionAnswer struct {
 	Answers   map[string]agentloop.Decision `json:"answers,omitempty"`
 	Fault     agentloop.Fault               `json:"fault,omitempty"`
 	CallsUsed int                           `json:"calls_used"`
+	Tokens    int                           `json:"tokens,omitempty"`
 }
 
+// CallAnswer is the server's answer to one call. CallsUsed is the run's count of model calls after
+// a call that the server counts as one, such as a web search through the model, and zero after a
+// call that is no model call.
 type CallAnswer struct {
 	Status      int             `json:"status"`
 	Body        []byte          `json:"body"`
@@ -371,6 +497,17 @@ type CallAnswer struct {
 	ETag        string          `json:"etag,omitempty"`
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
+	Unsaved     bool            `json:"unsaved,omitempty"`
+	Bound       *ProseBound     `json:"bound,omitempty"`
+	CallsUsed   int             `json:"calls_used,omitempty"`
+	Challenge   *string         `json:"-"`
+}
+
+// ProseBound is what one prose call may spend under its run's level: the most output tokens it
+// writes and the reasoning effort it asks for.
+type ProseBound struct {
+	OutputTokens int    `json:"output_tokens"`
+	Effort       string `json:"effort"`
 }
 
 type EndRequest struct {

@@ -89,6 +89,7 @@ func (m Model) validate() error {
 
 type Bounds struct {
 	Time                time.Duration
+	Restarts            bool
 	Calls, OutputTokens int
 }
 

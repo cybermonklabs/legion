@@ -2,6 +2,7 @@
 package goingplan
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -25,33 +27,111 @@ type Holder struct {
 }
 
 // Observation is the person-visible result of inspecting a proposed change.
-// Before may include inherited priority for display; it is not a value to write back.
+// Before may include inherited priority for display; it is not a value to write back. Tag is the
+// ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
+// Leaves says, for a row whose call has no Undo, what an Undo of the run leaves behind of it, as its
+// route declares: that a record it makes stays, or that what it sends is sent.
+// Also says, in fixed words with counts and the keys of issues that the row's person sees, what the
+// change does beside what Says names, such as the questions a close withdraws or the closed issues a
+// reopen also reopens; Undo names each of these it leaves. For a call whose record lies past
+// the pages of its list that Dispatch reads, Also says instead that Dispatch could not read what the
+// change changes, and Before is null. Was is what the call's target
+// held as its row was shown, such as the text of each block a block edit changes, read as the
+// person once when the row is planned or shown anew, for the person to see beside the change: an
+// approval reads only the target's record, keeps it, and never compares it or writes it back.
 type Observation struct {
-	Item    string          `json:"item"`
-	Issue   string          `json:"issue,omitempty"`
-	Fields  []string        `json:"fields,omitempty"`
-	Before  json.RawMessage `json:"before"`
-	After   json.RawMessage `json:"after"`
-	Claim   *Holder         `json:"claim,omitempty"`
-	Deleted bool            `json:"-"`
+	Item     string                `json:"item"`
+	Issue    string                `json:"issue,omitempty"`
+	Fields   []string              `json:"fields,omitempty"`
+	Before   json.RawMessage       `json:"before"`
+	After    json.RawMessage       `json:"after"`
+	Claim    *Holder               `json:"claim,omitempty"`
+	Undoable bool                  `json:"undoable"`
+	Leaves   goingapi.Leaves       `json:"leaves,omitempty" enum:"stays,sent"`
+	Editable []string              `json:"editable,omitempty"`
+	Says     string                `json:"says,omitempty"`
+	Also     string                `json:"also,omitempty"`
+	Was      json.RawMessage       `json:"was,omitempty"`
+	Document *DocumentAt           `json:"document,omitempty"`
+	Values   []goingapi.Value      `json:"values,omitempty"`
+	Source   *Source               `json:"source,omitempty"`
+	Deleted  bool                  `json:"-"`
+	Keeps    goingtools.WriteClass `json:"-"`
+	Tag      string                `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
-// only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped,
+// Unchanged says a done row's write found its change already made and changed nothing, and Retry
+// says a failed row's refusal may pass when the person asks for the change again; only a read of
+// the plan fills them, from what the rows' landings recorded. Delivered says what became of the
+// message a done row sent, or of each recipient's message of a broadcast it sent, read from their
+// delivery attempts on each read of the plan. A row that Carry carried from the
+// plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
+// sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
+// its item no longer holds what its person approved there. ChangedSinceApproval also marks a row that
+// its write put back to waiting, since its item no longer held what its person approved, so a read
+// of the plan says why it waits again. CallKey is the request key its call was
+// sent under there, which CallKey gives it again while it sends the same call. Tries is how many
+// times its approved change was sent in this plan.
 type Row struct {
-	Number    int                   `json:"row"`
-	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
-	Arguments json.RawMessage       `json:"arguments"`
-	Needs     []int                 `json:"needs"`
-	Created   string                `json:"created,omitempty"`
-	Reason    string                `json:"reason,omitempty"`
+	Number               int                   `json:"row"`
+	Tool                 string                `json:"tool"`
+	Class                goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
+	State                string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
+	Arguments            json.RawMessage       `json:"arguments"`
+	Needs                []int                 `json:"needs"`
+	Created              string                `json:"created,omitempty"`
+	Reason               string                `json:"reason,omitempty"`
+	Unchanged            bool                  `json:"unchanged,omitempty"`
+	Retry                bool                  `json:"retry,omitempty"`
+	Delivered            []Delivered           `json:"delivered,omitempty"`
+	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
+	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
+	Tries                int                   `json:"tries,omitempty"`
+	CallKey              string                `json:"-"`
+	Review               *RowReview            `json:"review,omitempty"`
 	Observation
 }
 
-// Plan is the persisted, person-visible review and execution state of one proposal.
+// The outcomes of Auto-review's judgment of a row.
+const (
+	ReviewPassed = "passed"
+	ReviewWaits  = "waits"
+)
+
+// RowReview is how Auto-review judged a row of a run in that mode: passed, so the row was written
+// with no wait, or waits for the person, and why. NeedsRow names the earlier row whose wait a row
+// that needs it waits for. A plan of a run in Ask has none.
+type RowReview struct {
+	Outcome  string `json:"outcome" enum:"passed,waits"`
+	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text,another_holder"`
+	NeedsRow *int   `json:"needs_row,omitempty"`
+}
+
+// Delivered is how many of the messages a done row sent stand at Outcome: one message, or one for
+// each recipient of a broadcast. A message stands sent where any attempt of it was sent, else
+// queued where any was queued, for the listener took it then and a later failure does not take it
+// back, else pending where any attempt is still pending, else failed. A message with no attempt is
+// posted where it names no target, so no delivery was tried, and unknown where it names one.
+type Delivered struct {
+	Outcome string `json:"outcome" enum:"sent,queued,pending,failed,unknown,posted"`
+	Count   int    `json:"count"`
+}
+
+// The outcomes of Delivered, in the order a plan read gives them.
+const (
+	DeliveredSent    = "sent"
+	DeliveredQueued  = "queued"
+	DeliveredPending = "pending"
+	DeliveredFailed  = "failed"
+	DeliveredUnknown = "unknown"
+	DeliveredPosted  = "posted"
+)
+
+// Plan is the persisted, person-visible review and execution state of one proposal. Titles maps
+// each issue key its rows name to the issue's title, and People each login its rows name to the
+// person's name, as a read of the plan gives them; People is not sent.
 type Plan struct {
 	Run     string            `json:"run"`
 	Number  int               `json:"plan"`
@@ -61,6 +141,7 @@ type Plan struct {
 	Rows    []Row             `json:"rows"`
 	Version string            `json:"version"`
 	Titles  map[string]string `json:"titles,omitempty"`
+	People  map[string]string `json:"-"`
 }
 
 // Backend is bound to the authenticated person for the run. None of its methods
@@ -71,9 +152,6 @@ type Backend interface {
 	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
-	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
 // Refusal identifies invalid proposal input rather than a failure of the backend.
@@ -107,17 +185,8 @@ func RefusalText(err error) (string, bool) {
 	}
 }
 
-var registeredWrites = func() map[string]goingtools.Tool {
-	writes := goingtools.Writes()
-	byName := make(map[string]goingtools.Tool, len(writes))
-	for _, tool := range writes {
-		byName[tool.Spec.Name] = tool
-	}
-	return byName
-}()
-
-// Build validates the complete proposal before inspection, expands status options into
-// separate rows, and checks the person's permission for each resulting operation.
+// Build validates the complete proposal before inspection and checks the person's permission for
+// each operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
 	if count := len(proposal.Changes); count < 1 || count > MaxRows {
@@ -130,9 +199,13 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	if err != nil {
 		return Plan{}, err
 	}
-	changes, err := expandStatusOptions(ctx, inputs, backend)
-	if err != nil {
-		return Plan{}, err
+	changes := make([]agentwire.PlanChange, len(inputs))
+	for index, input := range inputs {
+		arguments, err := json.Marshal(input.args)
+		if err != nil {
+			return Plan{}, changeError(index, input.tool, err)
+		}
+		changes[index] = agentwire.PlanChange{Tool: input.tool, Arguments: arguments, Needs: append([]int{}, input.need...)}
 	}
 	plan := Plan{Run: run.ID, Mode: run.Mode, State: agentwire.StateWaiting, Summary: proposal.Summary, Rows: make([]Row, 0, len(changes))}
 	for index, change := range changes {
@@ -149,8 +222,9 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		if shown.Item == "" {
 			return Plan{}, changeError(index, change.Tool, errors.New("backend did not identify the item"))
 		}
+		class := cmp.Or(shown.Keeps, goingtools.Call)
 		plan.Rows = append(plan.Rows, Row{
-			Number: index, Tool: change.Tool, Class: registeredWrites[change.Tool].Class, State: agentwire.StateWaiting,
+			Number: index, Tool: change.Tool, Class: class, State: agentwire.StateWaiting,
 			Arguments: change.Arguments, Needs: change.Needs, Observation: shown,
 		})
 	}
@@ -193,8 +267,7 @@ type proposalInput struct {
 func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 	inputs := make([]proposalInput, len(changes))
 	for index, change := range changes {
-		tool, ok := registeredWrites[change.Tool]
-		if !ok {
+		if !IsCall(change.Tool) {
 			return nil, changeError(index, change.Tool, refusal("not a registered write"))
 		}
 		needs := slices.Clone(change.Needs)
@@ -207,10 +280,7 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 		}
 		arguments, err := decodeArguments(change.Arguments)
 		if err == nil {
-			err = checkArguments(tool, arguments)
-		}
-		if err == nil {
-			err = checkIssueRefs(tool, arguments, needs, changes[:index])
+			_, err = checkCallInput(change.Arguments, needs, changes[:index])
 		}
 		if err != nil {
 			return nil, changeError(index, change.Tool, err)

@@ -16,9 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).markInboxRead(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
-	WriteClass:  routing.ScopeSession,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/me/marks"),
+	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: inboxReadResponse{}, Request: inboxReadRequest{},
 	},

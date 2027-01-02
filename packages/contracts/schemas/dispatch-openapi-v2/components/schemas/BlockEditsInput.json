@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delete_count": {
+      "description": "The document's count of deletes (the delete_count its text read answers) the edits were made at; absent is 0. Edits made at another count are refused 409 and store nothing.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "edits": {
+      "description": "The top-level blocks to replace, each named once, in any order.",
+      "items": {
+        "$ref": "#/components/schemas/BlockEditInput"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "version": {
+      "description": "The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 PRECONDITION_FAILED.",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "edits"
+  ],
+  "type": "object"
+}

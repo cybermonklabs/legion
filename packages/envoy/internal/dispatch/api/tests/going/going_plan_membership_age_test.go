@@ -102,7 +102,7 @@ func TestACommandPlanRefusesAConfirmationThatAgesWhileItsAppendWaits(t *testing.
 			}
 			got := testwait.Receive(t, "the plan after its append resumes", result)
 			if approval {
-				apitest.RequireRefused(t, got.review, http.StatusConflict, apicode.GoingPlanChanged.Name())
+				apitest.RequireRefused(t, got.review, http.StatusServiceUnavailable, apicode.SigninUnavailable.Name())
 				var state string
 				if err := base.Pool.QueryRow(ctx, `select state from going_plans where run_id = $1::uuid`, run).Scan(&state); err != nil || state != "waiting" {
 					t.Fatalf("the refused approval's plan state = %q, %v; want waiting", state, err)

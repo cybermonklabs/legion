@@ -126,3 +126,10 @@ func BacklinkCounts(
 	}
 	return counts, nil
 }
+
+// ReadByEveryReader is whether the access rule of kind admits every reader (everyReader): no
+// project, document or person holds a node of it from anyone.
+func ReadByEveryReader(kind string) bool {
+	entry, held := nodeRegistry[kind]
+	return held && entry.access != nil && entry.access("id", false, func() string { return "$1" }) == everyRowTrue
+}

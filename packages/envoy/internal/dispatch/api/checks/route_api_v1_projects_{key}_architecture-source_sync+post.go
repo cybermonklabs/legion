@@ -18,9 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).syncSingularArchitectureSource(arg0, arg1)
 	},
 	// A second run finds what the first imported unchanged, and imports the rest.
-	Resumes:     true,
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.DeletedFor(http.MethodPost, "/projects/{key}/architecture-syncs"),
-	WriteClass:  routing.ScopeProject,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
+	Resumes:    true,
+	Successor:  core.DeletedFor(http.MethodPost, "/projects/{key}/architecture-syncs"),
+	WriteClass: routing.ScopeProject,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 })

@@ -40,8 +40,8 @@ func TestARepeatedStopGivesNoPlanThatItsOwnerNoLongerSees(t *testing.T) {
 	apitest.SeedExec(t, w.Db, "the owner of the run loses the project", `delete from project_access where project_key = $1 and principal = $2`, project, apitest.CommandWitnessAlice)
 	again, replayed := stop(http.StatusNotFound)
 	run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
-	if code, _ := testserver.RefusalOf(t, run); !replayed || code != apicode.GoingRunNotFound.Name() || !apitest.JsonEqual(t, again, run.Body.String()) {
-		t.Errorf("the repeat (replayed %t) answers %s, want %s, which a read of the run answers now: %s",
+	if code, _ := testserver.RefusalOf(t, run); code != apicode.GoingRunNotFound.Name() || !apitest.JsonEqual(t, again, run.Body.String()) {
+		t.Errorf("the repeat (replayed %t) answers %s, want %s as for a run that nobody made, which a read of the run answers now: %s",
 			replayed, again, apicode.GoingRunNotFound.Name(), run.Body.String())
 	}
 	for _, name := range []string{issue, before, after} {

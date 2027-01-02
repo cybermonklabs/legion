@@ -4,7 +4,7 @@
 // which the name of each architecture note file must match, less its .md and in lower case
 // (notes.Parse). It cuts a text to a length and does not break a character (HeadRunes, HeadBytes),
 // and it makes the diff of two Markdown texts (UnifiedDiff). EscapeNoticeParties renders queued
-// notice parties inert.
+// notice parties inert. NamesProject says whether words name a project as whole words.
 //
 // It imports no package under internal/dispatch, so every package of the server can import it.
 package text

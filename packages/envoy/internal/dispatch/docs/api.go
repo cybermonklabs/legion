@@ -41,8 +41,7 @@ type API interface {
 	LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad)
 	StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
-	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
-	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
+	RewriteBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockRewrite, error)
 	// kept for one release: stored-ask-state
 	KeepAskBlockInStep(ctx context.Context, ask asks.Ask, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)

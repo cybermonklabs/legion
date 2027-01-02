@@ -681,10 +681,28 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync over a NATS connection of its own for document rooms, and serves its health and metrics routes.
-  `api` also works on the queued command-bar runs that change issues: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
+  `api` also starts the command-bar agent, the process the next item describes, and answers its calls: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `worker` and pause on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
+
+- The command-bar agent is a second process that works on command-bar runs: a run is one request a person typed in the command bar, and it waits in the database until the agent claims it (`cmd/dispatch/agent_main.go`, `internal/dispatch/goingagent`).
+  The agent works on at most four runs at a time.
+  It calls the chat model, which writes the words of plans and answers, itself; the server calls the decision model, which answers a run's typed questions, for it.
+  The `api` role starts it through the change-planner job, and only when the server has both models (`PlansChanges`).
+  It is the same binary, started as `envoy-dispatch agent` in a process group of its own at nice 10; on Linux the kernel kills it when the server process dies (`Pdeathsig`).
+  The server listens on a Unix socket, `agent.sock`, in a new directory under the temporary directory, and the agent connects to it; the server does not start the agent when another user may open that directory.
+  The server writes a 32-byte secret to the agent's standard input, and the agent sends that secret with each call; the agent exits when its standard input closes.
+  The socket carries the protocol of the Go package `going/agentwire`, version `agent/v1`: the agent says hello, claims runs, renews the leases that hold its claims (each renewal also reports its health), saves the steps of a run, sends the events of the run's stream that the person's page shows, makes calls and ends runs.
+  A call runs an HTTP route of the Dispatch API as the person who started the run, reads GitHub or the web, searches the web, stores a plan, a block of the answer or the line (ask or do) the run settled on, asks the decision model, or checks before the agent calls the chat model that the person may still see all that the run read.
+  The server's end of the socket, `going.AgentListener`, checks each call against the run's lease and the person's grant: the sign-in or token the run acts with, which ends when the person signs out, the sign-in expires, the token expires or is revoked, or the person may no longer use Dispatch.
+  The agent opens no database connection and holds no credential of Dispatch's database: its environment holds only the socket's path, the command-bar model's settings, the model quotas, in a test build only three test settings, and `GOMEMLIMIT` and `GOMAXPROCS`.
+  The server reads the agent process's proportional set size (PSS) every 50 ms and kills its process group above the agent's memory ceiling: two thirds of what the server's Go memory limit (three quarters of the container's limit) leaves, at most 4 GiB (`memorybudget.SplitOf`).
+  The agent's Go memory limit, `GOMEMLIMIT`, is three quarters of that ceiling.
+  When the agent exits or is killed, the server gives back its runs: a run whose lease is still live goes back to the queue, and a crash while the agent worked on one run alone counts against that run, which ends on its third such crash (`goingrun.ReleaseInstance`).
+  The server then starts the agent again after 1 s, doubling the wait up to 30 s; a life of a minute sets the wait back to 1 s.
+  The server also kills an agent that sends no renewal for 30 s, and two memory kills within an hour, not counting a kill while the agent worked on one run alone, halve its four runs for an hour.
+  When the server shuts down, it closes the agent's standard input, kills the process group if the agent has not exited after 2 s, and waits for it at most 5 s in all (`cmd/dispatch/agent_supervisor.go`).
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
@@ -1915,15 +1933,12 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/sightkit/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `store.LockOwners` or `events.Broker.LockOwners` before it changes or locks a row, so concurrent writers take locks in the same order and no other write waits for a row behind a busy owner.
-  A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
+  A command plan and its approval read no claim holder; an approved claim row's route resolves the holder when the row runs, and no transaction stands open while it does: the row holds its run's `going-plan-writes` lock as a session lock on a connection of its own.
+  The route asks the listener before it reads the issue's sequence that the row's write is checked against (`GoingRouteMutation.AskOutside`), so a write to the issue while the listener answers is no change after approval; the route judges again, under its lock, the holder it asked about.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
   The records of a deploy, of a merge bot group and of a changed stack lending take the lock of each project that names the repository before they change or lock a row (`events.Broker.LockRepositoryProjects`).
   A plan that names a merged pull request also locks each issue that waits for an issue whose own pull request merged through that one, and answers `409` when after its locks it has to tell an issue that it did not lock.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
-
-- The run of an approved row of a command plan resolves claim holders outside its transactions, as the plan and its approval do, and checks that the holders still match when it reads the plan again.
-  The route that writes an approved claim uses the same answer and does not ask again whether the holder still works (`issuekit.WithHeldJudgement`).
-  The transaction that orders a run's approved rows (`serializeGoingWrites` in `internal/dispatch/api/going/going_plan_caller.go`) holds the run's own advisory lock and a connection and writes nothing; it stays open while the route of a row runs, also while a close reads GitHub and while the questions to Envoy name a stored write's recipients, and an undo of the same run waits for it.
 
 - The merge window reads a legacy CI settlement's completion times only for an open pull request at its recorded head, before the write transaction.
   The transaction checks eligibility and the CI serving mode again.
@@ -2362,7 +2377,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `everyRouteOwnerRules` holds the rules that any route can need, such as the one under which a text's references are written for a writer who does not see what it cites.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
-  Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
+  Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public, and it reads the approval mode that the person saved, so a start that names no mode costs none for it either.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
   The process that reads GitHub for it first takes a claim, which is a row of `duty_holds` that nothing renews and whose end wakes nobody: a duty's release wakes the standbys of every duty, and none waits for a read of GitHub.
@@ -3470,9 +3485,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The writer that has waited longest gets the next free place at once, since one with a long pause would otherwise lose it to a newcomer.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
-  A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
+  A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile.
+  The row then tries again, except on the change planner's last try of a run: there a row that is still refused when its final call ends, with its share of the run's time or at `core.GoingCallTime`, is stored as `failed`, with the refusal as its reason, and the later rows still run.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
-  The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
+
+- The queue of writers keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   The lock of a project's board comes last in that order: a create and a board move only try it, and when another write holds it, they give every lock back, wait for it alone and then only try the others.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.

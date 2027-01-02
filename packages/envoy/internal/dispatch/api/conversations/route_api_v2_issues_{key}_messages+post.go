@@ -5,12 +5,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages", "target": "GET /agents"},
+			Prefix: map[string]string{"target": "session:"}, Fills: []string{"target"}, Choices: goingDelivery, Row: "Post a message on",
+			Heading: "Message to {target} on {key} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Lead: "Ask or tell the agent of one issue something, for words that name the agent with its issue, such as the agent on OPS-5, the maintainer of DEMO-3 or whoever works on this, or that place the message on the issue, such as “on DEMO-3, tell …”", Example: "tell whoever works on this to rebase on main"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Post a message on an issue, a bearer naming its session in actor. " +

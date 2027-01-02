@@ -59,6 +59,16 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type AgentListenerFieldsForTest struct {
+	Cancel       context.CancelFunc
+	Closed       chan struct{}
+	Ctx          context.Context
+	DecisionTime time.Duration
+	Plans        bool
+	S            *server
+	Slots        chan struct{}
+}
+
 const BackgroundExitWarningForTest = backgroundExitWarning
 
 type CommentRelayFieldsForTest struct {
@@ -98,6 +108,10 @@ var HeldV2AnswersForTest = &heldV2Answers
 
 var MountedPolicyForTest = mountedPolicy
 
+func NewAgentListenerForTest(f AgentListenerFieldsForTest) *apigoing.AgentListener {
+	return &apigoing.AgentListener{Cancel: f.Cancel, Closed: f.Closed, Ctx: f.Ctx, DecisionTime: f.DecisionTime, Plans: f.Plans, S: f.S.Server, Slots: f.Slots}
+}
+
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
 	return &conversations.CommentRelay{Actor: f.Actor, Comment: f.Comment, Intent: f.Intent, S: f.S.Server}
 }
@@ -125,7 +139,7 @@ func NewGateReaderForTest(f GateReaderFieldsForTest) *apidelivery.GateReader {
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, GoingAPI: f.GoingAPI, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
@@ -205,6 +219,8 @@ func ServerAfterDeliveryCommitForTest(v *server) *func(ctx context.Context, writ
 func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key string) {
 	return &v.Hooks.AfterIssueLoad
 }
+
+func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
 var ServerAppendEventForTest = (*server).AppendEvent
 
@@ -314,6 +330,8 @@ var ServerGoingBodiesForTest = func(s *server, arg0 string, arg1 apimodel.Actor)
 	return (&apigoing.Server{Server: s.Server}).GoingBodies(arg0, arg1)
 }
 
+func ServerGoingReadersForTest(v *server) *core.GoingRunReaders { return &v.GoingReaders }
+
 var ServerGoingSearchForTest = func(s *server, arg0 searchorigin.Origin, arg1 string, arg2 apimodel.Actor, arg3 apimodel.Actor) func(apicontext.Context, string) (going.Found, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingSearch(arg0, arg1, arg2, arg3)
 }
@@ -348,8 +366,8 @@ var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, ar
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
 
-var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
-	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput, arg6 bool) (*goingplan.Plan, error) {
+	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
 func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
@@ -387,6 +405,8 @@ var ServerLoadArtifactForTest = (*server).LoadArtifact
 var ServerLoadCommentForTest = func(s *server, ctx context.Context, q core.Queryer, id string) (apimodel.Comment, error) {
 	return conversationkit.Of(s.Server).LoadComment(ctx, q, id)
 }
+
+var ServerLogForTest = (*server).Log
 
 func ServerMeaningBoundForTest(v *server) *time.Duration { return &v.MeaningBound }
 
@@ -637,6 +657,8 @@ var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
 
 var WithAPIVersionForTest = withAPIVersion
 
-var WithMountedRouteForTest = withMountedRoute
+func WithMountedRouteForTest(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
+	return withMountedRoute(route, nil, loneCRs, handler)
+}
 
 type WriteAttemptsAnswerForTest = writeAttemptsAnswer

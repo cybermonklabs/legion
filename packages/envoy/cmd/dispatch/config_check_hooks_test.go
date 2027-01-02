@@ -23,6 +23,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":           {"invalid-secret", nil},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_COMMIT":                    {"invalid-secret", nil},
+	"DISPATCH_TEST_CLOCK_OFFSET":                       {"invalid-secret", nil},
 	"DISPATCH_TEST_MARK_WAIT":                          {"invalid-secret", nil},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL":                {"invalid-secret", nil},
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL":                   {"invalid-secret", nil},

@@ -17,15 +17,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
-			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); and the counts " +
-			"of the Inbox number, which are the caller's whole Inbox whatever the query narrows: asks_waiting (the asks " +
-			"waiting on them whose turn it is and that they have not snoozed past now), threads_unread (agent " +
-			"conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in " +
-			"the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose " +
+			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); each plan of " +
+			"their command-bar runs that waits for their approval (kind plan, type plan): its run, conversation, title " +
+			"(the first line of their words), words, the page they asked on (context), the plan's number and version, " +
+			"its number of changes, how many of them wait and how many issues they name, which they approve or reject " +
+			"with PUT /api/v2/going-runs/{run}/plan-review and read with GET /api/v2/going-runs/{run}/plan; and the " +
+			"counts of the Inbox number, which are the caller's whole Inbox whatever the query narrows: asks_waiting " +
+			"(the asks waiting on them whose turn it is and that they have not snoozed past now), threads_unread " +
+			"(agent conversations included), plans_waiting, needs_you (their sum) and by_type. state is inbox (the " +
+			"default), every thread in the Inbox, or unread; it narrows the thread entries and keeps every ask and " +
+			"plan entry. waiting_on decides whose " +
 			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
 			"anyone. An entry of a project that the caller does not read, and a conversation with an agent of one, is " +
-			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, thread), and " +
-			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
+			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, " +
+			"thread, plan), and issue=<key> or artifact=<document id> one owner's entries, an agent conversation and a " +
+			"plan then in no answer; both " +
 			"are 400 INVALID_QUERY. check_ins=true is the Check-ins filter, which answers threads alone, each with a " +
 			"check-in that is not removed: the caller's rows of those threads, dismissed rows and rows with no reply " +
 			"included; state=unread keeps the unread rows. Every thread row with a check-in that " +
@@ -50,9 +56,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent, StillRequired: requiredByInboxRow},
 			{Pointer: "/items/*/priority_rank", Reason: asof.ReasonPriorityRank},
 			{Pointer: "/items/*/thread", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/items/*/plan", Reason: asof.ReasonCommandBarRuns},
 			{Pointer: "/total", Reason: asof.ReasonThreadMarks},
 			{Pointer: "/counts/asks_waiting", Reason: asof.ReasonNoEvent},
 			{Pointer: "/counts/threads_unread", Reason: asof.ReasonThreadMarks, StillRequired: readByTheWebApp},
+			{Pointer: "/counts/plans_waiting", Reason: asof.ReasonCommandBarRuns},
 			{Pointer: "/counts/needs_you", Reason: asof.ReasonThreadMarks, StillRequired: readByTheWebApp},
 			{Pointer: "/counts/by_type", Reason: asof.ReasonThreadMarks},
 		}, asof.StillRequiring(requiredByInboxRow, asof.AskFields("/items/*/ask"),
@@ -76,8 +84,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 const meInboxAtACut = "At a cut the read answers the ask entries open at the cut, by the rule GET /api/v1/inbox " +
-	"applies at a cut. It answers no thread entry, no total and no count: user_threads, the agent marks and the " +
-	"snoozes keep no history, and Dispatch-As-Of-Absent names each member it leaves out."
+	"applies at a cut. It answers no thread entry, no plan entry, no total and no count: user_threads, the agent " +
+	"marks, the command-bar runs and the snoozes keep no history, and Dispatch-As-Of-Absent names each member it " +
+	"leaves out."
 
 const requiredByInboxRow = "packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
 

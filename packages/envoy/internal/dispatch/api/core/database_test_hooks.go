@@ -48,10 +48,10 @@ func (s *Server) forgetLists() {
 			s.ListAnswers.DeleteFunc(func(ListAnswerKey) bool { return true })
 		}
 		if lists := s.CommentLists; lists != nil {
-			lists.mu.Lock()
-			defer lists.mu.Unlock()
+			lists.Mu.Lock()
+			defer lists.Mu.Unlock()
 			lists.Items, lists.Order = map[CommentListKey]*list.Element{}, list.New()
-			lists.held, lists.evicted = 0, 0
+			lists.Held, lists.evicted = 0, 0
 		}
 	})
 }

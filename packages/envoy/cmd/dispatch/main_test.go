@@ -1753,7 +1753,7 @@ func TestMain(m *testing.M) {
 	if address := os.Getenv(fillLoadChildEnv); address != "" {
 		os.Exit(runFillDatabaseLoad(address))
 	}
-	if os.Getenv(memoryTestServeEnv) == "1" {
+	if os.Getenv(memoryTestServeEnv) == "1" || (startedAsAgent() && startedByMemoryServer()) {
 		main()
 		os.Exit(0)
 	}

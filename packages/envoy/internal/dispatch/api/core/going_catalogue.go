@@ -1,19 +1,11 @@
 package core
 
 import (
-	"encoding/json"
-
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-const (
-	GoingWriteNoToolYet = "no dispatch tool performs it yet"
-
-	GoingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
-)
-
-// GoingRoute is one row of the server's table an action writes.
+// GoingRoute is one row of the server's table that a GoingAction writes.
 type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
@@ -25,27 +17,19 @@ type GoingRoute struct {
 	Members      map[string]goingtools.Member `json:"-" dispatch:"private"`
 }
 
-// GoingAction is one action an agent may propose: a dispatch tool that writes, with the
-// description and the arguments the tool spec itself states.
+// GoingAction is one dispatch tool that writes, as the capability check plans its call: the
+// arguments the tool spec states and the routes of the server's table that the call writes.
 type GoingAction struct {
-	Action      string               `json:"action"`
-	Description string               `json:"description"`
-	Routes      []GoingRoute         `json:"routes"`
-	Relations   []string             `json:"relations,omitempty"`
-	Request     []toolspec.ToolField `json:"request"`
-	Example     json.RawMessage      `json:"example"`
+	Action  string               `json:"action"`
+	Routes  []GoingRoute         `json:"routes"`
+	Request []toolspec.ToolField `json:"request"`
 }
 
-// GoingCatalogue is every action an agent may propose, read whole, at its /api/v2 rows.
+// GoingCatalogue is every dispatch tool that writes, at its /api/v2 rows, in the order the tool
+// specs state the tools. The capability check reads it (Lookup).
 type GoingCatalogue struct {
-	ActionsForAPI []GoingAction   `json:"-" dispatch:"private"`
-	ByAction      map[string]int  `json:"-" dispatch:"private"`
-	ActionsV2     []GoingActionV2 `json:"-" dispatch:"private"`
-}
-
-// Actions is the catalogue in the order the tool specs state the tools.
-func (c GoingCatalogue) Actions() []GoingAction {
-	return c.ActionsForAPI
+	ActionsForAPI []GoingAction  `json:"-" dispatch:"private"`
+	ByAction      map[string]int `json:"-" dispatch:"private"`
 }
 
 // Lookup is the action that name holds, and whether the catalogue holds one at all.
@@ -55,19 +39,4 @@ func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 		return GoingAction{}, false
 	}
 	return c.ActionsForAPI[index], true
-}
-
-type GoingActionV2 struct {
-	Action      string               `json:"action"`
-	Description string               `json:"description"`
-	Routes      []GoingRouteV2       `json:"routes"`
-	Relations   []string             `json:"relations,omitempty"`
-	Request     []toolspec.ToolField `json:"request"`
-	Example     json.RawMessage      `json:"example"`
-}
-
-type GoingRouteV2 struct {
-	Method  string                     `json:"method"`
-	Pattern string                     `json:"pattern"`
-	Body    map[string]json.RawMessage `json:"body,omitempty"`
 }

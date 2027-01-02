@@ -3,7 +3,6 @@ package issues
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -33,24 +32,6 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 	return set, ""
 }
 
-func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
-}
-
-func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
-	if _, err := s.ReadyPool(); err != nil {
-		return core.NewIssueSettings{}, err
-	}
-	var set core.NewIssueSettings
-	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
-		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return core.NewIssueSettings{Label: s.Deps.NewIssueLabel, Session: s.Deps.NewIssueSession}, nil
-	}
-	return set, err
-}
-
 func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueSettings) (core.NewIssueSettings, error) {
 	if set.Session == "" {
 		return set, nil
@@ -75,7 +56,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 }
 
 func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.configuredNewIssue(r)
+	set, err := s.ConfiguredNewIssue(r.Context())
 	if err == nil {
 		set, err = s.withholdNewIssueSession(r.Context(), set)
 	}

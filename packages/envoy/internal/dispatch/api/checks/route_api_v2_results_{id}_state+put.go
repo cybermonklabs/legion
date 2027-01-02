@@ -7,10 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Retract", Words: map[string]string{"id": "result"}, Lookup: map[string]string{"id": "result"}, Content: []string{"verdict", "observed", "retracted"}, Arms: []goingapi.Arm{{Value: "retracted", Example: "take back the result for the e2e check, it was a flake"}}},
+
 		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +

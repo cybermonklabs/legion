@@ -582,6 +582,8 @@ Where only this group uses the keyless Azure sign-in, unset the sign-in too, bec
 
 Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
+The run ends stopped with the reason `STOPPED: its person stopped it`.
+When the person's next message replaces the run, the body is `{"state":"stopped","reason":"superseded"}` and the reason is `SUPERSEDED: its person's next message replaced it`.
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names or was given something of.
@@ -589,20 +591,44 @@ The token also loses its runs while its own list names a private project that th
 A limited member is held to this while every project is public too.
 They get no run that does not say what it was given, as a run of an earlier version of Dispatch does not, and none that continues one.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
+A follow-up with the words of the run it continues is a Continue.
+Where that run ended with approved changes that did not run, the Continue's plan is those changes, copied with no model call and read again; those whose outcome is unknown come first.
+The plan waits for a new approval, or for Auto-review in that mode.
+A second Continue of the same run, from any tab, answers the run the first one made, with status 200.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
-The maintenance sweep removes a conversation seven days after its newest run starts.
-It stops a run whose worker lease and remaining working time have expired.
+The maintenance sweep removes a conversation seven days after its most recent saved turn: the latest start or end of one of its runs.
+It puts back in the queue each run whose worker lease ended, however long ago, and counts that stop of its work.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
 
 A server in the `api` role takes each queued run.
 For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
-A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
-The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
+A run whose `line` is `ask` gets an answer written from what Dispatch holds, read through the routes the person may read.
+A run whose `line` is `file` gets one reply, which says that this service only makes changes.
+The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes answers and the titles of new issues.
 Without either one, new runs stay queued.
 `GET /api/v2/settings/text-model` answers `model_configured: true` when the model group is set.
 It says nothing of the decision model: a server that starts without a usable one logs a warning that the command bar decides nothing.
-One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
+One server works on at most four runs at a time.
+A run has no time limit, and a server that stops leaves its runs for another to finish.
+
+The server plans in a second process of its own binary, `envoy-dispatch agent`, which it starts and watches.
+They talk over a Unix socket in a new directory, which only the server's user can open, under the temporary directory (`TMPDIR`, else `/tmp`), so that directory must be writable.
+The agent's environment holds only the socket's path (`DISPATCH_AGENT_SOCKET`), the command bar's model settings, `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, the test settings `DISPATCH_TEST_MODEL_URL`, `DISPATCH_TEST_HOOKS` and `DISPATCH_TEST_CLOCK_OFFSET` where they are set, `GOMEMLIMIT` and `GOMAXPROCS` of 4, and it runs at nice 10.
+The agent's memory ceiling is a sixth of the container's memory limit (cgroup `memory.max`) and at most 4 GiB, which is also the ceiling where the container has no limit; its `GOMEMLIMIT` is three quarters of that ceiling.
+The server reads the agent's memory every 50 ms and kills it above its ceiling, with the log line `dispatch: agent killed for memory`.
+It also kills an agent that has not renewed its runs for 30 seconds.
+After each exit, the server starts the agent again 1 second later, then twice as long after each quick exit, up to 30 seconds.
+Dispatch serves on while the agent is down, and the runs wait for it.
+Two kills for memory in one hour that no single run caused halve the agent's four run slots for one hour.
+Each model call of the agent has its own deadline: 45 seconds for the words of a plan, and 5 minutes without a new piece for an answer.
+When a call has not returned 10 seconds after its deadline, the agent gives up its run's lease, with the log line `dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease`, and counts a stuck goroutine.
+A run that its person stopped, or whose lease was lost, and whose work still goes on 10 seconds later counts as a stuck goroutine too.
+A run's end call may take 9 seconds, one less, so a run whose end call takes its full time is not counted.
+At three stuck goroutines the agent exits, and the server starts it again.
+When the agent exits, a run whose lease is live goes back to the queue with nothing counted against it, so a deploy costs a run none of its tries.
+A run whose lease ended, because it was given up or ran out, goes back to the queue at the next claim or maintenance sweep, however long no agent held it, and that counts one stop of its work.
+At the third stop the run fails with `AGENT_KILLED: the work on this run stopped three times without an end`.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.
@@ -1131,6 +1157,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A write of the command bar runs once in its request, and the bar sends it again, so this counter counts such a write at each try that meets another write, also when a later try succeeds.
 A route whose second counter rises has writes that keep each other from finishing.
 `envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
 
@@ -1279,6 +1306,7 @@ A server that exits because its database stopped answering reports nothing.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
 A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.
+The row then tries again, except on the change planner's last try of a run, where a row still refused when its final call ends, at the end of its share of the run's time or at the call's own limit of 60 seconds, is stored as failed, with the refusal as its reason.
 `REQUEST_BODIES_BUSY` is a write whose large body found no room beside the others, or whose body stopped arriving.
 A series appears at the first refusal.
 
@@ -1304,6 +1332,11 @@ The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all thei
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
 Both labels take a fixed set of values, though anyone who reaches the route writes them.
+
+`envoy_dispatch_api_goroutines`, `envoy_dispatch_live_heap_bytes`, `envoy_dispatch_api_memory_total_bytes` and `envoy_dispatch_api_memory_limit_bytes` are the server process's Go runtime figures, and `envoy_dispatch_api_start_time_seconds` is the Unix time when it started.
+`envoy_dispatch_agent_goroutines`, `envoy_dispatch_agent_heap_live_bytes`, `envoy_dispatch_agent_memory_total_bytes`, `envoy_dispatch_agent_memory_limit_bytes`, `envoy_dispatch_agent_runs_working` and `envoy_dispatch_agent_stuck_goroutines` are the figures that the [agent process](#command-bar-runs) sends with each renewal. They have no sample while no agent runs.
+`envoy_dispatch_agent_start_time_seconds` is the Unix time when the agent that runs now started, `envoy_dispatch_agent_run_slots` is the number of runs that it may work on at once, and `envoy_dispatch_agent_memory_kills_total` counts its kills for memory.
+To compare a process's lowest live heap from one day to the next, leave out the first 24 hours after its start time.
 
 ## GitHub rate reading
 

@@ -33,7 +33,7 @@ func NewIssueStreamForTest(f IssueStreamFieldsForTest) *lists.IssueStream {
 }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
-	return apiissues.ServerConfiguredNewIssueForTest(&apiissues.Server{Server: v.Server}, r)
+	return v.ConfiguredNewIssue(r.Context())
 }
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {

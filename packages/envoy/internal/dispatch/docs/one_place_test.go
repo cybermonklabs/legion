@@ -846,7 +846,7 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 	}
 }
 
-func TestThePreviewOfASuggestionRefusesWhatItsAcceptRefuses(t *testing.T) {
+func TestTheAcceptOfASuggestionRefusesAQuoteAroundWhatNoQuoteShows(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -876,19 +876,12 @@ func TestThePreviewOfASuggestionRefusesWhatItsAcceptRefuses(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := row.open(t)
-			_, after, _, err := service.PreviewSuggestion(t.Context(), d.artifactID, "blue sky", "green", nil)
-			if refused := IsProposalRefusal(err); refused != row.refused || (err != nil && !refused) {
-				t.Fatalf("the preview answered %v and\n%s\nwant a refusal %t", err, after, row.refused)
-			}
 			if row.refused {
 				d.requireRefusedAccept(t, bob)
 				return
 			}
 			if err := d.accept(bob); err != nil {
-				t.Fatalf("accept what the preview showed: %v", err)
-			}
-			if accepted, err := service.Text(t.Context(), d.artifactID); err != nil || accepted != after {
-				t.Errorf("the accept left (%v)\n%s\nwant the preview\n%s", err, accepted, after)
+				t.Errorf("accept a suggestion around %s: %v", row.name, err)
 			}
 		})
 	}

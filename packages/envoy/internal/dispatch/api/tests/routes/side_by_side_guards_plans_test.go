@@ -13,21 +13,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type guardedGoingPlan struct {
 	Version string `json:"version"`
 	Rows    []struct {
-		Arguments struct {
-			Issue string `json:"issue"`
-		} `json:"arguments"`
+		Arguments goingapi.Call `json:"arguments"`
 	} `json:"rows"`
+}
+
+func (p guardedGoingPlan) issue() string {
+	if len(p.Rows) == 0 {
+		return ""
+	}
+	_, key, _ := strings.Cut(p.Rows[0].Arguments.Path, "/issues/")
+	return key
 }
 
 func readsGoingPlan(t *testing.T, g *guarding) guardedGoingPlan {
 	t.Helper()
 	plan := apitest.DecodeBody[guardedGoingPlan](t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/going-runs/" + g.record + "/plan"}))
-	if plan.Version == "" || len(plan.Rows) == 0 || plan.Rows[0].Arguments.Issue == "" {
+	if plan.Version == "" || plan.issue() == "" {
 		t.Fatalf("the plan of the run %s names no version or no issue: %+v", g.record, plan)
 	}
 	return plan

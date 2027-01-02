@@ -70,9 +70,10 @@ func MarkReadCheckPassed(ctx context.Context) {
 type ResolvedCallerKey struct{}
 
 type ResolvedCaller struct {
-	Actor model.Actor `json:"-" dispatch:"private"`
-	Human bool        `json:"-" dispatch:"private"`
-	Err   error       `json:"-" dispatch:"private"`
+	Actor  model.Actor `json:"-" dispatch:"private"`
+	Human  bool        `json:"-" dispatch:"private"`
+	Err    error       `json:"-" dispatch:"private"`
+	ForRun bool        `json:"-" dispatch:"private"`
 }
 
 func ResolvedActor(ctx context.Context) (model.Actor, bool) {

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 var matrixRowsHiddenAtTheGate = map[string]bool{
@@ -81,30 +80,6 @@ type unreadableStateCall struct {
 	keyed        bool
 	approveOnly  bool
 	row, missing testserver.GoingCall
-}
-
-var unreadableStateV1Rows = map[string]core.GoingRoute{
-	"dispatch_edit_ask":        {Method: http.MethodPatch, Pattern: "/api/v1/asks/{id}", Path: map[string]string{"id": "ask"}},
-	"dispatch_resolve_ask":     {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Path: map[string]string{"id": "ask"}},
-	"dispatch_edit_comment":    {Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
-	"dispatch_delete_comment":  {Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
-	"dispatch_resolve_comment": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Path: map[string]string{"id": "comment"}},
-	"dispatch_edit_message":    {Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
-	"dispatch_delete_message":  {Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
-	"dispatch_result":          {Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Path: map[string]string{"id": "retract"}},
-}
-
-func unreadableStateV1Catalogue() core.GoingCatalogue {
-	catalogue := core.GoingCatalogue{ByAction: map[string]int{}}
-	for _, tool := range toolspec.DispatchTools {
-		if row, held := unreadableStateV1Rows[tool.Name]; held {
-			catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
-			catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, core.GoingAction{
-				Action: tool.Name, Routes: []core.GoingRoute{row}, Request: tool.Arguments,
-			})
-		}
-	}
-	return catalogue
 }
 
 func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
@@ -161,17 +136,12 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		targets[name] = id
 	}
 	arguments := callArguments(targets, state.each.arguments)
-	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), unreadableStateV1Catalogue()} {
-		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
-		if err != nil {
-			return built, err
-		}
-		if built.row != "" && row != built.row {
-			return built, fmt.Errorf("its /api/v2 call names the row %s and its /api/v1 call %s", built.row, row)
-		}
-		built.row = row
-		built.calls = append(built.calls, call)
+	call, row, err := unreadableStateCallAt(testserver.WriteCatalogue(t), routes, state.each.tool, arguments, built.missing)
+	if err != nil {
+		return built, err
 	}
+	built.row = row
+	built.calls = append(built.calls, call)
 	testserver.WriteRig{BrokerTokenRig: rig}.RequireRowsHeld(t, state.Name(), built.row)
 	route := built.calls[0].route
 	if targets[built.calls[0].argument] != built.row {

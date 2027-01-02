@@ -199,6 +199,7 @@ var (
 	IssueClosedRefusal             = wirekit.IssueClosedRefusal
 	IssueStatusInvalidRefusal      = wirekit.IssueStatusInvalidRefusal
 	JSONBodyInvalidRefusal         = wirekit.JSONBodyInvalidRefusal
+	MarkdownRefusedRefusal         = wirekit.MarkdownRefusedRefusal
 	OwnerBusyRefusal               = wirekit.OwnerBusyRefusal
 	PointerIndexOwedDescription    = wirekit.PointerIndexOwedDescription
 	PointerIndexOwedRefusal        = wirekit.PointerIndexOwedRefusal

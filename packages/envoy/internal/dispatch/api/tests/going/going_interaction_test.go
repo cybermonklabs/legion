@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -155,8 +154,8 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	}
 	if !node.MadeBy.SameCredential(run.Author) || node.Project != "TEST" || node.Visibility != graphstore.VisibilityAuthor ||
 		node.State != graphstore.StateLive || node.Attributes.(graphstore.InteractionAttributes).Words != run.Words ||
-		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.EndsAt.UTC().Format(time.RFC3339Nano) {
-		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author", node, run)
+		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.CreatedAt.Add(apigoing.GoingRunWindowForTest).UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author, ending %v after it was asked", node, run, apigoing.GoingRunWindowForTest)
 	}
 }
 
@@ -283,7 +282,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
 		        now() + make_interval(secs => $1))
 		returning id::text
-	`, contracts.GoingRunWindow.Seconds())
+	`, apigoing.GoingRunLeaseForTest.Seconds())
 	if _, err := pool.Exec(ctx, `
 		insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 	`, id); err != nil {

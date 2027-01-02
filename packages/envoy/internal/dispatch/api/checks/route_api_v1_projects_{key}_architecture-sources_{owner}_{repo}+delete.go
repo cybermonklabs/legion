@@ -3,7 +3,6 @@ package checks
 import (
 	"net/http"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -17,9 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).deleteArchitectureSource(arg0, arg1)
 	},
-	GoingExempt: apiaccess.GoingWriteArchitecture,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}"),
-	WriteClass:  routing.ScopeProject,
+	Successor:  core.SuccessorIs(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}"),
+	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true,
 	},

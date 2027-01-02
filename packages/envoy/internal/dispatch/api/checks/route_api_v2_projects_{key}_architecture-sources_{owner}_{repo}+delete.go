@@ -5,11 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Remove an architecture source of", Heading: "Remove {owner}/{repo} as an architecture source of {key}", Words: goingSourceWords, Example: "stop using acme/billing as an architecture source of WEB"},
+
 		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: routing.Caller{Kind: routing.CallerSettingsOrController}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
 		Description: "Remove one architecture source of a project and the components it projected, a bearer naming " +

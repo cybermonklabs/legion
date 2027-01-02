@@ -2,8 +2,14 @@
   "additionalProperties": false,
   "properties": {
     "after": {},
+    "also": {
+      "type": "string"
+    },
     "arguments": {},
     "before": {},
+    "changed_since_approval": {
+      "type": "boolean"
+    },
     "claim": {
       "$ref": "#/components/schemas/GoingPlanHolder"
     },
@@ -13,12 +19,28 @@
         "link",
         "claim",
         "create_plain",
-        "document"
+        "document",
+        "call"
       ],
       "type": "string"
     },
     "created": {
       "type": "string"
+    },
+    "delivered": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanDelivered"
+      },
+      "type": "array"
+    },
+    "document": {
+      "$ref": "#/components/schemas/DocumentAt"
+    },
+    "editable": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "fields": {
       "items": {
@@ -32,6 +54,13 @@
     "item": {
       "type": "string"
     },
+    "leaves": {
+      "enum": [
+        "stays",
+        "sent"
+      ],
+      "type": "string"
+    },
     "needs": {
       "items": {
         "type": "integer"
@@ -41,11 +70,26 @@
         "null"
       ]
     },
+    "outcome_unknown": {
+      "type": "boolean"
+    },
     "reason": {
       "type": "string"
     },
+    "retry": {
+      "type": "boolean"
+    },
+    "review": {
+      "$ref": "#/components/schemas/GoingPlanRowReview"
+    },
     "row": {
       "type": "integer"
+    },
+    "says": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/components/schemas/GoingPlanSource"
     },
     "state": {
       "enum": [
@@ -53,13 +97,30 @@
         "approved",
         "done",
         "failed",
-        "skipped"
+        "skipped",
+        "unknown"
       ],
       "type": "string"
     },
     "tool": {
       "type": "string"
-    }
+    },
+    "tries": {
+      "type": "integer"
+    },
+    "unchanged": {
+      "type": "boolean"
+    },
+    "undoable": {
+      "type": "boolean"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanValue"
+      },
+      "type": "array"
+    },
+    "was": {}
   },
   "required": [
     "row",
@@ -70,7 +131,8 @@
     "needs",
     "item",
     "before",
-    "after"
+    "after",
+    "undoable"
   ],
   "type": "object"
 }

@@ -17,7 +17,11 @@ depends_on:
   envoy: build
 paths:
   - packages/envoy/going
+  - packages/envoy/agentloop
+  - packages/envoy/internal/dispatch/goingapi
+  - packages/envoy/internal/dispatch/websearch
   - packages/envoy/internal/dispatch/changeplan
+  - packages/envoy/internal/dispatch/goingagent
   - packages/envoy/internal/dispatch/goingplan
   - packages/envoy/internal/dispatch/goingrun
   - packages/envoy/internal/dispatch/goingtools
@@ -29,9 +33,14 @@ paths:
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
   - packages/envoy/cmd/dispatch/boot_config_going.go
   - packages/envoy/cmd/dispatch/settings_decision_test.go
-  - packages/envoy/internal/dispatch/api/going/deps_going.go
+  - packages/envoy/cmd/dispatch/agent_main.go
+  - packages/envoy/cmd/dispatch/agent_quota_test.go
+  - packages/envoy/cmd/dispatch/agent_supervisor.go
+  - packages/envoy/cmd/dispatch/agent_supervisor_linux.go
+  - packages/envoy/cmd/dispatch/agent_supervisor_other.go
+  - packages/envoy/cmd/dispatch/agent_supervisor_test.go
+  - packages/envoy/internal/dispatch/api/going
   - packages/envoy/internal/dispatch/api/core/deps_going.go
-  - packages/envoy/internal/dispatch/api/going/server_going_state.go
   - packages/envoy/internal/dispatch/api/server_going_state.go
   - packages/envoy/internal/dispatch/api/core/server_going_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go
@@ -40,6 +49,7 @@ paths:
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/going.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_going_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_going_test.go
   - packages/envoy/internal/dispatch/apptest/callerfixture/module_going.go
 ---

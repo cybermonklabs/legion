@@ -1,5 +1,6 @@
 // Package inbox reads a person's whole Inbox - the asks that wait on them, the threads they take
-// part in and their conversations with agents, with the counts of the Inbox number - in two
+// part in, their conversations with agents and the command-bar plans that wait for them, with the
+// counts of the Inbox number - in two
 // database statements over one snapshot of the tables that hold it (Read). It answers rows, not
 // items: each row is the records the older reads of package api scan, which api shapes into the
 // items those reads answer, so an entry of the one read is the item the page already reads.
@@ -27,14 +28,17 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
+	TypePlan     = "plan"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
-// (user_threads), and a conversation of the reader's with an agent session.
+// (user_threads), a conversation of the reader's with an agent session, and a plan of the reader's
+// command-bar run that waits for them.
 const (
 	KindAsk    = "ask"
 	KindThread = "thread"
 	KindAgent  = "agent"
+	KindPlan   = "plan"
 )
 
 // Request is one read of a person's Inbox.
@@ -47,15 +51,19 @@ type Request struct {
 	// Credential is required: the authenticated actor facts encoded by access.CredentialArgument.
 	// Each statement resolves project access from these facts in its own database snapshot.
 	Credential []byte
+	// AtOwnSignIn and Writer are access.AtOwnSignIn and access.WriterMark of the credential that reads. A plan
+	// entry is kept only where its run may be read with them and Credential (goingrun.WaitingPlansOf).
+	AtOwnSignIn bool
+	Writer      string
 	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
-	// entry is kept.
+	// entry and every plan entry is kept.
 	State string
 	// WaitingOn decides whose asks: WaitingOnMe, a canonical login, or WaitingOnAnyone.
 	WaitingOn string
 	// Types keeps the entries of these types, every type where it is empty.
 	Types []string
 	// Issue or Artifact keeps the entries of one owner, at most one of them; an agent
-	// conversation has no owner.
+	// conversation and a plan have no owner.
 	Issue    string
 	Artifact string
 	CheckIns bool
@@ -112,6 +120,12 @@ type AgentRow struct {
 	Row    Record
 }
 
+// PlanRow is one plan entry: its run's row (goingrun.WaitingPlansOf).
+type PlanRow struct {
+	RunID string
+	Row   Record
+}
+
 // Gates is what the approval gates of the page's issues are read from: each gate document's
 // newest review (inboxsql.GateReviews), its open approval request (inboxsql.GateOpenAsks), and
 // each issue's documents with their newest version and retirement (inboxsql.GateVersions).
@@ -121,10 +135,11 @@ type Gates struct {
 
 // Counts are the reader's whole Inbox, whatever the request narrows: the asks that wait on them,
 // whose turn it is and that they have not snoozed past now, the unread threads, agent
-// conversations included, their sum, and that sum by type.
+// conversations included, the command-bar plans that wait for them, their sum, and that sum by
+// type.
 type Counts struct {
-	AsksWaiting, ThreadsUnread, NeedsYou int
-	ByType                               map[string]int
+	AsksWaiting, ThreadsUnread, PlansWaiting, NeedsYou int
+	ByType                                             map[string]int
 }
 
 // Page is what Read answers. Viewer is the present project access the statements read to
@@ -134,6 +149,7 @@ type Page struct {
 	Asks    []AskRow
 	Threads []ThreadRow
 	Agents  []AgentRow
+	Plans   []PlanRow
 	Viewer  model.Viewer
 	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
 	// threads; Titles the stored names of its agent rows' sessions
@@ -144,6 +160,9 @@ type Page struct {
 	Titles []Record
 	Trees  []Record
 	Counts Counts
+	// WaitingPlans is the run of each plan that waits for the reader, which PlansWaiting counts,
+	// whatever the request narrows; none at a cut.
+	WaitingPlans []string
 	// Total is how many entries the request's narrowing keeps.
 	Total int
 	// AsOf is the statement's own time, or the cut.
@@ -160,9 +179,11 @@ type Page struct {
 
 // AbsentAtACut is what a read at a cut leaves out, as members of GET /api/v2/me/inbox's answer
 // (its declaration's AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
-// no history of, the total, which counts those entries too, and every count: the thread counts
-// rest on those marks, and the ask counts on the reader's snoozes, which keep no history either.
-var AbsentAtACut = []string{"/items/*/thread", "/total", "/counts/asks_waiting", "/counts/threads_unread", "/counts/needs_you", "/counts/by_type"}
+// no history of, every plan entry, which the command-bar runs keep no history of either, the
+// total, which counts those entries too, and every count: the thread and plan counts rest on that
+// present state, and the ask counts on the reader's snoozes, which keep no history either.
+var AbsentAtACut = []string{"/items/*/thread", "/items/*/plan", "/total", "/counts/asks_waiting", "/counts/threads_unread",
+	"/counts/plans_waiting", "/counts/needs_you", "/counts/by_type"}
 
 // Record is one composite record a column of the read's statement holds, read as a row of the
 // statement it was spliced from (pgx.Row), so that statement's own scanner reads it: the field

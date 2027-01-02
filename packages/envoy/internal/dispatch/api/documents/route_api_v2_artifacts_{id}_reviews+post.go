@@ -6,12 +6,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases",
+			Since: goingapi.Since{Read: "GET /artifacts/{id}", Members: []string{"approval.review_version", "approval.review_documents"},
+				Sends: map[string]string{"version": "approval.review_version", "documents": "approval.review_documents"}}},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
@@ -21,7 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every " +
 			"document it named, each at the version it names. version is the version the caller read, a guard: a review " +
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
-			"written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
+			"written. documents is the approval.review_documents the caller read of GET /api/v2/artifacts/{id}, the " +
+			"documents of an open request that names more than one, each at its version ([] for none), a guard too: a " +
+			"review whose request names other documents, names or versions is 409 REVIEW_VERSION_MOVED with nothing written. Answers 201 " +
+			"the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
 			"its rule, changes_reason the " +
 			"text that a request for changes sends to the author; the form check does not refuse a request for " +

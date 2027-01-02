@@ -53,9 +53,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"gets the first answer; a take under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read " +
 			"already_accepted. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that " +
 			"has no such route answers it as no route.",
-		Handler:     (&Server{Server: s}).takeCommentDelivery,
-		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "state", Kind: core.KindStateForAPI,
+		Handler:  (&Server{Server: s}).takeCommentDelivery,
+		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
 			"accepted":    reflect.TypeFor[CommentTakeInput](),
 			"saved":       reflect.TypeFor[AcceptDeliveryStateInput](),

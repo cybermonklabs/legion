@@ -280,6 +280,7 @@ go_library(
         "stand_in.go",
         "stop_pass.go",
         "testhooks.go",
+        "would_deliver.go",
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
@@ -499,6 +500,7 @@ go_test(
         "unsubscribe_request_hooks_test.go",
         "unsubscribe_request_test.go",
         "window_test.go",
+        "would_deliver_test.go",
         "write_recipients_test.go",
     ],
     # Each excluded root runs in a part below.

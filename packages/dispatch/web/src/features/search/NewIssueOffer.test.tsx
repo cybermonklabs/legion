@@ -86,6 +86,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
     can_change: false,
+    can_answer: false,
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

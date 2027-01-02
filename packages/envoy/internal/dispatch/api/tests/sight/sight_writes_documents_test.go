@@ -134,6 +134,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			ask("the "+what+"'s document edited", post, v+"/artifacts/{id}/edits", at+"/edits", insert)
 			settled(document)
+			if !first {
+				ask("the "+what+"'s document's last paragraph written over", post, v+"/artifacts/{id}/block-edits", at+"/block-edits",
+					testserver.BlockEditBody(w.t, w.f.Rig.Handler, document, "A paragraph by "+writer.who+"."+cite))
+				settled(document)
+			}
 			ask("a version of the "+what+"'s document", post, v+"/artifacts/{id}/versions", at+"/versions", map[string]any{"summary": "A version." + cite})
 			if issues {
 				empty := ask("an empty document", post, pattern+"/artifacts", owner+"/artifacts", map[string]any{"name": "empty-" + short})

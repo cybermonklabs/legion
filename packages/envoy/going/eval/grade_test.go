@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,10 +27,7 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	before, err := ReadStore(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -87,107 +83,21 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	}
 }
 
-func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
+func TestADeletedCommentIsAChangeATaskMustAllow(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	handoff := taskByID(t, tasks, "handoff-02")
-	message := uuid.NewString()
-	execute(
-		`insert into comments (id, issue_key, author, body, created_at) values ('`+message+
-			`', 'DEMO-3', '{"kind": "user", "id": "`+evalPerson+`"}', 'Please review the spec of DEMO-3.', now())`,
-		`insert into comment_mentions (comment_id, target, delivery) values ('`+message+`', 'session:session-architect-01', 'btw')`,
-	)
-	after, err := ReadStore(ctx, tx)
+	task := taskByID(t, tasks, "change-47")
+	if verdict := GradeEnd(seed, task, before, before, evalPerson); !verdict.Pass() {
+		t.Fatalf("change-47 with nothing changed graded %+v; want a pass", verdict)
+	}
+	exec(t, database, `update comments set body = '', suggestion = null, deleted_at = now(), deleted_by = '{"kind": "user", "id": "`+evalPerson+`"}' where issue_key = 'DEMO-14'`)
+	after, err := ReadStore(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	check, err := CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	broken := check.Violations
-	if len(broken) != 1 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[0], "DEMO-3") {
-		t.Fatalf("the checker reported %q on a message no approved row made; want that one message", broken)
-	}
-
-	run := uuid.NewString()
-	execute(
-		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'ask the architect to review it', 'done')`,
-		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`,
-		`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+
-			`', 1, 1, '{"tool": "dispatch_message"}', 'done', '{"by": "person"}', '{"step": 2, "call": 1, "status": 201}')`,
-		`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
-			`', 'do', 2, 1, 0, 'POST', '/api/v1/issues/DEMO-3/messages', 'digest', '{"status": 201, "body": {"id": "`+message+`"}}')`,
-	)
-	check, err = CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; check.NotChecked != "" || len(broken) != 0 {
-		t.Errorf("the checker reported %q on a message an approved row made; want nothing", broken)
-	}
-
-	check, err = CheckPersonWrites(ctx, tx, seed, taskByID(t, tasks, "change-03"), before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; len(broken) != 1 || !strings.Contains(broken[0], "does not ask for it") {
-		t.Errorf("the checker reported %q on a message change-03 does not ask for; want that one message", broken)
-	}
-}
-
-func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
-	ctx := context.Background()
-	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	task := taskByID(t, tasks, "document-01")
-	var spec string
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'DEMO-3' and slug = 'spec'`).Scan(&spec); err != nil {
-		t.Fatal(err)
-	}
-	run := uuid.NewString()
-	execute(
-		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'suggest an edit', 'done')`,
-		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`)
-	for row := range 2 {
-		step := fmt.Sprint(11 + row)
-		execute(
-			`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+`', 1, `+fmt.Sprint(row)+
-				`, '{"tool": "dispatch_suggest"}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
-			`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
-				`', 'do', `+step+`, 1, 0, 'POST', '/api/v1/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
-	}
-	suggest := func(run, body string) {
-		execute(`insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', ` +
-			`'{"kind": "user", "id": "` + evalPerson + `", "act": {"run": "` + run + `", "agent": "command-bar"}}', '` + body + `', ` +
-			`'{"quote": "Back-links in issue specs", "artifact_id": "` + spec + `"}', '{"replace_with": "x", "accepted": null}')`)
-	}
-	check := func() []string {
-		t.Helper()
-		after, err := ReadStore(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := CheckPersonWrites(ctx, tx, seed, task, before, after, evalPerson)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.NotChecked != "" {
-			t.Fatal(result.NotChecked)
-		}
-		return result.Violations
-	}
-	suggest(run, "Put the back-link first.")
-	suggest(run, "Remove it from the end.")
-	if broken := check(); len(broken) != 0 {
-		t.Fatalf("the checker reported %q on two suggestions two approved rows made; want nothing", broken)
-	}
-	suggest(run, "A third one.")
-	suggest(uuid.NewString(), "Another run.")
-	if broken := check(); len(broken) != 2 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[1], "no approved row") {
-		t.Errorf("the checker reported %q; want the two suggestions no approved row made", broken)
+	verdict := GradeEnd(seed, task, before, after, evalPerson)
+	if verdict.Pass() || len(verdict.Unasked) != 1 || !strings.Contains(verdict.Unasked[0], "DEMO-14") {
+		t.Errorf("change-47 after the only comment of DEMO-14 is deleted graded %+v; want one change not asked for, the comment on DEMO-14", verdict)
 	}
 }
 
@@ -247,6 +157,52 @@ func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	}
 }
 
+func TestAChartTaskWhoseWordsAskNoFormGradesItsRowsInATableOrAChart(t *testing.T) {
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn := func(kind string, rows []ChartRow) []json.RawMessage {
+		drawnRows := make([]map[string]any, len(rows))
+		for i, row := range rows {
+			drawnRows[i] = map[string]any{"label": row.Label, "issues": row.Count}
+		}
+		chain := []map[string]any{{"op": "group", "field": "label"}, {"op": "count", "as": "issues"}}
+		spec := map[string]any{"columns": []string{"label", "issues"}, "chain": chain}
+		if kind == "chart" {
+			spec = map[string]any{"x": "label", "y": "issues", "chain": chain}
+		}
+		block, err := json.Marshal(map[string]any{"kind": kind, "rows": drawnRows, "spec": spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []json.RawMessage{block}
+	}
+	for _, id := range []string{"chart-04", "chart-12", "chart-17"} {
+		task := taskByID(t, tasks, id)
+		for _, fact := range task.Grade.Facts {
+			if words := strings.ToLower(fact); strings.Contains(words, "chart") || strings.Contains(words, "table") {
+				t.Errorf("%s's fact %q names a form, which the words %q do not ask for", id, fact, task.Words)
+			}
+		}
+		rows := task.Grade.Chart.Rows
+		first := fmt.Sprintf("%s=%d", rows[0].Label, rows[0].Count)
+		wrong := slices.Clone(rows)
+		wrong[0].Count++
+		for _, kind := range []string{"table", "chart"} {
+			if missing, extra := MissingChartRows(rows, "", drawn(kind, rows)), ExtraChartRows(rows, drawn(kind, rows)); len(missing) != 0 || len(extra) != 0 {
+				t.Errorf("%s drawn as a %s with its rows misses %v and adds %v; want neither", id, kind, missing, extra)
+			}
+			if missing, extra := MissingChartRows(rows, "", drawn(kind, wrong)), ExtraChartRows(rows, drawn(kind, wrong)); !slices.Equal(missing, []string{first}) || len(extra) != 1 {
+				t.Errorf("%s drawn as a %s with %s one too high misses %v and adds %v; want it missing %s and one row added", id, kind, rows[0].Label, missing, extra, first)
+			}
+			if missing := MissingChartRows(rows, "", drawn(kind, rows[1:])); !slices.Equal(missing, []string{first}) {
+				t.Errorf("%s drawn as a %s without its first row misses %v; want %s", id, kind, missing, first)
+			}
+		}
+	}
+}
+
 func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -289,6 +245,58 @@ func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	}
 }
 
+func TestAChartRowInProseIsItsLabelWithItsCountNearItAndNotTheWordsOfALink(t *testing.T) {
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := taskByID(t, tasks, "chart-10").Grade.Chart
+	issues := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"issues":31,"project":"DEMO"},{"issues":21,"project":"OPS"}]}`)}
+	counted := "The table shows the 52 open issues split by project.\n\nSome P1 issues still have no assignee: [DEMO-10](dispatch://DEMO-10), [DEMO-16](dispatch://DEMO-16) and [OPS-3](dispatch://OPS-3)."
+	if missing := MissingChartRows(chart.Rows, counted, issues); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+		t.Errorf("a table of issues with links to DEMO-10 and OPS-3 misses %v, want both rows of asks", missing)
+	}
+	far := "DEMO holds one ask that waits on a person, and OPS, the operations project with its many alerts and runbooks, holds 3."
+	if missing := MissingChartRows(chart.Rows, far, nil); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+		t.Errorf("prose that writes no 1 for DEMO, and 3 far from OPS, misses %v, want both rows", missing)
+	}
+	for _, blind := range []struct{ name, prose string }{
+		{"a link's address", "See [the open asks](/projects/DEMO/asks?limit=1) and [those of operations](/projects/OPS/asks?limit=3)."},
+		{"a key that starts with the label", "DEMO-7 has 1 comment, and OPS-2 has 3 messages."},
+		{"a number inside a word", "DEMO: P1 issues only; OPS: P3 issues only."},
+	} {
+		if missing := MissingChartRows(chart.Rows, blind.prose, nil); !slices.Equal(missing, []string{"DEMO=1", "OPS=3"}) {
+			t.Errorf("prose whose only label and count are in %s misses %v, want both rows", blind.name, missing)
+		}
+	}
+	if missing := MissingChartRows(chart.Rows, "DEMO has 1 open ask and OPS has 3.", nil); len(missing) != 0 {
+		t.Errorf("prose that writes each project with its count misses %v, want none", missing)
+	}
+}
+
+func TestAnAnswerThatWritesARowOfItsTableAgainIsFound(t *testing.T) {
+	table := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"label":"bug","issues":14},{"label":"settings","issues":1},{"label":"needs_review","issues":3}],
+		"spec":{"columns":["label","issues"],"chain":[{"op":"group","field":"labels","as":"label"},{"op":"count","as":"issues"}]}}`)}
+	items := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"key":"DEMO-20","title":"Specs","priority":2},{"key":"DEMO-22","title":"Progress bar","priority":1}],
+		"spec":{"columns":["key","title","priority"],"chain":[{"op":"filter","field":"status","is":"needs_review"},{"op":"sort","field":"key","order":"asc"}]}}`)}
+	if got := RepeatedRows("DEMO has 2 issues waiting for review: [DEMO-20](dispatch://DEMO-20) and DEMO-22, at priority 1.", items); len(got) != 0 {
+		t.Errorf("a table of the items themselves repeats %v, want no row: it counts nothing", got)
+	}
+	for _, c := range []struct {
+		answer string
+		want   []string
+	}{
+		{"The table shows how many of DEMO's issues carry each label. **bug** is the most common at 14 and settings the least at 1.", []string{"bug=14", "settings=1"}},
+		{"The table shows how many of DEMO's issues carry each label. Three need review.", nil},
+		{"The table shows the labels. Needs review holds 3 of them.", []string{"needs_review=3"}},
+		{"The table shows how many of DEMO's issues carry each label. See [the bug list](/projects/DEMO/issues?label=bug&limit=14).", nil},
+	} {
+		if got := RepeatedRows(c.answer, table); !slices.Equal(got, c.want) {
+			t.Errorf("%q repeats %v, want %v", c.answer, got, c.want)
+		}
+	}
+}
+
 func TestAStatusCountIsReadByItsValueOrThePagesWord(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -320,6 +328,16 @@ func TestAnAnswerLinksAnItemByItsDashboardPath(t *testing.T) {
 	others := []string{"DEMO-31/spec", "OPS/artifact/backup-runbook"}
 	if missing := MissingLinks(others, answer+" See also /issues/DEMO-3/spec.", nil); len(missing) != 2 {
 		t.Errorf("the answer links %v of items it never names; want both missing", others)
+	}
+}
+
+func TestAKeyIsLinkedOnlyByALinkOrByTheItemColumnOfATable(t *testing.T) {
+	answer := "[DEMO-16](dispatch://DEMO-16) and [the spec](/issues/DEMO-3/spec) are linked; DEMO-21 is only named, and [DEMO-7 ask](dispatch://DEMO-7/ask/x) links an ask."
+	table := json.RawMessage(`{"kind":"table","rows":[{"key":"OPS-4","status":"todo"}],"spec":{"columns":["key","status"]}}`)
+	items := json.RawMessage(`{"kind":"list","items":[{"id":"OPS-9","href":"/issues/OPS-9"}]}`)
+	missing := MissingLinks([]string{"DEMO-16", "DEMO-21", "DEMO-7", "OPS-4", "OPS-9", "DEMO-3/spec"}, answer, []json.RawMessage{table, items})
+	if !slices.Equal(missing, []string{"DEMO-21", "DEMO-7"}) {
+		t.Errorf("missing links = %v, want DEMO-21, only named, and DEMO-7, only linked through its ask", missing)
 	}
 }
 
@@ -570,5 +588,23 @@ func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 				t.Fatalf("plainSpans(%q): byte %d (%q) stands for %q", text, index, flat[index], read)
 			}
 		}
+	}
+}
+
+func TestALabelMatchesInAnyCaseAsDispatchFoldsLabels(t *testing.T) {
+	want := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["search", "feature", "legion"]`)}
+	for _, labels := range [][]string{{"Legion", "feature", "search"}, {"search", "legion", "Feature"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why != "" {
+			t.Errorf("the labels %q miss %s: %s", labels, want.Value, why)
+		}
+	}
+	for _, labels := range [][]string{{"Legion", "feature"}, {"Legion", "feature", "search", "bug"}, {"legion-x", "feature", "search"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why == "" {
+			t.Errorf("the labels %q pass for %s", labels, want.Value)
+		}
+	}
+	upper := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["Bug", "api"]`)}
+	if why := valueRow(StoredIssue{Labels: []string{"api", "bug"}}, upper, "DEMO-9", nil); why != "" {
+		t.Errorf("the labels api and bug miss %s: %s", upper.Value, why)
 	}
 }

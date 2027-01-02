@@ -132,7 +132,7 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 		}
 	}
 	var faults []string
-	for _, action := range catalogue.Actions() {
+	for _, action := range catalogue.ActionsForAPI {
 		taken := map[string]bool{}
 		for _, row := range action.Routes {
 			route := routes[row.Method+" "+row.Pattern]

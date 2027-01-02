@@ -559,6 +559,22 @@ func (s *Server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 	return inFlight, nil
 }
 
+// RequestKeysHeld reads the keys of login that the sends of one call went under, key and then
+// key.1, key.2 and on: committed where one of them committed its write, kept a recovery or holds a
+// success, and running where one holds no answer yet under a lease that has not lapsed.
+func (s *Server) RequestKeysHeld(ctx context.Context, q core.Queryer, login, key string) (committed, running bool, err error) {
+	err = q.QueryRow(ctx, `
+		select coalesce(bool_or(committed_at is not null or recovery is not null or status between 200 and 299), false),
+		       coalesce(bool_or(status is null and leased_at >= now() - make_interval(secs => $3)), false)
+		from request_keys
+		where login = $1 and (idempotency_key = $2 or starts_with(idempotency_key, $2 || '.'))
+	`, login, key, s.KeyLease().Seconds()).Scan(&committed, &running)
+	if err != nil {
+		return false, false, fmt.Errorf("read the request keys of a call: %w", err)
+	}
+	return committed, running, nil
+}
+
 func (s *Server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {

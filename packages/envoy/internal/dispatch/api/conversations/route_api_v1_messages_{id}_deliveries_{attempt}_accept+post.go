@@ -19,10 +19,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	AuthorizeStoredSuccess: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) ([]byte, bool) {
 		return (&Server{Server: s}).admitsStoredTake(arg0, arg1, arg2)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
-	WriteClass:  core.ScopeSessionForAPI,
-	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
+	Successor:  core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
+	WriteClass: core.ScopeSessionForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.AcceptedDelivery{}, Request: AcceptDeliveryInput{},
 	},

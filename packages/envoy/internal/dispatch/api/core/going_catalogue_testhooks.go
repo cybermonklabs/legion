@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
-
-// GoingDoer is the one thing a caller needs of an HTTP client, so a test watches what was sent
-// and whether anything was sent at all.
-type GoingDoer interface {
-	Do(*http.Request) (*http.Response, error)
-}
 
 func CheckGoingArguments(fields []toolspec.ToolField, arguments goingtools.Arguments) string {
 	declared := make(map[string]toolspec.ToolField, len(fields))

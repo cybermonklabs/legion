@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 type writesTestHooks struct {
 	writeAttemptWait atomic.Pointer[func() time.Duration]
+	goingObserved    atomic.Pointer[func(ctx context.Context, key string)]
 	WriteConflicted  func(route string, err error) `json:"-" dispatch:"private"`
 }
 
@@ -34,5 +36,21 @@ func (h *writesTestHooks) WaitOfNextAttempt(drawn time.Duration) time.Duration {
 func (h *writesTestHooks) RunAfterWriteConflict(route string, attempt *store.Attempt, err error) {
 	if h.WriteConflicted != nil && !attempt.ConflictFired() {
 		h.WriteConflicted(route, err)
+	}
+}
+
+// SetAfterGoingObserve runs observe after an approved command-bar row was read again and found as it
+// was shown, before its write starts, also while the server serves. A nil observe runs nothing.
+func (h *writesTestHooks) SetAfterGoingObserve(observe func(ctx context.Context, key string)) {
+	if observe == nil {
+		h.goingObserved.Store(nil)
+		return
+	}
+	h.goingObserved.Store(&observe)
+}
+
+func (h *writesTestHooks) RunAfterGoingObserve(ctx context.Context, key string) {
+	if observe := h.goingObserved.Load(); observe != nil {
+		(*observe)(ctx, key)
 	}
 }

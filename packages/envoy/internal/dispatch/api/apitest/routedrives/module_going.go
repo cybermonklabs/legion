@@ -20,5 +20,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+going_plans\s+p\b`),
 		Status:    http.StatusNotFound,
 	},
-	"GET /api/v2/going-actions": {Target: "/api/v2/going-actions", FromMemory: "the catalogue is built from the table when it is registered"},
+	"GET /api/v2/going-conversations":      {Target: "/api/v2/going-conversations", Statement: apitest.StatementOf(`\bfrom\s+going_runs\s+c\b`)},
+	"GET /api/v2/going-conversations/{id}": {Target: "/api/v2/going-conversations/$goingRun", Statement: apitest.StatementOf(`\bfrom\s+going_run_events\s+where\s+run_id\s*=\s*any\b`)},
+	"GET /api/v2/me/approval-mode":         {Target: "/api/v2/me/approval-mode", Statement: apitest.StatementOf(`\bselect\s+coalesce\(\(select\s+going_mode\s+from\s+people\b`)},
 })

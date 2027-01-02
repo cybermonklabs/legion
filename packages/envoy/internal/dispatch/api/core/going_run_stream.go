@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-
 	"sync"
 )
 
@@ -63,13 +62,13 @@ func (g *GoingRunEventSignal) Wait(run string) (<-chan struct{}, func()) {
 	}
 }
 
-type goingRunReaders struct {
+type GoingRunReaders struct {
 	mu       sync.Mutex
 	byRun    map[string]int
 	byPerson map[string]int
 }
 
-func (g *goingRunReaders) Admit(run, login string) (func(), string) {
+func (g *GoingRunReaders) Admit(run, login string) (func(), string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.byRun == nil {

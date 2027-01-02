@@ -32,6 +32,6 @@ func (s *Server) goingSeed(requestID, project, words string, local func(context.
 			return going.Found{}, err
 		}
 		s.Log().Info("dispatch going: the frozen seed", "run", requestID, "read", number, "took_ms", took.Milliseconds())
-		return going.Found{Hits: goingHits(found)}, nil
+		return goingFound(found), nil
 	}
 }

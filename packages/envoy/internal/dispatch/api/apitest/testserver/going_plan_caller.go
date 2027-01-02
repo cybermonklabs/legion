@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
 func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
@@ -43,38 +46,65 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*going.AgentListener, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaims(t *testing.T, pause time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
 	t.Helper()
-	planner := going.ServerChangePlannerForTest(w.Server.Server, t.Context())
-	*going.AgentListenerRowTimeForTest(planner) = rowTime
-	claim, refusal := going.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+	agent, _, run := w.PlannerClaimsOn(t, pause)
+	return agent, run
+}
+
+// PlannerClaimsOn claims the approved run as PlannerClaims does, and also gives the listener the
+// agent reaches the server by. Each pause of the agent between two tries of a change lasts pause
+// at most.
+func (w CommandWitness) PlannerClaimsOn(t *testing.T, pause time.Duration) (*goingagent.Agent, *going.AgentListener, agentwire.ClaimedRun) {
+	t.Helper()
+	agent, listener := AgentOf(w.Server, t.Context())
+	agent.Instance, agent.Clock = apitest.PlannerWitness, PausesUpTo(agent.Clock, pause)
+	claim, refusal := going.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
-	return planner, *claim.Run
+	return agent, listener, *claim.Run
 }
 
-func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {
+func (w CommandWitness) PlannerCarriesOut(t *testing.T, pause time.Duration) {
 	t.Helper()
-	planner, run := w.PlannerClaims(t, rowTime)
-	going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	agent, run := w.PlannerClaims(t, pause)
+	agent.Work(t.Context(), run)
 }
 
-func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
+func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, pause time.Duration) <-chan struct{} {
 	t.Helper()
-	planner, run := w.PlannerClaims(t, rowTime)
+	agent, run := w.PlannerClaims(t, pause)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+		agent.Work(t.Context(), run)
 	}()
 	return done
 }
 
-func (w CommandWitness) RequireStillApproved(t *testing.T, path string, before []apitest.CommandIssue, refusal string) {
+// PausesUpTo is c, or the real clock where c is nil, whose pauses last pause at most, so that the
+// agent makes the tries of a refused change with no long wait.
+func PausesUpTo(c clock.Clock, pause time.Duration) clock.Clock {
+	if c == nil {
+		c = clock.Real()
+	}
+	return pausesUpTo{Clock: c, pause: pause}
+}
+
+type pausesUpTo struct {
+	clock.Clock
+	pause time.Duration
+}
+
+func (c pausesUpTo) Sleep(ctx context.Context, d time.Duration) error {
+	return c.Clock.Sleep(ctx, min(d, c.pause))
+}
+
+func (w CommandWitness) RequireSignInFailed(t *testing.T, path string, before []apitest.CommandIssue, refusal string) {
 	t.Helper()
-	if row := w.ReadPlan(t, path).Rows[0]; row.State != "approved" {
-		t.Fatalf("after %s the change is %s %q, want it approved for another try", refusal, row.State, row.Reason)
+	if row := w.ReadPlan(t, path).Rows[0]; row.State != "failed" || row.Reason != going.GoingRowSignInWordsForTest {
+		t.Fatalf("after %s on each try the change is %s %q, want it failed %q", refusal, row.State, row.Reason, going.GoingRowSignInWordsForTest)
 	}
 	w.Unchanged(t, before)
 }
@@ -103,22 +133,22 @@ func (w CommandWitness) FileIssue(t *testing.T, title string) string {
 	return apitest.DecodeBody[struct{ Key string }](t, res).Key
 }
 
-func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomic.Int32 {
-	routes, writes := w.writes.Load(), new(atomic.Int32)
+func (w CommandWitness) AnswerFirstWrites(count int32, code apicode.Code, words string) *atomic.Int32 {
+	routes, writes := GoingWritesOf(w.Server).Handler(), new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
-		if writes.Add(1) == 1 {
+		if writes.Add(1) <= count {
 			core.WriteErrorForTest(out, r, code, words)
 			return
 		}
 		routes.ServeHTTP(out, r)
 	})
-	w.writes.Store(first)
+	GoingWritesOf(w.Server).Put(first)
 	return writes
 }
 
 func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words string) {
-	routes, refusing := w.writes.Load(), http.NewServeMux()
+	routes, refusing := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/issues/"+issue {
 			core.WriteErrorForTest(out, r, code, words)
@@ -126,7 +156,7 @@ func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words st
 		}
 		routes.ServeHTTP(out, r)
 	})
-	w.writes.Store(refusing)
+	GoingWritesOf(w.Server).Put(refusing)
 }
 
 type recordedAnswer struct {
@@ -146,7 +176,7 @@ func (a *recordedAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 }
 
 func (w CommandWitness) RecordWrites() func() []string {
-	routes, recording := w.writes.Load(), http.NewServeMux()
+	routes, recording := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	var held sync.Mutex
 	var told []string
 	recording.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
@@ -156,7 +186,7 @@ func (w CommandWitness) RecordWrites() func() []string {
 		defer held.Unlock()
 		told = append(told, fmt.Sprintf("%d %s", answer.status, answer.code.Name()))
 	})
-	w.writes.Store(recording)
+	GoingWritesOf(w.Server).Put(recording)
 	return func() []string {
 		held.Lock()
 		defer held.Unlock()

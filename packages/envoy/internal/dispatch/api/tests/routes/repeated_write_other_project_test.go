@@ -315,9 +315,9 @@ func proposeParentMove(t *testing.T, w testserver.CommandWitness, issue, parent 
 		"project": apitest.CommandWitnessProject, "title": "Harbour route",
 	}, "")
 	apitest.RequireCommandStatus(t, "file the harbour route", harbour, http.StatusCreated)
-	change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
-		"issue": issue, "parent": apitest.DecodeBody[struct{ Key string }](t, harbour).Key,
-	})}
+	change := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{
+		"parent": apitest.DecodeBody[struct{ Key string }](t, harbour).Key,
+	})
 	path, _ := w.Propose(t, "Move the ferry route under the harbour route", change)
 	return path
 }

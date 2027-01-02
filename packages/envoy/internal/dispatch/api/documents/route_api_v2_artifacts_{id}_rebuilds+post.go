@@ -7,11 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Rebuild the history of", Words: map[string]string{"delete_count": "count of deletes", "markdown": "text"}, Example: "rebuild the history of the spec"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/rebuilds", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Rebuild a document history ygo cannot load (the person scope) {markdown?}: the history is replaced " +

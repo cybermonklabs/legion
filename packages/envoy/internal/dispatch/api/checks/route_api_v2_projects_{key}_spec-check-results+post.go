@@ -23,9 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			specResultProofText + " 502 GITHUB_UNREADABLE when GitHub does not answer the read of the spec files or the " +
 			"workflow file: the result was not judged, and the job writes it again. " +
 			specResultKeptText,
-		Handler:     (&Server{Server: s}).recordSpecCheckResultV2,
-		GoingExempt: "only a CI job's results token writes it, and the going loop acts as an agent session",
-		Resource:    "spec-check-results", Kind: routing.KindCollection, Key: "{id}",
+		Handler:  (&Server{Server: s}).recordSpecCheckResultV2,
+		Resource: "spec-check-results", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: specCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,

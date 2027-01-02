@@ -8,7 +8,8 @@ import (
 )
 
 // WriteClass identifies what a plan row changes. CreatePlain creates an issue
-// without an initial document or message.
+// without an initial document or message. Call is a call of the dispatch tool,
+// which the server's catalogue describes.
 type WriteClass string
 
 const (
@@ -17,38 +18,19 @@ const (
 	Claim        WriteClass = "claim"
 	CreatePlain  WriteClass = "create_plain"
 	DocumentEdit WriteClass = "document"
+	Call         WriteClass = "call"
 )
 
 const (
 	issueClaim      = Issue + "/claim"
-	issuePatch      = http.MethodPatch + " " + Issue
-	claimIssue      = http.MethodPut + " " + issueClaim
-	releaseIssue    = http.MethodDelete + " " + issueClaim
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
 	commentFollower = "/api/v2/comments/{id}/followers/{session_id}"
-	suggestionState = "/api/v2/comments/{id}/state"
 )
 
 type fieldWrite struct {
 	class     WriteClass
 	routes    []Route
 	unplanned []Route
-}
-
-func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	return Tool{Spec: spec, Routes: write.routes, Class: write.class}
-}
-
-// Writes lists typed write metadata for planning in generated tool order. It
-// grants no route access and is not part of the agent's read catalogue.
-func Writes() []Tool {
-	writes := make([]Tool, 0, len(fieldWrites))
-	for _, spec := range toolspec.DispatchTools {
-		if write, found := fieldWrites[spec.Name]; found {
-			writes = append(writes, write.tool(spec))
-		}
-	}
-	return writes
 }
 
 var endedCloseMembers = func() map[string]Member {
@@ -71,7 +53,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: CreatePlain,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
-			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
 		}},
 	},
 	"dispatch_issue_update": {
@@ -83,7 +64,6 @@ var fieldWrites = map[string]fieldWrite{
 			},
 			{
 				Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-				Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
 				Members: map[string]Member{
 					"before": {To: "rank.before"},
 					"after":  {To: "rank.after"},
@@ -96,7 +76,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_add"},
 		}},
 	},
@@ -104,7 +83,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_remove"},
 		}},
 	},
@@ -114,11 +92,9 @@ var fieldWrites = map[string]fieldWrite{
 			{
 				Method: http.MethodDelete, Pattern: issueClaim,
 				Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: GuardTrue{},
-				UndoRoutes: []string{claimIssue},
 			},
 			{
 				Method: http.MethodPut, Pattern: issueClaim, Path: map[string]string{"key": "issue"},
-				UndoRoutes: []string{releaseIssue},
 			},
 		},
 	},
@@ -127,7 +103,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Link,
 		routes: []Route{{
 			Method: http.MethodPut, Pattern: askFollower,
-			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+			Path: map[string]string{"id": "ask", "session_id": CallerSession},
 		}},
 		unplanned: []Route{{
 			Method: http.MethodPut, Pattern: commentFollower,
@@ -138,7 +114,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Link,
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
-			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+			Path: map[string]string{"id": "ask", "session_id": CallerSession},
 		}},
 		unplanned: []Route{{
 			Method: http.MethodDelete, Pattern: commentFollower,
@@ -150,14 +126,11 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
-				Relations:  []string{"owned_by", "anchored_to", "mentions"},
-				Members:    suggestMembers,
-				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
+				Members: suggestMembers,
 			},
 			{
 				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},
-				Relations: []string{"owned_by", "anchored_to", "mentions"},
-				Members:   suggestMembers,
+				Members: suggestMembers,
 			},
 		},
 	},
@@ -165,8 +138,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: DocumentEdit,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
-			Members:   map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
+			Members: map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
 		}},
 	},
 }

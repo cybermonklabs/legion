@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,21 +44,22 @@ func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	t.Parallel()
 	t.Run("ordered_split_with_selective_approval_and_real_reversal", func(t *testing.T) {
-		w := testserver.NewCommandWitness(t)
+		logged, logger := apitest.ServerLog()
+		w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.Logger = logger })
 		parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 		first := w.NewChild(t, "Dock timetable", parent)
 		second := w.NewChild(t, "Crew rota", parent)
 		omitted := w.NewChild(t, "Maintenance schedule", parent)
 		before := w.Issues(t)
 		create := func(title string) agentwire.PlanChange {
-			return agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
-			})}
+			})
 		}
 		move := func(issue string, slot int) agentwire.PlanChange {
-			return agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{slot}, Arguments: apitest.CommandJSON(t, map[string]string{
-				"issue": issue, "parent": fmt.Sprintf("$%d", slot),
-			})}
+			change := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"parent": fmt.Sprintf("$%d", slot)})
+			change.Needs = []int{slot}
+			return change
 		}
 		path, client := w.Propose(t, "Split the ferry work and update the schedule title",
 			create("Dock work"), move(first, 0), create("Crew work"), move(second, 2),
@@ -77,11 +79,21 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		apitest.RequireCommandStatus(t, "approve selected rows via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1, 2, 3, 6},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 4},
-				Tool: "dispatch_issue", Arguments: create("Maintenance work").Arguments},
+				Tool: agentwire.ToolDispatch, Arguments: create("Maintenance work").Arguments},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 5},
-				Tool: "dispatch_issue_update", Arguments: move(omitted, 4).Arguments},
+				Tool: agentwire.ToolDispatch, Arguments: move(omitted, 4).Arguments},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 6},
-				Tool: "dispatch_issue_update", Arguments: apitest.E4Rename(t, first, "Unapproved replacement title").Arguments})
+				Tool: agentwire.ToolDispatch, Arguments: apitest.E4Rename(t, first, "Unapproved replacement title").Arguments})
+		var refusedRows []string
+		for line := range strings.Lines(logged.String()) {
+			if strings.Contains(line, `msg="dispatch: the server refused a command-bar write outside its approved plan"`) && strings.Contains(line, "run="+plan.Run+" ") {
+				_, row, _ := strings.Cut(strings.TrimSpace(line), " row=")
+				refusedRows = append(refusedRows, row)
+			}
+		}
+		if slices.Sort(refusedRows); !slices.Equal(refusedRows, []string{"0", "4", "5", "6"}) {
+			t.Fatalf("the server's log records refused writes of rows %v, want row 0, which Propose sends before the approval, and the three refused rows 4, 5 and 6", refusedRows)
+		}
 
 		applied := w.Issues(t)
 		if len(applied) != len(before)+2 {
@@ -142,9 +154,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			t.Fatalf("Undo must restore both moves, close both creates and keep Bob's title: %+v", undone)
 		}
 		var posts int
-		if err := w.Db.Pool.QueryRow(t.Context(), `select
-			(select count(*) from messages where issue_key in ($1, $2)) +
-			(select count(*) from comments where issue_key in ($1, $2))`, dock.Key, crew.Key).Scan(&posts); err != nil || posts != 0 {
+		if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key in ($1, $2)`, dock.Key, crew.Key).Scan(&posts); err != nil || posts != 0 {
 			t.Fatalf("closing the two created issues must not post: count=%d err=%v", posts, err)
 		}
 	})
@@ -225,13 +235,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		child := w.NewChild(t, "Put the fare chart at the gangway", parent)
 		destination := w.NewChild(t, "Passenger communications", parent)
 		const title = "Test the emergency navigation beacon"
-		add := map[string]string{"project": apitest.CommandWitnessProject, "parent": parent, "title": title}
+		add := map[string]any{"project": apitest.CommandWitnessProject, "parent": parent, "title": title}
+		moved := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": destination})
+		moved.Needs = []int{0}
 		path, client := w.Propose(t, "Create a beacon test, then move the fare chart",
-			agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, add)},
-			agentwire.PlanChange{
-				Tool: "dispatch_issue_update", Needs: []int{0},
-				Arguments: apitest.CommandJSON(t, map[string]string{"issue": child, "parent": destination}),
-			})
+			apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", add), moved)
 		plan := w.ReadPlan(t, path)
 		review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 		apitest.RequireCommandStatus(t, "approve the create and its dependent move via PUT /api/v2/going-runs/{id}/plan-review", review, http.StatusOK)
@@ -316,9 +324,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		root := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route ownership")
 		child := w.NewChild(t, "Harbour route ownership", root)
 		before := w.Issues(t)
-		change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
-			"issue": root, "parent": child,
-		})}
+		change := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"parent": child})
 		path, client := w.Propose(t, "Move the ferry route under its harbour child", change)
 		plan := w.ReadPlan(t, path)
 		apitest.RequireCommandStatus(t, "approve the parent move", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
@@ -356,6 +362,77 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		w.Unchanged(t, before)
 	})
+}
+
+// TestAnApprovedRowRunsOnlyAsItWasApproved sends, as the worker, the next approved row in its order
+// with another value, with another target and with another tool. The row is approved and its turn has
+// come, so only the comparison with the approved row can refuse these calls: each is refused for that
+// reason and writes nothing. The row as it was approved then runs.
+func TestAnApprovedRowRunsOnlyAsItWasApproved(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	dock := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Dock timetable")
+	crew := w.NewChild(t, "Crew rota", dock)
+	bystander := w.NewChild(t, "Maintenance schedule", dock)
+	path, client := w.Propose(t, "Rename the dock timetable and the crew rota",
+		apitest.E4Rename(t, dock, "Winter timetable"), apitest.E4Rename(t, crew, "Winter rota"))
+	plan := w.ReadPlan(t, path)
+	if plan.State != "waiting" || len(plan.Rows) != 2 {
+		t.Fatalf("the plan is %+v; want its two rows waiting", plan)
+	}
+	apitest.RequireCommandStatus(t, "approve both rows", w.Review(t, path, plan,
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+	runAsApproved := func(row agentwire.PlanRun) {
+		t.Helper()
+		result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		if err != nil || result.Status < 200 || result.Status >= 300 || result.Cut {
+			t.Fatalf("approved row %d, sent as it was approved: HTTP %d %s, %v", row.Row, result.Status, result.Body, err)
+		}
+		body := apitest.CommandJSON(t, map[string]any{
+			"call":   map[string]any{"tool": row.Tool, "arguments": row.Arguments},
+			"result": fmt.Sprintf("step %d, call 1: status %d\n%s", step, result.Status, result.Body),
+		})
+		if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Kind: agentwire.StepTool, Body: body}); err != nil {
+			t.Fatalf("save the result of row %d: %v", row.Row, err)
+		}
+		step++
+	}
+	runAsApproved(run.Rows[0])
+	apitest.E4IssueTitle(t, w.Alice, dock, "", "Winter timetable")
+
+	next := run.Rows[1]
+	const mismatch = "the tool and arguments must match the approved row"
+	for i, sent := range []struct {
+		what      string
+		tool      string
+		arguments json.RawMessage
+	}{
+		{"another value", next.Tool, apitest.E4Rename(t, crew, "Unapproved rota").Arguments},
+		{"another target", next.Tool, apitest.E4Rename(t, bystander, "Winter rota").Arguments},
+		{"another tool", "dispatch_whoami", next.Arguments},
+	} {
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: i + 2, Kind: agentwire.KindRoute, Row: &next.PlanRow, Tool: sent.tool, Arguments: sent.arguments})
+		if err == nil || !strings.Contains(err.Error(), apicode.AgentWriteNotApproved.FrameName()) || !strings.Contains(err.Error(), mismatch) {
+			t.Errorf("approved row %d, sent in its turn with %s, is answered HTTP %d %s, %v; want %s: %s",
+				next.Row, sent.what, answer.Status, answer.Body, err, apicode.AgentWriteNotApproved.FrameName(), mismatch)
+		}
+		apitest.E4IssueTitle(t, w.Alice, crew, "", "Crew rota")
+		apitest.E4IssueTitle(t, w.Alice, bystander, "", "Maintenance schedule")
+	}
+	if tries := w.ReadPlan(t, path).Rows[1].Tries; tries != 0 {
+		t.Fatalf("approved row %d, refused as not approved 3 times, reads %d tries of its change; want 0, as it was not sent", next.Row, tries)
+	}
+
+	runAsApproved(next)
+	apitest.E4IssueTitle(t, w.Alice, crew, "", "Winter rota")
+	apitest.E4IssueTitle(t, w.Alice, bystander, "", "Maintenance schedule")
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func approvedSuggestions(t *testing.T, w testserver.CommandWitness, documents ...testserver.CommandDocumentFixture) (path string, client agentwire.Client, calls []agentwire.CallRequest) {
@@ -402,12 +479,7 @@ func documentBeside(t *testing.T, f testserver.CommandDocumentFixture, name stri
 	}](t, created).Artifact.ID}
 }
 
-type rowEnding struct {
-	answer agentwire.CallAnswer
-	err    error
-}
-
-func (e rowEnding) requireCarriedOut(t *testing.T) {
+func (e e4PlanCallResult) requireCarriedOut(t *testing.T) {
 	t.Helper()
 	if e.err != nil || e.answer.Status != http.StatusCreated {
 		t.Fatalf("an approved row on a busy issue answered HTTP %d %s, %v; want it carried out", e.answer.Status, e.answer.Body, e.err)
@@ -427,6 +499,29 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 		}
 	}
 	return 0
+}
+
+func TestAnEditedTitleOfANewIssueIsTheTitleItIsFiledWith(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	const planned, edited = "Test the navigation beacon", "Test the beacon at the harbour mouth"
+	add := map[string]any{"project": apitest.CommandWitnessProject, "title": planned, "spec": "Run the beacon for ten minutes."}
+	path, client := w.Propose(t, "Create a beacon test", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", add))
+	plan := w.ReadPlan(t, path)
+	if row := plan.Rows[0]; row.Class != "create_plain" || !slices.Contains(row.Editable, "title") || !strings.Contains(string(row.After), `"spec":"Run the beacon for ten minutes."`) {
+		t.Fatalf("the new issue's row is %q with editable %v and after %s, want a create that shows its spec and whose title the review may change", row.Class, row.Editable, row.After)
+	}
+	review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true, Values: map[string]string{"title": edited}})
+	apitest.RequireCommandStatus(t, "approve the new issue with its title edited", review, http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	var titles []string
+	for _, issue := range w.Issues(t) {
+		titles = append(titles, issue.Title)
+	}
+	if !slices.Contains(titles, edited) || slices.Contains(titles, planned) {
+		t.Fatalf("the project holds %q, want the edited title %q and not the planned one", titles, edited)
+	}
 }
 
 func awaitConnections(t *testing.T, database *store.Store, what string, want int32) {
@@ -480,11 +575,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 					return waiting, waiting == test.waiting-1
 				})
 			}
-			ended := make(chan rowEnding, 1)
-			go func() {
-				answer, err := client.Call(t.Context(), calls[0])
-				ended <- rowEnding{answer, err}
-			}()
+			ended := e4CallPlanAsynchronously(t.Context(), client, calls[0])
 			still := func() {
 				select {
 				case early := <-ended:
@@ -534,11 +625,11 @@ func TestARowThatOutwaitedItsLimitIsCarriedOutOnTheIssueThatItFindsThen(t *testi
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 	row := run.Rows[0]
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
-	ended := make(chan rowEnding, 1)
+	ended := make(chan e4PlanCallResult, 1)
 	go func() {
 		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-		ended <- rowEnding{answer, err}
+		ended <- e4PlanCallResult{answer, err}
 	}()
 	testwait.Until(t, "the busy issue to refuse a try of the row", func() (int, bool) {
 		select {
@@ -589,12 +680,9 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 
 	testserver.AwaitSettled(t, w.Db, artifacts...)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), first.Issue)
-	ended := make(chan rowEnding, rows)
+	ended := make([]<-chan e4PlanCallResult, 0, len(calls))
 	for _, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended <- rowEnding{answer, err}
-		}()
+		ended = append(ended, e4CallPlanAsynchronously(t.Context(), client, call))
 	}
 	type waitingRows struct {
 		InMemory    int
@@ -612,8 +700,8 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	})
 	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
-	for range rows {
-		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
+	for _, row := range ended {
+		testwait.Receive(t, "an approved row to end", row).requireCarriedOut(t)
 	}
 	for index, plan := range plans {
 		if state := plan(); state != "done" {
@@ -637,7 +725,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	limits.Wait = 200 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), documents[0].Issue)
-	ended := []chan rowEnding{make(chan rowEnding, 1), make(chan rowEnding, 1)}
+	ended := make([]<-chan e4PlanCallResult, len(calls))
 	refusedAgain := func(more int) {
 		t.Helper()
 		before := refusedTurns(t, registry, "expired")
@@ -654,10 +742,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 		})
 	}
 	for index, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended[index] <- rowEnding{answer, err}
-		}()
+		ended[index] = e4CallPlanAsynchronously(t.Context(), client, call)
 		refusedAgain(index + 1)
 	}
 	hold.Release()
@@ -832,6 +917,42 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
+}
+
+// A write the command bar sends in the server carries no credential of its own, so however long it
+// waits before its body is read, past the age at which a person's own write resolves its credential
+// again, it lands: the approved row, and the Undo of that row.
+func TestABarWriteWhoseBodyIsReadLateStillLands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		undo bool
+	}{{"the_approved_row", false}, {"its_undo", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const check = time.Second
+			pauses := clocktest.New(time.Now())
+			late := &lapsingStatement{at: 1, within: func(ctx context.Context) bool {
+				_, sent := core.GoingWriteCheck(ctx)
+				return sent
+			}}
+			late.lapse = func() { pauses.Advance(check + time.Nanosecond) }
+			f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t,
+				testserver.TestServerOptions{Clock: pauses, CredentialCheck: check, Tracer: late}))
+			late.armed.Store(!tc.undo)
+			plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
+			f.RequireSuggestions(t, 1, 1)
+			if tc.undo {
+				late.armed.Store(true)
+				apitest.RequireCommandStatus(t, "undo the row whose write was read late",
+					apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run), http.StatusOK)
+				f.RequireSuggestions(t, 1, 0)
+			}
+			if late.seen.Load() == 0 {
+				t.Fatal("no write of the command bar sent a statement, so none was read late")
+			}
+		})
+	}
 }
 
 // The undo of a row that a later writer changed restores nothing and only keeps its receipt. A busy

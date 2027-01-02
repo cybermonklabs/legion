@@ -42,6 +42,7 @@ import (
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -50,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -188,7 +188,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ConstraintReadForTest{}, Field: "TakenWhere", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
 	{
-		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
+		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id} and the turns of GET /api/v2/going-conversations/{id}", Only: nil},
 	{Row: nodes.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: nodes.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
@@ -300,10 +300,10 @@ var plainTextFields = []plainTextField{
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
 	{core.HeldMessages{}, "Reason", plainFixedWord},
-	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
 	{goingrun.Run{}, "StopReason", plainProgramWords},
+	{going.GoingConversationForTest{}, "StopReason", plainProgramWords},
 	{issuewire.RankUnread{}, "Reason", plainProgramWords},
 	{legion.RankUnread{}, "Reason", plainProgramWords},
 	{core.LegionBoardColumnForTest{}, "Label", plainProgramWords},
@@ -318,7 +318,6 @@ var plainTextFields = []plainTextField{
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
-	{toolspec.ToolField{}, "Description", plainProgramWords},
 	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
 	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},
 	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},
@@ -335,6 +334,9 @@ var plainTextFields = []plainTextField{
 	{core.LegionIssueReadForTest{}, "Error", plainProgramWords},
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
+	{goingplan.Source{}, "Words", "the words of a record that a plan row quotes as where its value came from, drawn as a plain quote"},
+	{goingapi.Value{}, "Label", plainProgramWords},
+	{inbox.MeInboxPlanForTest{}, "Words", plainUndrawn},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
 	{issues.CheckInView{}, "Prompt", plainUndrawn},
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},

@@ -82,8 +82,8 @@ type CommentList struct {
 type CommentListCache struct {
 	Limit int64 `json:"-" dispatch:"private"`
 
-	mu      sync.Mutex
-	held    int64
+	Mu      sync.Mutex                       `json:"-" dispatch:"private"`
+	Held    int64                            `json:"-" dispatch:"private"`
 	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
 	Order   *list.List                       `json:"-" dispatch:"private"`
 	evicted int
@@ -103,8 +103,8 @@ func (c *CommentListCache) Get(key CommentListKey) *CommentList {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
 	element, held := c.Items[key]
 	if !held {
 		return nil
@@ -118,8 +118,8 @@ func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 		return
 	}
 	size := commentListEntrySize(key, kept)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
 	element, held := c.Items[key]
 	switch {
 	case size > c.Limit && held:
@@ -127,15 +127,15 @@ func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 	case size > c.Limit:
 	case held:
 		entry := element.Value.(*commentListEntry)
-		c.held += size - entry.size
+		c.Held += size - entry.size
 		entry.list, entry.size = kept, size
 		c.Order.MoveToFront(element)
 	default:
 		key.Owner, key.Filter = strings.Clone(key.Owner), strings.Clone(key.Filter)
 		c.Items[key] = c.Order.PushFront(&commentListEntry{key: key, list: kept, size: size})
-		c.held += size
+		c.Held += size
 	}
-	for c.held > c.Limit {
+	for c.Held > c.Limit {
 		c.drop(c.Order.Back())
 	}
 	if c.evicted > 0 && 2*c.evicted >= len(c.Items) {
@@ -146,7 +146,7 @@ func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 func (c *CommentListCache) drop(element *list.Element) {
 	entry := c.Order.Remove(element).(*commentListEntry)
 	delete(c.Items, entry.key)
-	c.held -= entry.size
+	c.Held -= entry.size
 	c.evicted++
 }
 
@@ -160,9 +160,9 @@ func (c *CommentListCache) renewItems() {
 }
 
 func (c *CommentListCache) NearlyFull() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.held >= c.Limit/4*3
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	return c.Held >= c.Limit/4*3
 }
 
 func (l *CommentList) ContinuedBy(now CommentListStamp, marked []CommentListMark) bool {

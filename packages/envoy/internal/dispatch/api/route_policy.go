@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -20,6 +19,9 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
 		codes = append(codes, CallerCodes()...)
+	}
+	if p.RefusesClosedOwner {
+		codes = append(codes, apicode.IssueClosed, apicode.IssueNotFound)
 	}
 	if facts.BodyNamesWriter || facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
@@ -79,8 +81,8 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	}
 }
 
-func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
+func planWritePolicy(route core.ApiRoute, planWrites map[[2]string]bool, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
+	if policy == nil || route.Method == http.MethodGet || !planWrites[[2]string{route.Method, route.Pattern}] {
 		return policy
 	}
 	planned := *policy

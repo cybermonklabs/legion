@@ -13,11 +13,13 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -110,18 +112,21 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 type ComponentsInputForTest = ComponentsInput
 
 type GoingRouteMutationFieldsForTest struct {
-	Following *bool
-	Item      string
-	Keep      func(context.Context, pgx.Tx, GoingKept) error
-	Sequence  *int
-	Session   string
+	Item     string
+	Keep     func(context.Context, pgx.Tx, GoingKept) error
+	Sequence *int
 }
 
 func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{Following: f.Following, Item: f.Item, Keep: f.Keep, Sequence: f.Sequence, Session: f.Session}
+	return &GoingRouteMutation{Item: f.Item, Keep: f.Keep, Sequence: f.Sequence}
 }
 
 var CutTextForTest = CutText
+
+type DeciderFieldsForTest struct {
+	Model   agentloop.Model
+	Timeout time.Duration
+}
 
 var DeclaredRouteForTest = declaredRoute
 
@@ -205,8 +210,6 @@ var EveryReaderForTest = EveryReader
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
-type GoingActionV2ForTest = GoingActionV2
-
 type GoingEventForTest = GoingEvent
 
 type GoingGrantFieldsForTest struct {
@@ -221,6 +224,10 @@ const GoingGrantSignInForTest = GoingGrantSignIn
 var GoingMutationForTest = GoingMutation
 
 func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
+
+func GoingRunReadersByRunForTest(v *GoingRunReaders) map[string]int { return v.byRun }
+
+func GoingRunReadersMuForTest(v *GoingRunReaders) *sync.Mutex { return &v.mu }
 
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
@@ -549,6 +556,7 @@ type ServerFieldsForTest struct {
 	BroadcastResolveBudget time.Duration
 	DeploysRefusal         string
 	Deps                   Deps
+	GoingAPI               goingapi.Catalogue
 	Lifetime               context.Context
 	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest

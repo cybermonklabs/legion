@@ -16,6 +16,8 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
+type BlockEditsResponseForTest = blockEditsResponse
+
 func CompareVersionsForTest(ctx context.Context, before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
 	return compareVersions(ctx, before, after, comparisonHooks{reads: reads})
 }
@@ -23,6 +25,8 @@ func CompareVersionsForTest(ctx context.Context, before, after versions.Stored, 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }
 
 const DocumentRepairsMetricForTest = documentRepairsMetric
+
+type EditedBlockForTest = editedBlock
 
 var ErrSocketNotAdmittedForTest = errSocketNotAdmitted
 

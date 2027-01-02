@@ -42,3 +42,7 @@ func (*serverTestHooks) RunAfterRoomReadStart() {}
 func (*serverTestHooks) RunAfterRoomReadAnswer() {}
 
 func (*serverTestHooks) RunAfterHeartbeatCheck() {}
+
+func (*Server) aroundNewIssueSettings(read func(context.Context) (NewIssueSettings, error)) func(context.Context) (NewIssueSettings, error) {
+	return read
+}

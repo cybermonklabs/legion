@@ -12,11 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
+	return readEventsOn(ctx, deps.Store.Pool, deps, ids)
+}
+
+func readEventsOn(ctx context.Context, db store.Queryer, deps Deps, ids []int64) ([]*batchEvent, error) {
+	rows, err := db.Query(ctx, `
 		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),

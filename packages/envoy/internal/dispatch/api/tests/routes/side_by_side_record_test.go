@@ -672,7 +672,7 @@ func withinRuns(steps []testserver.TourStep) []testserver.TourStep {
 				request.As = testserver.TourPerson("alice")
 			}
 			run := tour.GoingRequestOf(t, request.As)
-			apitest.RunWindowAhead(t, tour.Database, run)
+			apitest.RunLeaseAhead(t, tour.Database, run)
 			header := http.Header{contracts.GoingRunHeader: {run}}
 			maps.Copy(header, request.Header)
 			request.Header = header

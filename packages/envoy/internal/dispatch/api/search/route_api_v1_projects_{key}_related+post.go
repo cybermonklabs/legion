@@ -31,7 +31,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).postRelated(arg0, arg1)
 	},
 	OwnerRules:     []store.OwnerRule{store.OwnerWeighsRelatedTerms},
-	GoingExempt:    core.GoingWriteNoToolYet,
 	Successor:      core.SuccessorIs(http.MethodPost, "/projects/{key}/related-searches"),
 	WriteClass:     routing.ScopeProject,
 	DelegationRead: true,

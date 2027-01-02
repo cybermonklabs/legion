@@ -1,0 +1,69 @@
+package question
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestAQuestionThatAlsoAsksHowManyAreOpenIsGivenTheServersOpenCount(t *testing.T) {
+	const (
+		closedInNovember = "/api/v2/issues?closed_from=2026-11-01T00%3A00%3A00Z&closed_to=2026-12-01T00%3A00%3A00Z&limit=1&offset=0&project=OPS"
+		openOfOps        = "/api/v2/issues?limit=1&offset=0&open=true&project=OPS"
+	)
+	for _, c := range []struct {
+		name  string
+		also  float64
+		reads bool
+	}{
+		{name: "the decision says it also asks", also: 0.9, reads: true},
+		{name: "the decision is in doubt", also: 0.4, reads: true},
+		{name: "control: the decision says it does not ask", also: 0.1},
+	} {
+		run := opsRun(1203, "Of OPS, 926 are open and 11 closed in November.")
+		run.reads[closedInNovember] = `{"items":[],"total":11}`
+		run.reads[openOfOps] = `{"items":[],"total":926}`
+		run.yes = map[string]bool{aspectListing: true, aspectCount: true}
+		run.nouls = map[string]float64{pickAlsoOpen: c.also}
+		run.picks = map[string]string{pickShape: shapeNumber, pickGroup: "none", pickLabel: "any", pickAssignee: "any", pickStatus: "any",
+			pickScope: "OPS", pickSpan: "2026-11", pickWhen: "closed"}
+		if _, err := Answer(t.Context(), run, Request{Words: "how many open issues does OPS have, and how many closed in November", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		facts := factsOf(run)
+		if !strings.Contains(facts, ": 11.") {
+			t.Errorf("%s: the count of the issues closed in November is not given:\n%.3000s", c.name, facts)
+		}
+		lines := strings.Split(facts, "\n")
+		given := slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, ": 926") && strings.Contains(line, "1203") })
+		if got := slices.Contains(readPaths(run), openOfOps) && given; got != c.reads {
+			t.Errorf("%s: the server's count of the open issues of OPS is read and given with all 1203 issues %t, want %t: %v\n%.3000s", c.name, got, c.reads, readPaths(run), facts)
+		}
+	}
+}
+
+func TestTheNameOfTheProjectAskedAboutIsNoLabel(t *testing.T) {
+	row := func(n int, labels string) string {
+		return fmt.Sprintf(`{"key":"OPS-%d","title":"issue %d","status":"todo","priority":2,"labels":[%s],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}`, n, n, labels)
+	}
+	for _, c := range []struct {
+		name, label string
+		counted     int
+	}{
+		{name: "the project's name", label: "operations", counted: 2},
+		{name: "control: the label the question calls a label", label: labelCalled + "operations", counted: 1},
+	} {
+		run := opsRun(2, "There are some.")
+		run.lists = append([]func(string) (string, bool){servedList("/api/v2/issues", []string{"", "project=OPS"}, []string{row(1, `"operations"`), row(2, "")})}, run.lists...)
+		run.yes = map[string]bool{aspectListing: true, aspectCount: true}
+		run.picks = map[string]string{pickShape: shapeNumber, pickGroup: "none", pickLabel: c.label, pickAssignee: "any", pickStatus: "any",
+			pickScope: "OPS", pickSpan: "none", pickWhen: "created"}
+		if _, err := Answer(t.Context(), run, Request{Words: "how many issues of Operations are labelled operations", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		if facts := factsOf(run); !strings.Contains(facts, fmt.Sprintf(": %d.", c.counted)) {
+			t.Errorf("%s: the facts give no count of %d issues:\n%.3000s", c.name, c.counted, facts)
+		}
+	}
+}

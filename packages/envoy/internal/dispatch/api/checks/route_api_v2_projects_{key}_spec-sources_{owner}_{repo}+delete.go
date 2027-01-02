@@ -5,10 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Stop taking approved specs from", Heading: "Stop taking approved specs from {owner}/{repo} for {key}", Words: goingSourceWords, Example: "stop taking the approved specs of WEB from acme/specs"},
+
 		Method: http.MethodDelete, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightProjectSettingsForAPI,
 		Description: "Remove a repository from a project's spec sources, a bearer naming its session in the session " +

@@ -33,7 +33,7 @@ func SettledVersionNumber(ctx context.Context, q core.Queryer, artifactID string
 	return *latest, nil
 }
 
-func versionOfText(ctx context.Context, q core.Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
+func VersionOfText(ctx context.Context, q core.Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
 	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
 }
 

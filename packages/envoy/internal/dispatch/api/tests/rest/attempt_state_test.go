@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -242,24 +243,27 @@ func TestACommandRowRefusedAfterAConflictKeepsNoEffect(t *testing.T) {
 	w := testserver.NewHookedCommandWitness(t)
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	const title = "Spring timetable of the northern dock"
-	path, client := w.Propose(t, "Create the dock's timetable", agentwire.PlanChange{Tool: "dispatch_issue",
-		Arguments: apitest.CommandJSON(t, map[string]string{"project": apitest.CommandWitnessProject, "title": title})})
+	path, client := w.Propose(t, "Create the dock's timetable", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": title}))
 	plan := w.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the create", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 
-	var other string
-	attempts := refuseOneCommit(t, w.Server, http.MethodPost+" /api/v2/issues", func() {
-		other = w.NewChild(t, title, parent)
-	})
+	attempts := refuseOneCommit(t, w.Server, http.MethodPost+" /api/v2/issues", func() {})
 	row := run.Rows[0]
-	result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	if err != nil || result.Status != http.StatusConflict {
-		t.Fatalf("the create, whose title another person took after its first commit, answered %d %s, %v, want 409", result.Status, result.Body, err)
+	call := func() (agentwire.CallAnswer, error) {
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 	}
-	if ran := attempts(); len(ran) != 2 {
-		t.Fatalf("the create ran %d times, want 2: %+v", len(ran), ran)
+	_, err := call()
+	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
+	if ran := attempts(); len(ran) != 1 {
+		t.Fatalf("the first try of the create ran %d times, want once: %+v", len(ran), ran)
+	}
+	other := w.NewChild(t, title, parent)
+	result, err := call()
+	if err != nil || result.Status != http.StatusConflict {
+		t.Fatalf("the create, whose title another person took after its first try, answered %d %s, %v, want 409", result.Status, result.Body, err)
 	}
 	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
 	if err != nil || len(landings) != 1 {
@@ -299,15 +303,16 @@ func TestAnUndoNamesWhatItsLastAttemptDidToASuggestion(t *testing.T) {
 	res := apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run)
 
 	apitest.RequireCommandStatus(t, "undo the run", res, http.StatusOK)
-	if ran := attempts(); len(ran) != 2 {
-		t.Fatalf("the rejection ran %d times, want 2: %+v", len(ran), ran)
+	if ran := attempts(); len(ran) != 1 {
+		t.Fatalf("the refused try of the rejection ran %d times, want once, as the Undo sends it again itself: %+v", len(ran), ran)
 	}
 	if suggestion := f.ReadSuggestion(t, id).Suggestion; suggestion == nil || suggestion.Accepted == nil || *suggestion.Accepted {
 		t.Fatalf("the undo left the reopened suggestion %+v, want it rejected", suggestion)
 	}
-	want := []goingplan.UndoField{apigoing.UndoneGoingFieldForTest("suggestion")}
+	want := []goingplan.UndoField{apigoing.UndoneGoingFieldForTest("anchor"), apigoing.UndoneGoingFieldForTest("body"), apigoing.UndoneGoingFieldForTest("suggestion"),
+		{Field: "comment", Beside: true, Message: "rejected; the suggestion stays in the conversation as rejected"}}
 	if undo := apitest.DecodeBody[goingplan.Undo](t, res); len(undo.Lines) != 1 || !slices.Equal(undo.Lines[0].Fields, want) {
-		t.Errorf("the undo names %+v, want the suggestion reversed: %s", undo.Lines, res.Body)
+		t.Errorf("the undo names %+v, want the fields of the suggestion reversed and the comment kept as rejected: %s", undo.Lines, res.Body)
 	}
 }
 

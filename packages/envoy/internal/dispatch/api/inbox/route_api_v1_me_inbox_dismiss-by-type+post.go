@@ -16,8 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).dismissInboxByType(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	WriteClass:  routing.ScopeSession,
+	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: inboxDismissResponse{}, Request: inboxTypedDismissRequest{},
 	},

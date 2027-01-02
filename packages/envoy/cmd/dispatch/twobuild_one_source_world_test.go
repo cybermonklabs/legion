@@ -30,6 +30,8 @@ const (
 
 const oneSourceAnswer = "The handover is on the board today. "
 
+const oneSourceRunWords = "Sort the board."
+
 const oneSourceQuote = "The quoted sentence stands here."
 
 const oneSourceSpec = "The spec opens with prose.\n\n" + oneSourceQuote + "\n\n" +
@@ -42,6 +44,7 @@ type oneSourceServers struct {
 	ctx          context.Context
 	env          map[string]string
 	model        *oneSourceModel
+	decisions    *plannerDecisions
 	older, newer *dispatchProcess
 }
 
@@ -52,11 +55,12 @@ func newOneSourceServers(t *testing.T) *oneSourceServers {
 	answers := &oneSourceModel{held: map[string]chan struct{}{}}
 	service := httptest.NewServer(answers)
 	t.Cleanup(service.Close)
+	t.Cleanup(answers.hold(oneSourceRunWords))
 	key := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(key, []byte("card-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &oneSourceServers{builds: builds, ctx: testwait.Context(t), model: answers, env: map[string]string{
+	return &oneSourceServers{builds: builds, ctx: testwait.Context(t), model: answers, decisions: newPlannerDecisions(t), env: map[string]string{
 		commandBarModel + "KIND":              "anthropic",
 		commandBarModel + "ENDPOINT":          service.URL,
 		commandBarModel + "DEPLOYMENT":        cardTestModel,
@@ -79,7 +83,12 @@ func (s *oneSourceServers) startOlder(t *testing.T) {
 
 func (s *oneSourceServers) startNewer(t *testing.T) {
 	t.Helper()
-	s.newer = s.builds.startCurrent(t, s.named(oneSourceNewer))
+	env := s.named(oneSourceNewer)
+	env["DISPATCH_DECISION_MODEL"] = "jev-latest"
+	env["DISPATCH_DECISION_MODEL_ENDPOINT"] = s.decisions.url
+	env["DISPATCH_DECISION_MODEL_TOKEN_FILE"] = writeFile(t, "decision-token", "one-source-bearer")
+	env["SSL_CERT_FILE"] = s.decisions.roots
+	s.newer = s.builds.startCurrent(t, env)
 }
 
 func (s *oneSourceServers) stopNewer(t *testing.T) {
@@ -460,6 +469,9 @@ func (w *oneSourceWorld) readItem(p *dispatchProcess, item oneSourceItem) (any, 
 	case "queued run":
 		var run oneSourceQueuedRun
 		err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)
+		if run.State == "working" {
+			run.State = "queued"
+		}
 		value, id = run, run.ID
 	}
 	if err == nil && id != item.id {

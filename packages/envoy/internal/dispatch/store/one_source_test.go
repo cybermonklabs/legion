@@ -52,7 +52,7 @@ func statedColumns() map[string]columnsOfTable {
 			columnRowAccess: "project_key",
 		}},
 		"going_requests": {derivation: "going_request_copies", columns: map[string]string{
-			columnOnlyHere: "id cancelled_at",
+			columnOnlyHere: "id cancelled_at lease_ends_at",
 			columnDerived:  "author project",
 			columnGoes:     "words created_at ends_at card_person",
 			columnLater:    "asked_by",
@@ -65,7 +65,7 @@ func statedColumns() map[string]columnsOfTable {
 		}},
 		"going_runs": {derivation: "going_run_copies", columns: map[string]string{
 			columnOnlyHere: "id words context issues finished_at continues level mode state stop_reason shape lease_token lease_owner lease_ends_at budget_used kills kind line client " +
-				"caller_kind caller_id first_step_at first_text_at",
+				"caller_kind caller_id first_step_at first_text_at copied_repositories claim_alone",
 			columnDerived: "author_login created_at conversation_id",
 			columnLater:   "asked_by",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +

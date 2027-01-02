@@ -532,11 +532,3 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &doesNotFit) ||
 		errors.As(err, &missing)
 }
-
-func IsProposalRefusal(err error) bool {
-	var malformed *ErrInvalidPrecondition
-	var stale *ErrPreconditionFailed
-	var ambiguous *pmdoc.ErrTargetAmbiguous
-	return isEditRefusal(err) || errors.Is(err, ErrInvalidMarkdown) ||
-		errors.As(err, &malformed) || errors.As(err, &stale) || errors.As(err, &ambiguous)
-}

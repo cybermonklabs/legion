@@ -293,7 +293,7 @@ func commandBarSteps() []oneSourceStep {
 	queue := func(label, continues string) func(*oneSourceWorld, *dispatchProcess) error {
 		return func(w *oneSourceWorld, p *dispatchProcess) error {
 			return w.create(p, "queued run", label, w.person("asker"), "/api/v2/going-runs", map[string]any{
-				"words": "Sort the board.", "context": map[string]string{"project": w.project}, "continues": w.ids[continues],
+				"words": oneSourceRunWords, "context": map[string]string{"project": w.project}, "continues": w.ids[continues],
 			})
 		}
 	}

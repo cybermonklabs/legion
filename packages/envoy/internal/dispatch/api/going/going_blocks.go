@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller core.ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -30,7 +29,7 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 		if result.Unread != "" || result.NotWhole != "" || result.Status/100 != 2 {
 			continue
 		}
-		if refusal := a.checkSavedRead(ctx, caller, request.Run, result.Tool, result.Arguments, result.Body, checked); refusal != nil {
+		if refusal := a.checkSavedRead(ctx, caller, request.Run, result.Tool, result.Arguments, checked); refusal != nil {
 			return agentwire.CallAnswer{}, refusal
 		}
 	}
@@ -77,8 +76,8 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		result := going.Result{Step: *step, Call: saved.Call, Tool: saved.Tool, Arguments: saved.Arguments, Status: saved.Status, Body: saved.Body}
 		switch {
 		case saved.Cut:
-			result.NotWhole = fmt.Sprintf("was cut by the server at %d bytes, and what it held past them is not saved; a narrower read, which answers fewer rows, is %s",
-				agentwire.CallBodyLimit, narrowerGoingRead(saved.Tool))
+			result.NotWhole = fmt.Sprintf("was cut by the server at %d bytes, and what it held past them is not saved; a narrower read answers fewer rows, such as one item in place of the whole list",
+				agentwire.CallBodyLimit)
 		case saved.Shortened:
 			result.NotWhole = "holds only the first bytes of it you were given, which is all the step saved"
 		}
@@ -96,18 +95,4 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		return nil, nil
 	}
 	return results, nil
-}
-
-func narrowerGoingRead(tool string) string {
-	for _, spec := range toolspec.DispatchTools {
-		if spec.Name != tool {
-			continue
-		}
-		fields := make([]string, len(spec.Arguments))
-		for i, field := range spec.Arguments {
-			fields[i] = field.Name
-		}
-		return agentwire.NarrowerRead(tool, fields)
-	}
-	return agentwire.NarrowerRead(tool, nil)
 }

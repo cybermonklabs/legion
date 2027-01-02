@@ -49,7 +49,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/credential-requests": { under: "pending" },
   "/deploys": { under: "deploys" },
   "/events": { v1: "/events/log" },
-  "/going-actions": { v1: "/going/catalogue", under: "actions" },
   "/issues": {
     under: "issues",
     query: {

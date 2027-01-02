@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -35,7 +36,7 @@ import (
 const (
 	e4PlanWords = "Rename the ferry issues"
 	e4PlanPath  = "/people/e4-raw-path-marker"
-	e4PlanBlock = "e4-raw-selection-marker"
+	e4PlanBlock = "dispatch://FERRY-1/spec#b-e4-raw-selection-marker"
 )
 
 func e4StartRun(t *testing.T, mux http.Handler, db *store.Store, login string) string {
@@ -137,7 +138,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 	var numbers []int32
 	var titles, states []string
 	if err := db.Pool.QueryRow(t.Context(), `select array_agg(row order by row),
-		array_agg(change->'arguments'->>'title' order by row), array_agg(state order by row)
+		array_agg(change->'arguments'->'body'->>'title' order by row), array_agg(state order by row)
 		from going_plan_rows where run_id = $1 and plan = 1`, id).Scan(&numbers, &titles, &states); err != nil ||
 		!slices.Equal(numbers, []int32{0, 1}) || !slices.Equal(titles, []string{firstNew, secondNew}) || !slices.Equal(states, []string{"waiting", "waiting"}) {
 		t.Fatalf("stored rows: numbers=%v titles=%v states=%v err=%v", numbers, titles, states, err)
@@ -158,7 +159,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 		t.Errorf("owner plan GET has no version: %s", res.Body)
 	}
 	for _, row := range view.Rows {
-		if row.Tool != "dispatch_issue_update" || row.State != "waiting" {
+		if row.Tool != agentwire.ToolDispatch || row.State != "waiting" {
 			t.Errorf("owner plan GET returned wrong tool or non-pending row: %s", res.Body)
 		}
 	}
@@ -304,12 +305,8 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	}
 	id := e4StartRun(t, mux, db, "bob")
 	client, req := testserver.E4Lease(t, served, id)
-	args, err := json.Marshal(map[string]any{"issue": issue, "blocked_by": []string{added}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	req.Proposal = &agentwire.PlanProposal{Summary: "Add the visible blocker", Changes: []agentwire.PlanChange{
-		{Tool: "dispatch_issue_blocker_add", Arguments: args},
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{added}}),
 	}}
 	read := func() agentwire.CallAnswer {
 		t.Helper()
@@ -413,8 +410,9 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	get = apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
 	var renamed struct {
 		Rows []struct {
-			Fields                   []string
-			Arguments, Before, After struct {
+			Fields        []string
+			Arguments     struct{ Body map[string][]string }
+			Before, After struct {
 				Needs     []string
 				BlockedBy []string `json:"blocked_by"`
 			}
@@ -423,13 +421,14 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &renamed) != nil || len(renamed.Rows) != 1 {
 		t.Fatalf("opening a plan kept with needs: %d %s", get.Code, get.Body)
 	}
-	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || !slices.Equal(row.Arguments.Needs, []string{added}) ||
+	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || len(row.Arguments.Body) != 1 || !slices.Equal(row.Arguments.Body["needs_add"], []string{added}) ||
 		!slices.Equal(row.Before.Needs, []string{kept}) || !slices.Equal(row.After.Needs, []string{kept, added}) ||
-		row.Arguments.BlockedBy != nil || row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
+		row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
 		t.Errorf("a plan kept with needs must be answered under that name: %s", get.Body)
 	}
 	var before, after, arguments []byte
-	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
+	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after',
+		jsonb_build_object('blocked_by', change->'arguments'->'body'->'needs_add')
 		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after, &arguments); err != nil {
 		t.Fatal(err)
 	}
@@ -508,13 +507,8 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	testserver.SeedMember(t, db, deps, "bob", "full", "")
 	id := e4StartRun(t, mux, db, "bob")
 	client, req := testserver.E4Lease(t, served, id)
-	args, err := json.Marshal(map[string]string{"issue": issue})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the visible issue", Changes: []agentwire.PlanChange{
-		{Tool: "dispatch_claim", Arguments: args},
-	}}
+	claim := apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the visible issue", Changes: []agentwire.PlanChange{claim}}
 
 	packet, err := json.Marshal(req)
 	if err != nil {
@@ -558,10 +552,6 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 		t.Fatalf("close without changing Bob's visibility: %d %s", closed.Code, closed.Body)
 	}
 	e4RequireProjectAccess(t, served, "bob", "TAKE", true)
-	fresh := req
-	fresh.Step++
-	freshReply, err := client.Call(ctx, fresh)
-	e4RequirePlanRefusal(t, freshReply, err, apicode.AgentCallRefused.FrameName(), "")
 
 	replay, err := client.Call(ctx, req)
 	var answer agentwire.PlanAnswer
@@ -570,10 +560,8 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 		t.Errorf("visible closed issue did not replay the saved claim: status=%d body=%s err=%v", replay.Status, replay.Body, err)
 	} else {
 		row := answer.Rows[0]
-		var replayArgs map[string]string
-		if row.Row != 0 || row.Tool != "dispatch_claim" || row.Item != issue || !slices.Equal(row.Fields, []string{"claim"}) ||
-			string(row.Now) != "null" || len(row.Waits) != 0 ||
-			json.Unmarshal(row.Arguments, &replayArgs) != nil || !reflect.DeepEqual(replayArgs, map[string]string{"issue": issue}) {
+		if row.Row != 0 || row.Tool != agentwire.ToolDispatch || row.Item != issue || !slices.Equal(row.Fields, []string{"claim"}) ||
+			string(row.Now) != "null" || len(row.Waits) != 0 || !goingplan.SameValue(row.Arguments, claim.Arguments) {
 			t.Errorf("retry returned a different claim from the unread proposal: %s", replay.Body)
 		}
 	}
@@ -1023,8 +1011,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			base := storetest.Open(t)
-			// Waiting for the wall clock can time out the blocked insert before it reaches the lease recheck.
-			apitest.SeedExec(t, base, "install the plan lease clock", `
+			apitest.SeedExec(t, base, "install the plan lease clock, since waiting for the wall clock can time out the blocked insert before the lease recheck", `
 				create schema e4_plan_clock;
 				create table e4_plan_clock.moment (stamp timestamptz not null);
 				insert into e4_plan_clock.moment values (pg_catalog.clock_timestamp());

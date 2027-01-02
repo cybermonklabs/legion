@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -26,11 +27,24 @@ func (s *Server) TrackWriteCredential(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+var errGoingWriteUnchecked = errors.New("the command bar sent a write that hands over no check of its credential at commit")
+
 func (s *Server) WithWriteCredentialCheck(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		held := core.WriteCredentialOf(r.Context())
-		if held == nil || core.GoingMutation(r.Context()) != nil {
+		atCommit, sent := core.GoingWriteCheck(r.Context())
+		switch {
+		case core.GoingMutation(r.Context()) != nil || held == nil && !sent:
 			next(w, r.WithContext(store.WithoutBeforeWrite(r.Context())))
+			return
+		case sent && atCommit == nil:
+			s.WriteHandlerError(w, r, errGoingWriteUnchecked)
+			return
+		case sent:
+			if held == nil {
+				held = &core.WriteCredential{Header: w.Header()}
+			}
+			next(w, r.WithContext(store.WithBeforeWrite(r.Context(), nil, goingWriteAtCommit(r, held, atCommit))))
 			return
 		}
 		check := func(ctx context.Context) (func(), error) {
@@ -57,6 +71,15 @@ func (s *Server) WithWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			return committed, nil
 		}
 		next(w, r.WithContext(store.WithBeforeWrite(r.Context(), check, s.askAtCommit(held, r))))
+	}
+}
+
+func goingWriteAtCommit(r *http.Request, held *core.WriteCredential, atCommit store.BeforeCommit) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := atCommit(ctx, tx); err != nil {
+			return core.RefuseWrite(r.Context(), held, err)
+		}
+		return nil
 	}
 }
 

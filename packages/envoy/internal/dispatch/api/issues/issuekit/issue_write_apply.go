@@ -232,6 +232,7 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
+	core.GoingMutation(ctx).Withdrew(key, w.prepared.closingAsks.AskIDs())
 	w.changing.appended = append(w.changing.appended, w.rows.gateEvents...)
 	reopened := w.prepared.above.keys()
 	if w.decided.reopening {
@@ -418,6 +419,7 @@ func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
 			return nil, err
 		}
 		w.changing.appended = append(w.changing.appended, stopEvents...)
+		core.GoingMutation(ctx).Stopped(key, recipients)
 	}
 	return nil, nil
 }
@@ -444,6 +446,7 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 	}
 	w.above = issueWriteAbove{moved: moved, comments: comments}
 	w.changing.appended = append(w.changing.appended, aboveEvents...)
+	core.GoingMutation(ctx).Reopened(key, w.prepared.above.keys())
 	if w.decided.reopening {
 		now := w.server.CheckInClock().Now()
 		for _, opened := range append([]string{key}, w.prepared.above.keys()...) {

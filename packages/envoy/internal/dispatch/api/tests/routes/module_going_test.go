@@ -23,6 +23,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
 	}}},
 	"POST /api/v2/going-requests": {postCall: noObject},
+	"POST /api/v2/going-lines":    {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{

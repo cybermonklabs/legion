@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
@@ -32,13 +33,23 @@ func SameValue(a, b json.RawMessage) bool {
 }
 
 func SameBefore(a, b Observation) bool {
-	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
+	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted && sameDocument(a.Document, b.Document) &&
 		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(inIssueFields(a.Before), inIssueFields(b.Before))
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
-// own earlier rows wrote is no change to it.
-func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+// own earlier rows wrote is no change to it, under each name its record holds a member by, whichever
+// route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared
+// unless an earlier row of its plan that can change it (movesAlso) landed.
+func SameSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
+	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
+		return landing.Plan == plan.Number && landing.Row < row.Number && landing.Row < len(plan.Rows) && movesAlso(plan.Rows[landing.Row])
+	}) {
+		return false
+	}
+	if IsCall(row.Tool) && !row.Kept() {
+		return sameCallSinceShown(catalogue, row, now, plan, landings)
+	}
 	shown := row.Observation
 	if SameBefore(shown, now) {
 		return true
@@ -51,13 +62,7 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil {
 			continue
 		}
-		if slices.Contains(effect.Fields, "priority") || slices.Contains(effect.Fields, "parent") {
-			for _, derived := range []string{"resolved_priority", "priority_from"} {
-				if _, holds := before[derived]; holds {
-					before[derived] = live[derived]
-				}
-			}
-		}
+		followInheritedPriority(before, live, row.Item, effect)
 		if effect.Item != row.Item {
 			continue
 		}
@@ -74,6 +79,11 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 			}
 		}
 	}
+	for field, value := range wroteBefore(catalogue, row, plan, landings) {
+		if _, holds := before[field]; holds {
+			before[field] = value
+		}
+	}
 	if row.Class == goingtools.Claim {
 		shown.Before, _ = json.Marshal(shown.Claim)
 	}
@@ -81,6 +91,33 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		shown.Before, _ = json.Marshal(before)
 	}
 	return SameBefore(shown, now)
+}
+
+func followInheritedPriority(before, live map[string]json.RawMessage, item string, effect *Effect) {
+	if _, holds := before["resolved_priority"]; !holds {
+		return
+	}
+	var source, now *string
+	_ = json.Unmarshal(before["priority_from"], &source)
+	_ = json.Unmarshal(live["priority_from"], &now)
+	var written *int
+	wrote := slices.Contains(effect.Fields, "priority") && json.Unmarshal(effect.After["priority"], &written) == nil
+	from := func(key *string) bool { return key != nil && *key == effect.Item }
+	follow := func(resolved, origin json.RawMessage) {
+		before["resolved_priority"], before["priority_from"] = resolved, origin
+	}
+	switch {
+	case effect.Item == item && slices.Contains(effect.Fields, "parent"),
+		wrote && written == nil && (effect.Item == item || from(source)):
+		follow(live["resolved_priority"], live["priority_from"])
+	case slices.Contains(effect.Fields, "parent") && source != nil && (now == nil || *now != *source):
+		follow(live["resolved_priority"], live["priority_from"])
+	case wrote && effect.Item == item:
+		follow(effect.After["priority"], json.RawMessage("null"))
+	case wrote && (from(source) || from(now)):
+		origin, _ := json.Marshal(effect.Item)
+		follow(effect.After["priority"], origin)
+	}
 }
 
 func (r Row) Change() agentwire.PlanChange {
@@ -118,7 +155,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 		if err != nil {
 			return Plan{}, false, changeError(i, row.Tool, err)
 		}
-		if !SameBefore(row.Observation, shown) {
+		if !SameBefore(row.Observation, shown) || row.Also != shown.Also {
 			fresh.Rows[i].Observation = shown
 			changed = true
 		}
@@ -136,6 +173,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 			}
 		}
 		edited.State, edited.Observation = "approved", shown
+		edited.Was = row.Was
 		next.Rows[i] = edited
 	}
 	if changed {
@@ -168,88 +206,47 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if len(values) == 0 {
 		return row, nil
 	}
-	if row.Class == goingtools.DocumentEdit {
-		return Row{}, refusal("a changed document operation needs a new proposal and review")
+	if !IsCall(row.Tool) {
+		return Row{}, boundRowRefusal(row)
 	}
-	tool, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
-	}
-	_, named := values[blockersField]
-	if _, kept := values[keptBlockersField]; named && kept {
-		return Row{}, refusal("%q and %q name one field of this row", blockersField, keptBlockersField)
-	}
-	for shown, raw := range values {
-		key := IssueField(shown)
-		if _, known := args[key]; !known {
-			return Row{}, refusal("%q is not shown on this row", shown)
-		}
-		switch key {
-		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
-			return Row{}, refusal("%q cannot be changed in a review", key)
-		}
-		if SameValue(args[key], raw) {
-			continue
-		}
-		if hasSymbolicIssue(args[key]) {
-			return Row{}, refusal("%q is bound to a create in this plan", key)
-		}
-		value, err := decodeArguments(append(append([]byte(`{"value":`), raw...), '}'))
-		if err != nil || hasSymbolicIssue(value["value"]) {
-			return Row{}, refusal("%q cannot set a new symbolic dependency in a review", key)
-		}
-		args[key] = value["value"]
-	}
-	if err := checkArguments(tool, args); err != nil {
-		return Row{}, err
-	}
-	changes := make([]agentwire.PlanChange, len(earlier))
-	for i := range earlier {
-		changes[i] = earlier[i].Change()
-	}
-	if err := checkIssueRefs(tool, args, row.Needs, changes); err != nil {
-		return Row{}, err
-	}
-	row.Arguments, err = json.Marshal(args)
-	return row, err
-}
-
-func hasSymbolicIssue(value json.RawMessage) bool {
-	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
-	for {
-		if decoder.PeekKind() == jsontext.KindBeginObject {
-			if decoder.SkipValue() != nil {
-				return false
-			}
-			continue
-		}
-		token, err := decoder.ReadToken()
-		if err != nil {
-			return false
-		}
-		if token.Kind() == jsontext.KindString {
-			if _, found := issueRef(token.String()); found {
-				return true
-			}
-		}
-	}
+	return editCall(row, values)
 }
 
 // ResolveCreates uses only keys attached to committed creates of this plan.
 func ResolveCreates(row Row, created map[int]string) (Row, error) {
-	_, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
+	if !IsCall(row.Tool) {
+		return row, boundRowRefusal(row)
 	}
-	err = rewriteIssueRefs(args, row.Tool, func(create int) (string, error) {
-		if key := created[create]; key != "" {
-			return key, nil
-		}
-		return "", refusal("required create row %d did not create an issue", create)
-	})
+	return resolveCallCreates(row, created)
+}
+
+// movesAlso says whether a row, where it landed, can change what else a later row of its plan does
+// (Also): the open questions, the claim and the open issues under an issue that a change of the
+// issue counts, and the thread or the comments and questions anchored in the blocks that a comment
+// or a block edit counts. A row can that writes an ask, a claim, a comment that stands, a document,
+// the state, status, labels or parent of an issue, or a new issue, or that writes a new comment in a
+// thread, under an ask or on a quote. Another row, such as a new comment on an issue or a message,
+// cannot.
+func movesAlso(row Row) bool {
+	call, err := parseCall(row.Arguments)
 	if err != nil {
-		return Row{}, err
+		return false
 	}
-	row.Arguments, err = json.Marshal(args)
-	return row, err
+	segments := strings.Split(strings.TrimPrefix(call.Path, "/api/v2/"), "/")
+	switch {
+	case slices.Contains(segments, "asks"), slices.Contains(segments, "claim"), segments[0] == "comments":
+		return true
+	case slices.Contains(segments, "comments"):
+		return call.Body["reply_to"] != nil || call.Body["ask_id"] != nil || call.Body["anchor"] != nil
+	case segments[0] == "artifacts", segments[0] == "issues" && len(segments) == 1:
+		return true
+	case segments[0] == "issues" && len(segments) == 3:
+		return segments[2] == "state" || segments[2] == "close"
+	case segments[0] == "issues" && len(segments) == 2:
+		return slices.ContainsFunc([]string{"status", "labels", "labels_add", "labels_remove", "parent"}, func(member string) bool {
+			_, set := call.Body[member]
+			return set
+		})
+	}
+	return false
 }

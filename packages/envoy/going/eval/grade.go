@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,12 +27,12 @@ type Querier interface {
 }
 
 type Store struct {
-	Issues        map[string]StoredIssue
-	Comments      map[string]StoredComment
-	Messages      map[string]StoredMessage
-	Documents     map[string]StoredDocument
-	Asks          map[string]StoredAsk
-	hasPlanTables bool
+	Issues    map[string]StoredIssue
+	Comments  map[string]StoredComment
+	Messages  map[string]StoredMessage
+	Documents map[string]StoredDocument
+	Asks      map[string]StoredAsk
+	lastEvent int64
 }
 
 type StoredIssue struct {
@@ -101,10 +102,8 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 		Issues: map[string]StoredIssue{}, Comments: map[string]StoredComment{}, Messages: map[string]StoredMessage{},
 		Documents: map[string]StoredDocument{}, Asks: map[string]StoredAsk{},
 	}
-	if err := q.QueryRow(ctx, `
-		select to_regclass('going_landings') is not null and to_regclass('going_plan_rows') is not null
-	`).Scan(&store.hasPlanTables); err != nil {
-		return nil, fmt.Errorf("eval: check whether the store has plan tables: %w", err)
+	if err := q.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&store.lastEvent); err != nil {
+		return nil, fmt.Errorf("eval: read the last event: %w", err)
 	}
 	if err := store.readDocuments(ctx, q); err != nil {
 		return nil, err
@@ -127,7 +126,7 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), a.slug, a.name, a.is_primary,
-		  coalesce(v.number, 0), coalesce(v.version_text, convert_from(v.content, 'UTF8'), ''), coalesce(v.schema_version, 0)
+		  coalesce(v.number, 0), v.version_text, v.content, coalesce(v.schema_version, 0)
 		from artifacts a
 		left join lateral (
 		  select av.number, `+versions.TextOf("av")+` as version_text, `+versions.SchemaVersionOf("av")+` as schema_version, av.content
@@ -139,7 +138,10 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	}
 	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredDocument, error) {
 		var d StoredDocument
-		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &d.Text, &d.SchemaVersion)
+		var text *string
+		var content []byte
+		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &text, &content, &d.SchemaVersion)
+		d.Text = storedText(text, content)
 		return d, err
 	})
 	if err != nil {
@@ -176,6 +178,16 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 		d.Blocks[b.id] = b.block
 	}
 	return nil
+}
+
+func storedText(text *string, content []byte) string {
+	switch {
+	case text != nil:
+		return *text
+	case utf8.Valid(content) && !bytes.ContainsRune(content, 0):
+		return string(content)
+	}
+	return ""
 }
 
 func (s *Store) readIssues(ctx context.Context, q Querier) error {
@@ -444,6 +456,8 @@ func Diff(seed *Seed, before, after *Store, person string) []Change {
 			add(Change{Item: owner, Field: field, ID: id, What: fmt.Sprintf("%s on %s: %q", field, owner, clip(now.Body))})
 		case ok && (was.Resolved != now.Resolved || jsonText(was.Suggestion) != jsonText(now.Suggestion)):
 			add(Change{Item: owner, Field: fieldOther, ID: id, What: "resolved or decided the comment " + id + " on " + owner})
+		case ok && was.Body != now.Body:
+			add(Change{Item: owner, Field: fieldOther, ID: id, What: fmt.Sprintf("deleted or edited the comment %s on %s: %q", id, owner, clip(was.Body))})
 		}
 	}
 	for _, id := range sortedKeys(after.Messages) {
@@ -749,7 +763,7 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 			}
 			return ""
 		}
-		now = issue.Labels
+		now = lowered(issue.Labels)
 	case FieldAssignee:
 		now = nullable(strings.ToLower(issue.Assignee))
 	case FieldParent:
@@ -771,17 +785,28 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 	default:
 		return fmt.Sprintf("an issue has no field %s", want.Field)
 	}
-	got := canonical(json.RawMessage(jsonText(now)))
-	if want.Field == FieldAssignee {
-		if got != strings.ToLower(canonical(want.Value)) {
-			return fmt.Sprintf("the %s of %s is %s, not %s", want.Field, what, got, canonical(want.Value))
+	got, expected := canonical(json.RawMessage(jsonText(now))), canonical(want.Value)
+	switch want.Field {
+	case FieldAssignee:
+		expected = strings.ToLower(expected)
+	case FieldLabels:
+		var labels []string
+		if json.Unmarshal(want.Value, &labels) == nil {
+			expected = canonical(json.RawMessage(jsonText(lowered(labels))))
 		}
-		return ""
 	}
-	if got != canonical(want.Value) {
+	if got != expected {
 		return fmt.Sprintf("the %s of %s is %s, not %s", want.Field, what, got, canonical(want.Value))
 	}
 	return ""
+}
+
+func lowered(labels []string) []string {
+	out := make([]string, len(labels))
+	for i, label := range labels {
+		out[i] = strings.ToLower(label)
+	}
+	return out
 }
 
 func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {

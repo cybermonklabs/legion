@@ -135,7 +135,7 @@ func (s *shotStatements) Watch() {
 	s.watching.Store(true)
 }
 
-func (s *shotStatements) stop() []string {
+func (s *shotStatements) Stop() []string {
 	s.watching.Store(false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -462,7 +462,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("the sign-in read %s: %v", route, err)
 		}
 		testwait.Returns(t, "the work the sign-in read "+route+" detached to end", api.ServerDetachedForTest(served).Wait)
-		ran := statements.stop()
+		ran := statements.Stop()
 		if !slices.ContainsFunc(ran, func(statement string) bool { return strings.Contains(statement, "from user_sessions") }) {
 			t.Errorf("the tracer saw no read of user_sessions among the %d statements %s ran: the cookie's resolution ran on a pool it does not watch", len(ran), route)
 		}
@@ -528,7 +528,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		client.Send(t, access.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
 		testwait.Returns(t, "the work the live view "+kind+" detached to end", api.ServerDetachedForTest(served).Wait)
-		ran := statements.stop()
+		ran := statements.Stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)
 		for _, violation := range violations {
 			t.Error(violation)
@@ -558,7 +558,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.CloseAndWait(t)
 	testwait.Returns(t, "the work the room's open and close detached to end", api.ServerDetachedForTest(served).Wait)
 	apitest.AwaitSettledOn(t, "the room's open and close to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
-	watched := statements.stop()
+	watched := statements.Stop()
 	if len(watched) == 0 {
 		t.Error("the tracer saw no statement while the room loaded: it did not see the room")
 	}
@@ -576,7 +576,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	apitest.AwaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", api.ServerDetachedForTest(served).Wait)
 	apitest.AwaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
-	edited := statements.stop()
+	edited := statements.Stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {
 		return strings.HasPrefix(violation, "the spec's room wrote doc_updates: ")
 	}) {

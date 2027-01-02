@@ -55,7 +55,7 @@ func GoingRequestBody(entry core.GoingAction, route core.GoingRoute, arguments g
 		}
 	}
 	if route.State != "" {
-		body["state"] = goingtools.ArgumentString(string(route.State))
+		body["state"], _ = json.Marshal(string(route.State))
 	}
 	return body
 }

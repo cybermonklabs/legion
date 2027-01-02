@@ -476,6 +476,7 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 	if selected == nil {
 		identities := w.Deps.Identity.(*CallerIdentity)
 		deps := (*api.ServerDepsForTest(w.Served))
+		deps.Decider, deps.ChangeWriter = &core.Decider{}, apitest.ScriptedTitles("")
 		deps.Identity = identities.Cookie
 		if name == "iap" {
 			deps.Identity = identities.Iap

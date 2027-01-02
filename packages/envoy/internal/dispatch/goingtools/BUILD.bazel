@@ -7,7 +7,7 @@ go_library(
     srcs = [
         "arguments.go",
         "reads.go",
-        "reads_testhooks.go",
+        "testhooks.go",
         "tools.go",
         "writes_fields.go",
     ],

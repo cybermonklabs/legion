@@ -713,6 +713,11 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
+func byKeyRead(texts map[string]string) []string {
+	return []string{lists.KeyStatementSettingsSetForTest(&lists.PageSummariesPlanForTest), texts["key_paged"],
+		lists.KeyStatementSettingsRestoreForTest(&lists.PageSummariesPlanForTest)}
+}
+
 func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isBeginStatement(s.Sent) })
@@ -1025,7 +1030,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			if routeStatus {
 				inTransaction = append(inTransaction, texts["route_status_continued"])
 			}
-			inTransaction = append(inTransaction, byKeyText)
+			inTransaction = append(inTransaction, byKeyRead(texts)...)
 			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus)
 			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
 			if r.stored && r.query.Has("priority") {
@@ -1267,7 +1272,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 					name := keyStatementName(prefix, false, false, false, routeStatus)
 					inTransaction := aroundKeyStatement(texts, name)
 					if len(apitest.DecodeV2IssueListPage(t, opted.resp).Items) > 0 {
-						inTransaction = append(inTransaction, texts["key_paged"])
+						inTransaction = append(inTransaction, byKeyRead(texts)...)
 					}
 					requireOneRead(t, label, opted.statements, inTransaction, routeStatus)
 				})
@@ -1510,7 +1515,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the close of %s was never committed before a read by key", closed)
 		}
-		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_project_continued"), byKeyText), closed, issues[closed].Status)
+		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_project_continued"), byKeyRead(texts)...), closed, issues[closed].Status)
 		if after := apitest.LoadStoredIssues(t, database)[closed]; after.ClosedAt == nil {
 			t.Fatalf("%s is still open after its close committed", closed)
 		}
@@ -1536,7 +1541,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the unpin of %s was never committed before a read by key", unpinned)
 		}
-		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_pinned_continued"), byKeyText), unpinned, issues[unpinned].Status)
+		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_pinned_continued"), byKeyRead(texts)...), unpinned, issues[unpinned].Status)
 	})
 
 	t.Run("route_status reads the roster once, before the transaction", func(t *testing.T) {
@@ -1568,7 +1573,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			t.Errorf("the first page called the listener %d times, want once", calls)
 		}
 		requireOneRead(t, "route_status=live", statements,
-			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), true)
+			append(append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"]), byKeyRead(texts)...), true)
 		requireSnapshot(t, continuationAnswer{resp: resp, statements: statements}, want, nil, "", "")
 	})
 
@@ -2634,7 +2639,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
 	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)
-	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), texts["key_paged"])
+	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), byKeyRead(texts)...)
 
 	byPersonalToken := httptest.NewRequest(http.MethodGet, first, nil)
 	byPersonalToken.Header.Set("Authorization", "Bearer "+personal)
@@ -2707,7 +2712,8 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 // first page with continuation=true sets for its own transaction (transactionSettingsText) to that
 // transaction, on a database whose own defaults differ from them: synchronous_commit on, and
 // plan_cache_mode force_generic_plan, so a connection that sets neither runs generic plans. For
-// each setting, the page's read by key, inside its transaction, runs under the page's value, and
+// each setting, the statement that sets the plan of the page's read by key, the first the page sends
+// after its batch, runs under the page's value inside its transaction, and
 // the pooled connection that ran the transaction reads the database's value again once the page
 // has answered (requireRestored). A setting made for the whole session would stay on that
 // connection for every later statement of the server, and fails the read: each setting's negative
@@ -2729,7 +2735,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 	}
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &apitest.FakeRoster{}))
 	pool := api.ServerDepsForTest(rig.served).Store.Pool
-	byKey := apitest.BuiltV2IssueListTexts(rig.served)["key_paged"]
+	byKeyPlan := lists.KeyStatementSettingsSetForTest(&lists.PageSummariesPlanForTest)
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	for _, row := range []struct {
 		name, baseline, during string
@@ -2750,7 +2756,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 				t.Helper()
 				var served atomic.Uint32
 				rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
-					if sql != byKey {
+					if sql != byKeyPlan {
 						return
 					}
 					served.Store(connection.PgConn().PID())
@@ -2836,7 +2842,7 @@ func readKeyPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn
 	return got
 }
 
-func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []apitest.SpeedStatement, keyText, set, restore string, baseline keyPlanSettings) {
+func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []apitest.SpeedStatement, keyText, byKeyText, set, restore string, baseline keyPlanSettings) {
 	t.Helper()
 	texts := make([]string, len(sent))
 	for i, statement := range sent {
@@ -2855,8 +2861,13 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 	if key < 0 || from < 0 || from+len(want) > len(texts) || !slices.Equal(texts[from:from+len(want)], want) {
 		t.Errorf("%s: sent\n%s\nwant, in this order,\n%s", label, abbreviatedAll(texts), abbreviatedAll(want))
 	} else {
+		byKey := slices.Index(texts, byKeyText)
+		byKeyOwn := func(index int) bool {
+			return byKey > 0 && (index == byKey-1 && texts[index] == lists.KeyStatementSettingsSetForTest(&lists.PageSummariesPlanForTest) ||
+				index == byKey+1 && texts[index] == lists.KeyStatementSettingsRestoreForTest(&lists.PageSummariesPlanForTest))
+		}
 		for index, text := range texts {
-			if (index < from || index >= from+len(want)) && strings.Contains(text, "set_config") {
+			if (index < from || index >= from+len(want)) && !byKeyOwn(index) && strings.Contains(text, "set_config") {
 				t.Errorf("%s: statement %d sent a settings statement outside the key statement's (%s)", label, index, abbreviatedStatement(text))
 			}
 		}
@@ -2875,7 +2886,8 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 // route_status, sends the planner's settings (work_mem and random_page_cost) and their restore; an
 // ancestor= first page sends neither. Each sends them in the batch that opens with the
 // asynchronous commit, and every statement of the request, its read by key among them, runs with
-// the values the connection held before the transaction (requirePlanPins). Its negative control
+// the values the connection held before the transaction (requirePlanPins); the read by key alone
+// sets one more setting, its generic plan, and restores it, right around itself. Its negative control
 // runs a scratch hook that turns enable_seqscan off right before readPageSummaries and requires
 // requirePlanPins to fail naming that statement.
 func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
@@ -2953,7 +2965,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 			if baseline != (keyPlanSettings{seqScan: "on", bitmapScan: "on", sort: "on", workMem: "4MB", randomPageCost: "4"}) {
 				t.Fatalf("connection baseline settings %+v, want the defaults", baseline)
 			}
-			requirePlanPins(t, row.name, observed, sent, keyText, row.settings[0], row.settings[1], baseline)
+			requirePlanPins(t, row.name, observed, sent, keyText, byKeyText, row.settings[0], row.settings[1], baseline)
 		})
 	}
 
@@ -2971,7 +2983,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 			}
 		})
 		failures := &collectedFailures{TB: t}
-		requirePlanPins(failures, "the control", observed, sent, keyText, pins[0], pins[1], baseline)
+		requirePlanPins(failures, "the control", observed, sent, keyText, byKeyText, pins[0], pins[1], baseline)
 		named := slices.ContainsFunc(failures.failures, func(failure string) bool {
 			return strings.Contains(failure, abbreviatedStatement(byKeyText))
 		})

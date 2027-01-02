@@ -30,10 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The broker's delegated token answers under the operation direct-reply, as the attempt's session, the " +
 			"role's live holder or the replier of an attempt kept for the role, with no error, command_outcome or " +
 			"follow_up. A process of a build that has no such route answers it as no route. " + definitionAnswerDescription,
-		Handler:     (&Server{Server: s}).answerDirectReply,
-		GoingExempt: core.GoingWriteNoToolYet,
-		Delegation:  core.DelegationDirectReplyForAPI,
-		Resource:    "direct-replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Handler:    (&Server{Server: s}).answerDirectReply,
+		Delegation: core.DelegationDirectReplyForAPI,
+		Resource:   "direct-replies", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: DirectReplyInput{}},
 		Query: commentRepliesV2Query{},
 		Shape: core.RouteShape{

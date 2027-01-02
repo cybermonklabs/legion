@@ -14,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,7 +134,7 @@ func TestTheRecorderHandsItsHandlerARequestWithNoBodyAsItCame(t *testing.T) {
 	t.Parallel()
 	recordStep(t, "", func(*store.Store) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			going.RequireAbsentReversalBodyForTest(w, r)
+			apigoing.RequireAbsentReversalBodyForTest(w, r)
 		}
 	}, func(_ *testing.T, _ *sideBySideRecording, send func(string, string, io.Reader)) {
 		send(http.MethodPut, "/reversal", nil)
@@ -316,10 +318,14 @@ func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
 }
 
 // A relation that names the run a write was made for is stored only by a write sent within a run,
-// which no step of the tour is.
+// which no step of the tour is. A write is within a run only while the run has no end, and the tour's
+// server, with no model, ends each run at once: so this tour answers with answerGoingOn, an answer
+// still going, which stores no end, so the run takes writes while its lease holds.
 func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	deps := api.ServerDepsForTest(tour.Served)
+	deps.Answerer, deps.Decider = answerGoingOn{}, core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second})
 	steps := withinRuns(testserver.WrittenSteps())
 	for _, sent := range []struct {
 		step   string
@@ -351,3 +357,7 @@ func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 		}
 	}
 }
+
+type answerGoingOn struct{}
+
+func (answerGoingOn) Run(context.Context, going.Request, func(going.Event) error) error { return nil }

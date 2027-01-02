@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -100,7 +101,7 @@ type RouteRow struct {
 	AbsentFields           []asof.AbsentField
 	Freshness              routing.Freshness
 	Deadline               time.Duration
-	GoingExempt            string
+	Going                  goingapi.Declared
 
 	By     CaseChoice
 	Cases  Cases

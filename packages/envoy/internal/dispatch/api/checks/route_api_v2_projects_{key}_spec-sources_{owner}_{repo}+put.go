@@ -5,11 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Take approved specs from", Heading: "Take approved specs from {owner}/{repo} for {key}", Words: goingSourceWords, Example: "take the approved specs of WEB from acme/specs on the main branch"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightProjectSettingsForAPI,
 		Description: "Name a repository a spec source of a project, one whose approved spec of The Spec the project " +

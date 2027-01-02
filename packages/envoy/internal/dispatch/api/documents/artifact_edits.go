@@ -108,12 +108,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := core.GoingMutation(r.Context())
-	documentCtx, err = mutation.GuardDocument(documentCtx, artifact)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -202,18 +196,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		Written:         edit.Written,
 		UnguardedBlocks: edit.UnguardedBlocks,
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		if version == nil {
-			s.WriteHandlerError(w, r, core.ErrGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.Keep(ctx, tx, core.GoingKept{Status: http.StatusOK, Body: core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))})
-		}
-	}
 	s.PublishFirst(r.Context(), ledger, published...)
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

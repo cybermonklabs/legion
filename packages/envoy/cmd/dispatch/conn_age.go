@@ -34,6 +34,7 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 
 func newHTTPServer(handler http.Handler, observer *accesslog.Observer, answers httpanswer.Options) *http.Server {
 	answers.Clock = cmp.Or[clock.Clock](answers.Clock, clock.Real())
+	handler = testHookWrapServed(handler)
 	server := &http.Server{
 		Handler:           httpanswer.Wrap(maxConnAgeHandler(handler, maxConnAge, answers.Clock.Now), answers),
 		ConnContext:       connAcceptTime(answers.Clock.Now),

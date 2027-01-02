@@ -1,5 +1,19 @@
 package access
 
+// SessionProjectsSQL selects (session_id, project_key) for each project that Dispatch places a session of the text
+// array sessionsExpr in: the records of HiddenSessionClause, a session_projects pair, a session_reached_projects pair
+// and a credential the session used (agent_sessions). It reads tables that are closed to a request, so a statement that
+// holds it runs as their owner and gives back ids alone.
+func SessionProjectsSQL(sessionsExpr string) string {
+	return Marker + `SessionProjectsSQL */ select placed.session_id, placed.project_key from session_projects placed
+		where placed.session_id = any(` + sessionsExpr + `)
+	union all select reached.session_id, reached.project_key from session_reached_projects reached
+		where reached.session_id = any(` + sessionsExpr + `)
+	union all select used.id, held.project_key from agent_sessions used
+		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
+		where used.id = any(` + sessionsExpr + `) and held.project_key is not null`
+}
+
 // HiddenSessionClause passes a session that is not the viewer's own and that Dispatch knows to work
 // in a private project the viewer bound at viewerParam does not see, or to have reached it. A
 // session_projects pair, a session_reached_projects pair and a credential the session used

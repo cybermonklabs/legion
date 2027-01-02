@@ -3,11 +3,15 @@
 package apitest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,4 +65,20 @@ func StoreCIChecksMapWith(t *testing.T, database *store.Store, repo, commit stri
 	`, repo, blob, commit); err != nil {
 		t.Fatalf("point the CI checks map head of %s at its version at %s: %v", repo, commit, err)
 	}
+}
+
+type RequestStatements struct{ StatementCounter }
+
+func (c *RequestStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.StatementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *RequestStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.StatementCounter.TraceBatchStart(ctx, conn, data)
 }

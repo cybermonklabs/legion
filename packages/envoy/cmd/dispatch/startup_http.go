@@ -299,6 +299,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	registerRunMetrics(met, runFigures{background: state.background, documents: state.documentService, conditional: state.gitHubConditional})
 	state.sendLastStamps = startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
 	deregister := deregisterAfterDrain(clock.Real(), registration)
 	var exitDeadline time.Time
@@ -322,6 +323,9 @@ func (state *startupState) serve() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	state.awaitPrivateProjects()
+	if runner.recordJob(jobChangePlanner) {
+		state.startAgent()
+	}
 	if boot.MigrateStep {
 		state.observer.Mount(routes.TimedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -396,6 +400,7 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
 			{"background work of the API", background.Wait},
+			{"the command bar's agent work", state.waitAgent},
 			{jobs[jobIssueAskRepair].name + ", " + jobs[jobBootRepairs].name, repairWorkers.Wait},
 			{jobs[jobArchitectureImport].name, state.appCtx.Architecture().Close},
 			{jobs[jobKeywordFill].name, state.waitFill},

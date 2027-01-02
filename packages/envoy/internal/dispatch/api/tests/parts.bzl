@@ -226,6 +226,24 @@ _PARTS = {
     )
     for part in range(1, 7)
 } | {
+    # The going package's tests that main did not have, in parts of at most 75 s of measured case
+    # time each. going_test keeps main's tests, and the new ones of 20 s or more, in one shard.
+    "going_%d_test" % part: _part(
+        ["going_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for part in range(1, 15)
+} | {
     group + "_test": _part(
         [group],
         check = _SKIPS_CHECK,

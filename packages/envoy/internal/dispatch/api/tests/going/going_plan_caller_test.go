@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -28,6 +30,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const (
+	lastTryAtOnce = time.Nanosecond
+)
+
+type pauseDoing struct {
+	clock.Clock
+	do func()
+}
+
+func (c pauseDoing) Sleep(ctx context.Context, d time.Duration) error {
+	c.do()
+	return c.Clock.Sleep(ctx, d)
+}
 
 func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testing.T) {
 	t.Parallel()
@@ -45,21 +61,24 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 		t.Fatalf("write an element a newer build knows: %v", err)
 	}
 	path := w.ApproveClose(t, issue)
-	before := w.Issues(t)
-	w.PlannerCarriesOut(t, 0)
-	w.RequireStillApproved(t, path, before, "DOC_NEWER_CONTENT")
-
-	if err := service.Evict(t.Context(), document); err != nil {
-		t.Fatal(err)
-	}
-	if err := docs.AppendStoredChangeForTest(t.Context(), w.Db, document, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-		fragment.Delete(tx, fragment.Len()-1, 1)
-		return nil
-	}); err != nil {
-		t.Fatalf("remove the newer element: %v", err)
-	}
-	w.PlannerCarriesOut(t, 0)
+	answers := w.RecordWrites()
+	agent, run := w.PlannerClaims(t, lastTryAtOnce)
+	agent.Clock = pauseDoing{Clock: agent.Clock, do: func() {
+		if err := service.Evict(t.Context(), document); err != nil {
+			t.Error(err)
+		}
+		if err := docs.AppendStoredChangeForTest(t.Context(), w.Db, document, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+			fragment.Delete(tx, fragment.Len()-1, 1)
+			return nil
+		}); err != nil {
+			t.Errorf("remove the newer element: %v", err)
+		}
+	}}
+	agent.Work(t.Context(), run)
 	w.RequireClosedOnce(t, path, issue)
+	if told := answers(); len(told) != 2 || !strings.HasSuffix(told[0], " "+apicode.DocNewerContent.Name()) {
+		t.Fatalf("the route answered %q, want %s and then the close", told, apicode.DocNewerContent.Name())
+	}
 }
 
 func TestCommandBarClosesAnIssueOnceItsParentHoldsStill(t *testing.T) {
@@ -141,7 +160,7 @@ func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAg
 	}
 }
 
-func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
+func TestCommandBarFailsAChangeWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range approverStarts {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,14 +169,13 @@ func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfir
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := tc.approve(w, t, issue)
 			before := w.Issues(t)
-			apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-			w.LapseMembershipInWrites(t, 2)
+			w.LapseMembershipInWrites(t, agentwire.RowTries)
 			answers := w.RecordWrites()
-			w.PlannerCarriesOut(t, 0)
+			w.PlannerCarriesOut(t, lastTryAtOnce)
 			refused := "503 " + apicode.SigninUnavailable.Name()
-			w.RequireStillApproved(t, path, before, refused)
-			if told := answers(); len(told) != 2 || told[0] != refused || told[1] != refused {
-				t.Fatalf("the route answered %q, want %s on both tries", told, refused)
+			w.RequireSignInFailed(t, path, before, refused)
+			if told := answers(); len(told) != agentwire.RowTries || slices.ContainsFunc(told, func(answer string) bool { return answer != refused }) {
+				t.Fatalf("the route answered %q, want %s on each of the three tries", told, refused)
 			}
 		})
 	}
@@ -210,9 +228,9 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				}
 				testwait.Receive(t, "the planner to stop", done)
 			} else {
-				planner, run := w.PlannerClaims(t, time.Hour)
+				agent, run := w.PlannerClaims(t, time.Hour)
 				end()
-				going.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+				agent.Work(ctx, run)
 			}
 			w.Unchanged(t, before)
 			var state, reason, row string
@@ -223,13 +241,10 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			wantState, wantReason := "failed", apicode.AgentWriteNotApproved.FrameName()
-			if tc.browser {
-				wantState, wantReason = "stopped", going.GoingGrantSessionEndedForTest
-			}
-			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
-				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
-					state, reason, row, landings, wantState, wantReason)
+			ended, _ := going.GoingEndReasonForTest(going.GoingGrantSessionEndedForTest, "")
+			if state != "stopped" || reason != ended || row != "approved" || landings != 0 {
+				t.Fatalf("the run is %s %q, its change %s with %d landings; want it stopped %q, since the approval moved the run "+
+					"to the sign-in that ended, and the change unwritten", state, reason, row, landings, ended)
 			}
 			if told := answers(); slices.Contains(told, "503 "+apicode.SigninUnavailable.Name()) {
 				t.Fatalf("the route answered %q; an ended sign-in is no sign-in that could not be confirmed", told)
@@ -271,19 +286,21 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		name, words string
 		code        apicode.Code
 		state, told string
+		retry       bool
 	}{
-		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", ""},
-		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", ""},
-		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", ""},
-		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", ""},
-		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
-		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
-		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
-		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
-		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
-		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest},
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "done", "", false},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "done", "", false},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "done", "", false},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "done", "", false},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "done", "", false},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "done", "", false},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "done", "", false},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "done", "", false},
+		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", false},
+		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", false},
+		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else", false},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest, false},
+		{"STATE_STALE", "the issue's state moved", apicode.StateStale, "failed", "the issue's state moved", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,16 +308,24 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := w.ApproveClose(t, issue)
 			before := w.Issues(t)
-			writes := w.AnswerFirstWrite(tc.code, tc.words)
-			w.PlannerCarriesOut(t, 0)
-			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
-				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
+			writes := w.AnswerFirstWrites(1, tc.code, tc.words)
+			w.PlannerCarriesOut(t, lastTryAtOnce)
+			row, want := w.ReadPlan(t, path).Rows[0], int32(1)
+			if tc.state == "done" {
+				want = 2
+			}
+			if row.State != tc.state || row.Reason != tc.told || writes.Load() != want {
+				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after %d, since a refusal that may pass "+
+					"is tried again and only one that another try cannot change is kept", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told, want)
+			}
+			if row.Retry != tc.retry {
+				t.Fatalf("after %s the %s change says that asking again may pass: %t, want %t", tc.code.Name(), row.State, row.Retry, tc.retry)
+			}
+			if tc.state == "done" {
+				w.RequireClosedOnce(t, path, issue)
+				return
 			}
 			w.Unchanged(t, before)
-			if tc.state == "approved" {
-				w.PlannerCarriesOut(t, 0)
-				w.RequireClosedOnce(t, path, issue)
-			}
 		})
 	}
 }
@@ -313,7 +338,8 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 		reason      string
 	}{
 		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
-		{"a fault of the server", "internal server error", apicode.InternalError, "internal server error"},
+		{"a busy issue", "the issue is busy", apicode.EditQueueFull, "the issue is busy"},
+		{"a fault of the server", "internal server error", apicode.InternalError, going.GoingRowUnwrittenWordsForTest},
 		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
@@ -333,20 +359,16 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				path, _ := w.Propose(t, "close both", apitest.GoingClose(t, first), later)
 				apitest.RequireCommandStatus(t, "approve both closes", w.Review(t, path, w.ReadPlan(t, path),
 					apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
-				before := w.Issues(t)
 				w.AnswerWritesTo(first, refusal.code, refusal.words)
-				for range 2 {
-					w.PlannerCarriesOut(t, 0)
-					if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
-						t.Fatalf("before the last try the changes are %s and %s, want both approved", rows[0].State, rows[1].State)
-					}
-					w.Unchanged(t, before)
-				}
-				w.PlannerCarriesOut(t, 0)
+				w.PlannerCarriesOut(t, lastTryAtOnce)
 				rows := w.Reaches(t, path, "done").Plan.Rows
 				if rows[0].State != "failed" || rows[0].Reason != refusal.reason || rows[1].State != behind.state || rows[1].Reason != behind.reason {
 					t.Fatalf("after the last try the changes are %s %q and %s %q, want failed %q and %s %q",
 						rows[0].State, rows[0].Reason, rows[1].State, rows[1].Reason, refusal.reason, behind.state, behind.reason)
+				}
+				if !rows[0].Retry || rows[1].Retry {
+					t.Fatalf("after the last try the failed change says that asking again may pass: %t, and the %s one: %t; want true and false",
+						rows[0].Retry, rows[1].State, rows[1].Retry)
 				}
 				var closedFirst, closedSecond int
 				if err := w.Db.Pool.QueryRow(t.Context(), `select
@@ -363,16 +385,15 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	}
 }
 
-func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
+func TestCommandBarFailsAChangeWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	path := w.ApproveClose(t, issue)
 	before := w.Issues(t)
-	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 	w.AnswerWritesTo(issue, apicode.SigninUnavailable, "the sign-in could not be confirmed")
-	w.PlannerCarriesOut(t, 0)
-	w.RequireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	w.RequireSignInFailed(t, path, before, apicode.SigninUnavailable.Name())
 }
 
 func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *testing.T) {
@@ -380,19 +401,47 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	path := w.ApproveClose(t, issue)
-	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	routes, losing, writes := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux(), new(atomic.Int32)
+	routes, losing, writes := testserver.GoingWritesOf(w.Server).Handler(), http.NewServeMux(), new(atomic.Int32)
 	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
-		if writes.Add(1) > 1 {
+		if writes.Add(1) == agentwire.RowTries {
 			routes.ServeHTTP(httptest.NewRecorder(), r)
 		}
 		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
-	*api.ServerGoingWritesForTest(w.Server) = losing
-	w.PlannerCarriesOut(t, 0)
+	testserver.GoingWritesOf(w.Server).Put(losing)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
 	w.RequireClosedOnce(t, path, issue)
-	if writes.Load() != 2 {
-		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
+	if writes.Load() != agentwire.RowTries {
+		t.Fatalf("the planner sent %d writes, want two refused ones and the last", writes.Load())
+	}
+}
+
+// A keyed create keeps what it made in the transaction of its own write, so a create whose
+// answer the route lost still names the issue it filed, and its Undo closes that issue.
+func TestCommandBarNamesAndUndoesACreateWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	path, _ := w.Propose(t, "file the ferry work", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Ferry work"}))
+	apitest.RequireCommandStatus(t, "approve the create", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	routes, losing := testserver.GoingWritesOf(w.Server).Handler(), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(httptest.NewRecorder(), r)
+		core.WriteErrorForTest(out, r, apicode.KeyCommitted, "the write landed, but Dispatch lost its answer")
+	})
+	testserver.GoingWritesOf(w.Server).Put(losing)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	row := w.Reaches(t, path, "done").Plan.Rows[0]
+	made := w.Filed(t, "Ferry work")
+	if row.State != "done" || row.Reason != "" || row.Created != made.Key {
+		t.Fatalf("the create is %s %q and names %q, want done naming %s", row.State, row.Reason, row.Created, made.Key)
+	}
+	testserver.GoingWritesOf(w.Server).Put(routes)
+	w.RequireRunOffersUndo(t, path)
+	w.Undo(t, path, http.StatusOK)
+	if undone := w.Filed(t, "Ferry work"); undone.Status != "done" {
+		t.Fatalf("after the Undo %s is %s, want done", undone.Key, undone.Status)
 	}
 }
 
@@ -404,17 +453,17 @@ func TestCommandBarSkipsAChangeWhoseEarlierCreateMadeNoIssue(t *testing.T) {
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
 	child := w.NewChild(t, "Put the fare chart at the gangway", parent)
 	path, _ := w.Propose(t, "Create a beacon test, then move the fare chart under it",
-		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
-			"project": apitest.CommandWitnessProject, "parent": parent, "title": "Test the navigation beacon"})},
-		agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{0},
-			Arguments: apitest.CommandJSON(t, map[string]string{"issue": child, "parent": "$0"})})
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": apitest.CommandWitnessProject, "parent": parent, "title": "Test the navigation beacon"}),
+		agentwire.PlanChange{Tool: agentwire.ToolDispatch, Needs: []int{0}, Arguments: apitest.CommandJSON(t, map[string]any{
+			"method": http.MethodPatch, "path": "/api/v2/issues/" + child, "body": map[string]any{"parent": "$0"}})})
 	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
 		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 	before := w.Issues(t)
 	apitest.SeedExec(t, w.Db, "end the create with no issue", `update going_plan_rows set state = 'done' where run_id = $1::uuid and row = 0`,
 		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 	w.PlannerCarriesOut(t, 0)
-	const want = "required create row 0 did not create an issue"
+	const want = "required change 0 made no record"
 	if row := w.Reaches(t, path, "done").Plan.Rows[1]; row.State != "skipped" || row.Reason != want {
 		t.Errorf("the change that needs the issue is %s %q, want it skipped with %q", row.State, row.Reason, want)
 	}

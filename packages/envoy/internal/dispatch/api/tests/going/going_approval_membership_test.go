@@ -8,17 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -251,12 +254,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 					t.Fatal("claim released approved rows during an issuer outage")
 				}
 				issuer.FailToken(0, "")
+				apitest.SeedExec(t, w.Db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 			}
 			if tc.signsInAgain == "claim" {
 				signInAgainDuringTheRefresh()
 				if tc.againLapsed {
 					_, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "newer-sign-in"})
 					requireUnavailable("claim whose newer sign-in is due for a refresh too", err)
+					apitest.SeedExec(t, w.Db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 				}
 			}
 			run, step := apitest.ClaimCommandRows(t, client, started, []int{0})
@@ -370,29 +375,32 @@ func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testi
 	}
 }
 
-func TestAKeyedPlanReviewThatTheRunsCredentialRefusesIsKept(t *testing.T) {
+func TestAKeyedPlanReviewOfARunWhoseCredentialEndedIsKept(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, end string }{
+	for _, tc := range []struct {
+		name, end, state string
+		status           int
+	}{
 		{"its_token_is_revoked", `update agent_tokens set revoked_at = now()
-			where id = (select token_id from going_run_grants where run_id = $1::uuid)`},
-		{"the_run_holds_none", `delete from going_run_grants where run_id = $1::uuid`},
+			where id = (select token_id from going_run_grants where run_id = $1::uuid)`, "approved", http.StatusOK},
+		{"the_run_holds_none", `delete from going_run_grants where run_id = $1::uuid`, "waiting", http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			path, plan, _ := w.ProposeByToken(t)
 			apitest.SeedExec(t, w.Db, "end the run's credential", tc.end, plan.Run)
-			refused := w.ApproveUnderKey(t, path, plan, "approve-with-an-ended-credential")
-			apitest.RequireCommandStatus(t, "review a run whose credential ended", refused, http.StatusConflict)
-			if code, _ := testserver.RefusalOf(t, refused); code != apicode.GoingPlanChanged.Name() {
-				t.Fatalf("a review of a run whose credential ended answered %s, want %s", refused.Body, apicode.GoingPlanChanged.Name())
+			first := w.ApproveUnderKey(t, path, plan, "approve-with-an-ended-credential")
+			apitest.RequireCommandStatus(t, "review a run whose credential ended", first, tc.status)
+			if code, _ := testserver.RefusalOf(t, first); tc.status == http.StatusConflict && code != apicode.GoingPlanChanged.Name() {
+				t.Fatalf("a review of a run that holds no credential answered %s, want %s", first.Body, apicode.GoingPlanChanged.Name())
 			}
 			again := w.ApproveUnderKey(t, path, plan, "approve-with-an-ended-credential")
-			if again.Code != http.StatusConflict || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), refused.Body.Bytes()) {
-				t.Fatalf("the refused review sent again under its key: HTTP %d %s (replayed=%t), want its refusal replayed", again.Code, again.Body, apitest.Replayed(again))
+			if again.Code != tc.status || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("the review sent again under its key: HTTP %d %s (replayed=%t), want its first answer replayed", again.Code, again.Body, apitest.Replayed(again))
 			}
-			if left := w.ReadPlan(t, path); left.State != "waiting" || left.Version != plan.Version {
-				t.Fatalf("the refused review left the plan %s at %s, want it waiting at %s", left.State, left.Version, plan.Version)
+			if left := w.ReadPlan(t, path); left.State != tc.state {
+				t.Fatalf("the review left the plan %s, want it %s", left.State, tc.state)
 			}
 		})
 	}
@@ -403,10 +411,11 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		passes int32
-	}{{"before_the_write", 2}, {"in_the_write", 4}} {
+		writes int
+	}{{"before_the_write", 2, 0}, {"in_the_write", 6, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions", Passes: tc.passes}}
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions", Passes: tc.passes}, Once: true}
 			w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Tracer: fault})
 			path, plan, client := w.ProposeByToken(t)
 			apitest.RequireCommandStatus(t, "approve the row", w.ApproveUnderKey(t, path, plan, "approve"), http.StatusOK)
@@ -414,12 +423,18 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 			row := run.Rows[0]
 			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			before := w.Issues(t)
+			answers := w.RecordWrites()
 			fault.Armed.Store(true)
 			answer, err := client.Call(t.Context(), call)
 			fault.Armed.Store(false)
 			if got := fault.Failed.Load(); got != 1 {
 				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
 			}
+			if told := answers(); len(told) != tc.writes {
+				t.Fatalf("the call whose read failed reached the write route with %q, want %d writes", told, tc.writes)
+			}
+			w.Unchanged(t, before)
 			var refusal *agentwire.Error
 			if !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() {
 				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, apicode.AgentCallFailed.FrameName())
@@ -427,6 +442,118 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 			again, err := client.Call(t.Context(), call)
 			if err != nil || again.Status != http.StatusOK {
 				t.Errorf("the same call again: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+		})
+	}
+}
+
+type lapsingStatement struct {
+	marker string
+	within func(context.Context) bool
+	at     int32
+	seen   atomic.Int32
+	armed  atomic.Bool
+	lapse  func()
+}
+
+func (l *lapsingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if l.armed.Load() && strings.Contains(data.SQL, l.marker) && (l.within == nil || l.within(ctx)) && l.seen.Add(1) == l.at {
+		l.lapse()
+	}
+	return ctx
+}
+
+func (*lapsingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnApprovedCallWhoseApproverLapsesAfterItsRenewWaitsForTheSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		outage bool
+	}{{"the_issuer_confirms_at_the_end", false}, {"the_issuer_is_down_after_the_renew", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, issuer := newRenewableCommandWitness(t)
+			lapse := &lapsingStatement{marker: "select p.approver_kind", at: 2}
+			lapse.lapse = func() {
+				if _, err := w.Db.Pool.Exec(context.WithoutCancel(t.Context()), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CommandWitnessAlice); err != nil {
+					t.Errorf("lapse the approver's membership: %v", err)
+				}
+				if tc.outage {
+					issuer.FailToken(http.StatusServiceUnavailable, "")
+				}
+			}
+			api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, lapse)
+			path, plan, client := w.ProposeByToken(t)
+			apitest.RequireCommandStatus(t, "approve the row", w.ApproveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			refreshes := issuer.Refreshes()
+			lapse.armed.Store(true)
+			answer, err := client.Call(t.Context(), call)
+			lapse.armed.Store(false)
+			issuer.FailToken(0, "")
+			if got := lapse.seen.Load(); got < 2 {
+				t.Fatalf("the call read the approval %d times, want the renewal and the check in the write", got)
+			}
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
+				t.Fatalf("the call whose approver lapsed after its renewal: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, apicode.AgentSignInUnavailable.FrameName())
+			}
+			if got := issuer.Refreshes(); got != refreshes+1 && !tc.outage {
+				t.Fatalf("the issuer was asked %d times after the lapse, want once, by the check of the run's grant after the call", got-refreshes)
+			}
+			apitest.E4IssueTitle(t, w.Alice, plan.Rows[0].Item, "", "Original ferry timetable")
+			again, err := client.Call(t.Context(), call)
+			if err != nil || again.Status != http.StatusOK {
+				t.Fatalf("the same call once the issuer confirms the approver: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+			apitest.E4IssueTitle(t, w.Alice, plan.Rows[0].Item, "", "Approved ferry timetable")
+		})
+	}
+}
+
+func TestALastTryRefusedBeforeItsRouteFailsAnApprovedChangeAndLeavesAnUnknownOneUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		code                apicode.Code
+		seeded, state, told string
+	}{
+		{"call_failed_unknown", apicode.AgentCallFailed, "unknown", "unknown", going.GoingRowUnknownWordsForTest},
+		{"sign_in_unavailable_unknown", apicode.AgentSignInUnavailable, "unknown", "unknown", going.GoingRowUnknownWordsForTest},
+		{"sign_in_unavailable_approved", apicode.AgentSignInUnavailable, "approved", "failed", going.GoingRowSignInWordsForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, issuer := newRenewableCommandWitness(t)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions"}, Once: true}
+			api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, fault)
+			path, plan, client := w.ProposeByToken(t)
+			apitest.RequireCommandStatus(t, "approve the row", w.ApproveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			apitest.SeedExec(t, w.Db, "count two earlier tries of the change", `update going_plan_rows set state = $2, tries = 2 where run_id = $1::uuid`, run.ID, tc.seeded)
+			before, answers := w.Issues(t), w.RecordWrites()
+			if tc.code == apicode.AgentSignInUnavailable {
+				apitest.SeedExec(t, w.Db, "lapse the approver's membership", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CommandWitnessAlice)
+				issuer.FailToken(http.StatusServiceUnavailable, "")
+			} else {
+				fault.Armed.Store(true)
+			}
+			row := run.Rows[0]
+			_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			fault.Armed.Store(false)
+			issuer.FailToken(0, "")
+			if told := answers(); len(told) != 0 || tc.code == apicode.AgentCallFailed && fault.Failed.Load() != 1 {
+				t.Fatalf("the last try reached its route with %q after %d failed reads, want a refusal before the route", told, fault.Failed.Load())
+			}
+			w.Unchanged(t, before)
+			if got := w.ReadPlan(t, path).Rows[0]; got.State != tc.state || got.Reason != tc.told {
+				t.Fatalf("after a last try of a change that read %s, refused with %s before its route, the change is %s %q (%v), want %s %q: a change sent before with no outcome kept may be made",
+					tc.seeded, tc.code.FrameName(), got.State, got.Reason, err, tc.state, tc.told)
 			}
 		})
 	}
@@ -470,11 +597,11 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 					from going_runs r join going_run_grants g on g.run_id = r.id where r.id = $1`, id).
 					Scan(&state, &lease, &kind, &login, &tokenID)
 				if err != nil {
-					t.Fatalf("read run and its original grant: %v", err)
+					t.Fatalf("read run and its grant: %v", err)
 				}
-				if state != wantState || lease != wantLease || kind != "token" || login != apitest.CommandWitnessAlice || tokenID != token.ID {
-					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, original token matches=%t",
-						state, wantState, lease == wantLease, kind, login, tokenID == token.ID)
+				if state != wantState || lease != wantLease || kind != core.GoingGrantSignInForTest || login != apitest.CommandWitnessAlice || tokenID != "" {
+					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, token=%q; want the approver's sign-in",
+						state, wantState, lease == wantLease, kind, login, tokenID)
 				}
 			}
 			claimRow := func() agentwire.CallRequest {

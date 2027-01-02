@@ -402,12 +402,13 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
 	GoingPlanWrites = Row{
-		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
-		ChanceMeeting:     chance64,
-		KeyCapturedAt:     "cae6f56f",
-		Statements:        []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}},
+		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
+		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run. An approved call holds it on a session of its own that holds no transaction while the canonical route writes on other connections; a reversal takes it in its transaction.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "cae6f56f",
+		Statements: []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry},
+			{Exclusive, Session, goingPlanWritesSession}}, unlockSQL: goingPlanWritesUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}, {Exclusive, Session, "f6787aee"}},
 	}
 	ExternalLink = Row{
 		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

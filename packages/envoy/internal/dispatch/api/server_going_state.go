@@ -7,18 +7,22 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
+// servedMux mounts each route of the server on RouteMux and, where the command bar's catalogue mounts
+// the route (mounts, core.Server.GoingMounts), on the bar's reads or writes as well.
 type servedMux struct {
 	RouteMux
+	mounts                  map[[2]string]bool
 	agentReads, goingWrites *http.ServeMux
 }
 
 func (mux servedMux) Handle(pattern string, handler http.Handler) {
 	mux.RouteMux.Handle(pattern, handler)
 	method, path, _ := strings.Cut(pattern, " ")
-	if method == http.MethodGet && apigoing.GoingAgentReadRoute(path) {
+	switch {
+	case !mux.mounts[[2]string{method, path}]:
+	case method == http.MethodGet:
 		mux.agentReads.Handle(pattern, apigoing.AgentRead(path, handler))
-	}
-	if apigoing.GoingWriteRoute(method, path) {
+	default:
 		mux.goingWrites.Handle(pattern, handler)
 	}
 }

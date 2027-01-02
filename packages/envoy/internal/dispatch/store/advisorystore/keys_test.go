@@ -275,7 +275,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return TakeOf(&GoingPlanWrites, mode, Transaction, in["run"])
+		return TakeOf(&GoingPlanWrites, mode, scope, in["run"])
 	case &ExternalLink:
 		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
 	case &ProvenSessions:

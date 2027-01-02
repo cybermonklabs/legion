@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,6 +17,8 @@ var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
+
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "PUT /asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
@@ -44,9 +47,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED: a deployment serves no test model.",
-		Handler:     func(w http.ResponseWriter, r *http.Request) { (&Server{Server: s}).AskRoutes().Rewrite(w, r) },
-		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "rewrites", Kind: routing.KindCollection,
+		Handler:  func(w http.ResponseWriter, r *http.Request) { (&Server{Server: s}).AskRoutes().Rewrite(w, r) },
+		Resource: "rewrites", Kind: routing.KindCollection,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
 		IDs: &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -46,7 +45,7 @@ var UnmarkedGates = []string{
 	"from agent_read_tokens where id = $1 and owner = $2",
 	"r.author_login = $2",
 	"from browser_principals b",
-	"select author, now() < ends_at from going_request_facts",
+	going.GoingRunLiveForTest,
 	"from going_plan_landings where run_id = $1::uuid and (plan, row) in",
 	"select project_key from issues where key = $1",
 	"repeated_observations",
@@ -250,10 +249,8 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 	CreateTestIssue(t, w.Bob, "HIDE", "Out of alice's sight")
 	apitest.SeedExec(t, w.Db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, apitest.CommandWitnessBob)
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-	ask := apitest.DecodeBody[struct{ ID string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
-		map[string]any{"question": "Which chart is next?"}, "")).ID
 	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"),
-		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]any{"project": apitest.CommandWitnessProject, "title": "Draw the next chart"})})
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{"project": apitest.CommandWitnessProject, "title": "Draw the next chart"}))
 	var plan goingplan.Plan
 	approve := func() *httptest.ResponseRecorder {
 		asked := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
@@ -276,8 +273,6 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		return apitest.KeyedRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, map[string]any{"words": "What is due?"}, "", "one-start")
 	}
 	apitest.WantStatus(t, "start a run", start(), http.StatusCreated)
-	follow := apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, "")
-	follow.AddCookie(w.AliceCookie)
 	return []apitest.GateRow{
 		{What: "a person's read of the GitHub account their sign-in linked", Gate: "sightkit.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
@@ -308,17 +303,5 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		{What: "a person's undo of a plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
 		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
 		{What: "the issues that undo names", Gate: "going.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
-		{What: "a plan's follow of an ask", Gate: "going.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
-			person, _, err := api.ServerOptionalActorForTest(w.Server, r)
-			if err != nil {
-				return err
-			}
-			reader, err := api.ServerGoingPlanReaderForTest(w.Server, r.Context(), api.ServerDepsForTest(w.Server).Store.Pool, person)
-			if err != nil {
-				return err
-			}
-			_, err = going.PlanBackendAskForTest(reader, r.Context(), ask)
-			return err
-		})},
 	}
 }

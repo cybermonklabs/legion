@@ -387,6 +387,10 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 			input: map[string]any{"body": "Invalid target", "target": "agent:s1", "delivery": "btw"},
 		},
 		{
+			name:  "target with no delivery",
+			input: map[string]any{"body": "No delivery", "target": "session:s1"},
+		},
+		{
 			name:  "invalid delivery",
 			input: map[string]any{"body": "Invalid delivery", "target": "session:s1", "delivery": "interrupt"},
 		},

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -86,6 +87,7 @@ const (
 	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	storesNoLine   = "It answers the first line of the command bar for the words and stores nothing: it keeps the decision's answers in the server's memory alone."
 	recordsAUse    = "It records a session's use in the transaction that every request has for its own, outside the route's attempts."
 )
 
@@ -96,6 +98,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/internal/access/logins":                       recordsAUse,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
+	"POST /api/v2/going-lines":                               storesNoLine,
 	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,
 	"POST /api/v2/issues/{key}/results/dry-run":              onlyDryRun,
 	"POST /api/v2/machine-login-lookups":                     brokerWrites,
@@ -578,12 +581,12 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 	for _, second := range []struct {
 		name, renamed string
 		runs          int
-		counted       []string
+		counted       map[string]int
 		title         string
 		edits         int64
 	}{
-		{name: "a row that a route reverses", runs: 3, counted: []string{patchRoute, reversalRoute}, title: "Unpublished chart", edits: 2},
-		{name: "a row with nothing to change", renamed: "Chart of the northern dock", runs: 1, counted: []string{reversalRoute},
+		{name: "a row that a route reverses", runs: 3, counted: map[string]int{patchRoute: 3, reversalRoute: 1}, title: "Unpublished chart", edits: 2},
+		{name: "a row with nothing to change", renamed: "Chart of the northern dock", runs: 1, counted: map[string]int{reversalRoute: 1},
 			title: "Chart of the northern dock", edits: 1},
 	} {
 		t.Run(second.name, func(t *testing.T) {
@@ -619,9 +622,9 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 				t.Errorf("%s ran %d times, want %d: %+v", conflicting, len(ran), second.runs, ran)
 			}
 			testserver.RequireWriteConflict(t, conflicted, key)
-			for _, route := range second.counted {
-				if counted := string(registry.Text("write_conflicts")); !strings.Contains(counted, `{route="`+route+`"} 1`) {
-					t.Errorf("the conflicts are counted as %s, want one of %s", counted, route)
+			for route, times := range second.counted {
+				if counted := string(registry.Text("write_conflicts")); !strings.Contains(counted, fmt.Sprintf(`{route="%s"} %d`, route, times)) {
+					t.Errorf("the conflicts are counted as %s, want %d of %s", counted, times, route)
 				}
 			}
 			apitest.E4IssueTitle(t, w.Alice, first, "", "Unpublished log")

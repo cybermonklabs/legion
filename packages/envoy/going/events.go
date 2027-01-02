@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type Event struct {
@@ -20,10 +21,11 @@ type TextData struct {
 }
 
 type ItemData struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	Href  string `json:"href"`
-	Title string `json:"title"`
+	Kind  string            `json:"kind"`
+	ID    string            `json:"id"`
+	Href  string            `json:"href"`
+	Title string            `json:"title"`
+	Owner model.SearchOwner `json:"owner,omitzero"`
 }
 
 type CutData struct {
@@ -62,6 +64,7 @@ func Item(hit Hit) Event {
 		ID:    hit.ID,
 		Href:  hit.Href,
 		Title: hit.Title,
+		Owner: hit.Owner,
 	}}
 }
 
@@ -104,6 +107,8 @@ type Hit struct {
 	Href    string
 	Snippet string
 	Block   string
+	Owner   model.SearchOwner
+	Lead    bool
 }
 
 func (h Hit) Key() string { return h.Kind + ":" + h.ID }

@@ -4,12 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/members/{email}", Noun: "person", Label: "email"},
+
 		Method: http.MethodGet, Pattern: "/members", Caller: routing.Caller{Kind: routing.CallerAdmin}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "List the people Dispatch holds, in email order, each with their member kind: full, or restricted to " +

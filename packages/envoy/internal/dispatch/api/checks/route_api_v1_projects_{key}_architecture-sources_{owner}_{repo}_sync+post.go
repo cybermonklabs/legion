@@ -18,9 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).syncArchitectureSource(arg0, arg1)
 	},
 	// The installation that the source resolved again commits before the import does.
-	Resumes:     true,
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPost, "/projects/{key}/architecture-syncs"),
-	WriteClass:  routing.ScopeProject,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
+	Resumes:    true,
+	Successor:  core.SuccessorIs(http.MethodPost, "/projects/{key}/architecture-syncs"),
+	WriteClass: routing.ScopeProject,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 })

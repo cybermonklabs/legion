@@ -31,6 +31,7 @@
     "approval": {
       "state": "approved",
       "latest_version": 1,
+      "review_version": 1,
       "version": 1,
       "by": {
         "kind": "user",
@@ -206,6 +207,7 @@
     "approval": {
       "state": "awaiting",
       "latest_version": 1,
+      "review_version": 1,
       "ask_id": "00000000-0000-4000-8000-000000000010",
       "requested_by": {
         "kind": "session",

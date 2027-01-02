@@ -251,10 +251,18 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		Href  string `json:"href"`
 		Kind  string `json:"kind"`
 		Title string `json:"title"`
+		Owner struct {
+			Kind  string `json:"kind"`
+			Key   string `json:"key"`
+			Title string `json:"title"`
+		} `json:"owner"`
 	}
 	decodeGoingFrameData(t, item, &cited)
 	if cited.Kind != "issue" || cited.ID != issueKey || cited.Href != href || cited.Title != issueTitle {
 		t.Errorf("the item frame is %+v, want the seeded issue (issue %s %s %q)", cited, issueKey, href, issueTitle)
+	}
+	if cited.Owner.Kind != "issue" || cited.Owner.Key != issueKey || cited.Owner.Title != issueTitle {
+		t.Errorf("the item frame's owner is %+v, want the seeded issue %s %q", cited.Owner, issueKey, issueTitle)
 	}
 	answer := answerText(t, frames)
 	if !strings.Contains(answer, linkText) {

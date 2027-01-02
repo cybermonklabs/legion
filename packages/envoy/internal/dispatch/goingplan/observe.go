@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 // These projections describe the fields consumed from Dispatch route JSON.
@@ -46,86 +42,16 @@ type externalLink struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-type askTarget struct {
-	ID       string  `json:"id"`
-	IssueKey *string `json:"issue_key"`
-}
-
-type askFollower struct {
-	SessionID string `json:"session_id"`
-}
-
-// Observe reads the proposed change through the person's lookups.
+// Observe reads the proposed change through the person's lookups. It never sends the change.
 func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
-	tool, args, err := fieldArguments(row)
-	if err != nil {
-		return Observation{}, err
+	if !IsCall(row.Tool) {
+		return Observation{}, boundRowRefusal(row)
 	}
-	change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
-	if err != nil {
-		return Observation{}, err
-	}
-	shown := Observation{Fields: observedFields(row.Tool, tool.Class, args)}
-	var before, after any
-	switch tool.Class {
-	case goingtools.CreatePlain:
-		shown.Item = change.project
-		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
-		named, err := json.Marshal(made["assignee"])
-		if err != nil {
-			return Observation{}, err
-		}
-		if string(named) == "null" {
-			person, err := json.Marshal(lookups.Person.ID)
-			if err != nil {
-				return Observation{}, err
-			}
-			made["assignee"] = json.RawMessage(person)
-		}
-		after = made
-	case goingtools.Link:
-		shown.Item = change.ask.ID
-		if change.ask.IssueKey != nil {
-			shown.Issue = *change.ask.IssueKey
-		}
-		followers, err := readPlanItem[struct {
-			Followers *[]askFollower `json:"followers"`
-		}](ctx, lookups, "ask_followers", change.ask.ID)
-		if err != nil {
-			return Observation{}, err
-		}
-		if followers.Followers == nil {
-			return Observation{}, fmt.Errorf("ask %s's read did not return its followers", change.ask.ID)
-		}
-		before = followingValue(slices.ContainsFunc(*followers.Followers, func(item askFollower) bool {
-			return item.SessionID == lookups.SessionID
-		}))
-		after = followingValue(change.route.Method == http.MethodPut)
-	case goingtools.Claim, goingtools.Field:
-		issue := &change.issue
-		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(issue)
-		if tool.Class == goingtools.Claim {
-			before = shown.Claim
-			if change.route.Method == http.MethodPut {
-				after = lookups.Person
-			}
-		} else {
-			before = issueValues(issue, shown.Fields)
-			after, err = proposedIssueValues(issue, shown.Fields, change.body)
-			if err != nil {
-				return Observation{}, err
-			}
-		}
-	}
-	shown.Before, err = json.Marshal(before)
-	if err != nil {
-		return Observation{}, err
-	}
-	shown.After, err = json.Marshal(after)
-	if err != nil {
-		return Observation{}, err
-	}
-	return shown, nil
+	return observeCall(ctx, lookups, row)
+}
+
+func boundRowRefusal(row Row) error {
+	return refusal("%s is no write the command bar makes: a plan row calls the dispatch tool", row.Tool)
 }
 
 // FilterRelationships limits displayed values, never the arguments used by Translate.
@@ -274,87 +200,18 @@ func (shown *Observation) WithholdAdvances() error {
 	return nil
 }
 
+func observationAfter(shown Observation, value any) (Observation, error) {
+	after, err := json.Marshal(value)
+	if err != nil {
+		return Observation{}, err
+	}
+	shown.After = after
+	return shown, nil
+}
+
 func issueHolder(issue *issueSnapshot) *Holder {
 	if issue.Claim == nil {
 		return nil
 	}
 	return &issue.Claim.Actor
-}
-
-func followingValue(following bool) map[string]bool {
-	return map[string]bool{"following": following}
-}
-
-func observedFields(tool string, class goingtools.WriteClass, args goingtools.Arguments) []string {
-	switch class {
-	case goingtools.CreatePlain:
-		return []string{"issue"}
-	case goingtools.Claim:
-		return []string{"claim"}
-	case goingtools.Link:
-		return []string{"following"}
-	}
-	if tool != issueUpdate {
-		return []string{"blocked_by"}
-	}
-	var fields []string
-	for argument := range args {
-		field := argument
-		switch argument {
-		case "before", "after":
-			field = "rank"
-		case "labels_add":
-			field = "labels"
-		case "status", "title", "labels", "priority", "assignee", "route", "parent", "components",
-			"repo", "due_date", "external_links", "advances", "blocked_by":
-		default:
-			continue
-		}
-		if !slices.Contains(fields, field) {
-			fields = append(fields, field)
-		}
-	}
-	slices.Sort(fields)
-	return fields
-}
-
-func proposedIssueValues(issue *issueSnapshot, fields []string, body goingtools.Arguments) (goingtools.Arguments, error) {
-	after := pickFields(body, fields...)
-	if added, ok := goingtools.ArgumentList[string](body["labels_add"]); ok {
-		labels := append([]string{}, issue.Labels...)
-		for _, label := range added {
-			if !slices.Contains(labels, label) {
-				labels = append(labels, label)
-			}
-		}
-		if err := after.Put("labels", labels); err != nil {
-			return nil, err
-		}
-	}
-	if added, ok := goingtools.ArgumentList[string](body["needs_add"]); ok {
-		blockers := append([]string{}, issue.BlockedBy...)
-		for _, key := range added {
-			if !slices.Contains(blockers, key) {
-				blockers = append(blockers, key)
-			}
-		}
-		if err := after.Put("blocked_by", blockers); err != nil {
-			return nil, err
-		}
-	}
-	if removed, ok := goingtools.ArgumentList[string](body["needs_remove"]); ok {
-		blockers := append([]string{}, issue.BlockedBy...)
-		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
-		if err := after.Put("blocked_by", blockers); err != nil {
-			return nil, err
-		}
-	}
-	if ids, ok := body["advances"]; ok {
-		if err := after.Put("advances", struct {
-			IDs json.RawMessage `json:"ids"`
-		}{ids}); err != nil {
-			return nil, err
-		}
-	}
-	return after, nil
 }

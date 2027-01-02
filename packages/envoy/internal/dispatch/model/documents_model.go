@@ -38,10 +38,16 @@ func RoleOfDocumentSlug(slug string) string {
 // a rollout or a rollback, so a missing Seq does not prove an older review: the
 // owner's row lock orders its events as they commit, so Seq places the review
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
-// Seq, says which version the review covers.
+// Seq, says which version the review covers. ReviewVersion is the version a review
+// of the document now records: the version its open approval request names for it,
+// else its latest version; absent when it has no version or the request names none.
+// ReviewDocuments are the documents a review of it records under an open request that names
+// more than one, each at the version the request names; absent otherwise.
 type ArtifactApproval struct {
 	State               string                `json:"state"`
 	LatestVersion       int                   `json:"latest_version"`
+	ReviewVersion       int                   `json:"review_version,omitempty"`
+	ReviewDocuments     []AskApprovalDocument `json:"review_documents,omitempty"`
 	Version             *int                  `json:"version,omitempty"`
 	By                  *Actor                `json:"by,omitempty"`
 	At                  *string               `json:"at,omitempty"`

@@ -474,7 +474,8 @@ func (s *Server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 
 type artifactReviewV2Input struct {
 	createArtifactReviewInput
-	Version *int `json:"version"`
+	Version   *int                        `json:"version"`
+	Documents []model.AskApprovalDocument `json:"documents"`
 }
 
 func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +492,7 @@ func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
 		return
 	}
-	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version)
+	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version, input.Documents)
 }
 
 type artifactSubscribersV2Query struct {
@@ -579,6 +580,7 @@ type artifactVersionV2Query struct {
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`
+	FromByte       int64    `query:"from_byte" min:"0" default:"0"`
 }
 
 func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -587,6 +589,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.Flag("download", query.Download)
 	shape.List("include", query.Include)
 	shape.Flag("task-identities", query.TaskIdentities)
+	shape.Given("from_byte", query.FromByte > 0)
 	core.NoteReadShape(r.Context(), shape)
 	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -603,6 +606,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		Download:       query.Download,
 		Blocks:         slices.Contains(query.Include, "blocks"),
 		TaskIdentities: query.TaskIdentities,
+		FromByte:       query.FromByte,
 	}, missing)
 }
 

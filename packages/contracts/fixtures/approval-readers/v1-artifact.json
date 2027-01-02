@@ -47,6 +47,7 @@
     "approval": {
       "state": "stale",
       "latest_version": 2,
+      "review_version": 2,
       "version": 1,
       "by": {
         "kind": "user",
@@ -96,6 +97,7 @@
     "approval": {
       "state": "approved",
       "latest_version": 1,
+      "review_version": 1,
       "version": 1,
       "by": {
         "kind": "user",
@@ -171,6 +173,7 @@
     "approval": {
       "state": "approved",
       "latest_version": 3,
+      "review_version": 3,
       "version": 3,
       "by": {
         "kind": "user",
@@ -236,6 +239,7 @@
     "approval": {
       "state": "approved",
       "latest_version": 2,
+      "review_version": 2,
       "version": 2,
       "by": {
         "kind": "user",
@@ -285,6 +289,7 @@
     "approval": {
       "state": "changes_requested",
       "latest_version": 1,
+      "review_version": 1,
       "version": 1,
       "by": {
         "kind": "user",
@@ -335,6 +340,7 @@
     "approval": {
       "state": "awaiting",
       "latest_version": 1,
+      "review_version": 1,
       "ask_id": "00000000-0000-4000-8000-000000000010",
       "requested_by": {
         "kind": "session",
@@ -379,6 +385,7 @@
     "approval": {
       "state": "draft",
       "latest_version": 1,
+      "review_version": 1,
       "carries_version": null
     }
   }

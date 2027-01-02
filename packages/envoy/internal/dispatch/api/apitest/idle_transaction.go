@@ -29,3 +29,6 @@ func WithShortIdleBound(t *testing.T, database *store.Store, tracer pgx.QueryTra
 		}
 	})
 }
+
+// TitleOfIssue is the statement that reads an issue's title by its key.
+const TitleOfIssue = "select title from issues where key = $1"

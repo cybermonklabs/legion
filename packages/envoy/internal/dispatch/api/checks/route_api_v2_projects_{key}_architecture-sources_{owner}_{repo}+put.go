@@ -5,12 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Add an architecture source to", Heading: "Add {owner}/{repo} as an architecture source of {key}", Words: goingSourceWords, Example: "add acme/payments as an architecture source of WEB"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: routing.Caller{Kind: routing.CallerSettingsOrController}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
 		Description: "Add a repository as an architecture source of a project, or change the branch of the source it " +

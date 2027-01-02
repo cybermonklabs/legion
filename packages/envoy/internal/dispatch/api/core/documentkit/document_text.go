@@ -72,7 +72,7 @@ func (s *Server) DocumentText(ctx context.Context, artifactID, place string, wit
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := VersionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return ArtifactText{}, err
 	}

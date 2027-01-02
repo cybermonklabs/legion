@@ -277,6 +277,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),
 		"PersonReachesSessionSQL":      PersonReachesSessionSQL("ci.owner_login", "ci.session_id", "i.project_key"),
 		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
+		"SessionProjectsSQL":           SessionProjectsSQL("$1::text[]"),
 		"PartyClause":                  PartyClause("n.parties", "$1"),
 		"DirectProjectClause":          DirectProjectClause("c.id", "$1"),
 		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),

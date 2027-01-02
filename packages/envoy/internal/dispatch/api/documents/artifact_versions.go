@@ -78,9 +78,10 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 type ArtifactVersionOptions struct {
-	Download       bool `json:"-" dispatch:"private"`
-	Blocks         bool `json:"-" dispatch:"private"`
-	TaskIdentities bool `json:"-" dispatch:"private"`
+	Download       bool  `json:"-" dispatch:"private"`
+	Blocks         bool  `json:"-" dispatch:"private"`
+	TaskIdentities bool  `json:"-" dispatch:"private"`
+	FromByte       int64 `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions, missing error) {
@@ -158,7 +159,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size, options.FromByte)
 }
 
 func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifact model.Artifact, number int, options ArtifactVersionOptions) (ArtifactVersionText, bool, error) {

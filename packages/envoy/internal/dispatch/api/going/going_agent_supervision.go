@@ -41,6 +41,18 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 	}
 	a.renewed.Store(time.Now().UnixNano())
 	a.health.Store(&req.Health)
+	for _, given := range req.Given {
+		if goingRunID(given.Run, given.LeaseToken) != nil {
+			continue
+		}
+		if err := goingrun.GiveUp(ctx, a.S.Deps.Store.Pool, given.Run, req.Instance, given.LeaseToken); err != nil {
+			return answer, Of(a.S).GoingAgentFailed(agentwire.CallRenew, err)
+		}
+		a.leases.drop(given.Run, given.LeaseToken)
+	}
+	if len(req.Given) != 0 {
+		a.S.GoingRunEvents.Wake()
+	}
 	for _, named := range req.Leases {
 		if goingRunID(named.Run, named.LeaseToken) != nil {
 			answer.Lost = append(answer.Lost, named.Run)
@@ -58,13 +70,15 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 		if err != nil {
 			return answer, Of(a.S).GoingAgentFailed(agentwire.CallRenew, err)
 		}
+		a.leases.drop(named.Run, named.LeaseToken)
 		if stopped {
 			answer.Stopped = append(answer.Stopped, named.Run)
 		} else {
 			answer.Lost = append(answer.Lost, named.Run)
 		}
 	}
-	if len(answer.Stopped) != 0 || len(answer.Lost) != 0 {
+	answer.Refused = a.refusedLeases(req.Leases)
+	if len(answer.Stopped) != 0 || len(answer.Lost) != 0 || len(answer.Refused) != 0 || len(req.Given) != 0 {
 		return answer, nil
 	}
 	wait := time.NewTimer(goingRenewWait)
@@ -85,7 +99,8 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			}
 		}
 		answer.Renewed = kept
-		if len(answer.Stopped) != 0 {
+		answer.Refused = a.refusedLeases(req.Leases)
+		if len(answer.Stopped) != 0 || len(answer.Refused) != 0 {
 			done()
 			return answer, nil
 		}
@@ -106,6 +121,14 @@ func (a *AgentListener) goingRunStopped(ctx context.Context, run string) (bool, 
 	var stopped bool
 	err := a.S.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from going_runs where id = $1::uuid and state = 'stopped')`, run).Scan(&stopped)
 	return stopped, err
+}
+
+func (a *AgentListener) refusedLeases(leases []agentwire.Lease) []agentwire.RefusedRun {
+	named := make(map[string]string, len(leases))
+	for _, lease := range leases {
+		named[lease.Run] = lease.LeaseToken
+	}
+	return a.leases.refusals(named)
 }
 
 func (a *AgentListener) LastRenewal() time.Time {
@@ -132,6 +155,7 @@ func (a *AgentListener) AgentExited(ctx context.Context, stopping bool) (bool, e
 	defer a.mu.Unlock()
 	a.health.Store(nil)
 	a.renewed.Store(0)
+	a.leases.dropAll()
 	if a.instance == "" {
 		return false, nil
 	}
