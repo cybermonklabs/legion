@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -311,7 +310,7 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 		if revision != "" {
 			fmt.Fprintf(text, " at revision %s", revision)
 		}
-		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
+		fmt.Fprintf(text, ".\nReport receipt %s.\n\n%s", taskBriefReceipt(*r), r.Summary)
 		if len(source.ChecksNotPassed) != 0 {
 			fmt.Fprintf(text, "\n\nChecks that did not pass: `%s`.", strings.Join(source.ChecksNotPassed, "`, `"))
 		}
@@ -371,7 +370,7 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 				revision = precedingReviewRevision(*r, previous.Launches)
 			}
 		}
-		writeTaskReviewReport(text, snapshot.Issue, *r, revision)
+		writeTaskReviewReport(text, *r, revision)
 		if comparison.ProvesFull() && comparison.PreviousAncestor != nil && *comparison.PreviousAncestor &&
 			commitid.Valid(comparison.Previous) && !commitid.Zero(comparison.Previous) {
 			fmt.Fprintf(text, "\n\nFor this repeat review, run `%s review-read diff %s`.", shellprefix.LegionProgram, comparison.Previous)
@@ -388,7 +387,7 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 	if r == nil || r.ID == "" || r.Run != previous.ID {
 		return
 	}
-	writeTaskReviewReport(text, snapshot.Issue, *r, precedingReviewRevision(*r, previous.Launches))
+	writeTaskReviewReport(text, *r, precedingReviewRevision(*r, previous.Launches))
 }
 
 func precedingReviewRevision(r report.Receipt, launches []dispatch.WorkflowLaunch) string {
@@ -403,8 +402,8 @@ func precedingReviewRevision(r report.Receipt, launches []dispatch.WorkflowLaunc
 	return ""
 }
 
-func writeTaskReviewReport(text *strings.Builder, issue string, r report.Receipt, revision string) {
-	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReportPath(issue, r.Run, r.ID))
+func writeTaskReviewReport(text *strings.Builder, r report.Receipt, revision string) {
+	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReceipt(r))
 	if revision != "" {
 		fmt.Fprintf(text, " at revision %s", revision)
 	}
@@ -414,8 +413,11 @@ func writeTaskReviewReport(text *strings.Builder, issue string, r report.Receipt
 	}
 }
 
-func taskBriefReportPath(issue, attempt, receipt string) string {
-	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
+func taskBriefReceipt(r report.Receipt) string {
+	if r.Launch != 0 {
+		return fmt.Sprintf("%s (attempt %s, launch %d)", r.ID, r.Run, r.Launch)
+	}
+	return fmt.Sprintf("%s (attempt %s)", r.ID, r.Run)
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {

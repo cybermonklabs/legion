@@ -926,6 +926,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone who gets the session's list, except to a reader for whom the answers of that agent are closed, as the text of their route says.
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.
   Whether an ask is open is asked in three ways, by its row, by its node or by both, and each list keeps its own: one test for all would change answers while two builds run.
+  The test by its row stands in `model` (`AskRowOpenOf`), below `asks`, because the graph and the reads at a past time ask it too.
 
 - Who follows the thread of a comment, and who left it, is read from the `followed_by` links of the thread's first comment alone (`recipients.ThreadFollows`).
   The newest link to a session decides: it is asserted where the session follows, and not where it left.
@@ -1229,6 +1230,13 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
+- `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+  Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
+  Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
+  So no code writes a row of these kinds into the graph itself before that release.
+  The comparison would find such a node, and give no proof, but it looks only at the numbers of copied facts, so a fact or a link written there would stay unseen.
+  A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
+
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
   A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.
@@ -1273,9 +1281,14 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
   The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
-  In the servers' Go code, only `internal/dispatch/graphstore` adds rows to the table, and each of its writes ends in one conflict clause, `repeatKey`.
+  In the servers' Go code, only `internal/dispatch/graphstore` adds rows to the table.
+  Each write of what an event says ends in one conflict clause, `repeatKey`.
   The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
   A write that names one fails on each database that does not have it.
+  The copy of the priorities and the workflow records (`store_copy.go`), and the triggers that repeat each later write of their old tables, name `seq`, the primary key, on purpose.
+  The facts of a work record carry event 0, which `graph_tuples_repeat_key` leaves out, so none of them meets it.
+  If one did, this clause would fail the write, and a clause with no column would pass over the fact.
+  `ChangeNode` has no conflict clause for the same reason.
   The trigger on `comment_thread_follows` adds rows as well.
   It has no conflict clause, and first looks whether the link stands.
 
@@ -1311,6 +1324,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
+  The links that triggers and the copy job bring from the tables of the priorities and the workflow records are declared all the same: `TestEachLinkOfTheWorkRecordsIsADeclaredLink` (`checks/graph-kinds`) reads their names from `prioritystore` and `workflowstore`.
   Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
   A withdrawal states nothing, so its kind is not checked.
   `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.
@@ -2188,6 +2202,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
+  The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
   Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.
@@ -5782,7 +5797,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each stored path has a random id, its link, and a move names the link that it read at its start: a request that names another one is late and changes nothing, so the operator, who can give a path a new link, needs no record of a move to end it.
   A host behind a listener's relay never signs in at the hub, so a listener can tell the broker that it is about to serve such a session, and the broker then stores the old path for one that has none and that the hub would let in on it.
   It does so too where the hub refuses the session's token only because its entry leaves the hub out: nobody but the listener serves that session.
-  The listener in this repository does not say so yet.
+  A listener says so with each registration, each heartbeat and each relay socket that it opens, and with no other request.
+  Only an answer to a question that said so lets it serve such a request: one that it keeps from another request can say that no path is stored, and the hub can let the session in on the new path meanwhile.
+  It says so with the one question that it asks for the request in any case, and so before it has checked the request's proof and topics.
+  A registration that it then refuses can have stored the old path, which loses no mail, since the session's next token names that path.
+  A listener whose account may not say so serves by the stored path alone, which a session without one does not have.
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
@@ -5867,7 +5886,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
-  Two more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, and `login_contacts` is for the addresses at which a copy of the login has asked the broker.
+  Three more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
