@@ -20,17 +20,23 @@ type roomInstance struct {
 	cursor    roomCursor
 	committed roomHeadWatermark
 	catchUp   *semaphore.Weighted
+	rendering weak.Pointer[roomRendering]
 	resident  *residentLoad
 	clients   weak.Pointer[roomClients]
 
+	raiseCharge        func(by int64)
 	refusedAppendClose atomic.Uint32
 
 	catchUpTurn *semaphore.Weighted
 
-	unstoredMu sync.Mutex
-	unstored   []*queuedClass
-	delivery   roomDelivery
-	resyncs    parkedResyncs
+	refusingMu sync.Mutex
+	refusing   []*refusalWrite
+
+	unstoredMu   sync.Mutex
+	unstored     []*queuedClass
+	delivery     roomDelivery
+	resyncs      parkedResyncs
+	factsToStore []waitingMessage
 
 	placing sync.Mutex
 	placed  atomic.Bool
@@ -42,13 +48,14 @@ type roomLoad struct {
 	head         int64
 	generation   int64
 	state        []byte
-	guarded      []byte
+	guarded      guardedPart
 	reservations []*loadReservation
 	instance     *roomInstance
 	size         int
 	stored       storedLog
 	rendered     admissionRendering
 	refused      []crdt.ID
+	tooLarge     []crdt.ClientID
 }
 
 type loadReservation struct {
@@ -77,7 +84,7 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.head, load.generation = int64(loaded.Version), loaded.Generation
-	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update)+len(loaded.guarded), rendered
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update)+len(loaded.guarded.update), rendered
 	load.guarded, load.stored = loaded.guarded, loaded.log
 }
 
@@ -95,11 +102,11 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() (guarded []byte, attempt *store.Attempt) {
+func (load *roomLoad) takeGuarded() (guarded guardedPart, attempt *store.Attempt) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	guarded, attempt = load.guarded, load.attempt
-	load.guarded, load.attempt = nil, nil
+	load.guarded, load.attempt = guardedPart{}, nil
 	return guarded, attempt
 }
 
@@ -139,16 +146,17 @@ func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
 	resolveInFlight(reservation.cursor, reservation.versions, inFlightUnpublished.ifStored(stored))
 }
 
-func (load *roomLoad) refuse(items []crdt.ID) *roomInstance {
+func (load *roomLoad) refuse(items []crdt.ID, tooLarge []crdt.ClientID) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance == nil {
 		load.refused = append(load.refused, items...)
+		load.tooLarge = append(load.tooLarge, tooLarge...)
 	}
 	return load.instance
 }
 
-func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes int64) (instance *roomInstance, refused []crdt.ID) {
+func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes int64) (instance *roomInstance, refused []crdt.ID, tooLarge []crdt.ClientID) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
@@ -174,9 +182,9 @@ func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes
 			}
 		}
 	}
-	refused = load.refused
-	load.reservations, load.refused = nil, nil
-	return load.instance, refused
+	refused, tooLarge = load.refused, load.tooLarge
+	load.reservations, load.refused, load.tooLarge = nil, nil, nil
+	return load.instance, refused, tooLarge
 }
 
 func (s *Service) tookResidentVersions(room string, generation int64, versions []persistence.Version) []inFlightRun {
@@ -198,12 +206,16 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	if load == nil {
 		load = s.beginRoomLoad(nil, room)
 	}
-	instance, refused := load.start(counted, clients, deletes)
-	instance.resyncs.resync = s.srv.ResyncPeer
+	instance, refused, tooLarge := load.start(counted, clients, deletes)
+	instance.resyncs.live, instance.resyncs.resync = weak.Make(live), s.srv.ResyncPeer
+	instance.raiseCharge = func(by int64) { s.raiseCharge(counted, by) }
 	listResident(&s.clients, live, clients)
 	listResident(&s.instances, live, instance)
+	if rendering := s.renderingOf(live); rendering != nil {
+		rendering.noteRefusedForSize(tooLarge)
+	}
 	for _, id := range refused {
-		s.refuseSuffix(instance, id.Client, id.Clock)
+		instance.refuseSuffix(id.Client, id.Clock)
 	}
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {

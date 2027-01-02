@@ -1774,7 +1774,7 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 				return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 			}
 			for attributeName, attributeValue := range operation.Attributes {
-				if yattrToMarkName(attributeName) == markType && markAttributeID(markType, attributeValue) == id {
+				if MarkTypeOf(attributeName) == markType && markAttributeID(markType, attributeValue) == id {
 					span.text.Format(txn, offset, text.Units16(value), crdt.Attributes{attributeName: nil})
 					found = true
 				}

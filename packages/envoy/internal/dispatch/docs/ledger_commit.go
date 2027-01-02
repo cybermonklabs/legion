@@ -337,6 +337,13 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 	for _, credit := range unlanded {
 		credit.landed()
 	}
+	if err == nil {
+		for _, written := range captures {
+			if written.flush != nil {
+				s.refuseCutSenders(written.flush)
+			}
+		}
+	}
 	return err
 }
 

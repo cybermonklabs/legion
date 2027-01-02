@@ -173,7 +173,7 @@ func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {
 		}
 		var markers []string
 		for _, inserted := range ranges {
-			markers = append(markers, fmt.Sprintf("[%d, %d, %d]", inserted.client, inserted.clock, inserted.length))
+			markers = append(markers, fmt.Sprintf("[%d, %d, %d, 2]", inserted.client, inserted.clock, inserted.length))
 		}
 		rows[1].markers = []byte("[" + strings.Join(markers, ", ") + "]")
 		histories[name] = rows
@@ -187,7 +187,7 @@ func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {
 					return row.version <= int64(held) && row.markers == nil
 				})
 				doc := copyOfRoom(openedRoom(t, rows[:held]))
-				if err := addRows(doc, sent); err != nil {
+				if err := addRows(doc, storedBounds{}, sent); err != nil {
 					t.Fatalf("apply the rows after version %d to a copy of the room: %v", held, err)
 				}
 				if got := readDocument(t, "the copy", doc); got != want {
@@ -208,16 +208,14 @@ func rowsOf(updates ...[]byte) []storedRow {
 
 func wholeHistory(t *testing.T, rows []storedRow) *crdt.Doc {
 	t.Helper()
-	var kept, guarded [][]byte
+	kept, guarded := make([][]byte, 0, len(rows)), make([]guardedPart, 0, len(rows))
 	for _, row := range rows {
 		update, cut, err := splitGuardedBlob(row.update, row.markers)
 		if err != nil {
 			t.Fatalf("cut row %d: %v", row.version, err)
 		}
 		kept = append(kept, update)
-		if len(cut) > 0 {
-			guarded = append(guarded, cut)
-		}
+		guarded = append(guarded, cut)
 	}
 	doc, err := documentThrough(t.Context(), nil, "the whole history", persistence.Version(len(rows)), memoryUpdates(kept), maxUpdateItems)
 	if err != nil {
@@ -233,15 +231,15 @@ func wholeHistory(t *testing.T, rows []storedRow) *crdt.Doc {
 
 func openedRoom(t *testing.T, rows []storedRow) *crdt.Doc {
 	t.Helper()
-	kept, guarded, err := cutStoredRows(rows)
+	kept, guarded, err := cutStoredRows(&guardedCuts{}, rows)
 	if err != nil {
 		t.Fatalf("cut the rows the room opens with: %v", err)
 	}
 	live := copyPageDocument(t, kept, 9001)
 	(&Service{}).installPageUpdateCheck("the opened room", live)
-	live.OnGuardedRefused(func([]crdt.ID, error) {})
-	if len(guarded) > 0 {
-		if err := live.ApplyGuardedUpdateV1(guarded); err != nil {
+	live.SetGuardedRefusalNote(func(*crdt.ApplyView, []crdt.ID, error) {})
+	if len(guarded.update) > 0 {
+		if err := live.ApplyGuardedUpdateV1(guarded.update); err != nil {
 			t.Fatalf("park the edit that waits: %v", err)
 		}
 	}

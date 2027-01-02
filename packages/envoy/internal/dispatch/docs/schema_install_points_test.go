@@ -403,7 +403,7 @@ func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits
 			heldBack := newProofHistory(t, 3, base, edit).write(listed)
 			persist := NewPgVersioned(database)
 			appendUpdates(t, persist, artifactID, base, edit)
-			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack); err != nil {
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack, nil); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			service, held, _ := newUnloadableService(t, database)

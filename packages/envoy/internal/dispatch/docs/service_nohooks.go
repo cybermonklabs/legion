@@ -177,4 +177,6 @@ func (*serviceSeams) runBootstrapping(string, []byte) {}
 
 func (*serviceSeams) runPageCheckJudged(crdt.InsertedItem) {}
 
+func (*serviceSeams) runBeforeGuardedRefusal(string, []crdt.ID) {}
+
 func (*serviceSeams) runAfterGuardedRefusal(string, []crdt.ID, error) {}

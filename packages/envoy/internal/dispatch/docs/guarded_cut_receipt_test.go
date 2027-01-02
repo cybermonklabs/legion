@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -11,10 +12,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
-	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -103,59 +102,10 @@ func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve
 	return database, room, service, server.URL
 }
 
-// A refusal another process committed is one the room's instance
-// does not know, so a frame of the refused client's later suffix is guarded and its append cuts
-// it: to nothing, or in part where the frame also carries another client's valid V, which the
-// append stores. The page's frame just before it integrates, so ygo's own wait holds the cut
-// frame's answer for that frame's lingering store when the appender returns. The cut frame gets no
-// 1 either way; sent alone, its answer waits for nothing else. Each row runs in
-// both of parkedAnswerModes.
-func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
-	t.Parallel()
-	type cutRow struct {
-		name               string
-		lingering, partial bool
-	}
-	for _, mode := range parkedAnswerModes {
-		for _, row := range []cutRow{
-			{"a frame cut to nothing sent alone", false, false},
-			{"a frame cut to nothing behind a lingering frame", true, false},
-			{"a frame cut in part behind a lingering frame", true, true},
-		} {
-			t.Run(row.name+", "+mode.name, func(t *testing.T) {
-				t.Parallel()
-				f := makeGuardedHistory(t, true)
-				database, room, service, url := openRoomRefusedElsewhere(t, f, false, mode.serve)
-				frame := f.later
-				if row.partial {
-					state, err := mergeUpdates([][]byte{f.base, f.predecessor})
-					if err != nil {
-						t.Fatal(err)
-					}
-					writer := copyPageDocument(t, state, 74)
-					text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
-					valid := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, text.Len(), " landed by V", nil) })
-					if frame, err = mergeUpdates([][]byte{f.later, valid}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				page := dialWritableStatusFramePage(t, url, room)
-				page.handshake()
-				cut := len(page.statuses)
-				if row.lingering {
-					writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 80)
-					text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
-					page.sendSync(ygsync.EncodeUpdate(docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, 0, "row one ", nil) })))
-					cut++ // the lingering frame's own answer may be 1: its edit is stored
-				}
-				page.sendSync(ygsync.EncodeUpdate(frame))
-				ended := page.readUntilEndWithin(20 * time.Second)
-				requireNoOneFor(t, page, cut, ended, "the frame of the refused suffix")
-				waitForLandedAppends(t, service, room)
-				for _, stored := range storedRows(t, database, room) {
-					requireGuardedClient(t, stored.update, f.client, f.clock, false)
-				}
-			})
-		}
+func requireRefusedClients(t *testing.T, database *store.Store, room string, want map[crdt.ClientID]uint64) {
+	t.Helper()
+	refused, _, err := readRefusedSuffixes(context.Background(), database.Pool, room)
+	if err != nil || !maps.Equal(refused, want) {
+		t.Fatalf("the database holds the refused clients %v (%v), want %v", refused, err, want)
 	}
 }

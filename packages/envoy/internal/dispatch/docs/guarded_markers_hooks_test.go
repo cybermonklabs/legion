@@ -49,7 +49,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
 			s := newTestServiceOn(t, db)
 			s.settle = time.Hour
 			var checked, landed atomic.Int64
@@ -57,7 +57,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 			if err := s.warmLiveDocument(context.Background(), room); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := s.residentBytes.Load(), int64(len(loaded.Update)+len(loaded.guarded)); got != want {
+			if got, want := s.residentBytes.Load(), int64(len(loaded.Update)+len(loaded.guarded.update)); got != want {
 				t.Errorf("the load counts %d bytes, want %d with the guarded part", got, want)
 			}
 			live := s.srv.GetDoc(room)
@@ -159,11 +159,6 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	}
 }
 
-// Two processes judge one guarded part, and the one whose insert of
-// the refusal loses still learns the refusal the winner committed (RefuseGuarded's refused, which
-// refuseGuardedLater adds to the room's instance won or not). Its room then refuses a later frame
-// of the refused client at once, with the refusal message, rather than take it as guarded, cut it
-// at its append and close the page with no message.
 func TestTheProcessThatLosesARefusalRefusesALaterFrameOfTheClientAtOnce(t *testing.T) {
 	t.Parallel()
 	db, _, room, f := storeGuardedHistory(t, true, false)
@@ -233,7 +228,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {

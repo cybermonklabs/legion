@@ -246,7 +246,7 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	}
 	n := &Node{Type: "text", Text: s}
 	for name, raw := range attributes {
-		typ := yattrToMarkName(name)
+		typ := MarkTypeOf(name)
 		attrs, err := attrsFromY(typ, raw, copyAttrs)
 		if err != nil {
 			return nil, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)

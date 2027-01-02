@@ -554,7 +554,7 @@ func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc 
 }
 
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
-	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
+	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false), boundWork)
 }
 
 func joinedCopy(doc *crdt.Doc, tooMany func(*crdt.Doc) bool, options ...crdt.DocOption) *crdt.Doc {

@@ -317,7 +317,7 @@ func TestARefusedSettlementReadsAnAnchorInWordsStoredAheadOfTheirParagraph(t *te
 			Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(anchoredStageComment), By: pmdoc.Some("user:alice")}},
 		}}})
 	})
-	if _, _, err := versioned.AppendGuardedUpdate(t.Context(), full.id, words); err != nil {
+	if _, _, err := versioned.AppendGuardedUpdate(t.Context(), full.id, words, nil); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, versioned, full.id, paragraph)

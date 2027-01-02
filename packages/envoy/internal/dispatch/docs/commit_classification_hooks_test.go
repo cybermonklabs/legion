@@ -447,7 +447,7 @@ func transactEdit(t *testing.T, doc *crdt.Doc, what string, edit docEdit) {
 	}
 }
 
-func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoom, peer *docstest.Peer, predict, browse docEdit) {
+func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoom, peer *docstest.Peer, predict, browse docEdit, unsent ...[]byte) {
 	t.Helper()
 	if err := room.service.JoinWrite(ctx, room.artifactID); err != nil {
 		t.Fatalf("open the transaction's write: %v", err)
@@ -467,6 +467,11 @@ func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoo
 	browser := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(browser, crdt.EncodeStateAsUpdateV1(scratch, nil), nil); err != nil {
 		t.Fatalf("give the browser what the write is to make: %v", err)
+	}
+	for _, update := range unsent {
+		if err := crdt.ApplyUpdateV1(browser, update, nil); err != nil {
+			t.Fatalf("give the browser what the room does not have: %v", err)
+		}
 	}
 	predicted := browser.StateVector()
 	transactEdit(t, browser, "the browser's edit", browse)
@@ -688,6 +693,42 @@ func TestAPublishThatReleasesAParkedEditIsClassifiedByItsState(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAPublishThatReleasesAPartOfAParkedEditIsStoredWithItsRest(t *testing.T) {
+	t.Parallel()
+	fixture := identifiedFixture(t, classifiedProse)
+	ids := topBlockIDs(fixture)
+	room := newClassifiedRoom(t, fixture)
+	room.load(t)
+	alice, bob := room.connect(t, "alice"), room.connect(t, "bob")
+	anchorComment(t, room, "c-released", "Bravo paragraph")
+	const typist crdt.ClientID = 71
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(room.live(t), nil), typist)
+	before := writer.StateVector()
+	transactEdit(t, writer, "text that the room does not have", onFragment(typeInto("Second ", ids[4])))
+	unsent := crdt.EncodeStateAsUpdateV1(writer, before)
+
+	from, _ := room.marks(t)
+	writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
+		parkOnTheWritesItems(t, ctx, room, alice, setMarginRecord("c-released", map[string]any{"kind": "comment"}),
+			setMarginRecord("c-released", map[string]any{"kind": "comment", "by": "user:alice", "text": "a browser's edit of the note"},
+				typeInto("Released ", ids[3]), typeInto("First ", ids[4])), unsent)
+		return marginRecordOf("c-released")(ctx, room)
+	})
+	room.stream.awaitEntries(t, from+3)
+	waitForLandedAppends(t, room.service, room.artifactID)
+	sendRaw(t, bob, unsent)
+	room.stream.awaitEntries(t, from+5)
+	room.stream.requireOrigins(t, from, originPeer, originLiveWrite, originLanding, originPeer, originLanding)
+	waitForLandedAppends(t, room.service, room.artifactID)
+
+	requireReleased(t, room, "Released Charlie paragraph holds words.")
+	requireReleased(t, room, "First Second Delta paragraph holds words.")
+	if loads := len(room.record.loads()); loads != 1 {
+		t.Fatalf("the room loaded %d times, want its first load alone", loads)
+	}
+	requireStoredMessages(t, NewPgVersioned(room.database), room.artifactID, "once the whole edit has landed,")
 }
 
 func readResident(t *testing.T, room *classifiedRoom, blockID string) residentReads {

@@ -664,7 +664,7 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 		return false
 	}
 	for name, value := range attributes {
-		markName := yattrToMarkName(name)
+		markName := MarkTypeOf(name)
 		raw, ok := rawMarkAttrs(value)
 		if !ok {
 			return false

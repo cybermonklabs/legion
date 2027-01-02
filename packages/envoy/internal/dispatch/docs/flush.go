@@ -149,6 +149,20 @@ type RoomFlush struct {
 	repairs  []persistence.Version
 	cut      []*queuedClass
 	caller   *queuedClass
+	arrived  []*storedArrival
+}
+
+func (f *RoomFlush) arrivals() []*storedArrival {
+	if f == nil {
+		return nil
+	}
+	return f.arrived
+}
+
+func (f *RoomFlush) keepArrivals(arrivals []*storedArrival) {
+	if f != nil {
+		f.arrived = arrivals
+	}
 }
 
 func (f *RoomFlush) appended(own []persistence.Version) []persistence.Version {
@@ -235,11 +249,15 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
-			Update:         class.update,
+			Update:         class.content(),
 			ContentChanged: stored[index].changed,
 			Credit:         stored[index].credit,
 			Observed:       class.observed,
-			landed:         class.landed,
+			guarded:        class.guarded,
+			message:        class.message,
+			partial:        class.partial,
+			continues:      class.continues,
+			refusedCut:     &class.refusedCut,
 			admission:      class.admission,
 			instance:       class.instance,
 			othersMeasured: stored[index].othersMeasured,
@@ -289,7 +307,17 @@ func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, 
 
 func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*UpdateCredit) {
 	for index, class := range f.classes {
+		if len(class.refusedCut) > 0 {
+			class.instance.refuseSender(class.admission)
+		}
 		class.stored.Store(true)
+		if class.message != nil && !class.continues {
+			class.message.version.Store(int64(f.versions[index]))
+		}
+		for _, message := range class.partial {
+			message.held = heldDeletes(message.deletes, message.record.facts.Load().held, message.held)
+			message.record.facts.Store(&message)
+		}
 		f.credits[index].held(f.versions[index])
 		credit := class.credit
 		if credit == nil {

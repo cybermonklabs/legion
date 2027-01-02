@@ -417,7 +417,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	}
 	stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
 	if err != nil {
-		return nil, err
+		return nil, clientEndedLoad(ctx, err)
 	}
 	write.deletes = deletes
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)

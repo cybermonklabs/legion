@@ -182,6 +182,8 @@ func membershipListed(t *testing.T, database *store.Store, id string) (kinds []s
 const (
 	eventsCausedByMigration         = 20270101082900
 	graphTuplesLeftOutRowsMigration = 20270101153000
+	guardedMessageSizeMigration     = 20270101211000
+	guardedMessageOwedMigration     = 20270101211100
 )
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
@@ -194,8 +196,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
-		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
+	asked := []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration, guardedMessageSizeMigration, guardedMessageOwedMigration}
+	if _, err := storetest.MigrateVersions(ctx, database, asked); err != nil {
+		t.Fatalf("add what this build's append of an event, its writers of graph_tuples and its reads of a waiting edit ask for: %v", err)
 	}
 	for _, later := range []int{20261231131700, 20270101132051} {
 		migration, err := store.MigrationText(later)

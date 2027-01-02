@@ -16,6 +16,10 @@ dispatch_planted_migration_builds: the server with one migration planted beside 
 migration a two-build lane row plants (candidateWithLaneMigration, twobuild_step_test.go), as
 <file>/envoy-dispatch beside the planted <file>/<file>.
 
+dispatch_message_facts_builds: the server with recordNewMessageFacts false and with it true, for the
+rows that run both beside each other (messageFactsBuild, twobuild_message_facts_test.go), as
+<value>/envoy-dispatch beside the changed <value>/page_update_size.go.
+
 dispatch_checkout_builds: the servers that dispatch_checkout_builds_test and the merge bot runtime
 targets (dispatch_merge_bot_runtime_test and the dispatch_merge_bot_runtime_<part>_test targets that
 run some of its subtests, dispatch_merge_bot_one_job_test,
@@ -245,4 +249,26 @@ dispatch_checkout_builds = go_variant_rule(
         "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
     },
     doc = "envoy-dispatch-observations, COMMIT, envoy-dispatch-newer with newer-blocks.json, and envoy-dispatch-runtime-inactive.",
+)
+
+_MESSAGE_FACTS = """split("const recordNewMessageFacts = ") | if length != 2 then error("expected one message facts setting") else
+  .[0] + "const recordNewMessageFacts = %s" + (.[1] | sub("^(true|false)"; "")) end"""
+
+def _dispatch_message_facts_builds_impl(ctx):
+    path = "page_update_size.go"
+    files = {}
+    for value in ["false", "true"]:
+        changed = _changed(ctx, "-R -s -j", _MESSAGE_FACTS % value, ctx.attr.docs[GoInfo].srcs, value, path)
+        files["%s/%s" % (value, _SERVER)] = link_variant(ctx, value, ctx.attr.server, ctx.attr.docs, srcs = {path: changed})
+        files["%s/%s" % (value, path)] = changed
+    return _lay_out(ctx, files)
+
+dispatch_message_facts_builds = go_variant_rule(
+    _dispatch_message_facts_builds_impl,
+    attrs = {
+        "docs": attr.label(default = "//packages/envoy/internal/dispatch/docs", providers = [GoInfo], doc = "The package whose page_update_size.go holds recordNewMessageFacts."),
+        "server": _SERVER_ATTR,
+        "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
+    },
+    doc = "The server with recordNewMessageFacts false and with it true, each beside its changed file.",
 )

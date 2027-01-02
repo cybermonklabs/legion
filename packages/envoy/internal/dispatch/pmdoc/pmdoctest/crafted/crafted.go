@@ -71,6 +71,13 @@ func NestedValue(depth int) any {
 	return value
 }
 
+func NestedObjects(name string, depth int, value any) any {
+	for range depth {
+		value = map[string]any{name: value}
+	}
+	return value
+}
+
 func NestedEmptyArrays(depth int) any {
 	var value any = []any{}
 	for range depth - 1 {

@@ -96,7 +96,9 @@ func sortNodeMarks(n *Node) {
 	}
 }
 
-func yattrToMarkName(name string) string {
+// MarkTypeOf is the type of the mark that a text holds under name. The editor writes a mark that
+// can overlap others of its type as the type, two dashes and a digest of eight characters.
+func MarkTypeOf(name string) string {
 	const suffix = len("--") + 8
 	if len(name) < suffix || name[len(name)-suffix:len(name)-8] != "--" {
 		return name

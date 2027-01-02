@@ -69,7 +69,7 @@ const webkitPhoneRows = [
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
-const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
+const twoBuildsSpecs = /\/(?:two-builds|edit-size-previous)\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";

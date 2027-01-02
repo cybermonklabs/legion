@@ -5,10 +5,12 @@ import {
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_DOCUMENT_TOO_LARGE,
 } from "@legion/contracts/dispatch-api-limits";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
 import type { Awareness } from "y-protocols/awareness";
@@ -85,6 +87,7 @@ export interface ConnectionCallbacks {
   onBusy(busy: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
+  onUserEditSaved?(): void;
   readUnreadInput?(): void;
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;
@@ -129,7 +132,8 @@ export function refusalSeed(payload: string): Map<number, number> | undefined {
 function isUpdateRefusedClose(event: { code: number; reason: string }): boolean {
   return (
     event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
-    event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
+    (event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON ||
+      event.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON)
   );
 }
 
@@ -284,7 +288,10 @@ export function createDocumentConnection({
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
-      [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
+      [WEB_CAPABILITIES_PARAM]: [
+        WEB_CAPABILITY_DOCUMENT_DELETE,
+        WEB_CAPABILITY_DOCUMENT_TOO_LARGE,
+      ].join(","),
     },
     url,
   });
@@ -332,7 +339,8 @@ export function createDocumentConnection({
       if (isUpdateRefusedClose(event)) {
         provider.disconnect();
         callbacks.readUnreadInput?.();
-        callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
+        const outcome = sync?.refused() ?? Promise.resolve(NOTHING_DROPPED);
+        callbacks.onUpdateRefused(outcome.then((kept) => ({ ...kept, reason: event.reason })));
         return;
       }
       if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
@@ -401,6 +409,7 @@ export function createDocumentConnection({
       callbacks.onPending(state);
       for (const listener of [...unsavedListeners]) listener();
     },
+    onUserEditSaved: callbacks.onUserEditSaved,
     remoteOrigin: provider,
     send: (update) => provider.documentUpdateHandler(update, sync),
     deleteCount: callbacks.deleteCount,

@@ -85,7 +85,7 @@ test("a connection presents its schema version, its creatable version and its ca
     const query = new URL(socket.url).searchParams;
     expect(query.get("schema_version")).toBe("2");
     expect(query.get("schema_creatable")).toBe("1");
-    expect(query.get("web_capabilities")).toBe("document-delete");
+    expect(query.get("web_capabilities")).toBe("document-delete,document-too-large");
     const token = frame(artifact, [2, 0], varBytes(new TextEncoder().encode("2")));
     await waitFor(() => expect(socket.sent).toContainEqual(token));
   } finally {

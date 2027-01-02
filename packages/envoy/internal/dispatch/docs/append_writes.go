@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -79,7 +80,10 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, nil, err
 	}
-	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, true)
+	if updates, err = cutRefusedGuards(ctx, tx, room, updates); err != nil {
+		return 0, nil, err
+	}
+	plan, err := p.appendWrites(ctx, tx, tx, room, head, flush, updates, true, read.waiting)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -154,7 +158,7 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 	})
 }
 
-func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Queryer, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
+func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Queryer, room string, head int64, flush *RoomFlush, updates []BrowserUpdate, owes, waiting bool) (appendPlan, error) {
 	if len(updates) == 0 {
 		return appendPlan{}, errors.New("append document updates: no update to append")
 	}
@@ -194,17 +198,80 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		insert.what = "append document update"
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last), announces: !joined}
-	var landed []guardedRange
+	var landed, continued, refused []guardedRange
+	var partial []waitingMessage
+	arrivals := flush.arrivals()
 	for index, update := range updates {
-		if len(update.guarded) > 0 {
-			clients, clocks, lengths := rangeColumns(update.guarded)
-			plan.queue("store the document update's guarded markers", insertGuardedRangesStatement,
-				room, versions[index], clients, clocks, lengths)
+		if update.refused != nil {
+			refused = update.refused
 		}
-		landed = append(landed, update.landed...)
+		if waiting || len(arrivals) > 0 || slices.ContainsFunc(update.partial, func(message waitingMessage) bool {
+			return message.before != nil && (message.before.unfinished() || update.refused != nil)
+		}) {
+			ranges, err := insertedRanges(update.Update)
+			if err != nil {
+				return appendPlan{}, fmt.Errorf("read the clocks of a document update: %w", err)
+			}
+			if len(update.guarded) > 0 {
+				ranges = withoutRanges(ranges, update.guarded)
+			}
+			landed = append(landed, ranges...)
+			partial = append(partial, update.partial...)
+			for _, arrival := range arrivals {
+				statements, err := arrival.land(room, ranges, update.partial, update.direct)
+				if err != nil {
+					return appendPlan{}, err
+				}
+				plan.statements = append(plan.statements, statements...)
+			}
+		}
+		if len(update.guarded) == 0 && (update.message == nil || update.continues) {
+			continue
+		}
+		if update.continues {
+			if err := unreadByRoom(ctx, reads, room, flush, head, waitingMessage{ranges: update.guarded}); err != nil {
+				return appendPlan{}, err
+			}
+			statements, arrival, err := continuedBy(room, versions[index], update, arrivals)
+			if err != nil {
+				return appendPlan{}, err
+			}
+			if arrival != nil {
+				if !slices.ContainsFunc(arrivals, func(known *storedArrival) bool { return known.record == update.message }) {
+					continued = append(continued, arrival.ranges...)
+				}
+				plan.statements = append(plan.statements, statements...)
+				arrivals = append(arrivals, arrival)
+			}
+			continue
+		}
+		message := waitingMessage{ranges: update.guarded}
+		if update.message != nil {
+			message = update.message.atAppend()
+			message.record = update.message
+			if err := unreadByRoom(ctx, reads, room, flush, head, message); err != nil {
+				return appendPlan{}, err
+			}
+		}
+		message.version = versions[index]
+		message.ranges = withoutRanges(message.ranges, update.refused)
+		if len(message.ranges) == 0 {
+			continue
+		}
+		arrival := &storedArrival{waitingMessage: message, row: update.Update}
+		plan.add(arrival.markersWrite(room, arrival.version))
+		arrivals = append(arrivals, arrival)
 	}
-	rewrites, err := landedGuardRewrites(ctx, reads, room, landed)
+	flush.keepArrivals(arrivals)
+	through := head
+	if len(arrivals) > 0 {
+		through = min(head, arrivals[0].version-1)
+	}
+	rewrites, err := landedGuardRewrites(ctx, reads, room, through, landed, partial, continued, refused, updates[0].direct)
 	if err != nil {
+		return appendPlan{}, err
+	}
+	if err := fitsStoredOwed(ctx, reads, room, through, arrivals, partial); err != nil {
 		return appendPlan{}, err
 	}
 	for _, rewrite := range rewrites {

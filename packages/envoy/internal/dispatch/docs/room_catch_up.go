@@ -20,9 +20,16 @@ import (
 )
 
 type remoteUpdateOrigin struct {
-	slot    *suppressSlot
-	through int64
+	slot      *suppressSlot
+	stored    []waitingMessage
+	head      int64
+	batch     []byte
+	refreshed bool
+	behind    bool
+	through   int64
 }
+
+func (o *remoteUpdateOrigin) landed() { o.stored, o.batch = nil, nil }
 
 type catchUpOutcome int
 
@@ -48,17 +55,18 @@ const catchUpRows = `
 
 const catchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       (select coalesce(max(g.version), 0) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
+	       (select coalesce(max(case when g.waiting_deletes @? '$[*][3] ? (@ == 1)' then 9223372036854775807 else g.version end), 0)
+	        from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
 	       bounds.generation` + catchUpRows + `
 	order by stored.version`
 
 const guardedCatchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
+	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g
 	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
 	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
 	       bounds.generation,
-	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
+	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))` + catchUpRows + `
 	order by stored.version`
 
 type storedRow struct {
@@ -71,6 +79,7 @@ type storedBounds struct {
 	low        int64
 	high       int64
 	generation int64
+	markers    []byte
 }
 
 var guardedRooms sync.Map
@@ -83,12 +92,13 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 			return bounds, rows, err
 		}
 	}
-	var holds bool
-	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+	var markers []byte
+	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &markers)
 	if err != nil {
 		return storedBounds{}, nil, err
 	}
-	if holds {
+	bounds.markers = markers
+	if len(markers) > 0 {
 		guardedRooms.Store(room, struct{}{})
 	} else {
 		guardedRooms.Delete(room)
@@ -256,10 +266,10 @@ func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt
 	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
-	return s.applyStoredRows(ctx, room, live, instance, rows, above)
+	return s.applyStoredRows(ctx, room, live, instance, bounds, rows, above)
 }
 
-func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, rows []storedRow, above []int64) (catchUpOutcome, error) {
+func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, bounds storedBounds, rows []storedRow, above []int64) (catchUpOutcome, error) {
 	rows = slices.DeleteFunc(rows, func(row storedRow) bool {
 		_, held := slices.BinarySearch(above, row.version)
 		return held
@@ -273,13 +283,20 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		versions = append(versions, row.version)
 		updates = append(updates, row.update)
 	}
-	batch, guarded, err := cutStoredRows(rows)
+	s.awaitRoomMarks(room)
+	cuts, err := markedCuts(bounds.markers)
+	var batch []byte
+	var guarded guardedPart
+	if err == nil {
+		batch, guarded, err = cutStoredRows(cuts, rows)
+	}
 	if err != nil {
 		err = fmt.Errorf("prepare the stored updates: %w", err)
 		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded,
+		&remoteUpdateOrigin{stored: cuts.waiting(0), head: bounds.high, batch: batch, through: slices.Max(versions)})
 	if !open {
 		return catchUpGone, nil
 	}
@@ -316,27 +333,43 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
+func (s *Service) awaitRoomMarks(room string) {
+	if state := s.lockExistingState(room); state != nil {
+		s.unlockState(room, state)
+	}
+}
+
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte, guarded guardedPart, origin *remoteUpdateOrigin) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
-	countStoredDecode(len(batch) + len(guarded))
+	countStoredDecode(len(batch) + len(guarded.update))
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot, through: through}
+	origin.slot = slot
+	defer origin.landed()
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
 		}
 	})
-	err = crdt.ApplyUpdateV1(live, batch, origin)
+	err = s.applyPastDeletionLimit(live, batch, origin)
 	unsubscribe()
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)
 	}
-	if err == nil && len(guarded) > 0 {
-		err = live.ApplyGuardedUpdateV1(guarded)
+	if err == nil {
+		if rendering := s.renderingOf(live); rendering != nil && !origin.refreshed {
+			live.View(func(*crdt.ApplyView) {
+				rendering.refreshMessages(origin)
+				rendering.reportProgress()
+			})
+		}
+		if origin.behind {
+			return applied, true, fmt.Errorf("%w: room %s and another process each landed a part of one message that the other lacks", ErrRoomBehindHead, room)
+		}
+		err = s.applyStoredGuarded(live, guarded)
 	}
 	return applied, true, err
 }
