@@ -96,7 +96,7 @@ type servingLockProbe struct {
 	duringRead func()
 }
 
-func (p *servingLockProbe) CIStreamInfo(ctx context.Context, stream string) (envoybustest.NotificationStreamState, error) {
+func (p *servingLockProbe) CIStreamInfoFromLeader(ctx context.Context, stream string) (envoybustest.NotificationStreamState, error) {
 	var obtained bool
 	err := p.pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('ci_lane_controls'))`).Scan(&obtained)
 	if err != nil {
@@ -108,7 +108,7 @@ func (p *servingLockProbe) CIStreamInfo(ctx context.Context, stream string) (env
 	if p.reads == 0 && p.duringRead != nil {
 		p.duringRead()
 	}
-	return p.ledgerStreams.CIStreamInfo(ctx, stream)
+	return p.ledgerStreams.CIStreamInfoFromLeader(ctx, stream)
 }
 
 func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {

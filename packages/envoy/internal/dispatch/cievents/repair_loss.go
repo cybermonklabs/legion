@@ -624,9 +624,12 @@ type receiptCoverage struct {
 	coveredAt    time.Time
 }
 
-// ReceiptStreams reads the CI receipt stream and its durable; a *bus.Client is one.
+// ReceiptStreams reads the CI receipt stream, from its leader, and its durable; a *bus.Client is one.
+// The stream's state comes from the leader alone, as the loss recovery reads it (receiptsCaughtUp): a
+// copy that is behind can answer a last receipt the leader has passed, and a floor at that copy's
+// last receipt would then prove a receipt the durable never acknowledged.
 type ReceiptStreams interface {
-	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
+	CIStreamInfoFromLeader(ctx context.Context, stream string) (bus.NotificationStreamState, error)
 	CIConsumerInfoOn(ctx context.Context, stream, durable string) (bus.CIConsumerState, error)
 }
 
@@ -641,7 +644,7 @@ const receiptLedgerMatchesPosition = `(ledger_checked_epoch, ledger_checked_cons
 	is not distinct from (stream_epoch, consumer_created, last_applied_seq)`
 
 func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptStreams) (string, error) {
-	before, err := streams.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	before, err := streams.CIStreamInfoFromLeader(ctx, cievidence.ReceiptsStream)
 	if err != nil {
 		return "", fmt.Errorf("UNKNOWN: read %s: %w", cievidence.ReceiptsStream, err)
 	}
@@ -649,7 +652,7 @@ func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptS
 	if err != nil {
 		return "", fmt.Errorf("UNKNOWN: read the durable %s: %w", cievidence.ReceiptsDurable, err)
 	}
-	after, err := streams.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	after, err := streams.CIStreamInfoFromLeader(ctx, cievidence.ReceiptsStream)
 	if err != nil {
 		return "", fmt.Errorf("UNKNOWN: read %s again: %w", cievidence.ReceiptsStream, err)
 	}

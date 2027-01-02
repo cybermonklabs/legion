@@ -1052,14 +1052,24 @@ type ledgerStreams struct {
 	after    *envoybustest.NotificationStreamState
 	consumer envoybustest.CIConsumerState
 	reads    int
+	// replica, where set, is what a copy of the stream that is behind answers a read that any server
+	// may answer (CIStreamInfo); the leader answers stream and after.
+	replica *envoybustest.NotificationStreamState
 }
 
-func (l *ledgerStreams) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+func (l *ledgerStreams) CIStreamInfoFromLeader(context.Context, string) (envoybustest.NotificationStreamState, error) {
 	l.reads++
 	if l.reads > 1 && l.after != nil {
 		return *l.after, nil
 	}
 	return l.stream, nil
+}
+
+func (l *ledgerStreams) CIStreamInfo(ctx context.Context, stream string) (envoybustest.NotificationStreamState, error) {
+	if l.replica != nil {
+		return *l.replica, nil
+	}
+	return l.CIStreamInfoFromLeader(ctx, stream)
 }
 
 func (l *ledgerStreams) CIConsumerInfoOn(context.Context, string, string) (envoybustest.CIConsumerState, error) {
@@ -1073,14 +1083,17 @@ func (l *ledgerStreams) CIConsumerInfoOn(context.Context, string, string) (envoy
 // durable, with every receipt of either read applied, none parked unapplied, no unproved floor, and
 // a ledger of committed receipts that starts before the stream's first retained receipt. It reads
 // the stream on either side of the durable, so a stream replaced during the read proves nothing,
-// and a stream that retains no receipt proves nothing either: it enumerates nothing.
+// and a stream that retains no receipt proves nothing either: it enumerates nothing. It reads the
+// stream from its leader, so a copy that is behind, whose last receipt the floor reaches, proves
+// nothing the leader holds past it.
 // Mutants: a headers-only durable accepted (fails); a floor below the last receipt accepted
 // (fails); a position with the tail unapplied accepted (fails); a ledger starting at the first
 // retained receipt accepted (fails); an unproved floor accepted (fails); a replaced stream accepted
 // (fails); a position of another durable incarnation accepted (fails); the first read's tail proved
 // alone (a receipt stored between the reads is accepted unacknowledged and unapplied; fails); an
 // empty stream read as proof, whichever read finds it empty (fails); a receipt the intake parked
-// during the full backfill read as applied (fails); a receipt parked before the activation refused (fails).
+// during the full backfill read as applied (fails); a receipt parked before the activation refused
+// (fails); the stream read from any server, so a copy behind the leader answers (fails).
 func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -1136,6 +1149,8 @@ func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 		{"a stream never written", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt", ledgerStreams{stream: envoybustest.NotificationStreamState{Epoch: epoch}, consumer: declared}},
 		{"a stream emptied between the two reads", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt",
 			ledgerStreams{stream: stream, after: &envoybustest.NotificationStreamState{Epoch: epoch, FirstSeq: 10, LastSeq: 9}, consumer: declared}},
+		{"a copy of the stream behind its leader", "has not acknowledged every receipt",
+			ledgerStreams{stream: envoybustest.NotificationStreamState{Epoch: epoch, FirstSeq: 2, LastSeq: 10}, replica: &stream, consumer: declared}},
 	} {
 		if got := refusal(&row.streams); !strings.Contains(got, row.want) {
 			t.Errorf("%s is refused with %q, want a refusal naming %q", row.name, got, row.want)

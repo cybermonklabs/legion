@@ -1731,7 +1731,7 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 
 type provedReceipts struct{ epoch, created int64 }
 
-func (p provedReceipts) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+func (p provedReceipts) CIStreamInfoFromLeader(context.Context, string) (bus.NotificationStreamState, error) {
 	return bus.NotificationStreamState{Epoch: p.epoch, FirstSeq: 1, LastSeq: 1}, nil
 }
 
