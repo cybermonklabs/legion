@@ -1,4 +1,4 @@
-# INFRA-10507, reviewer: state at 2027-01-02 08:10Z
+# INFRA-10507, reviewer: state at 2027-01-02 08:32Z
 
 Side pull requests: `submit_review` with `pull_request` and the full `head`, and no `handoff_complete`. Only #20148 gets `handoff_complete`.
 Where `submit_review` answers REVIEW_HEAD_MOVED with an older head, the daemon's record is behind: ask the architect for `assign_review` at GitHub's head.
@@ -56,3 +56,10 @@ Closed: #22171 had landed the same file on main.
   - Against c5aef536659d our part changed in search_term_queue_off_migration_test.go alone. main adds no migration and no Go or SQL file in store, docs, search, upkeep.
   - Accepted: a carry of c-values-kept from c5aef536659d, if TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff (label store_test) passes at d25a01fdebef.
   - Open before the verdict: that test; the tester's record and handoff; the implementer's rerun of five red targets of run 20270102T064551Z-c5aef536659d-1193 (access shard 2, issues shard 2, cmd/dispatch shard 11, plain:norace_test, delivery shard 5); the description (merges main up to #22652, a row for that run).
+
+## 08:32Z
+- #22573: new head 5311d24188b4d044b61e8f8b52f19349d6d19e49 (readLockFormMigrations moves between two test files, by the architect). Read, my approval holds; told the architect. Its ci was queued at 08:17Z.
+- #20148 at d25a01fdebef: the implementer's rerun of the red targets passes (run 20270102T081039Z-d25a01fdebef-cc5c, 8 of 8, log read). The description is right now.
+- I run api/tests/search:search_test at d25a01fdebef myself (started 08:27Z): the merge solved related_terms_test.go by hand.
+- The tester runs store_test and all of c-values-kept at d25a01fdebef beside v102.6.0 (production now) and v102.7.1, and carries the runs beside v102.0.0 and v102.3.0 from c5aef536659d. store_test at c5aef536659d had eight red parts: one ours (shard 28), seven from a slow machine.
+- review-20148.md is the draft of the review. Fill the places TESTER and SEARCH, then submit_review with the full head, then handoff_complete.
