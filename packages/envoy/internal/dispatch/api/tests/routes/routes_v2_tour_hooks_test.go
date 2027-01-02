@@ -300,7 +300,12 @@ func TestV2RouteTour(t *testing.T) {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
+				if step.NeverKept {
+					if again.Code != step.Status || apitest.Replayed(again) {
+						t.Fatalf("the repeat answered %d %s (replayed %v), want an answer of its own with %d",
+							again.Code, again.Body.String(), apitest.Replayed(again), step.Status)
+					}
+				} else if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
