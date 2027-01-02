@@ -242,8 +242,8 @@ func TestTheKeyFillWaitsForNoRowOfATableThatLeftIt(t *testing.T) {
 		name          string
 		tables, stays []string
 	}{
-		{"beside a row of another table", []string{threadFollows, "comments"}, []string{"comments"}},
-		{"alone", []string{threadFollows}, nil},
+		{"beside a row of another table", []string{threadFollows, "comments", "decision_keeps"}, []string{"comments"}},
+		{"alone", []string{"decision_keeps"}, nil},
 		{"not at all", []string{"comments"}, []string{"comments"}},
 	} {
 		for _, migration := range []bool{false, true} {

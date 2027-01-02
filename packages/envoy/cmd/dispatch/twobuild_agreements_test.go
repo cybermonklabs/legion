@@ -495,6 +495,9 @@ const openKeyFillAgain = `update key_fills set next_block = 0, stale = 0, done_a
 
 const paceKeyFill = `update key_fill_control set duty = $1, wal_bytes_per_second = $2, paused = false`
 
+const endedOldSteps = `select coalesce(string_agg(table_name, ' ' order by table_name), '') from key_fills
+	where table_name in ('answer_agreements', 'decision_keeps') and done_at is not null`
+
 const openKeyFillSteps = `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where done_at is null`
 
 func endKeyFill(t *testing.T, b *twoBuilds) {
@@ -606,11 +609,16 @@ func agreeAcrossTheDrop(t *testing.T, build previousBuild) {
 	stop(t, older)
 	older = b.startPrevious(t, quick)
 	older.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "key-fill"))
-	if back := migrateRead[string](t, b.database, `select coalesce(string_agg(table_name, ' '), '') from key_fills where table_name in ('decision_keeps', 'answer_agreements')`); back != "" {
-		t.Errorf("the %s names the steps %s of the key fill again, which no server ends", b.previousName(), back)
+	requireEndedOldSteps := func(when string) {
+		t.Helper()
+		if ended := migrateRead[string](t, b.database, endedOldSteps); ended != "answer_agreements decision_keeps" {
+			t.Errorf("%s, key_fills has the ended steps %q of the old places, want both", when, ended)
+		}
 	}
+	requireEndedOldSteps("after the " + b.previousName() + " started again")
 	migrateSQL(t, b.database, openKeyFillAgain)
 	endKeyFill(t, b)
+	requireEndedOldSteps("after the " + b.previousName() + " filled the keys again")
 	s.requireShown(t, "after a restart on the new schema and a key fill that ran again", older)
 	later := newAgreementScene(t, b, older, "later")
 	maps.Copy(later.log, s.log)
