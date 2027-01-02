@@ -173,7 +173,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		testnats.AwaitStreamCopies(t, h.admin, topology.MeasureStream, 3)
 		require.Equal(t, setRun{}, measure("check", "524288"))
 		require.Equal(t, setRun{code: 1, stdout: []string{"stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576"}}, measure("check", "0"))
-		require.Equal(t, setRun{stdout: []string{"stream ENVOY_MEASURE: set max_bytes from 524288 to 786432"}}, measure("apply", "786432"))
+		require.Equal(t, setRun{stdout: []string{"stream ENVOY_MEASURE: set max_bytes from 524288 to 786432, below the declared 1048576"}}, measure("apply", "786432"))
 		watch.take(t)
 		require.Equal(t, setRun{}, measure("apply", "524288"))
 		require.Empty(t, watch.take(t))

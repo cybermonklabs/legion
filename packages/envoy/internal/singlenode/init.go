@@ -44,7 +44,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return usage("name a command: init")
 	}
 	if args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
-		_, _ = io.WriteString(stdout, usageText)
+		_, _ = io.WriteString(stderr, usageText)
 		return 0
 	}
 	if args[0] != "init" {
@@ -57,7 +57,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	loginsDir := flags.String("hub-logins", "", "")
 	switch err := flags.Parse(args[1:]); {
 	case errors.Is(err, flag.ErrHelp):
-		_, _ = io.WriteString(stdout, usageText)
+		_, _ = io.WriteString(stderr, usageText)
 		return 0
 	case err != nil:
 		return usage(err.Error())
