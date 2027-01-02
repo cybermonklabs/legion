@@ -262,7 +262,7 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 					t.Fatal(err)
 				}
 			case "replaced":
-				client := replacedLaunch{TaskWorkflowClient: r.client, number: held.Launch + 1}
+				client := laterLaunchDispatch{TaskWorkflowClient: r.client, number: held.Launch + 1}
 				_, err := r.w.confirmHeldTaskLaunch(r.ctx, client, held, binding)
 				if err == nil {
 					t.Fatal("the confirmation of a replaced launch passed")
@@ -329,16 +329,16 @@ func (throttledConfirm) ConfirmTaskLaunch(context.Context, string, string, uint6
 	return report.Confirmation{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
 }
 
-type replacedLaunch struct {
+type laterLaunchDispatch struct {
 	dispatch.TaskWorkflowClient
 	number uint64
 }
 
-func (replacedLaunch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+func (laterLaunchDispatch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
 	return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
 }
 
-func (c replacedLaunch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+func (c laterLaunchDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
 	snapshot, err := c.TaskWorkflowClient.WorkflowSnapshot(ctx, issue)
 	for i, attempt := range snapshot.Attempts {
 		if len(attempt.Launches) != 0 {
