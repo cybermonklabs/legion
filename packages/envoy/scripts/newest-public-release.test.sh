@@ -177,6 +177,8 @@ cp "$root/packages/envoy/scripts/lib/"{await,check-stack,exec-env,rig-banner}.sh
   packages/envoy/scripts/lib/
 cp "$root/packages/dispatch/e2e/"{harness-processes,two-builds-pair}.ts packages/dispatch/e2e/
 cp "$root/packages/dispatch/e2e/tools/retention-pair.ts" packages/dispatch/e2e/tools/
+sed -i 's/^readonly release_floor=.*/readonly release_floor=legion-envoy-v102.0.0/' packages/envoy/scripts/build-dispatch-build.sh
+sed -i 's/^const floorTag = .*/const floorTag = "legion-envoy-v102.0.0";/' packages/dispatch/e2e/tools/retention-pair.ts
 printf 'package main\n' >packages/envoy/cmd/cipherd/testdata/released-scalar-client/main.go
 printf '{"secrets":[]}\n' >"$AIRLOCK_FIXTURE/secrets.json"
 cat >packages/envoy/scripts/dev-airlock.sh <<'SH'

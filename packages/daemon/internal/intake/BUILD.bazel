@@ -90,6 +90,7 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",
     "//packages/contracts:fixtures/approval-readers/events.json",
     "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",
+    "//packages/contracts:fixtures/dispatch-events/project-rank-order-late.json",
     "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",
     "//packages/daemon/internal/dispatch:files_testdata_resolved_any",
     "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",

@@ -84,10 +84,13 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndTheReadServiceAndWrittenByNobo
 			listeners[builder+"("+machine+")"] = true
 		}
 	}
+	const update = "$JS.API.STREAM.UPDATE.KV_envoy_transfers"
+	makes := []string{reads[0], "$JS.API.STREAM.CREATE.KV_envoy_transfers", update}
+	makesTheStore := []string{"Topology()"}
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
 	grants := grantTable(t)
-	for _, name := range slices.Concat([]string{readService, "Host(example-host-a)"}, slices.Collect(maps.Keys(listeners)), listsEveryStream, deletesStreams) {
+	for _, name := range slices.Concat([]string{readService, "Host(example-host-a)"}, makesTheStore, slices.Collect(maps.Keys(listeners)), listsEveryStream, deletesStreams) {
 		require.Contains(t, grants, name)
 	}
 	for name, grant := range grants {
@@ -98,23 +101,27 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndTheReadServiceAndWrittenByNobo
 			}
 		}
 		var want []string
+		maker := slices.Contains(makesTheStore, name)
 		reader := name == readService || listeners[name]
-		if reader {
+		switch {
+		case reader:
 			want = reads
+		case maker:
+			want = makes
 		}
 		require.Equal(t, want, named, "%s's entries that name the records of moves", name)
-		require.Equal(t, reader || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, reader || maker || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
 		require.Equal(t, reader, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
 		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], replies) })
 		require.Equal(t, listeners[name], hears, "%s hears the answers about the records of moves", name)
 		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
+		require.Equal(t, maker, allowsSomeOf(grant, update), "%s changes the settings of the records' stream", name)
 		for _, call := range []string{
 			records,
 			"$JS.API.DIRECT.GET.KV_envoy_transfers",
 			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_transfers.*",
-			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
 			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
 		} {

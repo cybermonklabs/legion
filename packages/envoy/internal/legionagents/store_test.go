@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -308,11 +309,11 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 			e.LegionProject = "sjawharlegion"
 		}, "role_token"},
 		{"a role_token of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester" }, "role_token"},
-		{"a role_token of another role", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer" }, "role_token"},
-		{"a numbered agent below two", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-1" }, "role_token"},
-		{"a numbered agent with a leading zero", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-02" }, "role_token"},
-		{"another role's numbered agent", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer-2" }, "role_token"},
+		{"a role_token whose agent is no name of the grammar", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-Tester" }, "role_token"},
+		{"the controller's token for a role of an issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-controller" }, "role_token"},
 		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
+		{"a place of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-place-1" }, "role_token"},
+		{"a place of another Legion project", func(e *legionagents.Entry) { e.RoleToken = "legion-sjawharlegion-infra-448-place-1" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
 		{"an unknown harness", func(e *legionagents.Entry) { e.Harness = "unknown-backend" }, "harness"},
@@ -353,6 +354,55 @@ func TestANumberedAgentsEntryIsTakenUnderItsRole(t *testing.T) {
 		if got, err := r.store.Put(ctx(t), entry); err != nil || got.Role != tc.role || got.RoleToken != entry.RoleToken {
 			t.Fatalf("put the entry of %s, a numbered agent of %s = %+v, %v; want role %s and its token", tc.agent, tc.role, got, err, tc.role)
 		}
+	}
+}
+
+func TestAnAgentInAPlaceOrUnderAPlanNameIsTakenUnderItsRole(t *testing.T) {
+	r := openRegistry(t)
+	slotted := func(project, issue, role, slot, id, started string) legionagents.Entry {
+		entry := agent("infra", "INFRA-448", role, id, started)
+		entry.RoleToken = legionclaim.RoleToken(project, issue, slot)
+		return entry
+	}
+	taken := []legionagents.Entry{
+		slotted("infra", "INFRA-448", "retro", "place-1", "ses-retro", "2026-10-26T01:00:00Z"),
+		slotted("infra", "INFRA-448", "planner", "task-7f569b224f5a3668621f69bf", "ses-planner", "2026-10-26T02:00:00Z"),
+		slotted("infra", "INFRA-448", "implementer", "alice", "ses-alice", "2026-10-26T03:00:00Z"),
+	}
+	refused := []legionagents.Entry{
+		slotted("infra", "INFRA-449", "retro", "place-1", "ses-other-issue", "2026-10-26T04:00:00Z"),
+		slotted("sjawharlegion", "INFRA-448", "retro", "place-1", "ses-other-project", "2026-10-26T04:00:00Z"),
+	}
+	for _, entry := range taken {
+		if err := legionagents.Validate(entry); err != nil {
+			t.Fatalf("validate %s, role %s under %s: %v; want it valid", entry.SessionID, entry.Role, entry.RoleToken, err)
+		}
+	}
+	for _, entry := range refused {
+		if err := legionagents.Validate(entry); !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token") {
+			t.Fatalf("validate %s under %s = %v; want it invalid, naming role_token", entry.SessionID, entry.RoleToken, err)
+		}
+		if _, err := r.store.Put(ctx(t), entry); !errors.Is(err, legionagents.ErrInvalid) {
+			t.Fatalf("put %s under %s = %v; want it refused as invalid", entry.SessionID, entry.RoleToken, err)
+		}
+	}
+	if _, err := r.store.PutAll(ctx(t), taken[:2]); err != nil {
+		t.Fatalf("put all of an agent in a place and a task's agent: %v", err)
+	}
+	if _, err := r.store.Put(ctx(t), taken[2]); err != nil {
+		t.Fatalf("put a plan agent: %v", err)
+	}
+	held := r.contents(t)
+	for _, entry := range taken {
+		for _, key := range []string{"session." + entry.SessionID, "issue." + entry.Issue + "." + entry.SessionID, "role." + entry.RoleToken + "." + entry.SessionID} {
+			var got legionagents.Entry
+			if err := json.Unmarshal([]byte(held[key]), &got); err != nil || got.Role != entry.Role || got.RoleToken != entry.RoleToken || got.Issue != entry.Issue {
+				t.Fatalf("key %s holds %q, %v; want role %s under %s", key, held[key], err, entry.Role, entry.RoleToken)
+			}
+		}
+	}
+	if want := 3 * len(taken); len(held) != want {
+		t.Fatalf("the bucket holds %v, want the %d keys of the entries it took", held, want)
 	}
 }
 

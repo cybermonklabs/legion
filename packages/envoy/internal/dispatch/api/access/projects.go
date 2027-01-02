@@ -112,10 +112,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const (
-	projectKeyHeldText  = "a project with this key already exists"
-	rankSettingHeldText = "a delivery-rank setting is already stored for this key, which no project held"
-)
+const projectKeyHeldText = "a project with this key already exists"
 
 func (s *Server) createProjectFrom(w http.ResponseWriter, r *http.Request, input CreateProjectInput) (createdProject, bool) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
@@ -192,8 +189,6 @@ func ProjectCreateRefusal(err error) error {
 	switch {
 	case errors.Is(err, access.ErrProjectExists):
 		return core.Errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
-	case errors.Is(err, access.ErrRankOrderHeld):
-		return core.Errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
 	case errors.Is(err, access.ErrOwnerNotAllowed):
 		return core.Errorf(apicode.AssigneeNotAllowed,
 			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")

@@ -38,6 +38,23 @@ harness_test(
 )
 
 tool_harness_test(
+    name = "card_questions_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_test",
+    ],
+    data = [
+        "card_questions.py",
+        "card_questions_test.py",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -924,6 +941,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["card_questions.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 filegroup(

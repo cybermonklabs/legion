@@ -262,9 +262,9 @@ describe("collect and resolve with local readers", () => {
         );
       case `/api/v1/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
-      case `/api/v1/issues/${ISSUE}/results`:
+      case `/api/v2/issues/${ISSUE}/checks`:
         return Response.json({
-          checks: [
+          items: [
             { block_id: "manual-proof", pass_stands: { answer: "yes" } },
             {
               block_id: REQUIRED,
@@ -272,6 +272,9 @@ describe("collect and resolve with local readers", () => {
               pass_stands: { answer: "no", reason: "fail" },
             },
           ],
+          total: 2,
+          limit: 200,
+          offset: 0,
         });
       case "/api/v2/handoffs/handoff-1":
         return Response.json({ body: JSON.stringify({ head: SHA1 }) });
