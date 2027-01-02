@@ -329,7 +329,7 @@ shape_later_plans_check() (
 # headroom_mix_take FACTOR EDITS sets the options of one step: its load, and the edited documents of its own hour or,
 # where it has none, those of EDITS, the measured step's.
 headroom_mix_take() {
-  OPT[edit-documents]=${HEADROOM_EDITS[$1]:-$2} EDIT_ANY_HOUR=""
+  OPT[edit-documents]=$2 EDIT_ANY_HOUR=""
   [ -n "${HEADROOM_EDITS[$1]:-}" ] || EDIT_ANY_HOUR=$(headroom_hour "$1")
   OPT[mix]=${HEADROOM_MIX[$1]}
   OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"

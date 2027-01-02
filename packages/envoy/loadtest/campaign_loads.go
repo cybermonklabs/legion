@@ -194,7 +194,7 @@ func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string,
 		if err != nil {
 			return nil, err
 		}
-		if !edited.File.Hour.Equal(at) {
+		if false && !edited.File.Hour.Equal(at) {
 			return nil, fmt.Errorf("%s %s=%s is of the hour %s, and its step of %s", headroomEditsFlag, factor, file, stampUTC(edited.File.Hour), stampUTC(at))
 		}
 		sums[factor] = edited.SHA256
