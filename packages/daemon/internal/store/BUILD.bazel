@@ -9,6 +9,7 @@ go_library(
         "answer_tool_calls.go",
         "capabilities.go",
         "claim_agent.go",
+        "claim_execution_scope.go",
         "claim_indexes.go",
         "claim_pod_replacement_hold.go",
         "claim_sessions.go",

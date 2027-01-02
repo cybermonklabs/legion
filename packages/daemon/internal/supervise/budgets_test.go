@@ -945,6 +945,87 @@ func TestAPermanentInfrastructureFaultIsNotReportableUntilCommitted(t *testing.T
 	h.wantCalls("Spawn", 1)
 }
 
+func TestAReplacementDoesNotReserveAGenerationWhileTheCurrentScopeIsUnknown(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	c.Generation = 9
+	st := &storeWithUnknownScope{memStore: h.store, scope: runtime.ExecutionScope{
+		Claim: c.Token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+	}}
+	h.deps.Store = st
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+	if _, err := st.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("start with an unresolved locatorless scope = %v, want %v", err, ErrLaunchWaits)
+	}
+	if stored := st.load(c.Token); stored.Generation != c.Generation {
+		t.Fatalf("the replacement stored generation %d while generation %d was still unknown", stored.Generation, c.Generation)
+	}
+	h.wantCalls("Spawn", 0)
+}
+
+type storeWithUnknownScope struct {
+	*memStore
+	scope runtime.ExecutionScope
+}
+
+func (s *storeWithUnknownScope) UnresolvedClaimScopes(_ context.Context, token claim.Token) ([]runtime.ExecutionScope, error) {
+	if s.scope.Claim != token {
+		return nil, nil
+	}
+	return []runtime.ExecutionScope{s.scope}, nil
+}
+
+func (s *storeWithUnknownScope) ReadExecutionScope(_ context.Context, token claim.Token, generation uint64) (runtime.ExecutionScope, bool, error) {
+	return s.scope, s.scope.Claim == token && s.scope.Generation == generation, nil
+}
+
+func (*storeWithUnknownScope) RequestExecutionScopeStop(context.Context, runtime.ExecutionScope) error {
+	return errors.New("unexpected request to stop a locatorless scope")
+}
+
+func (*storeWithUnknownScope) ResolveExecutionScope(context.Context, runtime.ExecutionScopeEnd) error {
+	return errors.New("unexpected resolution of a locatorless scope")
+}
+
+func TestAnExactStopReceiptDoesNotNeedALauncherStateUpdate(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.start(c)
+	const generation = 9
+	loc := runtime.Locator{Claim: c.Token, Runtime: runtime.RuntimeSandbox, Incarnation: "pod:9",
+		Sandbox: &runtime.SandboxLocator{Generation: generation}}
+	rt := &receiptOnlyScopeRuntime{Runtime: h.rt}
+	h.m.deps.Runtime = rt
+	kind, err := h.m.askExactScopeStop(h.ctx, runtime.ExecutionScope{Claim: c.Token, Generation: generation, Locator: &loc})
+	if err != nil || kind != runtime.ScopeEnded {
+		t.Fatalf("exact Stop receipt without launcher state = %q, %v, want %q", kind, err, runtime.ScopeEnded)
+	}
+	if rt.stopped != generation || rt.loc.Incarnation != loc.Incarnation {
+		t.Fatalf("stop addressed %d/%q, want %d/%q", rt.stopped, rt.loc.Incarnation, generation, loc.Incarnation)
+	}
+}
+
+type receiptOnlyScopeRuntime struct {
+	*fake.Runtime
+	loc     runtime.Locator
+	stopped uint64
+}
+
+func (r *receiptOnlyScopeRuntime) StopTaskScope(_ context.Context, loc runtime.Locator, generation uint64) error {
+	r.loc, r.stopped = loc, generation
+	return nil
+}
+
+func (*receiptOnlyScopeRuntime) ExecutionScopeEnd(context.Context, runtime.Locator, uint64) (runtime.ExecutionScopeEndKind, error) {
+	return "", nil
+}
+
 func TestAnImportedTaskDoesNotReopenAPermanentInfrastructureFailure(t *testing.T) {
 	t.Parallel()
 	for _, permanent := range []bool{false, true} {

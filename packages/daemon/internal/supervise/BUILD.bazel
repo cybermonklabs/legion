@@ -17,6 +17,7 @@ go_library(
         "end.go",
         "endcause.go",
         "endedwork.go",
+        "execution_scope.go",
         "gate.go",
         "infrastructure_failure.go",
         "lifecycle.go",
