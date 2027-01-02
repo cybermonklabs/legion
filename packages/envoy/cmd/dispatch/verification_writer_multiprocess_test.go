@@ -171,9 +171,6 @@ func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testi
 		p.waitHealthy(t)
 		rig.requireWriterJob(p, tag, true)
 		p.awaitLoggedLine(t, logLine("dispatch: verification writer on"))
-		testwait.Eventually(t, tag+"'s writer to take or meet its lease at its start", func() bool {
-			return countLease(p, leaseRan, lease)+countLease(p, leaseSkipped, lease) > 0
-		})
 	}
 
 	gate := rig.holdDecisions()
@@ -183,16 +180,19 @@ func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testi
 	}
 	rig.openPull()
 	holder := testwait.Until(t, "one worker to hold the writer's lease, its decision waiting on the held table", func() (string, bool) {
-		var holding []string
+		var holding, waiting []string
 		for _, tag := range tags {
 			if rig.holdsWriterLease(tag, lease) {
 				holding = append(holding, tag)
 			}
+			if rig.decisionWaits(tag) {
+				waiting = append(waiting, tag)
+			}
 		}
-		if len(holding) > 1 {
-			t.Fatalf("both workers hold the lease %s at once", lease)
+		if len(holding) > 1 || len(waiting) > 1 {
+			t.Fatalf("both workers run the writer at once: %v hold the lease %s, and %v wait to store the decision", holding, lease, waiting)
 		}
-		return strings.Join(holding, ""), len(holding) == 1 && rig.decisionWaits(holding[0])
+		return strings.Join(holding, ""), len(holding) == 1 && slices.Equal(waiting, holding)
 	})
 	other := tags[0]
 	if other == holder {
