@@ -31,6 +31,7 @@ func Operations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(nodes.Write, handle.write, routing.Hooks{
 			AuthorizeRequestKey:    handle.admitKeyed,
+			AuthorizeStoredSuccess: handle.judgeKept,
 			WithholdsStoredSuccess: handle.withholdsKept,
 		}),
 	}
@@ -80,6 +81,39 @@ func (h nodeHandlers) admitKeyed(ctx context.Context, request *routing.Request) 
 	}
 	s := &Server{Server: h.server()}
 	return s.admitIssueInBody(ctx, request.Headers, caller, input.Issue)
+}
+
+func (h nodeHandlers) judgeKept(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
+	caller, err := admittedCaller(request.Callers)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Server: h.server()}
+	if err := s.admitKeptParent(ctx, request.Headers, caller, stored); err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+func (s *Server) admitKeptParent(ctx context.Context, headers http.Header, caller model.Actor, stored []byte) error {
+	var node nodes.Node
+	if json.Unmarshal(stored, &node) != nil {
+		node = nodes.Node{}
+	}
+	if node.IssueKey != nil {
+		return s.admitIssueInBody(ctx, headers, caller, *node.IssueKey)
+	}
+	if !core.ViewerHidesRows(ctx) {
+		return nil
+	}
+	if node.Document != nil {
+		if _, named := access.CanonicalID(node.Document.ArtifactID); named {
+			return (&apiaccess.Server{Server: s.Server}).RefuseUnseenRow(ctx, routing.ProjectPathArtifact, core.StepPath{"id": node.Document.ArtifactID})
+		}
+	}
+	unplaced := apicode.Refuse(apicode.AnswerNotKept, "Dispatch ran this request, but its answer is not replayed, since it names no issue and no document to judge it by")
+	unplaced.StatusOverride = http.StatusCreated
+	return unplaced
 }
 
 func (h nodeHandlers) withholdsKept(ctx context.Context, request *routing.Request, stored []byte) (bool, error) {
