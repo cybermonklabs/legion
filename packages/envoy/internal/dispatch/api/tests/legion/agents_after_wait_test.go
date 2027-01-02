@@ -444,3 +444,30 @@ func TestAFailedReadOfThePodsIsNoRefusalOnceTheirSessionLeaves(t *testing.T) {
 		})
 	}
 }
+
+func TestAFailedReadOfThePodsIsARefusalWhereAnotherSessionArrivesDuringIt(t *testing.T) {
+	t.Parallel()
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed"), BindingsInMemory: true}}
+	f, _, turn := newAgainRig(t, reader, nil)
+	apitest.SeedExec(t, f.Rig.Database, "move a session", `update session_projects set project_key = $2 where session_id = $1`, againTwice, apitest.SightHidden)
+	get := func(ids ...string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents/pods?id="+strings.Join(ids, "&id="), nil, apitest.SightOutsider)
+	}
+	if before := get(againTwice); before.Code != http.StatusOK {
+		t.Fatalf("UNKNOWN: before the change the pod of %s answers %d %s, want 200 without it", againTwice, before.Code, before.Body)
+	}
+	happened := false
+	reader.atSeries = func() {
+		f.HiddenNoLonger(t)
+		turn()
+		happened = true
+	}
+	answer, next := get(againLeaves, againTwice), get(againLeaves, againTwice)
+	if !happened || next.Code != http.StatusServiceUnavailable {
+		t.Fatalf("UNKNOWN: after the change (during the read: %t) the next read answers %d %s, want 503", happened, next.Code, next.Body)
+	}
+	if answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+		t.Errorf("the read answers %d %s where one session left and another arrived during it, want what the next read answers: %d %s",
+			answer.Code, answer.Body, next.Code, next.Body)
+	}
+}
