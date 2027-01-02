@@ -1311,17 +1311,22 @@ func TestApplyOperationReplaceKeepsItsEdgeWhitespaceOnceOutsideTheMarks(t *testi
 func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		document string
-		refused  bool
+		document       string
+		breaks, source bool
 	}{
-		{document: "### Body.\n", refused: true},
-		{document: "| h |\n| --- |\n| Body. |\n", refused: true},
-		{document: "| Body. |\n| --- |\n| v |\n", refused: true},
-		{document: "Intro.\n\nBody.\n", refused: false},
-		{document: "- Body.\n", refused: false},
-		{document: "> Body.\n", refused: false},
+		{document: "# Body.\n", breaks: true},
+		{document: "## Body.\n", breaks: true},
+		{document: "### Body.\n", breaks: true, source: true},
+		{document: "| h |\n| --- |\n| Body. |\n", breaks: true, source: true},
+		{document: "| Body. |\n| --- |\n| v |\n", breaks: true, source: true},
+		{document: "Intro.\n\nBody.\n"},
+		{document: "- Body.\n"},
+		{document: "> Body.\n"},
 	} {
-		for _, with := range []string{"x  \ny", "x\\\ny", "`x\ny`", "<span\nclass=\"x\">y</span>"} {
+		for with, want := range map[string]bool{
+			"x  \ny": test.breaks, "x\\\ny": test.breaks,
+			"`x\ny`": test.source, "<span\nclass=\"x\">y</span>": test.source,
+		} {
 			t.Run(test.document+with, func(t *testing.T) {
 				tree, err := parseInput(test.document)
 				if err != nil {
@@ -1330,8 +1335,8 @@ func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.
 				_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with})
 				var invalid *ErrInvalidOp
 				refused := errors.As(err, &invalid) && invalid.Field == "with"
-				if refused != test.refused || (!refused && err != nil) {
-					t.Fatalf("replace = %v, want refused %v", err, test.refused)
+				if refused != want || (!refused && err != nil) {
+					t.Fatalf("replace = %v, want refused %v", err, want)
 				}
 			})
 		}

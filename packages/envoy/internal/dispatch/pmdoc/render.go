@@ -38,6 +38,7 @@ type renderer struct {
 	otherListMarker                    bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
+	keepsUnwrittenLines                bool
 	spanBudget                         int
 	spansCutShort                      bool
 	err                                error
@@ -233,7 +234,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.block(n, prefix)
+		r.block(r.spacedAsItsLists(n), prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -303,7 +304,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraph(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -428,7 +429,7 @@ func loosenessReadsSpread(list *Node) bool {
 }
 
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && !isTask(n) && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
 }
 
 func typedFence(n *Node, column int) int {
@@ -437,23 +438,16 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !spansLines(n.Children) {
+	if level > 2 || !spansLines(n.Children) || opensWithHTMLBlock(n.Children) {
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
+		r.headingInline(breaksAsSpaces(n.Children), prefix)
 		return
 	}
-	switch level {
-	case 1, 2:
-		underline := "---"
-		if level == 1 {
-			underline = "==="
-		}
-		r.setextInline(n.Children, prefix)
-		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+	underline := "---"
+	if level == 1 {
+		underline = "==="
 	}
+	r.setextHeading(n.Children, prefix, underline)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -479,13 +473,16 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
 		r.writeSyntax(marker)
-		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok && !opensWithEmptyParagraph(item) {
+		if checked, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); task {
 			if checked {
 				r.writeSyntax("[x] ")
 			} else {
 				r.writeSyntax("[ ] ")
 			}
 			r.checkboxEnd = r.b.Len()
+			if opensWithEmptyParagraph(item) {
+				r.writeSyntax("[]()")
+			}
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
 		children := item.Children
@@ -523,7 +520,12 @@ func itemWritesOnly(item, block *Node) bool {
 }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
-	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
+	return len(item.Children) > 1 && !isTask(item) && opensWithEmptyParagraph(item)
+}
+
+func isTask(item *Node) bool {
+	_, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get()
+	return task
 }
 
 func nestsEmptyBullets(item *Node) bool {
@@ -879,17 +881,6 @@ func spansLines(nodes []*Node) bool {
 	return slices.ContainsFunc(nodes, func(node *Node) bool {
 		return node.Type == "hardbreak" || strings.Contains(node.Text, "\n") || node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
 	})
-}
-
-func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	out := make([]*Node, len(nodes))
-	for index, n := range nodes {
-		if n.Type == "hardbreak" {
-			n = &Node{Type: "text", Text: " "}
-		}
-		out[index] = n
-	}
-	return out
 }
 
 func asWritten(doc *Node) *Node {

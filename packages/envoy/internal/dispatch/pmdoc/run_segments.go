@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"slices"
-
-	"github.com/yuin/goldmark/util"
 )
 
 const segmentGroupBytes = 4096
@@ -27,7 +25,7 @@ func runCutsOf(nodes []*Node) []runCut {
 			}
 			before, beside := runeBefore(nodes, index, offset)
 			after, follows := runeAfter(nodes, index, offset+1)
-			if beside && follows && !util.IsSpaceRune(before) && !util.IsSpaceRune(after) {
+			if beside && follows && !jsWhitespace(before) && !jsWhitespace(after) {
 				cuts = append(cuts, runCut{node: index, offset: offset})
 			}
 		}
