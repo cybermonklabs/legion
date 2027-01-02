@@ -862,7 +862,7 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 			if !indexing.Won() {
 				return fmt.Errorf("version 3 lost the revision fence")
 			}
-			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				if err := typed.Queue(b); err != nil {
 					return err
 				}
@@ -870,7 +870,10 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 				indexing.Queue(b)
 				graphstore.QueueCaused(b, indexing.Stated(), third.event)
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			return Stamp(ctx, tx, graphstore.KindArtifact, document.artifact, third.event)
 		})
 	})
 	if !slices.Equal(together, apart) {
