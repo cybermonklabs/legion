@@ -1870,8 +1870,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
-			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+		if !slices.ContainsFunc(ends, func(got report.StepRecord) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == int64(step.Generation) &&
 				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
 		}) {
 			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
