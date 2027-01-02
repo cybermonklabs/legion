@@ -25,7 +25,7 @@ const usageText = `usage: envoy-infra single-node init --user <service>:<number>
   --image-tag is the release of the setup's listener. init refuses latest.
   --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by the number of the
     service stores. Where the file is there and holds no seed of a user, init ends with an error and
-    changes nothing.
+    changes no file.
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
     may do everything. init writes the file again where its text differs from that.

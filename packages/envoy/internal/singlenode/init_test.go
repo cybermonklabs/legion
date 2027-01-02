@@ -147,8 +147,10 @@ func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
-	first.number++
 	code, out := first.run()
+	require.Zero(t, code, out)
+	first.number++
+	code, out = first.run()
 	if os.Geteuid() != 0 {
 		require.Equal(t, 1, code, "init kept to itself what it may not give away: %s", out)
 		require.Contains(t, out, "chown "+first.seed)

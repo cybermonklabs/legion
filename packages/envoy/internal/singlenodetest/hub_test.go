@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ func (m *mount) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type service struct {
+	Image   string
 	User    string
 	Command []string
 	Volumes []mount
@@ -156,6 +158,12 @@ func TestInitKnowsTheNumberOfEachService(t *testing.T) {
 			numbers[service] = number + ":" + number
 		}
 	}
+	init := setup.services["init"]
+	passwd := slices.IndexFunc(init.Volumes, func(m mount) bool { return m.Target == flagValue(t, init.Command, "--passwd") })
+	require.GreaterOrEqual(t, passwd, 0, "init reads the users of its own container")
+	require.Equal(t, "/etc/passwd", init.Volumes[passwd].Source)
+	require.Equal(t, "ghcr.io/cybermonklabs/legion/envoy:"+flagValue(t, init.Command, "--image-tag"), setup.services["listener"].Image,
+		"init checks another release than the listener's")
 	for name, run := range setup.services {
 		switch name {
 		case "init":
