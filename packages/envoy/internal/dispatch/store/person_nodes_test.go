@@ -822,6 +822,39 @@ func TestEachDeliveryOfThePastKeepsItsCommentOnTheList(t *testing.T) {
 	}
 }
 
+// Two sorts of delivery left no link: a copy from before the outbox wrote one, and the attempt of a message that the
+// release before carried into a comment. The fill reads their records, so it adds them to the lists.
+func TestTheFillAddsEachDeliveryOfThePastThatLeftNoLink(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openMigratedTestStore(t, migrationBefore(t, reachedAtVersion))
+	seedPersonNodeOwners(t, s)
+	const carried = "7292c000-0000-4000-8000-000000000301"
+	execFixture(t, ctx, s, "the session of alice and a copy with no link", tieOf("session", "ses_a", "alias_of", "alice", true)+`;
+		`+eventAbout(nodeOnIssue)+`; `+sendingTo(eventJustWritten, "ses_a"))
+	execFixture(t, ctx, s, "a message from before the bridge", `
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into messages (id, issue_key, author, body, target, created_at)
+		values ('`+carried+`', 'PNODE-1', '{"kind":"user","id":"alice"}', 'A message', 'session:ses_a', '2026-12-01T10:30:00Z');
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		values ('`+carried+`', 1, 'btw', 'ses_a', 'sent', '2026-12-01T10:30:00Z');
+		delete from comments where id = '`+carried+`';
+		update moved_posts_copy set done = false`)
+	if _, err := CopyMovedPosts(ctx, s.Pool, MovedPostsCopy{}); err != nil {
+		t.Fatalf("carry the message into a comment: %v", err)
+	}
+	migrateAbove(t, s, migrationBefore(t, reachedAtVersion), noDeliveryNotesVersion)
+
+	filled, err := FillPersonNodes(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("FillPersonNodes: %v", err)
+	}
+	if want := (PersonNodesFilled{Attempts: 1, People: []PersonNodesOfPerson{{Rows: 2, Added: 2}}}); !reflect.DeepEqual(filled, want) {
+		t.Errorf("the fill did %+v, want %+v", filled, want)
+	}
+	requirePersonNodesKept(t, s, "after the fill", 2)
+}
+
 func TestThePersonNodesFillPutsEachRowThatDiffersRightAndCountsIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

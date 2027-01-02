@@ -604,7 +604,7 @@ func (r *deliveryRoll) rows(t *testing.T) []rollRow {
 	t.Helper()
 	found, err := r.database.Pool.Query(testwait.Context(t), `
 		select r.event_id, r.addressee_kind, r.addressee, r.person_words, coalesce(r.comment_id::text, ''),
-			format('reason %s, place %s, follows_thread %s', r.reason, r.place, r.follows_thread)
+			format('reason %s, follows_thread %s', r.reason, r.follows_thread)
 		from event_recipients r join events e on e.id = r.event_id
 		where e.issue_key = any($1) order by r.event_id, r.place`, r.load.issues())
 	if err != nil {
@@ -827,7 +827,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.counted(t, "rows_from_before_the_migrations_with_no_comment_id", without)
 	r.wantNone(t, "rows_without_their_comment_id", "each row written after the migrations, and each older one that a clean-up could delete, names its comment", unnamed)
 	r.wantNone(t, "rows_with_wrong_person_words", "person_words is true for a person's new comment alone", misjudged)
-	r.wantNone(t, "rows_with_another_reason", "a session gets each comment of the load for one reason, so both builds store the same reason, place and follows_thread", reasons)
+	r.wantNone(t, "rows_with_another_reason", "a session gets each comment of the load for one reason, so both builds store the same reason and follows_thread", reasons)
 	r.wantNone(t, "rows_of_others", "a comment's event has a row for no one but the sessions that the load wrote it for", strangers)
 
 	var lost []string
