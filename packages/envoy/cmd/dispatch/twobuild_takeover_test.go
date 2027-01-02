@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,10 +85,11 @@ func TestARunTheReleaseBeforeQueuedIsCarriedOutOnlyByTheHead(t *testing.T) {
 	requireGoingRunState(t, head, queued, "done")
 }
 
-// TestARunTheReleaseBeforePlannedIsCarriedOutByTheHead: the release before, alone, plans a run at its
-// shape 2 and saves its steps and plan. The head, started in its place, is given the approval, takes
-// the run at its mode's shape with the steps the release before saved, and carries it out.
-func TestARunTheReleaseBeforePlannedIsCarriedOutByTheHead(t *testing.T) {
+// TestAPlanTheReleaseBeforeMadeIsRefusedOnTheHeadAndStillWaits: the release before, alone, plans a
+// run at its shape 2 and saves its steps and plan. The head, started in its place, refuses the
+// approval with GOING_PLAN_FROM_EARLIER, which tells the person to discard the plan and ask again, and
+// leaves the plan waiting with every step the release before saved.
+func TestAPlanTheReleaseBeforeMadeIsRefusedOnTheHeadAndStillWaits(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
 	dispatchSlots.reserve(t, 2)
@@ -107,12 +109,15 @@ func TestARunTheReleaseBeforePlannedIsCarriedOutByTheHead(t *testing.T) {
 
 	head := builds.startCurrent(t, plannerEnv(t, decisions, headSweepPeriod))
 	logOutputOnFailure(t, "the head", head)
-	if answer := approveFirstRow(t, head, planned, readShownPlan(t, head, planned)); answer.status != http.StatusOK {
-		t.Fatalf("approve on the head the plan the release before saved: %s", answer)
+	answer := approveFirstRow(t, head, planned, readShownPlan(t, head, planned))
+	if answer.status != http.StatusConflict || !strings.Contains(string(answer.body), `"code":"GOING_PLAN_FROM_EARLIER"`) {
+		t.Fatalf("approve on the head the plan the release before saved: %s; want 409 GOING_PLAN_FROM_EARLIER", answer)
 	}
-	requireGoingRunState(t, head, planned, "done")
-	if after, kept := savedRunShape(t, pool, planned); after <= 2 || kept < steps {
-		t.Fatalf("the head carried out the run the release before planned at shape %d with %d steps, and it holds shape %d with %d steps; want its mode's shape and every step kept",
-			shape, steps, after, kept)
+	t.Logf("the person who approves the plan the release before made is told: %s", answer.body)
+	if state, _ := goingRunState(t, head, planned); state != "waiting" {
+		t.Fatalf("the run whose plan the release before made is %s after the refusal; want its plan still waiting", state)
+	}
+	if after, kept := savedRunShape(t, pool, planned); after != shape || kept != steps {
+		t.Fatalf("after the refusal the run holds shape %d with %d steps; want shape %d with the %d steps the release before saved", after, kept, shape, steps)
 	}
 }
