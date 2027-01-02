@@ -686,6 +686,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
+		if taskReport.Decision == report.TaskWaiting && taskReport.workflow.TaskForAttempt(taskReport.attempt).Testing() {
+			return nil, core.Errorf(apicode.CheckStatesUnsettled, "the tester report gets its receipt once its check states settle")
+		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
