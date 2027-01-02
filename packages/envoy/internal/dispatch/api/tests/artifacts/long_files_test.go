@@ -3,6 +3,7 @@
 package artifacts_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,6 +53,21 @@ func newLongFilesRigOn(t *testing.T, options testserver.TestServerOptions) longF
 func longText(first, behind string) string {
 	const line = "a line of padding between the two\n"
 	return first + "\n" + strings.Repeat(line, filetext.FirstPart/len(line)+1) + strings.Repeat(line, 1000) + behind + "\n" + strings.Repeat(line, 1000)
+}
+
+func (rig longFilesRig) lockPieces(t *testing.T) (release func()) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = func() { _ = holder.Rollback(ctx) }
+	t.Cleanup(release)
+	if _, err := holder.Exec(ctx, `lock table file_text_pieces in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	return release
 }
 
 func (rig longFilesRig) upload(t *testing.T, name, text string) string {
@@ -384,46 +401,103 @@ func TestAQuoteHasAsLongAsASearchOfTheResults(t *testing.T) {
 }
 
 // TestTheLongFilesSayHowFarTheyWereRead: the list says that the server searches no files, that the time
-// ran out, and that stored files still wait for their pieces or that no worker has looked for them.
+// ran out, and that stored files still wait for their pieces or that no worker has looked for them. It says that it reads 1 MiB of each file
+// where none of these holds and it was asked for files.
 func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
 	id := rig.upload(t, "worker.log", longText("", "quokka"))
+	requireBytes := func(what string, results search.LongFileSearchResults, want int) {
+		t.Helper()
+		if results.FileBytesSearched != want {
+			t.Errorf("the list %s says file_bytes_searched %d, want %d", what, results.FileBytesSearched, want)
+		}
+	}
+	requireBytes("of every file", rig.requireNames(t, "quokka", "", "worker.log"), filetext.TextLimit)
+	requireBytes("of comments alone", rig.requireNames(t, "quokka", "&kind=comment"), 0)
 
 	apitest.SeedExec(t, rig.database, "owe the file as one stored before", `insert into file_text_pieces_owed (artifact_id, owed_at, stored_before) values ($1, now(), true)`, id)
-	if results := rig.requireNames(t, "quokka", "", "worker.log"); !results.Filling {
+	filling := rig.requireNames(t, "quokka", "", "worker.log")
+	if !filling.Filling {
 		t.Error("the list does not say that a stored file waits for its pieces")
 	}
+	requireBytes("while a stored file waits", filling, 0)
 	apitest.SeedExec(t, rig.database, "owe no file", `delete from file_text_pieces_owed`)
 	apitest.SeedExec(t, rig.database, "no worker has looked for the files stored before", `update file_text_pieces_fill set stored_files_owed = false`)
-	if results := rig.requireNames(t, "quokka", "", "worker.log"); !results.Filling {
+	unknown := rig.requireNames(t, "quokka", "", "worker.log")
+	if !unknown.Filling {
 		t.Error("the list does not say that no worker has looked for the files stored before")
 	}
+	requireBytes("before a worker's first look", unknown, 0)
 	if _, err := rig.database.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if results := rig.requireNames(t, "quokka", "", "worker.log"); results.Filling {
+	looked := rig.requireNames(t, "quokka", "", "worker.log")
+	if looked.Filling {
 		t.Error("the list says that stored files wait for their pieces once a worker has looked and owes none")
 	}
+	requireBytes("once a worker has looked", looked, filetext.TextLimit)
 
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := holder.Exec(t.Context(), `lock table file_text_pieces in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
+	release := rig.lockPieces(t)
 	(*api.ServerSearchBoundForTest(rig.served)) = 100 * time.Millisecond
-	if results := rig.find(t, "alice", "quokka", ""); results.State != search.LongFilesTimedOut || !results.TotalCapped {
-		t.Errorf("the list out of time is in state %q, capped %t, want %q and capped", results.State, results.TotalCapped, search.LongFilesTimedOut)
+	late := rig.find(t, "alice", "quokka", "")
+	if late.State != search.LongFilesTimedOut || !late.TotalCapped {
+		t.Errorf("the list out of time is in state %q, capped %t, want %q and capped", late.State, late.TotalCapped, search.LongFilesTimedOut)
 	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	requireBytes("out of time", late, 0)
+	release()
 
 	rig.database.FileSearch = store.FileSearchOff
-	if results := rig.find(t, "alice", "quokka", ""); results.State != search.LongFilesOff || len(results.Items) != 0 {
-		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(results), results.State, search.LongFilesOff)
+	off := rig.find(t, "alice", "quokka", "")
+	if off.State != search.LongFilesOff || len(off.Items) != 0 {
+		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(off), off.State, search.LongFilesOff)
+	}
+	requireBytes("of a server that searches no files", off, 0)
+}
+
+// TestAHitSaysHowFarItsFileIsSearchedWithTheLongFiles: a hit in a file longer than 64 KiB says how large the file is
+// and, once the pieces of its latest version are written, that the list reads 1 MiB of it. A file in the list says both.
+// While the pieces cannot be read, the results come without waiting out their own time, and the hit leaves the list out.
+func TestAHitSaysHowFarItsFileIsSearchedWithTheLongFiles(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	require := func(when string, hit displaymodel.SearchResult, searched, listed, size int) {
+		t.Helper()
+		if hit.FileBytesSearched != searched || hit.FileBytesListed != listed || hit.FileSize != int64(size) {
+			t.Errorf("the hit %s says searched %d, listed %d, size %d, want %d, %d, %d", when, hit.FileBytesSearched, hit.FileBytesListed, hit.FileSize, searched, listed, size)
+		}
+	}
+	found := func(id string) displaymodel.SearchResult {
+		t.Helper()
+		hit, ok := searchFileHit(t, rig.handler, "marmoset", id)
+		if !ok {
+			t.Fatalf("a search for a word of the first 64 KiB does not find the file %s", id)
+		}
+		return hit
+	}
+	text := longText("the marmoset starts", "the quokka stopped")
+	id, _ := testserver.UploadFileVersion(t, rig.handler, rig.issue, "worker.log", "text/plain", []byte(text))
+	require("before the pieces", found(id), filetext.SearchLimit, 0, len(text))
+	rig.writePieces(t)
+	require("with the pieces", found(id), filetext.SearchLimit, filetext.TextLimit, len(text))
+
+	longer := text + strings.Repeat("a line of padding between the two\n", 40_000)
+	testserver.UploadFileVersion(t, rig.handler, rig.issue, "worker.log", "text/plain", []byte(longer))
+	require("with the pieces of the version before", found(id), filetext.SearchLimit, 0, len(longer))
+	rig.writePieces(t)
+	require("in a file of more than 1 MiB", found(id), filetext.SearchLimit, filetext.TextLimit, len(longer))
+	if results := rig.requireNames(t, "quokka", "", "worker.log"); len(results.Items) == 1 {
+		require("in the list", results.Items[0], 0, filetext.TextLimit, len(longer))
+	}
+
+	short, _ := testserver.UploadFileVersion(t, rig.handler, rig.issue, "short.log", "text/plain", []byte("the marmoset is in a short file\n"))
+	require("in a short file", found(short), 0, 0, 0)
+
+	rig.lockPieces(t)
+	began := time.Now()
+	require("while the pieces are locked", found(id), filetext.SearchLimit, 0, len(longer))
+	if took := time.Since(began); took > searchkit.SearchStatementBound/2 {
+		t.Errorf("a search took %s while the pieces are locked, so it waited for them", took)
 	}
 }
 

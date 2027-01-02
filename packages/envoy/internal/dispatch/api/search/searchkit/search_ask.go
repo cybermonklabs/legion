@@ -3,6 +3,7 @@ package searchkit
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +35,9 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 // (parameters.display), the asks' states and answers, the authors, and which files are longer than
 // what a search reads of them. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
-// named by the hash of a text that the hits hold by then.
+// named by the hash of a text that the hits hold by then, and so is how far the list of long files reads
+// those files, since the server reads it as itself, on another connection. A hit goes without that where it
+// cannot be read in time, so that no search fails or waits long for the list.
 func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult) error {
 	if len(results) == 0 {
 		return nil
@@ -67,6 +70,9 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	err = s.attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
+		if unread := s.markListedFiles(ctx, items); unread != nil && ctx.Err() == nil {
+			slog.Warn("dispatch: a search does not say how far the list of long files reads its files", "error", unread)
+		}
 		trees.Resolve()
 	}
 	step.endWith(ctx, SearchFailed(ctx, err))
@@ -87,6 +93,7 @@ type pageItems struct {
 	hits                      map[[2]string]*displaymodel.SearchResult
 	asks, comments, documents []string
 	asksRead, asksResolved    []string
+	longFiles                 []string
 	atTheCut                  *asksAtTheCut
 	reads                     searchReads
 }
@@ -225,15 +232,49 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 
 func (p *pageItems) markLongFiles(searched int) func(pgx.Rows) error {
 	return func(rows pgx.Rows) error {
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
+		var id string
+		var size int64
+		if _, err := pgx.ForEachRow(rows, []any{&id, &size}, func() error {
+			hit := p.hits[[2]string{"document", id}]
+			hit.FileBytesSearched, hit.FileSize = searched, size
+			p.longFiles = append(p.longFiles, id)
+			return nil
+		}); err != nil {
 			return fmt.Errorf("read which files of the search are longer than it reads: %w", err)
-		}
-		for _, id := range ids {
-			p.hits[[2]string{"document", id}].FileBytesSearched = searched
 		}
 		return nil
 	}
+}
+
+const searchListedFilesQuery = `
+		select f.artifact_id::text from file_text f
+		where f.artifact_id = any($1::uuid[]) and f.state = 'text'
+		  and exists (select from file_text_pieces p where p.artifact_id = f.artifact_id and p.number = f.number)`
+
+const listedFilesBound = 500 * time.Millisecond
+
+func (s *Server) markListedFiles(ctx context.Context, items *pageItems) error {
+	if len(items.longFiles) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*listedFilesBound)
+	defer cancel()
+	var listed []string
+	err := readLongFiles(ctx, s.Deps.Store, min(items.reads.left(), listedFilesBound), func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, searchListedFilesQuery, items.longFiles)
+		if err != nil {
+			return err
+		}
+		listed, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("read which files the list of long files reads: %w", err)
+	}
+	for _, id := range listed {
+		items.hits[[2]string{"document", id}].FileBytesListed = filetext.TextLimit
+	}
+	return nil
 }
 
 func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
@@ -258,7 +299,7 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 }
 
 var searchLongFilesQuery = `
-		select a.id::text from artifacts a
+		select a.id::text, v.size from artifacts a
 		  join file_text f on f.artifact_id = a.id and f.state = 'text'
 		  join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
 		where a.id = any($1::uuid[]) and v.size > $3 and ` + access.DocumentClause("a", "$2")

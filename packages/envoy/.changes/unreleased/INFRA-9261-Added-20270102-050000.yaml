@@ -3,7 +3,10 @@ body: |-
   `GET /api/v2/long-file-search-results` finds uploaded text files by what stands behind their first
   64 KiB, up to 1 MiB: each file once, with the passage that matches best. The search on the page shows
   them under its results, headed "Further back in long files", and shows its results without waiting for
-  them. Where `DISPATCH_FILE_SEARCH` is `off`, nothing of this is read or shown.
+  them. Where `DISPATCH_FILE_SEARCH` is `off`, nothing of this is read or shown. The lines on how much
+  of a file is searched name 1 MiB where the list reads the file, and a file no longer than that has
+  none. For that, a hit in a file longer than 64 KiB also holds `file_size`, and `file_bytes_listed`
+  once the list reads the file.
   Migration `20270102041116` adds the table `file_text_pieces`, which takes about half the size
   of the text of the files longer than 64 KiB, its index included. Dispatch fills it for the files stored
   before, the newest first, and the fill keeps to a pace that `file_text_pieces_fill` sets; the guide on
