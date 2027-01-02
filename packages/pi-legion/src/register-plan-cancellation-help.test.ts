@@ -121,6 +121,10 @@ const WORKFLOW_KEY: Fact = {
     /\bsame (task )?(id|key)\b/,
   ],
 };
+const WORKFLOW_KEY_IN_ITEM: Fact = {
+  ...WORKFLOW_KEY,
+  says: [/\bworkflow task key (in|as) (the )?task\b/],
+};
 const PULL_REQUEST_HEAD_REACH: Fact = {
   fact: "the archive tag reaches the head of the task's pull request, with or without a report",
   says: [
@@ -206,8 +210,15 @@ function untold(said: Sentence[], places: Place[]): Untold[] {
   });
 }
 
-function withContradiction(said: Sentence[], fact: Fact, contradicting: string): Sentence[] {
-  const telling = said.filter((sentence) => tells(fact, sentence));
+function withContradiction(
+  said: Sentence[],
+  fact: Fact,
+  contradicting: string,
+  label?: string
+): Sentence[] {
+  const telling = said.filter(
+    (sentence) => (label === undefined || sentence.label === label) && tells(fact, sentence)
+  );
   const labels = telling.length === 0 ? [""] : [...new Set(telling.map(({ label }) => label))];
   const added = labels.flatMap((label) =>
     sentences(contradicting).map(({ text }) => ({ label, text }))
@@ -254,11 +265,8 @@ function legionToolRegisterPlanHelp(): string {
   });
   const lines = tool.description.split("\n");
   const start = lines.findIndex((line) => line.startsWith("- `register_plan"));
-  expect(start, "the Legion tool's description has no register_plan item").toBeGreaterThanOrEqual(
-    0
-  );
   const end = lines.findIndex((line, index) => index > start && /^(- |#)/.test(line));
-  const item = lines.slice(start, end === -1 ? undefined : end).join("\n");
+  const item = start === -1 ? "" : lines.slice(start, end === -1 ? undefined : end).join("\n");
   const schema = z.toJSONSchema(tool.parameters as z.ZodType) as {
     properties: Record<string, { description?: string }>;
   };
@@ -276,12 +284,16 @@ function shippedDispatchPlanRegisterHelp(): string {
     HOME: scratchDir("register-plan-help-home-"),
   };
   const build = Bun.spawnSync(["bash", path.join(ROOT, BUILD_DISPATCH_CLI), bundle], { env });
-  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  expect({ exitCode: build.exitCode, stderr: build.stderr.toString() }).toMatchObject({
+    exitCode: 0,
+  });
   const help = Bun.spawnSync(
     [process.execPath, path.join(bundle, "dispatch.js"), "plan", "register", "--help"],
     { env: { ...env, TMPDIR: scratchDir("register-plan-help-tmp-") } }
   );
-  expect(help.exitCode, help.stderr.toString()).toBe(0);
+  expect({ exitCode: help.exitCode, stderr: help.stderr.toString() }).toMatchObject({
+    exitCode: 0,
+  });
   return help.stdout.toString();
 }
 
@@ -291,7 +303,7 @@ function guideOnRegisterPlanCancellations(): string {
     const plain = paragraph.replace(/`/g, "");
     return /\bregister_plan\b/.test(plain) && /\bcancellations\b/.test(plain);
   });
-  expect(passages.length, `${GUIDE} has no one paragraph on register_plan cancellations`).toBe(1);
+  expect(passages).toHaveLength(1);
   return passages[0] ?? "";
 }
 
@@ -311,24 +323,25 @@ const SOURCES: Source[] = [
     tool: true,
     places: [
       {
-        name: "the register_plan item",
+        name: "item",
         label: "",
         facts: [
           HOLDER,
           ZERO_TASKS,
           ARCHIVE_NEEDED,
           REMOTE_TAG,
+          WORKFLOW_KEY_IN_ITEM,
           PULL_REQUEST_HEAD_REACH,
           NO_REPORT_COMMIT,
         ],
       },
       {
-        name: "the cancellations field",
+        name: "cancellations field",
         label: "cancellations:",
         facts: [ID_AND_REASON, ZERO_TASKS],
       },
       {
-        name: "the archives field",
+        name: "archives field",
         label: "archives:",
         facts: [WORKFLOW_KEY, REMOTE_TAG, PULL_REQUEST_HEAD_REACH],
       },
@@ -356,10 +369,10 @@ const SOURCES: Source[] = [
 
 for (const source of SOURCES) {
   test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation`, () => {
-    const missing = untold(sentences(source.read()), source.places).map(({ fact, place }) =>
-      place === undefined ? fact : `${fact} (in ${place})`
+    const missing = untold(sentences(source.read()), source.places).map(
+      ({ fact, place }) => `${source.name}${place === undefined ? "" : ` (${place})`}: ${fact}`
     );
-    expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
+    expect(missing).toEqual([]);
   });
 }
 
@@ -846,6 +859,15 @@ for (const source of SOURCES) {
       expect(untold(said, source.places).map((missing) => missing.fact)).toContain(fact.fact);
     });
   }
+}
+
+const MOVED_KEY = "Use the workflow task key in `repository`.";
+
+for (const source of SOURCES.filter(({ tool }) => tool)) {
+  test(`programmatic gate for the listed contradiction classes only, workflow task key moved in the item alone: ${source.name} with "${MOVED_KEY}" in place of its item sentence that tells it does not tell that ${WORKFLOW_KEY.fact}`, () => {
+    const said = withContradiction(sentences(source.read()), WORKFLOW_KEY_IN_ITEM, MOVED_KEY, "");
+    expect(untold(said, source.places)).toContainEqual({ fact: WORKFLOW_KEY.fact, place: "item" });
+  });
 }
 
 const TRUE_SENTENCES = [
