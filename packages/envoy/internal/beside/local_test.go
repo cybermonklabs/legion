@@ -702,7 +702,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 
 func pathRefused(reason string) (int, any) {
 	status := http.StatusServiceUnavailable
-	if reason == "path_too_old" || reason == "not_requested" {
+	if reason == "path_too_old" || reason == "path_ended" || reason == "not_requested" {
 		status = http.StatusConflict
 	}
 	return status, listenerwire.DeliveryRefusal{Error: "install the plugin 9.9.9 or later", Reason: reason}
@@ -711,9 +711,13 @@ func pathRefused(reason string) (int, any) {
 // A move of the session's mail refuses the session for some minutes, and the agent lost nothing then.
 func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{"path_too_old", "path_elsewhere"} {
+	for _, reason := range []string{"path_too_old", "path_ended", "path_elsewhere"} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
+			says := "No message from Envoy comes into this conversation now"
+			if reason == "path_ended" {
+				says = "No message from Envoy comes into this conversation any more"
+			}
 			state, refused := t.TempDir(), ""
 			start := func() (*link, *[]Message) {
 				return startLink(t, state, func(string, map[string]any) (int, any) {
@@ -738,8 +742,9 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 				}
 				require.Len(t, *told, 2*lost+1)
 				require.False(t, (*told)[2*lost].Quiet, "an idle agent does not hear it")
-				require.Contains(t, text((*told)[2*lost]), "No message from Envoy comes into this conversation now")
+				require.Contains(t, text((*told)[2*lost]), says)
 				require.Contains(t, text((*told)[2*lost]), "install the plugin 9.9.9 or later")
+				require.Equal(t, reason != "path_ended", strings.Contains(text((*told)[2*lost]), "moved to another path"))
 				require.Contains(t, l.fault(), reason)
 
 				refused = ""

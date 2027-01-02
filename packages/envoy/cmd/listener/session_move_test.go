@@ -1304,21 +1304,31 @@ func (r *edgeRig) subscribeOn(t *testing.T, session, path string) *httptest.Resp
 func TestATokensWordOnThePathStopsTheDeliveryThatRuns(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	followMoves(t, rig.sessionConsumerRig)
+	records := followMoves(t, rig.sessionConsumerRig)
 	edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
 	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
-	for _, path := range []string{"native", "ended"} {
-		session := "ses_told_while_served_" + path
+	for _, c := range []struct {
+		name, path string
+		record     func(*native.Transfer)
+	}{
+		{"native", "native", nil},
+		{"ended", "ended", nil},
+		{"ended_after_a_way_back", "ended", moveEnded(native.SideLegacy, true)},
+	} {
+		session, path := "ses_told_while_served_"+c.name, c.path
+		if c.record != nil {
+			records.put(t, session, c.record)
+		}
 		standIn := startSessionStandIn(t, rig.url, session, answerDone)
 		if answer := edge.subscribeOn(t, session, "legacy"); answer.Code != http.StatusOK {
-			t.Fatalf("%s: registered at legacy: %d %s", path, answer.Code, answer.Body)
+			t.Fatalf("%s: registered at legacy: %d %s", c.name, answer.Code, answer.Body)
 		}
 		served, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 		standIn.noneBefore(t, served)
 		if answer := edge.subscribeOn(t, session, path); answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), `"path_elsewhere"`) {
-			t.Fatalf("%s: %d %s, want 503 path_elsewhere", path, answer.Code, answer.Body)
+			t.Fatalf("%s: %d %s, want 503 path_elsewhere", c.name, answer.Code, answer.Body)
 		}
-		waitFor(t, "the delivery to stop at the word "+path, func() bool {
+		waitFor(t, "the delivery to stop: "+c.name, func() bool {
 			return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
 		})
 	}
@@ -1345,6 +1355,8 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 		{"native", nil, false, answer{StoredPath: "native", StoredPathPlace: never}, http.StatusServiceUnavailable, "path_elsewhere"},
 		{"too_old", nil, false, answer{StoredPath: "native", PathInstall: install}, http.StatusConflict, "path_too_old"},
 		{"ended", nil, false, answer{StoredPath: "ended"}, http.StatusServiceUnavailable, "path_elsewhere"},
+		{"ended_for_good", nil, false, answer{StoredPath: "ended", StoredPathPlace: never, PathProblem: "old_path_ended"}, http.StatusConflict, "path_ended"},
+		{"ended_after_a_way_back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "ended", StoredPathPlace: new(int64(1)), PathProblem: "old_path_ended"}, http.StatusConflict, "path_ended"},
 		{"unknown", nil, false, answer{StoredPath: "unknown"}, http.StatusServiceUnavailable, "path_unknown"},
 		{"old_only", nil, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusOK, ""},
 		{"try_again", nil, false, answer{StoredPath: "none", PathProblem: "try_again"}, http.StatusServiceUnavailable, "path_unknown"},
