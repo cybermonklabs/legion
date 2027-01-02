@@ -215,8 +215,10 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
+import { type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { revealTableRowsAt, shownTableAnchor } from "./table-rows";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";
@@ -293,6 +295,7 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
+export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -347,6 +350,7 @@ export interface CreateProofEditorOptions {
   betweenBatches?: (batchesDone: number) => Promise<void>;
   proofMarks?: boolean;
   scrollerLabels?: ScrollerLabels;
+  tableFrames?: TableFrameOptions;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
 }
@@ -573,6 +577,11 @@ async function theConstruction(
     .use(linkSchema)
     .use(commonmarkPreset)
     .use(linkedImageSchemas(opts.nativeLinkPath))
+    .use(
+      opts.tableFrames === undefined
+        ? []
+        : tableFramesPlugin(opts.tableFrames, opts.scrollerLabels?.table)
+    )
     .use(clipboardPastePlugin)
     .use(
       gfmPreset.map((plugin) =>
@@ -647,7 +656,7 @@ async function theConstruction(
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
-    .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(opts.tableFrames === undefined ? scrollerNamesPlugin(opts.scrollerLabels) : [])
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(marksPlugins)
@@ -813,8 +822,10 @@ async function theConstruction(
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id)) {
+          const anchor = shownTableAnchor(foldAnchor(span));
+          offsets.set(id, anchor.getBoundingClientRect().top - rootTop);
+        }
       }
       return offsets;
     },
@@ -890,9 +901,10 @@ async function theConstruction(
       if (reveal) {
         revealFoldsAt(view, elements[0]);
         openSourceAround(elements[0]);
+        revealTableRowsAt(elements[0]);
       }
       // `features/doc/refocus-when-settled.ts`).
-      scrollAnchorIntoView(elements[0]);
+      scrollAnchorIntoView(shownTableAnchor(elements[0]));
       pulseHighlight(view, "mark", markId);
       return true;
     },
@@ -900,9 +912,12 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       const element = drawnBlock(view, blockId);
       if (element === null) return false;
-      if (reveal) revealFoldsAt(view, element);
+      if (reveal) {
+        revealFoldsAt(view, element);
+        revealTableRowsAt(element);
+      }
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      scrollAnchorIntoView(element);
+      scrollAnchorIntoView(shownTableAnchor(element));
       pulseHighlight(view, "block", blockId);
       return true;
     },

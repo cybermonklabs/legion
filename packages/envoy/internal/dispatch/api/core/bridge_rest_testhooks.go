@@ -84,10 +84,6 @@ type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
 
-var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
-
-var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
-
 type WriteConflictHookForTest = WriteConflictHook
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it

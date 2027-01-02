@@ -36,8 +36,8 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
-// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// RunBesideFrom also makes the templates of its Beside beside the parallel tests, and
+// RunFromBeside the OpenFrom ones it names, from the first test that asks for one, and a test that asks for
 // one before it is made waits for it in a wait the case cap charges to no case. Any other template
 // is made by the first test that asks.
 // Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among

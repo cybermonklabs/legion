@@ -87,15 +87,19 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 		return intake.Result{}, err
 	}
 	if fact.Role != claim.RoleArchitect {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
-			fact.Role, id, issue.Key, fact.Head, issue.Key)}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect,
+			Reason: defectReportedWords(fact.Role, id, issue.Key, fact.Head)}); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", id, "role", fact.Role,
 		"phase", issue.Phase, "generation", issue.Generation)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: id, State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
+}
+
+func defectReportedWords(role claim.Role, id int64, issue, head string) string {
+	return fmt.Sprintf("The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
+		role, id, issue, head, issue)
 }
 
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
