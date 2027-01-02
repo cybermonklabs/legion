@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -232,6 +233,15 @@ func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
 // Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
 func (c *Conn) Steers() bool { return c.steering }
+
+// Forks reports whether the agent offers session/fork.
+func (c *Conn) Forks() bool { return c.agent.AgentCapabilities.SessionCapabilities.Fork != nil }
+
+// Offers reports whether the agent names method among its extensions (legionacp.KeyExtensions).
+func (c *Conn) Offers(method string) bool {
+	var offered legionacp.ExtensionSet
+	return c.agent.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered) == nil && slices.Contains(offered.Methods, method)
+}
 
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.

@@ -198,8 +198,6 @@ func (e Value) IsText() bool { return e.read(Text).readable }
 
 func (e Value) IsBlockText() bool { return e.read(Text).block }
 
-func EmptyObject(path string) Value { return observed(path, map[string]any{}) }
-
 // FromDecodedJSON copies the transport's parsed tree into an opaque value.
 func FromDecodedJSON(path string, value any) Value { return observed(path, copyJSON(value)) }
 

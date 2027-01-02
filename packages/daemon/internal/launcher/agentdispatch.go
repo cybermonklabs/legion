@@ -196,6 +196,17 @@ func (m *manager) unsentReports() (reports []launcherwire.SavedReport, err error
 	return reports, err
 }
 
+// unsentWaits names the waits of an agent that is gone. While an agent runs, its launch is open anyway.
+func (m *manager) unsentWaits() ([]string, error) {
+	m.mu.Lock()
+	runs := m.reporting != nil
+	m.mu.Unlock()
+	if runs {
+		return nil, nil
+	}
+	return agentrun.UnsentWaits(m.savedSettings())
+}
+
 // nextTry ends when the next send of a report has its result.
 func (m *manager) nextTry() <-chan struct{} {
 	m.mu.Lock()
@@ -215,7 +226,7 @@ func (m *manager) undecidedReport() (why string) {
 	defer m.mu.Unlock()
 	for _, report := range reports {
 		switch failure := m.reportTries[report.Key]; {
-		case !m.unanswered(report):
+		case !m.unanswered(report.Key):
 		case failure == nil:
 			return fmt.Sprintf("the report %s of the run before has not been sent yet", report.Key)
 		default:
@@ -226,8 +237,8 @@ func (m *manager) undecidedReport() (why string) {
 }
 
 // unanswered is called with mu held. An answer that can still change is an answer.
-func (m *manager) unanswered(report launcherwire.SavedReport) bool {
-	return !errors.Is(m.reportTries[report.Key], agentrun.ErrNotYet)
+func (m *manager) unanswered(key string) bool {
+	return !errors.Is(m.reportTries[key], agentrun.ErrNotYet)
 }
 
 // waitForReports waits until Dispatch has answered each report of the run before, because the next run gets a key

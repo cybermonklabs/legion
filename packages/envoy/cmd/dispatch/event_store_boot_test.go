@@ -365,8 +365,8 @@ type sameContent struct {
 
 func requireAPIAnswers(t *testing.T, process *dispatchProcess, step string) {
 	t.Helper()
-	if answer := process.send(t, http.MethodGet, "/api/v1", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("%s: GET /api/v1 answered %s, want 200", step, answer)
+	if answer := process.send(t, http.MethodGet, "/api/v2", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+		t.Fatalf("%s: GET /api/v2 answered %s, want 200", step, answer)
 	}
 }
 

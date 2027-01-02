@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A project's first task-workflow import no longer sends the architect a task-finished notice for
+  an old task end. The import closes the slots of the tasks that the release before stopped or
+  completed without a commit at the time of the import, on Dispatch's clock. Those ends, and the end
+  of a done task that one of them attests, therefore read as later than this release's take-over,
+  and each reached the architect as new. Now the first read of an issue tells none of the ends that
+  the issue's import carried: a stop of a task the import names as stopped, a completion without a
+  commit of a task it names so, and a pass of an attempt it carried with its report. This compares
+  no clock, so it holds whatever the difference between Dispatch's clock and the daemon's. Any
+  other end is read as before: it is told where it is later than the take-over, and an end after
+  the first read is told once.
+time: 2027-01-02T13:29:48Z
+custom:
+  Issue: INFRA-9410
