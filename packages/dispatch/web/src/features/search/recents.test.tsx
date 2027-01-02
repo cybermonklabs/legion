@@ -232,11 +232,14 @@ test("an issue's page, and a Threads address behind ?threads=1, record the issue
   }).toEqual({ issue: recorded, threads: recorded });
 });
 
-test("the bar keeps the five items read last, newest first", () => {
-  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+test("the store keeps the eight items read last, newest first", () => {
+  for (const at of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
     recordRecent("alice", { label: `Item ${at}`, path: `/issues/CORE-${at}` });
   }
   expect(readRecents("alice").map((item) => item.label)).toEqual([
+    "Item 10",
+    "Item 9",
+    "Item 8",
     "Item 7",
     "Item 6",
     "Item 5",
