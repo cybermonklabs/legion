@@ -471,6 +471,7 @@ export function ListDrawing({
                       : referencePath(edge.node.ref, edge.excerpt?.block_id);
                   const cited = referencePath(edge.block?.ref);
                   const deleted = postDeletion(edge.node);
+                  const shown = blockExcerpt(edge.excerpt, edge.excerpt?.block_id !== undefined);
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
@@ -511,13 +512,13 @@ export function ListDrawing({
                       </div>
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-                      ) : blockExcerpt(edge.excerpt).markdown === "" ? null : (
+                      ) : shown.markdown === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
-                          text={blockExcerpt(edge.excerpt).markdown}
+                          text={shown.markdown}
                           tokens={tokens}
-                          tree={blockExcerpt(edge.excerpt).tree}
+                          tree={shown.tree}
                           whole={page}
                           wholeText={excerptIsWholeText(edge)}
                         />

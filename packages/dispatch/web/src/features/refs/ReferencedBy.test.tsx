@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -840,6 +840,69 @@ test.each(
     ).toContain("/issues/CORE-1");
   }
 );
+
+test.each([":::plan_task{#t1}", ":::plan_task{#t1} example"])(
+  "a related issue's title that opens with colons is drawn as written: %s",
+  async (title) => {
+    const { getReferences, view } = renderPanel({
+      edges: [
+        {
+          created_at: createdAt,
+          direction: "in",
+          excerpt: { text: title },
+          kind: "blocked_by",
+          node: {
+            ...graphNodeFields(),
+            id: "OPS-2",
+            issue_key: "OPS-2",
+            kind: "issue",
+            project: "OPS",
+            ref: "dispatch://OPS-2",
+          },
+          source_seq: 12,
+        },
+      ],
+      node: {
+        ...graphNodeFields(),
+        id: "CORE-1",
+        issue_key: "CORE-1",
+        kind: "issue",
+        ref: "dispatch://CORE-1",
+      },
+    });
+    restore = () => {
+      getReferences.mockRestore();
+      view.unmount();
+    };
+    const panel = await screen.findByRole("region", { name: "Referenced by" });
+    expect(await within(panel).findByText(title)).toBeDefined();
+  }
+);
+
+test("a check whose long opener is drawn from its tree is clamped with Show more", async () => {
+  await warmMarkdownRenderer();
+  const serves = Array.from({ length: 11 }, (_, n) => `dispatch://CORE-2/spec#b-r${n}`).join(" ");
+  const text = `:::check{#b1 serves="${serves}" surface="browser" run="a" when="before_merge" negative_control="c"}\nRetry the relay once.\n:::`;
+  const edge = blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text);
+  const tree = displayTree(text);
+  expect((tree?.content as DisplayTree[] | undefined)?.[0]?.type).toBe("check");
+  const { getReferences, view } = renderPanel({
+    edges: [{ ...edge, excerpt: { ...edge.excerpt, text, text_tree: tree } }],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  expect(await within(panel).findByRole("button", { name: "Show more" })).toBeDefined();
+});
 
 test("a document block's excerpt is drawn from its tree and reads a #id against its document", async () => {
   await warmMarkdownRenderer();

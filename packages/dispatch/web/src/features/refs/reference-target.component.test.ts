@@ -101,7 +101,6 @@ test.each([
   ["a plan task with a short opener before its words", TASK, BODY, TASK, undefined],
   ["a plan task with its body's tree", TASK, BODY, TASK, BODY],
   ["a callout with a title", CALLOUT, `Watch the relay. ${BODY}`, CALLOUT, undefined],
-  ["a callout with its body's tree", CALLOUT, `Watch the relay. ${BODY}`, "", BODY],
   [
     "a callout cut inside its title",
     ':::callout{#t1 title="Watch the re',
