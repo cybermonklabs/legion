@@ -487,7 +487,7 @@ func outside651OldPlan(t *testing.T, f *composedOutside, db *pgx.Conn, team, own
  t.Helper()
  all := append(append([]map[string]any{}, remaining...), retirement, outside651CustodyCheck("discard", "late", "retire"))
  older := append(append([]map[string]any{}, remaining...), outside651CustodyCheck("discard", "late"))
- newer := f.document(issue, "produce", "review", "consume", "sibling", "discard", "late", "retire", "custody-check")
+ newer := outside651HolderDocument(t, f, owner, "holder-restores-retirement-plan-document", issue, "produce", "review", "consume", "sibling", "discard", "late", "retire", "custody-check")
  if newer != artifact { t.Fatal("retirement_amendment_changed_document_identity") }
  f.selectAs("keep-g-on-current-plan", owner, issue, plan,
   map[string]any{"source":"owner", "generation":1, "artifact_id":artifact, "version":3, "tasks":all}, http.StatusOK)
@@ -501,6 +501,19 @@ func outside651OldPlan(t *testing.T, f *composedOutside, db *pgx.Conn, team, own
     held.Cancelled || held.Attempt != start.Attempt || outside651ScopeEnded(t, db, start) { t.Fatal("stale_cancellation_changed_current_grant_g") }
  outside630Starts(t, f, team, issue, claim.RoleImplementer, held.Key, start.Attempt)
  outside643Stage("stale_cancellation_left_grant_g_running")
+}
+
+func outside651HolderDocument(t *testing.T, f *composedOutside, owner composedTeam, label, issue string, tasks ...string) string {
+ t.Helper()
+ client, session := f.architectClient(owner)
+ answer := f.callWith(client, label, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+  "name": "plan.md", "content": composedOutsideDocument(tasks...),
+  "actor": map[string]string{"kind": "session", "id": session},
+  "precondition": map[string]string{"document": f.home.documentToken(issue, "plan.md")},
+ }, http.StatusOK, http.StatusCreated)
+ var uploaded struct { Artifact struct { ID string `json:"id"`; Primary bool `json:"primary"` } `json:"artifact"` }
+ if json.Unmarshal(answer, &uploaded) != nil || uploaded.Artifact.ID == "" || uploaded.Artifact.Primary { t.Fatal("holder_plan_document_not_written_as_the_issue_document") }
+ return uploaded.Artifact.ID
 }
 
 func outside651ScopeEnded(t *testing.T, db *pgx.Conn, start composedWorkerStart) bool {
@@ -708,7 +721,7 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 	remaining := append(append([]map[string]any{}, kept...), discardTask, lateTask)
 	outside651OldPlan(t, f, db, team, owner, retiring.start, issue, artifact, plan, remaining, retireTask)
 	writer, _ := outside630BoundWriter(t, f, team, retiring.start)
-	revised := f.document(issue, "produce", "review", "consume", "sibling")
+	revised := outside651HolderDocument(t, f, owner, "holder-writes-amended-plan-document", issue, "produce", "review", "consume", "sibling")
 	if revised != artifact {
 		t.Fatal("amendment_created_another_plan_document")
 	}

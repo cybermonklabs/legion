@@ -434,12 +434,16 @@ func (f *composedOutside) holdIssueSpec(rig *personHandoverRig, source scratchIs
 
 func (f *composedOutside) document(issue string, tasks ...string) string {
 	f.t.Helper()
+	return f.home.uploadDocument(issue, "plan.md", composedOutsideDocument(tasks...))
+}
+
+func composedOutsideDocument(tasks ...string) string {
 	var text strings.Builder
 	text.WriteString("## Prose\n\nThis paragraph does not name an executable task.\n\n")
 	for _, task := range tasks {
 		text.WriteString(":::plan_task{#" + task + "}\nPerform " + task + ".\n:::\n\n")
 	}
-	return f.home.uploadDocument(issue, "plan.md", text.String())
+	return text.String()
 }
 
 func composedOutsideTask(id string, needs ...string) map[string]any {
