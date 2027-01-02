@@ -218,6 +218,9 @@ type listenerAppHolds struct {
 	// recording, where set, is called as a carry begins its record of a limit (carryWith), after
 	// the process measured the limit's wait; nil outside tests.
 	recording func()
+	// ledgerRead, where set, is called as a read of the rate limits before a trip (ledgerHeld)
+	// answers, before its answer returns; nil outside tests.
+	ledgerRead func()
 	// sightings keeps when a carry in this process first read each App limit the hold owes
 	// (redeliver.Sightings), which the server's carry shares where the process runs one.
 	sightings *redeliver.Sightings
@@ -386,8 +389,9 @@ func (h *listenerAppHolds) read(ctx context.Context) (githubapp.AppAdmission, er
 // slot, for which it waits as long as ctx allows (take), as read would admit the call now, so a
 // call admitted before the watch lost its currency, which its permit or its read of the rate
 // limits kept waiting, goes out one at a time, not together; where the watch is current and has
-// applied a revision of the hold since *applied, the hold of a limit in the rate limits
-// (ledgerHeld); and else nothing, and the trip goes as admitted.
+// applied a revision of the hold since *applied, the hold of a limit in the rate limits, or of one
+// the watch carried while that read was out (confirmLedger); and else nothing, and the trip goes
+// as admitted.
 func (h *listenerAppHolds) confirmUnslotted(ctx context.Context, applied *uint64) (*githubapp.AppAdmission, error) {
 	now := h.applies.Load()
 	current := h.current()
@@ -405,7 +409,7 @@ func (h *listenerAppHolds) confirmUnslotted(ctx context.Context, applied *uint64
 		return nil, nil
 	}
 	*applied = now
-	if held := h.ledgerHeld(ctx); held != nil {
+	if held := h.confirmLedger(ctx, applied); held != nil {
 		return nil, held
 	}
 	return nil, nil
@@ -415,10 +419,11 @@ func (h *listenerAppHolds) confirmUnslotted(ctx context.Context, applied *uint64
 // answers the release of the slot, or the hold of a limit the process met or carried meanwhile;
 // where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot. Where confirming,
 // a check before a trip takes the slot, and take reads the rate limits again once it holds the
-// slot (ledgerHeld), as the client read them before the first trip. Before each trip of the call
-// goes out, its Confirm answers the hold of a limit the process met or carried since, and, where
-// the watch has applied a revision of the hold since applied, of a limit in the rate limits; on
-// either the client frees the slot. Else it answers nothing.
+// slot (confirmLedger), as the client read them before the first trip. Before each trip of the
+// call goes out, its Confirm answers the hold of a limit the process met or carried since, and,
+// where the watch has applied a revision of the hold since applied, of a limit in the rate limits
+// or one the watch carried during that read (confirmLedger); on either the client frees the slot.
+// Else it answers nothing.
 func (h *listenerAppHolds) take(ctx context.Context, applied uint64, confirming bool) (githubapp.AppAdmission, error) {
 	if h.queued != nil {
 		h.queued()
@@ -443,7 +448,7 @@ func (h *listenerAppHolds) take(ctx context.Context, applied uint64, confirming 
 		return githubapp.AppAdmission{}, held
 	}
 	if confirming {
-		if held := h.ledgerHeld(ctx); held != nil {
+		if held := h.confirmLedger(ctx, &applied); held != nil {
 			release()
 			return githubapp.AppAdmission{}, held
 		}
@@ -457,12 +462,34 @@ func (h *listenerAppHolds) take(ctx context.Context, applied uint64, confirming 
 			return nil, nil
 		}
 		applied = now
-		if held := h.ledgerHeld(ctx); held != nil {
+		if held := h.confirmLedger(ctx, &applied); held != nil {
 			return nil, held
 		}
 		return nil, nil
 	}
 	return githubapp.AppAdmission{Release: release, Refused: h.refusedBlind, Confirm: confirm}, nil
+}
+
+// confirmLedger answers the hold of the App limit in the rate limits (ledgerHeld), for a check
+// before a trip that noted in *applied the revisions the watch had applied before the read. Where
+// the watch carried a limit into the ends the process keeps while the read was out, it answers
+// that limit; where the watch applied another revision meanwhile, it reads the rate limits again
+// and notes it, so a read that began before a revision holds the trip as one after it would. The
+// reads send GitHub nothing. It answers nil where neither holds the trip.
+func (h *listenerAppHolds) confirmLedger(ctx context.Context, applied *uint64) *githubapp.RateLimitError {
+	for {
+		if held := h.ledgerHeld(ctx); held != nil {
+			return held
+		}
+		now := h.applies.Load()
+		if held := h.held(); held != nil {
+			return held
+		}
+		if now == *applied {
+			return nil
+		}
+		*applied = now
+	}
 }
 
 // ledgerHeld answers the hold of the App limit in force in the rate limits (githubapp.AppScope),
@@ -472,6 +499,9 @@ func (h *listenerAppHolds) ledgerHeld(ctx context.Context) *githubapp.RateLimitE
 	readCtx, cancel := context.WithTimeout(ctx, githubapp.LimitRecordTimeout)
 	defer cancel()
 	limit, found, err := h.limits.InForce(readCtx, githubapp.AppScope)
+	if h.ledgerRead != nil {
+		h.ledgerRead()
+	}
 	if err != nil {
 		slog.Warn("dispatch: the App's GitHub rate limit was not read again before an App call; the call goes out as the client's first read allowed",
 			"hook", h.hook, "error", err)

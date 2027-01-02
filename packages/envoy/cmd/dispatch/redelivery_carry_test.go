@@ -2289,6 +2289,90 @@ func TestAnAppCallReadsTheRateLimitsAgainWhereTheWatchAppliedARevisionSinceItsRe
 	}
 }
 
+// fb17 High 2 (astra, 2027-01-02): a check before a trip that reads the rate limits again
+// (ledgerHeld) must also hold the trip for a limit the watch carries while that read is out. Main
+// recorded the sweep's refusal before it returned, so a call that began after it held. Here
+// process A's App call reads its App holds and the rate limits, which hold nothing, while the
+// bucket owes the listener's limit; during the client's read of the rate limits the watch applies
+// an unrelated revision, which owes nothing (applies moves). The check before the trip therefore
+// reads the rate limits again; that read takes an empty snapshot, and before its answer returns
+// the watch carries the bucket's limit into A's ends and applies its revision. The check must hold
+// the trip, with the call admitted with no slot (watch current) and with the slot (not current),
+// so GitHub gets 0 requests. Fails with the control that answers the read alone
+// (controls/confirm/fb17-h2-confirm-read.patch), under which GitHub gets 1.
+func TestAnAppCallHoldsForALimitTheWatchCarriesDuringItsConfirmationRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		current bool
+	}{
+		{"admitted with no slot while the watch is current", true},
+		{"admitted with the slot while the watch is not current", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h := newHandoff(t, "")
+			github := newAppJWTGitHub(t)
+			holdsA := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+			kvA, err := holdsA.bucket(ctx)
+			if err != nil {
+				t.Fatalf("UNKNOWN: process A opens the bucket: %v", err)
+			}
+			h.listenerHoldAwaitingForwarding()
+			key := redeliver.HoldKey(h.hook)
+			var steps []string
+			revision := func(what string) uint64 {
+				entry, err := h.state.Get(key)
+				if err != nil {
+					steps = append(steps, fmt.Sprintf("the read of the hold before %s: %v", what, err))
+					return 0
+				}
+				return entry.Revision()
+			}
+			var carriedDuringRead atomic.Bool
+			var once sync.Once
+			holdsA.ledgerRead = func() {
+				once.Do(func() {
+					holdsA.apply(ctx, kvA, revision("the carry"), true)
+					carriedDuringRead.Store(holdsA.held() != nil)
+				})
+			}
+			limits := &readThen{Store: h.limits, scope: githubapp.AppScope, then: func() {
+				holdsA.apply(ctx, kvA, revision("the unrelated revision"), false)
+			}}
+			var admittedA githubapp.AppAdmission
+			read := false
+			client := newAppClient(t, github.url, limits, func(ctx context.Context) (githubapp.AppAdmission, error) {
+				if !read && row.current {
+					// A's watch confirmed the bucket a moment ago.
+					holdsA.view.Lock()
+					holdsA.confirmed = time.Now()
+					holdsA.view.Unlock()
+				}
+				admitted, err := holdsA.read(ctx)
+				if !read {
+					read, admittedA = true, admitted
+				}
+				return admitted, err
+			})
+			_, errA := client.Installed(ctx, "acme", "widgets")
+			if len(steps) != 0 || !read || (admittedA.Release == nil) != row.current || admittedA.Confirm == nil {
+				t.Fatalf("UNKNOWN: the interleaving failed (%q), or A's call was not admitted as the row needs (read %t, slot %t, current %t)",
+					steps, read, admittedA.Release != nil, row.current)
+			}
+			if !carriedDuringRead.Load() {
+				t.Fatalf("UNKNOWN: the watch's carry during the confirmation read left A's ends holding nothing: it did not carry the listener's limit")
+			}
+			var heldA *githubapp.RateLimitError
+			if !errors.As(errA, &heldA) || github.requests.Load() != 0 {
+				t.Fatalf("process A's App call answered %v after GitHub got %d requests, want the limit the watch carried and none",
+					errA, github.requests.Load())
+			}
+		})
+	}
+}
+
 // oweAppLimit rewrites the bucket's hold to owe Dispatch one App limit of cause, met at at and
 // ending at until on the sweep's clock, with GitHub's stated end and Date unknown, named id.
 func (h *handoff) oweAppLimit(cause githubrate.Cause, at, until time.Time, id uint64) {
