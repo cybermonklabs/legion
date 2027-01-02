@@ -1569,12 +1569,22 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 
 func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	return newObservedAttestationRigOf(t, 1, configure, observe, dispatchEnv...)
+}
+
+func newObservedAttestationRigOf(t *testing.T, issues int, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	nats := testnats.InProcessURL(t)
 	testnats.CreateStream(t, workflowJetStream(t, nats), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	return newAttestationRigOn(t, nats, configure, observe, dispatchEnv...)
+	return newAttestationRigWith(t, nats, issues, configure, observe, dispatchEnv...)
 }
 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
+	return newAttestationRigWith(t, nats, 1, configure, observe, dispatchEnv...)
+}
+
+func newAttestationRigWith(t *testing.T, nats string, issues int, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
@@ -1637,7 +1647,7 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		routes.ServeHTTP(w, req)
 	}})
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	if configure != nil {
