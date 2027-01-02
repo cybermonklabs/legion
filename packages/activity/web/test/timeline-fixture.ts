@@ -62,6 +62,8 @@ const server = Bun.serve({
       return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
     const large = root === "TEST-500";
+    const member =
+      root !== null && /^TEST-5(?:0[1-9]|[1-4]\d|5[01])$/.test(root) ? root : undefined;
     const redrawn = root !== null && /^[A-Z]+-7\d+$/.test(root) ? root : undefined;
     if (root !== issue && root !== "TEST-2" && root !== "TEST-999" && !large && !member && !redrawn)
       return invalid("Supply a fixture root.");
@@ -124,6 +126,27 @@ const server = Bun.serve({
         issues: { rows, next: "next-issue" },
       });
     }
+    if (member && pathname === "/api/timeline")
+      return Response.json({
+        receipt,
+        totals: { ...measures, issues: 1, sessions: 1 },
+        bucketMs,
+        density: buckets,
+        issues: {
+          rows: [
+            {
+              key: member,
+              title: null,
+              status: "todo",
+              sessions: 1,
+              buckets,
+              ...measures,
+              marks: [],
+            },
+          ],
+          next: null,
+        },
+      });
     if (redrawn && pathname === "/api/timeline") {
       // Only the row's buckets change. The density, and so every column input, stays the same,
       // so the page keeps each lane and must draw it again from its new data.
