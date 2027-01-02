@@ -248,11 +248,10 @@ func TestWhatTheReaderTakesWronglyIsNamedAndCountsAsChanged(t *testing.T) {
 		}, "slices.", "ex/a.Use"},
 		"a line that only tells in which order packages start": {func(p *Program) { p.spoilStart(t, "ex") }, "ex..inittask of ex: byte 0, which leads to ", "start ex"},
 		"the first symbol behind a file without any": {func(p *Program) {
-			k := slices.Index(p.objects, p.byPackage["ex/aa"])
-			if p.objects[k].defined() > 0 || p.objects[k+1].pkg != "ex/b" {
-				t.Fatal("the file of ex/aa has a symbol, or that of ex/b is not the next one")
-			}
-			p.objects[k], p.objects[k+1] = p.objects[k+1], p.objects[k]
+			// The search found the file without a symbol, which begins at the same number.
+			k, none := slices.Index(p.objects, p.byPackage["ex/b"]), *p.byPackage["ex/aa"]
+			none.first, none.starts = p.objects[k].first, [6]int{}
+			p.objects = slices.Insert(slices.Clone(p.objects), k+1, &none)
 		}, "ex/b.Use: ", "ex/b.Use"},
 		"another package in place of the right one": {func(p *Program) {
 			ex := p.byPackage["ex"]
@@ -320,12 +319,13 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 	}
 	var in []int
 	for n, at := range first.proof.at {
-		if o, i := first.at(n); at != 0 && len(o.content(i)) > 0 {
+		// Of what an outside package has for itself only the content counts here, and of a thing with more copies another one can be taken.
+		if o, i := first.at(n); at != 0 && len(o.content(i)) > 0 && !o.fixed(i) && (o.entry(i) == nil || len(o.entry(i).copies) == 1) {
 			in = append(in, n)
 		}
 	}
 	from := rand.New(rand.NewPCG(9656, 1))
-	tried, lines := 0, 0
+	tried, lines, left := 0, 0, 0
 	for range 100 {
 		n := in[from.IntN(len(in))]
 		said := ""
@@ -351,11 +351,17 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 			tried++
 			said = fmt.Sprintf("byte %d of %d for %s of %s", at, len(of), o.name(i), o.pkg)
 		})
-		if said != "" && len(p.proof.against) == 0 {
+		switch {
+		case said == "" || len(p.proof.against) > 0:
+		case p.proof.at[n] == 0:
+			// What names it has another copy, and that one is taken now.
+			left++
+		default:
 			t.Errorf("%s is another one, and nobody says so", said)
 		}
 	}
-	if tried < 50 || lines < 20 {
-		t.Errorf("UNKNOWN: this changed %d bytes only, %d of them in lines", tried, lines)
+	t.Logf("%d bytes changed, %d of them in lines, and %d in what was no longer taken", tried, lines, left)
+	if tried-left < 50 || lines < 20 {
+		t.Error("UNKNOWN: this shows too little")
 	}
 }
