@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const bearerPrefix = "Bearer "
@@ -76,6 +77,7 @@ type listenerAPIAuth struct {
 	refusals       *registrationRefusals
 	route          func(*http.Request) string
 	clock          clock.Clock
+	roleFront      rolefront.Front
 }
 
 func (a listenerAPIAuth) clk() clock.Clock {
@@ -111,7 +113,7 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
-	case !slices.Contains(a.google.accounts, account):
+	case !a.roleFront.Enforced() && !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
 		return account, claims.Expiry, nil
@@ -132,7 +134,7 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 			requestPath(r))
 		return "", time.Time{}, err
 	}
-	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
+	if !a.roleFront.Enforced() && len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
 			requestPath(r),
@@ -491,6 +493,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, expires, err := auth.admitsGoogle(r, raw)
 				if err == nil {
+					if auth.refusesWithoutFrontRole(w, r, account) {
+						return
+					}
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
 					admit(w, r.WithContext(ctx), credentialGoogle)
 					return
@@ -500,6 +505,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
+					if auth.refusesWithoutFrontRole(w, r, subject) {
+						return
+					}
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
 					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
@@ -770,7 +778,7 @@ func resolveListenerOIDCAccounts(getenv func(string) string, issuer string) ([]s
 	return accounts, nil
 }
 
-func resolveListenerGoogleConfig(getenv func(string) string) (audience string, accounts []string, err error) {
+func resolveListenerGoogleConfig(getenv func(string) string, front rolefront.Front) (audience string, accounts []string, err error) {
 	audience = strings.TrimSpace(getenv("ENVOY_OIDC_GOOGLE_AUDIENCE"))
 	if value := fold.ASCII(getenv("ENVOY_OIDC_GOOGLE_ACCOUNTS")); strings.TrimSpace(value) != "" {
 		if accounts, err = splitAccountList("ENVOY_OIDC_GOOGLE_ACCOUNTS", value); err != nil {
@@ -780,6 +788,8 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	switch {
 	case audience == "" && len(accounts) == 0:
 		return "", nil, nil
+	case len(accounts) == 0 && front.Enforced():
+		return audience, nil, nil
 	case len(accounts) == 0:
 		return "", nil, errors.New("ENVOY_OIDC_GOOGLE_ACCOUNTS is required when ENVOY_OIDC_GOOGLE_AUDIENCE is set: an audience no account is listed for admits no caller")
 	case audience == "":
@@ -824,13 +834,6 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 	return address, nil
 }
 
-func describeListenerDispatchPrincipal(principal string) string {
-	if principal == "" {
-		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
-	}
-	return "a send's role mark and its source dispatch are taken from " + principal + " alone"
-}
-
 func splitAccountList(setting, value string) ([]string, error) {
 	pieces := strings.Split(value, ",")
 	var entries []string
@@ -857,7 +860,14 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		named = append(named, described)
 	}
 	if auth.google != nil {
-		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
+		described := "google " + auth.google.audience
+		if len(auth.google.accounts) > 0 {
+			described += " for " + strings.Join(auth.google.accounts, ", ")
+		}
+		named = append(named, described)
+	}
+	if auth.roleFront.Enforced() {
+		named = append(named, "an identity token alone with a role of "+roleGroupSetting+" from the role front ("+roleFrontSetting+"=enforce)")
 	}
 	if described := auth.brokers.describe(); described != "" {
 		if len(auth.edgeProjects) > 0 {

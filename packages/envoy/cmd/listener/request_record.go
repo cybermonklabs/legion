@@ -77,8 +77,8 @@ type requestRecord struct {
 	roleSendOwed                bool
 }
 
-func (rec *requestRecord) enterRoleSend(r *http.Request, dispatchPrincipal string, path eventline.RoleSendPath, role, sourceSession string) {
-	class, caller := roleSendCaller(r, dispatchPrincipal, sourceSession)
+func (rec *requestRecord) enterRoleSend(r *http.Request, dispatch dispatchIdentity, path eventline.RoleSendPath, role, sourceSession string) {
+	class, caller := roleSendCaller(r, dispatch, sourceSession)
 	rec.roleSend, rec.roleSendOwed = eventline.NewRoleSend(path, role, class, caller), true
 }
 
@@ -89,7 +89,7 @@ func (rec *requestRecord) writeRoleSend() {
 	}
 }
 
-func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (eventline.CallerClass, string) {
+func roleSendCaller(r *http.Request, dispatch dispatchIdentity, sourceSession string) (eventline.CallerClass, string) {
 	if caller, ok := brokerCaller(r); ok {
 		if daemonCaller(r) {
 			return eventline.CallerDaemon, caller.Session
@@ -100,7 +100,7 @@ func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (e
 		return eventline.CallerDispatch, string(eventline.CallerDispatch)
 	}
 	if principal := verifiedPrincipal(r); principal != "" {
-		if principal == dispatchPrincipal {
+		if dispatch.admits(r) {
 			return eventline.CallerDispatch, principal
 		}
 		return eventline.CallerService, principal

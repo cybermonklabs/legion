@@ -16,11 +16,11 @@ const projectField = "project"
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-func projectRefusal(r *http.Request, dispatchPrincipal string, request listenerwire.SendRequest) string {
+func projectRefusal(r *http.Request, dispatch dispatchIdentity, request listenerwire.SendRequest) string {
 	if request.Project == "" {
 		return ""
 	}
-	if refusal := dispatchFieldRefusal(r, dispatchPrincipal, projectField); refusal != "" {
+	if refusal := dispatch.fieldRefusal(r, projectField); refusal != "" {
 		return refusal
 	}
 	return sendProjectRefusal(request.Source, request.Project)

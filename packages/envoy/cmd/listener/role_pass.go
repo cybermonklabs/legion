@@ -502,7 +502,7 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 	}
 	r = authorizeMailRequest(r.WithContext(ctx), p.deps)
 	if !countedElsewhere(pass, envelope, lane) {
-		record.enterRoleSend(r, p.deps.dispatchPrincipal, eventline.ViaRoleService, cmp.Or(store.RoleClaimKeyOf(lane), lane), envelope.SourceSession)
+		record.enterRoleSend(r, p.deps.dispatchIdentity(), eventline.ViaRoleService, cmp.Or(store.RoleClaimKeyOf(lane), lane), envelope.SourceSession)
 	}
 	request, vouched, err := readPassedSend(pass, envelope, lane)
 	if err != nil {

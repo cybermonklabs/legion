@@ -27,7 +27,7 @@ var errRoleListMoved = errors.New("the groups of roles changed their side during
 type roleLists struct {
 	registry *store.Registry
 	sides    *roleSides
-	dispatch string
+	dispatch dispatchIdentity
 
 	mu      sync.Mutex
 	kept    *roleListRead
@@ -56,14 +56,10 @@ func (d *listenerDeps) heldRoles() *roleLists {
 // at is the list that the caller of r gets. Dispatch's holds the listener's own claims alone, on every side:
 // Dispatch joins them with the service's holders itself, and an error would empty its page of the agents.
 func (l *roleLists) at(r *http.Request) *roleLists {
-	if fromDispatch(r, l.dispatch) {
+	if l.dispatch.admits(r) {
 		return newRoleLists(l.registry, nil)
 	}
 	return l
-}
-
-func fromDispatch(r *http.Request, principal string) bool {
-	return principal != "" && verifiedPrincipal(r) == principal
 }
 
 func (l *roleLists) heldBy(ctx context.Context, sessionID string) ([]string, error) {

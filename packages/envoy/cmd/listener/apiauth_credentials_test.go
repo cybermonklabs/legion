@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
@@ -538,7 +539,7 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			audience, accounts, err := resolveListenerGoogleConfig(func(key string) string { return tc.env[key] })
+			audience, accounts, err := resolveListenerGoogleConfig(func(key string) string { return tc.env[key] }, rolefront.Front{})
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("error = %v, want one carrying %s", err, tc.wantError)
