@@ -186,7 +186,8 @@ func (h *Hub) Update(params json.RawMessage) bool {
 }
 
 // Again adds the params of a message that the program sends again from its saved conversation, with what
-// is still known of it: its writer, its ID, and when it went in.
+// is still known of it: its writer, its ID, and when it went in. A time in params (legionacp.KeyAt) stands
+// before that one, because the other lines of the conversation have theirs from the same place.
 func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -198,6 +199,9 @@ func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
 	if err != nil {
 		h.log.Error("the agent's clients do not see who wrote a message", "message", message.ID, "error", err)
 		known = params
+	}
+	if sent.Meta.At != 0 {
+		at = time.Time{}
 	}
 	h.addAt(known, at)
 }

@@ -68,9 +68,11 @@ func TestARowProvesOnlyTheMessageWhoseIDItHas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := steered(t)
+				var again time.Time
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() != "Do it." {
+						again = time.Now()
 						return agentruntest.Outcome{}
 					}
 					first, second := <-turn.Steers(), <-turn.Steers()
@@ -98,7 +100,7 @@ func TestARowProvesOnlyTheMessageWhoseIDItHas(t *testing.T) {
 					pass(time.Hour)
 					a.wantStates("m-81", "saved")
 					wantPrompts(t, r, "Do it.", "Continue.")
-					want = append(want, message("m-81", "Continue.", ana, began))
+					want = append(want, message("m-81", "Continue.", ana, again.UnixMilli()))
 				}
 				a.wantStates("m-82", "saved")
 				r.dies()
@@ -224,7 +226,7 @@ func TestAMessageHasItsWriterWhenItsRowComesAfterItsTurn(t *testing.T) {
 		pass(time.Minute)
 		v.wantStates("m-81", "saved")
 		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at+1000))
 	})
 }
 
