@@ -24,20 +24,68 @@ func (s storedReading) misread() misread {
 // ReadWhole reads markdown, the text that doc was rendered as, and answers what it makes. The answer
 // says nothing where the text does not read back as doc.
 func ReadWhole(doc *Node, markdown string) TextReading {
-	read, err := readKept(doc, markdown, nil)
-	if err != nil || !readsAlike(asWritten(doc), read.Tree, skip{}) {
-		return TextReading{}
+	reading, _ := ReadWholeBy(goText{markdown: markdown}, doc, markdown)
+	return reading
+}
+
+// ReadWholeBy is ReadWhole by the reader of text. Its error is one that does not refuse markdown.
+func ReadWholeBy(text StoredText, doc *Node, markdown string) (TextReading, error) {
+	read, err := text.Read(markdown)
+	switch {
+	case errors.Is(err, ErrSchema):
+		return TextReading{}, nil
+	case err != nil:
+		return TextReading{}, err
+	case !readsAlike(asWritten(doc), read.Tree, skip{}):
+		return TextReading{}, nil
 	}
-	return read.reading
+	return read.reading, nil
+}
+
+// StoredText reads and writes the Markdown of stored documents for RefuseMisreadStoredBy. An error
+// that holds ErrSchema refuses the document or its text, and any other error ends the judgement.
+// ReadAlone writes doc, which holds one block to judge, and reads that text back.
+type StoredText interface {
+	Read(markdown string) (WrittenReadBack, error)
+	Write(doc *Node) (string, error)
+	ReadAlone(doc *Node) error
+}
+
+// ReadBackAs is markdown as another reader than this package's read it: blocks, and what it counted.
+func ReadBackAs(markdown string, blocks []*Node, counts TextCounts) WrittenReadBack {
+	schema := ServedSchema()
+	return WrittenReadBack{Markdown: markdown, Tree: documentOf(blocks), schema: schema, reading: readingOf(schema, markdown, textCounts{
+		elements: counts.Elements, nodes: counts.Nodes, cells: counts.Cells,
+	})}
+}
+
+type goText struct {
+	markdown string
+	kept     *WrittenReadBack
+}
+
+func (t goText) Read(markdown string) (WrittenReadBack, error) {
+	if markdown != t.markdown {
+		return readInto(markdown, nil)
+	}
+	return readInto(markdown, t.kept)
+}
+
+func (goText) Write(doc *Node) (string, error) { return Render(doc) }
+
+func (goText) ReadAlone(doc *Node) error {
+	_, err := readSpanless(doc)
+	return err
 }
 
 func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
-	return misreadAsWritten(doc, nil, markdown, kept)
+	return misreadAsWritten(goText{markdown, kept}, doc, nil, markdown)
 }
 
-func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
-	read, err := readKept(doc, markdown, kept)
+func misreadAsWritten(text StoredText, doc, written *Node, markdown string) (reading storedReading, refused error, err error) {
+	read, err := text.Read(markdown)
 	if err != nil {
+		err = renderedNesting(doc, err)
 		if errors.Is(err, ErrSchema) {
 			return storedReading{}, err, nil
 		}
@@ -65,16 +113,22 @@ type StoredVerdict struct {
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string, kept *WrittenReadBack) (StoredVerdict, error) {
-	reading, refused, err := storedMisread(after, markdown, kept)
+	return RefuseMisreadStoredBy(goText{markdown, kept}, before, previous, after, markdown)
+}
+
+// RefuseMisreadStoredBy is RefuseMisreadStored for a document whose text another reader and writer
+// than this package's reads and writes.
+func RefuseMisreadStoredBy(text StoredText, before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
+	reading, refused, err := misreadAsWritten(text, after, nil, markdown)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
 	case refused != nil:
-		return refusedStoredVerdict(before, previous, after, refused)
+		return refusedStoredVerdict(text, before, previous, after, refused)
 	case reading.difference == nil:
 		return StoredVerdict{Reading: reading.read.reading}, nil
 	}
-	known, err := storedMisreadsOf(before, previous)
+	known, err := storedMisreadsOf(text, before, previous)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -94,18 +148,18 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	return verdict, nil
 }
 
-func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
+func refusedStoredVerdict(text StoredText, before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	_, previousRefused, err := storedMisread(before, previous, nil)
+	_, previousRefused, err := misreadAsWritten(text, before, nil, previous)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
 	if previousRefused == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	rest, parts, blocking, err := setAside(after, refusedBefore(before))
+	rest, parts, blocking, err := setAside(text, after, refusedBefore(text, before))
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -116,11 +170,11 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
 	}
-	markdown, err := Render(rest)
+	markdown, err := text.Write(rest)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict, err := RefuseMisreadStored(before, previous, rest, markdown, nil)
+	verdict, err := RefuseMisreadStoredBy(text, before, previous, rest, markdown)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -131,10 +185,10 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 
 const setAsideText = "Set aside."
 
-func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
+func setAside(text StoredText, doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
 	rest = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 	for _, block := range doc.Children {
-		refusal, err := refusedAlone(block)
+		refusal, err := refusedAlone(text, block)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -143,12 +197,12 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 			continue
 		}
 		if !isTextblock(block.Type) {
-			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable)
+			narrowed, inner, blocking, err := setAsideTextblocks(text, block, excusable)
 			if err != nil || blocking != "" {
 				return nil, nil, blocking, err
 			}
 			if len(inner) > 0 {
-				again, err := refusedAlone(narrowed)
+				again, err := refusedAlone(text, narrowed)
 				if err != nil {
 					return nil, nil, "", err
 				}
@@ -167,10 +221,10 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 	return rest, parts, "", nil
 }
 
-func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
+func setAsideTextblocks(text StoredText, node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
 	cell := node.Type == "table_header" || node.Type == "table_cell"
 	if isTextblock(node.Type) || cell {
-		refusal, err := refusedAlone(node)
+		refusal, err := refusedAlone(text, node)
 		if err != nil || refusal == nil {
 			return node, nil, "", err
 		}
@@ -198,7 +252,7 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 		if isInlineNodeType(child.Type) {
 			continue
 		}
-		narrowed, inner, blocking, err := setAsideTextblocks(child, excusable)
+		narrowed, inner, blocking, err := setAsideTextblocks(text, child, excusable)
 		if err != nil || blocking != "" {
 			return nil, nil, blocking, err
 		}
@@ -214,7 +268,7 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 	return out, parts, "", nil
 }
 
-func refusedAlone(node *Node) (refusal, err error) {
+func refusedAlone(text StoredText, node *Node) (refusal, err error) {
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		other := &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: setAsideText}}}}}
 		header, body := node, other
@@ -227,14 +281,14 @@ func refusedAlone(node *Node) (refusal, err error) {
 			{Type: "table_row", Children: []*Node{body}},
 		}}
 	}
-	alone := ReadBackBlock(node).Read
+	alone := renderedNesting(node, text.ReadAlone(readAlone(node)))
 	if alone == nil || errors.Is(alone, ErrSchema) {
 		return alone, nil
 	}
 	return nil, alone
 }
 
-func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
+func refusedBefore(text StoredText, before *Node) func(part *Node, refusal error) (bool, error) {
 	var held map[string]*Node
 	return func(part *Node, refusal error) (bool, error) {
 		id := part.ID()
@@ -254,7 +308,7 @@ func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
 		if !ok {
 			return false, nil
 		}
-		staleRefusal, err := refusedAlone(stale)
+		staleRefusal, err := refusedAlone(text, stale)
 		if err != nil || staleRefusal == nil {
 			return false, err
 		}
@@ -279,25 +333,25 @@ type storedMisreads struct {
 	before, after map[string]*Node
 }
 
-func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+func storedMisreadsOf(text StoredText, before *Node, previous string) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {
 		return known, nil
 	}
-	reading, refused, err := storedMisread(before, previous, nil)
+	reading, refused, err := misreadAsWritten(text, before, nil, previous)
 	if err != nil {
 		return known, err
 	}
 	if refused != nil {
-		rest, _, _, err := setAside(before, anyRefusedPart)
+		rest, _, _, err := setAside(text, before, anyRefusedPart)
 		if err != nil || len(rest.Children) == 0 {
 			return known, err
 		}
-		markdown, err := Render(rest)
+		markdown, err := text.Write(rest)
 		if err != nil {
 			return known, err
 		}
-		if reading, refused, err = storedMisread(rest, markdown, nil); err != nil || refused != nil {
+		if reading, refused, err = misreadAsWritten(text, rest, nil, markdown); err != nil || refused != nil {
 			return known, err
 		}
 		before = rest

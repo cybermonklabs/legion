@@ -554,7 +554,7 @@ func (g *Gen) inserted(doc *pmdoc.Node) string {
 // Guard is what an edit of doc says about the document that its caller read: nothing, a token of it, or
 // one that is no longer right.
 func (g *Gen) Guard(doc *pmdoc.Node) model.EditPrecondition {
-	document, blocks := tokens(doc)
+	document, blocks := Tokens(doc)
 	guard := model.EditPrecondition{DeleteCount: new(int64)}
 	if g.oneIn(6) {
 		guard.Removal = model.RemovalNeedsToken
@@ -585,7 +585,9 @@ func (g *Gen) Guard(doc *pmdoc.Node) model.EditPrecondition {
 	return guard
 }
 
-func tokens(doc *pmdoc.Node) (document string, blocks []model.EditBlockPrecondition) {
+// Tokens are the tokens of doc and of each of its blocks that has an id, in its order, or none where
+// doc is no valid document.
+func Tokens(doc *pmdoc.Node) (document string, blocks []model.EditBlockPrecondition) {
 	valid, err := pmdoc.ValidateDocument(doc, "a guarded document")
 	if err != nil {
 		return "", nil

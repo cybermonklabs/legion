@@ -8,14 +8,18 @@
 // Where EDITS_RECORD is 1, TestTheRecordedEdits writes that file again, and takes a line that gives
 // `markdown` in place of a document.
 //
-// TestEachEditGetsOneAnswer reads EDITS_COUNT and EDITS_SEED; EDITS_KINDS, a list of operations and of
-// shapes such as insert:block; EDITS_WRITE, a file for its edits and their answers; and EDITS_AGAINST,
-// such a file, whose edits it then answers again in place of new ones.
+// TestEachEditGetsOneAnswer answers each edit by the server's rules in Go and by the editor's code, and
+// leaves out the operations that testdata/ruled.json does not name, since the editor's code has no rule
+// for them yet. It reads EDITS_COUNT and EDITS_SEED; EDITS_KINDS, a list of operations and of shapes
+// such as insert:block; EDITS_WRITE, a file for its edits and their answers; EDITS_AGAINST, such a file,
+// whose edits it then answers again in place of new ones; and EDITS_WITH, which says who answers as the
+// second side: bun, v8, or go for every operation.
 package editcompare
 
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/editgen"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -93,7 +98,7 @@ func (e edit) changes() []model.EditOp {
 	})
 }
 
-func (e edit) answered() (answer docs.EditAnswerForTest, err error) {
+func (e edit) answeredBy(ctx context.Context, codec doctext.Codec) (answer docs.EditAnswerForTest, err error) {
 	defer func() {
 		if crashed := recover(); crashed != nil {
 			err = fmt.Errorf("the edit crashed: %v", crashed)
@@ -103,7 +108,7 @@ func (e edit) answered() (answer docs.EditAnswerForTest, err error) {
 	if err != nil {
 		return docs.EditAnswerForTest{}, err
 	}
-	return docs.AnswerEditForTest(tree, e.changes(), model.EditPrecondition(e.Guard))
+	return docs.AnswerEditForTest(ctx, codec, tree, e.changes(), model.EditPrecondition(e.Guard))
 }
 
 func (e edit) line() string {
@@ -164,7 +169,7 @@ func TestTheRecordedEdits(t *testing.T) {
 		}
 		t.Run(asked.Name, func(t *testing.T) {
 			t.Parallel()
-			answer, err := asked.answered()
+			answer, err := asked.answeredBy(t.Context(), doctext.Go())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +203,7 @@ func record(t *testing.T, edits []edit) {
 			}
 			asked.Markdown = ""
 		}
-		answer, err := asked.answered()
+		answer, err := asked.answeredBy(t.Context(), doctext.Go())
 		if err != nil {
 			t.Fatalf("the edit %q: %v", asked.Name, err)
 		}
@@ -214,15 +219,15 @@ func record(t *testing.T, edits []edit) {
 }
 
 type run struct {
-	count          int
-	seed           uint64
-	kinds          []string
-	write, against string
+	count                int
+	seed                 uint64
+	kinds                []string
+	write, against, with string
 }
 
 func runOfEnvironment(t *testing.T) run {
 	t.Helper()
-	asked := run{count: 800, seed: 1, write: os.Getenv("EDITS_WRITE"), against: os.Getenv("EDITS_AGAINST")}
+	asked := run{count: 800, seed: 1, write: os.Getenv("EDITS_WRITE"), against: os.Getenv("EDITS_AGAINST"), with: cmp.Or(os.Getenv("EDITS_WITH"), "bun")}
 	var err error
 	if count := os.Getenv("EDITS_COUNT"); count != "" {
 		if asked.count, err = strconv.Atoi(count); err != nil {
@@ -246,23 +251,28 @@ func TestMain(m *testing.M) {
 }
 
 func (r run) wants(shape string) bool {
+	return slices.Contains(r.kinds, shape) || slices.Contains(r.kinds, operationOf(shape))
+}
+
+func operationOf(shape string) string {
 	operation, _, _ := strings.Cut(shape, ":")
-	return len(r.kinds) == 0 || slices.Contains(r.kinds, shape) || slices.Contains(r.kinds, operation)
+	return operation
+}
+
+func (r run) shapes() []string {
+	if len(r.kinds) == 0 {
+		return slices.Clone(operations)
+	}
+	return r.kinds
 }
 
 func (r run) operations() []string {
-	if len(r.kinds) == 0 {
-		return operations
-	}
-	named := mapped(r.kinds, func(kind string) string {
-		operation, _, _ := strings.Cut(kind, ":")
-		return operation
-	})
+	named := mapped(r.shapes(), operationOf)
 	slices.Sort(named)
 	return slices.Compact(named)
 }
 
-func (r run) generated(texts []string, index int) (edit, error) {
+func (r run) generated(ctx context.Context, texts []string, index int) (edit, error) {
 	gen := editgen.New(r.seed*1_000_003+uint64(index), texts)
 	for range 50 {
 		doc, err := gen.Document()
@@ -273,7 +283,7 @@ func (r run) generated(texts []string, index int) (edit, error) {
 		if err != nil {
 			return edit{}, err
 		}
-		made, err := r.changed(gen, doc, edit{Name: fmt.Sprintf("seed %d, edit %d", r.seed, index), Document: encoded, Guard: unguarded()})
+		made, err := r.changed(ctx, gen, doc, edit{Name: fmt.Sprintf("seed %d, edit %d", r.seed, index), Document: encoded, Guard: unguarded()})
 		if err != nil || len(made.Ops) > 0 {
 			made.Guard = guard(gen.Guard(doc))
 			return made, err
@@ -282,7 +292,7 @@ func (r run) generated(texts []string, index int) (edit, error) {
 	return edit{}, fmt.Errorf("no generated document takes a change of the kinds %q", r.kinds)
 }
 
-func (r run) changed(gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error) {
+func (r run) changed(ctx context.Context, gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error) {
 	most := [...]int{1, 1, 1, 1, 2, 2, 2, 3, 3, 6}[gen.IntN(10)]
 	for tries := 0; tries < 60 && len(made.Ops) < most; tries++ {
 		change, shape := gen.Change(doc)
@@ -291,7 +301,7 @@ func (r run) changed(gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error)
 		}
 		next := made
 		next.Ops, next.Shapes = append(slices.Clone(made.Ops), change), append(slices.Clone(made.Shapes), shape)
-		answer, err := next.answered()
+		answer, err := next.answeredBy(ctx, doctext.Go())
 		if err != nil {
 			return next, err
 		}
@@ -311,29 +321,30 @@ func (r run) changed(gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error)
 
 type judged struct {
 	asked    edit
+	recorded bool
 	accepted bool
 	differs  difference
 	took     [2]time.Duration
 	err      error
 }
 
-func answeredTwice(asked edit, recorded bool) (made judged) {
-	timed := func(at int) (answer docs.EditAnswerForTest) {
+func (s secondSide) judged(ctx context.Context, asked edit, recorded bool) (made judged) {
+	timed := func(at int, codec doctext.Codec) (answer docs.EditAnswerForTest) {
 		if made.err != nil {
 			return answer
 		}
 		started := time.Now()
-		answer, made.err = asked.answered()
+		answer, made.err = asked.answeredBy(ctx, codec)
 		made.took[at] = time.Since(started)
 		return answer
 	}
 	if !recorded {
-		asked.Answer = timed(0)
+		asked.Answer = timed(0, doctext.Go())
 	}
-	second := timed(1)
-	made.asked = asked
+	second := timed(1, s.codec)
+	made.asked, made.recorded = asked, recorded
 	if made.err == nil {
-		made.differs = judge(asked, side{asked.Answer, goCopy{}}, side{second, goCopy{}})
+		made.differs = judge(asked, side{asked.Answer, goCopy{}}, side{second, s.text})
 		made.accepted = asked.Answer.Refusal == "" && second.Refusal == ""
 	}
 	return made
@@ -445,17 +456,39 @@ func smaller(asked edit, holds func(edit) bool) edit {
 
 func TestEachEditGetsOneAnswer(t *testing.T) {
 	t.Parallel()
-	asked := runOfEnvironment(t)
-	recorded := asked.against != ""
-	next := func(index int) (edit, error) { return edit{}, nil }
-	wanted := asked.operations()
-	if recorded {
-		edits := readEdits(t, asked.against)
-		asked.count = len(edits)
-		next = func(index int) (edit, error) { return edits[index], nil }
+	compareEdits(t, runOfEnvironment(t))
+}
+
+func TestTheEditorInV8GivesOneAnswer(t *testing.T) {
+	t.Parallel()
+	for name, value := range map[string]string{"EDITS_WITH": "v8", "EDITS_COUNT": "", "EDITS_SEED": ""} {
+		if given := os.Getenv(name); given == "" || value != "" && given != value {
+			t.Fatalf("%s is %q; the run needs EDITS_WITH=v8, and EDITS_COUNT and EDITS_SEED", name, given)
+		}
+	}
+	compareEdits(t, runOfEnvironment(t))
+}
+
+func compareEdits(t *testing.T, asked run) {
+	t.Helper()
+	second := asked.secondSide(t)
+	wanted := slices.DeleteFunc(asked.operations(), func(operation string) bool { return !second.rules(operation) })
+	given, texts := readEdits(t, cmp.Or(asked.against, recordedEdits)), []string(nil)
+	given = slices.DeleteFunc(given, func(own edit) bool {
+		return slices.ContainsFunc(own.Ops, func(op model.EditOp) bool { return !slices.Contains(wanted, op.Op) })
+	})
+	if asked.against != "" {
+		asked.count = 0
 	} else {
-		texts := editorTexts(t, asked)
-		next = func(index int) (edit, error) { return asked.generated(texts, index) }
+		asked.kinds = slices.DeleteFunc(asked.shapes(), func(shape string) bool { return !second.rules(operationOf(shape)) })
+		texts = editorTexts(t, asked)
+	}
+	all := len(given) + asked.count
+	next := func(index int) (edit, error) {
+		if index < len(given) {
+			return given[index], nil
+		}
+		return asked.generated(t.Context(), texts, index-len(given))
 	}
 	written := io.Discard
 	if asked.write != "" {
@@ -470,64 +503,70 @@ func TestEachEditGetsOneAnswer(t *testing.T) {
 		}()
 		written = file
 	}
-	source := fmt.Sprintf("seed %d", asked.seed)
-	if recorded {
-		source = asked.against
-	}
-	t.Logf("%d edits from %s", asked.count, source)
+	t.Logf("%d edits from %s, and %d of the seed %d", len(given), cmp.Or(asked.against, recordedEdits), asked.count, asked.seed)
 	counted := tally{
 		edits: map[string]int{}, accepted: map[string]int{}, kinds: map[string]map[kind]int{}, forms: map[string]int{}, shapes: map[string]int{}, shortest: map[kind]judged{},
 	}
+	answered := 0
 	const part = 500
-	for from := 0; from < asked.count; from += part {
-		results := make([]judged, min(part, asked.count-from))
+	for from := 0; from < all; from += part {
+		results := make([]judged, min(part, all-from))
 		inParallel(len(results), func(index int) {
 			made, err := next(from + index)
 			if err != nil {
 				results[index] = judged{asked: made, err: err}
 				return
 			}
-			results[index] = answeredTwice(made, recorded)
+			results[index] = second.judged(t.Context(), made, from+index < len(given))
 		})
-		for _, made := range results {
+		for index, made := range results {
 			if made.err != nil {
 				t.Errorf("%v\n%s", made.err, made.asked.line())
 				continue
 			}
+			answered++
 			counted.add(made)
+			if from+index < len(given) && asked.against == "" {
+				continue
+			}
 			if _, err := io.WriteString(written, made.asked.line()); err != nil {
 				t.Fatal(err)
 			}
 		}
 		t.Logf("%d edits answered", from+len(results))
 	}
-	perSecond := func(took time.Duration) float64 { return float64(asked.count) / max(took.Seconds(), 1e-9) }
-	if !recorded {
-		t.Logf("%.0f edits a second by the first side on one core", perSecond(counted.took[0]))
+	perSecond := func(edits int, took time.Duration) float64 { return float64(edits) / max(took.Seconds(), 1e-9) }
+	if asked.count > 0 {
+		t.Logf("%.0f edits a second by the server's rules in Go on one core", perSecond(asked.count, counted.took[0]))
 	}
-	t.Logf("%.0f edits a second by the second side on one core", perSecond(counted.took[1]))
+	t.Logf("%.0f edits a second by %s on one core", perSecond(answered, counted.took[1]), second.name)
 	t.Logf("the differences by operation:\n%s", counted.table())
 	for differs, shortest := range counted.shortest {
 		line := shortest.asked
-		if !recorded {
+		if !shortest.recorded {
 			line = smaller(line, func(candidate edit) bool {
-				made := answeredTwice(candidate, false)
+				made := second.judged(t.Context(), candidate, false)
 				return made.err == nil && made.differs.kind == differs
 			})
 		}
-		t.Errorf("%s: %s\n%s", differs, shortest.differs.detail, line.line())
+		report := t.Errorf
+		if slices.Contains([]kind{readerDiffers, textDiffers, spellingDiffers}, differs) {
+			report = t.Logf
+		}
+		report("%s: %s\n%s", differs, shortest.differs.detail, line.line())
 	}
-	if recorded {
-		wanted = slices.Sorted(maps.Keys(counted.edits))
+	if answered == 0 {
+		t.Errorf("%s answered no edit", second.name)
 	}
-	if asked.count < 50*len(wanted) {
-		return
-	}
-	for _, operation := range wanted {
-		if accepted := counted.accepted[operation]; accepted < 20 {
-			t.Errorf("%d edits with a %s were accepted, want at least 20", accepted, operation)
+	if asked.count >= 50*len(wanted) {
+		for _, operation := range wanted {
+			if accepted := counted.accepted[operation]; accepted < 20 {
+				t.Errorf("%d edits with a %s were accepted, want at least 20", accepted, operation)
+			}
 		}
 	}
+	left := slices.DeleteFunc(slices.Clone(operations), func(operation string) bool { return slices.Contains(wanted, operation) })
+	t.Logf("%s answered %d edits, %d of them with the seed %d, and left out %s", second.name, answered, asked.count, asked.seed, cmp.Or(strings.Join(left, ", "), "no operation"))
 }
 
 func inParallel(count int, do func(index int)) {

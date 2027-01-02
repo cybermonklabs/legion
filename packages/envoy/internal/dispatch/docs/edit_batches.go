@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -26,9 +28,12 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	}
 	start := newBatchTree(tree)
 	start.rendered = rendered
+	if err := askEditor(ctx, s.codec, start, ops); err != nil {
+		return nil, err
+	}
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
 	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
+		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read, codec: s.codec}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
@@ -103,7 +108,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, precondition: precondition, working: working}
+	write := batchWrite{ops: ops, precondition: precondition, working: working, codec: s.codec}
 	if HasTableAnchorMutation(ops) {
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
@@ -123,7 +128,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			tree := start.node
-			start.asRead, start.rendered = write.asRead, joinedLiveWrite(ctx, artifactID).rendered
+			start.asRead, start.rendered = write.asRead, s.renderingToEdit(joinedLiveWrite(ctx, artifactID), previous)
 			stamped, unguarded, err := write.runGuarded(ctx, start)
 			if err != nil {
 				mutationErr = err
@@ -165,6 +170,8 @@ type batchWrite struct {
 	working      stillWorking
 	asRead       *pmdoc.Node
 	edited       pmdoc.ValidDocument
+	codec        doctext.Codec
+	text         *codecText
 }
 
 func (w *batchWrite) runGuarded(ctx context.Context, start *batchTree) (stamped []stampedAsk, unguarded []model.EditBlockPrecondition, err error) {
@@ -176,18 +183,21 @@ func (w *batchWrite) runGuarded(ctx context.Context, start *batchTree) (stamped 
 		return nil, nil, err
 	}
 	stamped = stampAskBlockIDs(start.node)
-	w.batch, unguarded, err = w.run(start)
+	w.batch, unguarded, err = w.run(ctx, start)
 	return stamped, unguarded, err
 }
 
-func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
+func (w *batchWrite) run(ctx context.Context, start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
 	var placed, asRead []tableAnchorSnapshot
 	if first := w.prevalidated; first != nil {
-		if first.serves(start.node) {
+		if first.serves(start) {
 			unguarded, err := first.coverage.unguarded(start)
 			return first.batch, unguarded, err
 		}
 		placed, asRead = first.snapshots, first.asRead
+	}
+	if err := askEditor(ctx, w.codec, start, w.ops); err != nil {
+		return editBatch{}, nil, err
 	}
 	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(placed, asRead), w.working)
 }
@@ -196,14 +206,19 @@ func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead}
 }
 
-func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
-	if w.reading.Known() {
-		return w.reading.Size(written.markdown)
-	}
-	if w.batch.kept == nil {
+func (w *batchWrite) measure(written renderedTree, markdown string) (pmdoc.DocumentSize, error) {
+	switch {
+	case w.reading.Known() && markdown == written.markdown:
+		return w.reading.Size(markdown), nil
+	case w.text != nil:
+		reading, err := w.text.reading(markdown)
+		return reading.size, err
+	case markdown != written.markdown:
+		return measuredByGo(markdown)
+	case w.batch.kept == nil:
 		w.batch.kept = &pmdoc.WrittenReadBack{}
 	}
-	return pmdoc.MeasureRendering(written.tree, written.markdown, w.batch.kept)
+	return pmdoc.MeasureRendering(written.tree, markdown, w.batch.kept), nil
 }
 
 func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
@@ -211,7 +226,22 @@ func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written rendere
 		return pmdoc.TextReading{}
 	}
 	after := &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout}
+	if w.text != nil {
+		if w.batch.editor == nil || w.written.droppedLinks > 0 || before.ReadsAcrossBlocks() || after.ReadsAcrossBlocks() || !slices.Equal(footnoteNames(before), footnoteNames(after)) {
+			return pmdoc.TextReading{}
+		}
+		return written.layout.Reading()
+	}
 	return before.ReadChanges(after, written.runs, w.batch.kept)
+}
+
+func footnoteNames(document *pmdoc.RenderedDocument) []string {
+	var names []string
+	for _, label := range document.Layout.FootnoteLabels() {
+		names = append(names, pmdoc.FootnoteLabelKey(label))
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {
@@ -225,7 +255,13 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, written rend
 			before, _ = pmdoc.WithoutImageLinks(before)
 		}
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, written.tree, written.markdown, w.batch.kept)
+	var verdict pmdoc.StoredVerdict
+	var err error
+	if w.text != nil {
+		verdict, err = pmdoc.RefuseMisreadStoredBy(w.text, before, previous, written.tree, written.markdown)
+	} else {
+		verdict, err = pmdoc.RefuseMisreadStored(before, previous, written.tree, written.markdown, w.batch.kept)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -266,10 +302,10 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
 	}
-	return writtenBatch(batch, ops, previous, working)
+	return writtenBatch(ctx, batch, ops, previous, working)
 }
 
-func writtenBatch(batch editBatch, ops int, previous func() (*pmdoc.RenderedDocument, error), working stillWorking) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
+func writtenBatch(ctx context.Context, batch editBatch, ops int, previous func() (*pmdoc.RenderedDocument, error), working stillWorking) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
 	outcome, written, err := batch.outcome(ops)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -280,16 +316,27 @@ func writtenBatch(batch editBatch, ops int, previous func() (*pmdoc.RenderedDocu
 	if err := working(); err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
-	before, err := previous()
-	if err != nil {
-		before = nil
-	}
-	rendered, runs, err := renderedAfter(before, pmdoc.ServedSchema(), written)
+	rendered, runs, err := batch.rendered(ctx, written, previous)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
 	outcome.Written = batch.readBack(rendered.Tree, rendered.Markdown, rendered.Offsets)
 	return outcome, written, renderedTree{tree: rendered.Tree, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs, token: outcome.Token}, nil
+}
+
+func (b editBatch) rendered(ctx context.Context, written pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error)) (*pmdoc.RenderedDocument, []pmdoc.BlockRun, error) {
+	if b.editor != nil {
+		rendered, err := b.editor.rendered(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return rendered, b.editor.before.RunsTo(rendered.Tree), nil
+	}
+	before, err := previous()
+	if err != nil {
+		before = nil
+	}
+	return renderedAfter(before, pmdoc.ServedSchema(), written)
 }
 
 func renderedAfter(before *pmdoc.RenderedDocument, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, []pmdoc.BlockRun, error) {
@@ -345,7 +392,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, removal: removal, working: working}
+	write := batchWrite{ops: ops, removal: removal, working: working, codec: s.codec}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -354,8 +401,11 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
+		start.rendered = s.renderingToEdit(joinedLiveWrite(ctx, artifactID), previous)
 		stamped := stampAskBlockIDs(tree)
+		if err := askEditor(ctx, s.codec, start, ops); err != nil {
+			return err
+		}
 		if write.batch, err = applyUnguardedBatch(start, ops, write.removal, func(tree *batchTree, op model.EditOp) error {
 			return s.validateTableEditAnchors(ctx, artifactID, tree, op)
 		}, working); err != nil {
@@ -379,6 +429,17 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		})
 	})
 	return write.answer(ctx, err)
+}
+
+func (s *Service) renderingToEdit(write *liveWrite, previous func() (*pmdoc.RenderedDocument, error)) *pmdoc.RenderedDocument {
+	if s.codec != nil {
+		if _, rules := s.codec.Editor(); rules {
+			if rendered, err := previous(); err == nil {
+				return rendered
+			}
+		}
+	}
+	return write.rendered
 }
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {

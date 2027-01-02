@@ -78,7 +78,7 @@ func (p *provenBlocks) prove(doc *Node) bool {
 		return false
 	}
 	read, ok := p.readChanged(doc)
-	if !ok || p.cells+read.cells > maxTablePaddingCells {
+	if !ok || p.cells+read.cells > MaxTablePaddingCells {
 		return false
 	}
 	for index, blocks := range read.blocks {

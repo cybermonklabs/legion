@@ -122,9 +122,14 @@ func (r *WrittenReadBack) holds(markdown string, schema Schema) bool {
 }
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+	read, refused := readInto(markdown, kept)
+	return read, renderedNesting(doc, refused)
+}
+
+func readInto(markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
 	schema := ServedSchema()
 	if kept.holds(markdown, schema) {
-		return *kept, renderedNesting(doc, kept.refused)
+		return *kept, kept.refused
 	}
 	countReadBack(len(markdown))
 	budget := countingBudget()
@@ -134,7 +139,7 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 		read.proven = kept.proven
 		*kept = read
 	}
-	return read, renderedNesting(doc, refused)
+	return read, refused
 }
 
 func NewMisread(before, after *Node) (string, error) {
@@ -198,7 +203,7 @@ func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, f
 	if given != nil && SameRendering(given.Markdown, rendering) {
 		given.Markdown = rendering
 	}
-	reading, refused, err := misreadAsWritten(doc, r.written, rendering, given)
+	reading, refused, err := misreadAsWritten(goText{rendering, given}, doc, r.written, rendering)
 	read, found = reading.read, reading.misread()
 	if refused == nil && err == nil && found.reason == "" {
 		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: r.blockOffsets, Layout: r.layout.WithReading(read.reading), Schema: read.schema}

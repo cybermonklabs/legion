@@ -12,13 +12,15 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // EditAnswerForTest is what an edit makes of a document: each top-level block with every attribute, the
 // whole text, the place in it of each block that has an id, and an EditFactsForTest as JSON. Of a
-// refused edit it holds Refusal alone: each RefusalPartForTest of the error's chain, as JSON.
+// refused edit it holds Refusal alone: each RefusalPartForTest of the error's chain, as JSON. Miscount
+// says how one read of the whole text by the codec differs from what the edit took for it.
 type EditAnswerForTest struct {
 	Blocks   []json.RawMessage   `json:"blocks,omitempty"`
 	Markdown string              `json:"markdown,omitempty"`
@@ -26,6 +28,7 @@ type EditAnswerForTest struct {
 	Counts   pmdoc.DocumentSize  `json:"counts,omitzero"`
 	Facts    string              `json:"facts,omitempty"`
 	Refusal  string              `json:"refusal,omitempty"`
+	Miscount string              `json:"miscount,omitempty"`
 }
 
 // EditFactsForTest is what an edit says beside the document that it makes. Shows is its answer's
@@ -53,10 +56,10 @@ type RefusalPartForTest struct {
 	Fields  map[string]any `json:"fields,omitempty"`
 }
 
-// AnswerEditForTest answers ops on doc as one edit, as the server does up to its first question to the
-// database, and leaves doc as it was. It tries a document that is too large one time alone, where the
-// server tries it again without the links of its images.
-func AnswerEditForTest(doc *pmdoc.Node, ops []model.EditOp, guard model.EditPrecondition) (EditAnswerForTest, error) {
+// AnswerEditForTest answers ops on doc as one edit by the rules of codec, as the server does up to its
+// first question to the database, and leaves doc as it was. It tries a document that is too large one
+// time alone, where the server tries it again without the links of its images.
+func AnswerEditForTest(ctx context.Context, codec doctext.Codec, doc *pmdoc.Node, ops []model.EditOp, guard model.EditPrecondition) (EditAnswerForTest, error) {
 	if len(ops) == 0 {
 		return EditAnswerForTest{}, errors.New("an edit without an operation has no answer to compare")
 	}
@@ -68,9 +71,14 @@ func AnswerEditForTest(doc *pmdoc.Node, ops []model.EditOp, guard model.EditPrec
 	if err != nil {
 		return EditAnswerForTest{}, err
 	}
-	before.Layout = before.Layout.WithReading(pmdoc.ReadWhole(current.Node(), before.Markdown))
-	write := batchWrite{ops: ops, precondition: &guard, removal: guard.Removal, working: notInTransaction}
-	answered, refused := write.answerForTest(current, before, doc)
+	if storedTextOf(ctx, codec) == nil {
+		before.Layout = before.Layout.WithReading(pmdoc.ReadWhole(current.Node(), before.Markdown))
+	}
+	write := batchWrite{ops: ops, precondition: &guard, removal: guard.Removal, working: notInTransaction, codec: codec}
+	answered, refused := write.answerForTest(ctx, current, before, doc)
+	if errors.Is(refused, doctext.ErrNoAnswer) {
+		return EditAnswerForTest{}, refused
+	}
 	if refused != nil {
 		refusal, err := json.Marshal(refusalPartsForTest(refused))
 		return EditAnswerForTest{Refusal: string(refusal)}, err
@@ -85,14 +93,18 @@ type answeredForTest struct {
 	counts    pmdoc.DocumentSize
 	unguarded []model.EditBlockPrecondition
 	excused   []pmdoc.StoredMisread
+	miscount  string
 }
 
-func (w *batchWrite) answerForTest(current pmdoc.ValidDocument, before *pmdoc.RenderedDocument, doc *pmdoc.Node) (answeredForTest, error) {
+func (w *batchWrite) answerForTest(ctx context.Context, current pmdoc.ValidDocument, before *pmdoc.RenderedDocument, doc *pmdoc.Node) (answeredForTest, error) {
 	var answered answeredForTest
 	if w.precondition.ChecksContent() && HasTableAnchorMutation(w.ops) {
 		start := newBatchTree(current.Node())
 		start.rendered = before
-		var err error
+		err := askEditor(ctx, w.codec, start, w.ops)
+		if err != nil {
+			return answeredForTest{}, err
+		}
 		if w.prevalidated, err = prevalidateBatch(start, w.ops, *w.precondition, func(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, bool, error) {
 			snapshot, _, table, err := tableAnchorCheck(tree, op)
 			return snapshot, table, err
@@ -108,9 +120,12 @@ func (w *batchWrite) answerForTest(current pmdoc.ValidDocument, before *pmdoc.Re
 		}
 		start.rendered = before
 		if w.precondition.ChecksContent() {
-			_, answered.unguarded, err = w.runGuarded(context.Background(), start)
+			_, answered.unguarded, err = w.runGuarded(ctx, start)
 		} else {
 			stampAskBlockIDs(start.node)
+			if err := askEditor(ctx, w.codec, start, w.ops); err != nil {
+				return err
+			}
 			w.batch, err = applyUnguardedBatch(start, w.ops, w.removal, func(tree *batchTree, op model.EditOp) error {
 				_, _, _, err := tableAnchorCheck(tree, op)
 				return err
@@ -122,7 +137,7 @@ func (w *batchWrite) answerForTest(current pmdoc.ValidDocument, before *pmdoc.Re
 		if answered.batch, err = settleBatchTree(w.batch); err != nil {
 			return err
 		}
-		w.outcome, w.valid, w.written, err = writtenBatch(answered.batch, len(w.ops), func() (*pmdoc.RenderedDocument, error) { return before, nil }, w.working)
+		w.outcome, w.valid, w.written, err = writtenBatch(ctx, answered.batch, len(w.ops), func() (*pmdoc.RenderedDocument, error) { return before, nil }, w.working)
 		return err
 	}()
 	if err != nil {
@@ -134,16 +149,22 @@ func (w *batchWrite) answerForTest(current pmdoc.ValidDocument, before *pmdoc.Re
 	}
 	if !w.valid.Node().EqualWithBlockIDs(doc) {
 		previous := renderedTree{tree: current.Node(), markdown: before.Markdown}
-		if answered.excused, err = judgeWrittenTree(growthOf(previous, answered.written, nil), before, answered.written, w); err != nil {
+		if answered.excused, err = judgeWrittenTree(ctx, growthOf(previous, answered.written, nil), before, answered.written, w); err != nil {
 			return answeredForTest{}, invalidBlockPointerOp(err)
 		}
 	}
-	answered.counts = w.measure(answered.written)
-	return answered, nil
+	if answered.counts, err = w.measure(answered.written, answered.written.markdown); err != nil || w.text == nil || !w.reading.Known() {
+		return answered, err
+	}
+	whole, err := pmdoc.ReadWholeBy(w.text, answered.written.tree, answered.written.markdown)
+	if err == nil && whole != w.reading {
+		answered.miscount = fmt.Sprintf("the edit takes %+v for the whole text, which reads as %+v", w.reading, whole)
+	}
+	return answered, err
 }
 
 func (a answeredForTest) describe(doc *pmdoc.Node) (EditAnswerForTest, error) {
-	answer := EditAnswerForTest{Markdown: a.written.markdown, Offsets: a.written.offsets, Counts: a.counts}
+	answer := EditAnswerForTest{Markdown: a.written.markdown, Offsets: a.written.offsets, Counts: a.counts, Miscount: a.miscount}
 	for _, block := range a.written.tree.Children {
 		encoded, err := pmdoc.NodeJSONForTest(block)
 		if err != nil {

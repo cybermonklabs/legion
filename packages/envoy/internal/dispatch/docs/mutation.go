@@ -423,7 +423,7 @@ type writtenOperation struct {
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
-	excused, err := judgeWrittenTree(g, before, written, judge)
+	excused, err := judgeWrittenTree(ctx, g, before, written, judge)
 	if err != nil {
 		return nil, err
 	}
@@ -433,14 +433,15 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 	return excused, nil
 }
 
-func judgeWrittenTree(g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+func judgeWrittenTree(ctx context.Context, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	judged := judge != nil && !g.unchanged
 	if judge != nil {
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
+		judge.text = storedTextOf(ctx, judge.codec)
 		judge.reading = judge.readChanges(before, written)
-		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
+		g.measured = func(markdown string) (pmdoc.DocumentSize, error) { return judge.measure(written, markdown) }
 	}
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
@@ -513,7 +514,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				precondition, removal, working = write.precondition, write.removal, write.working
 			}
 			if HasTableAnchorMutation(retry.ops) {
-				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
+				_, checkErr := runBatch(retry.start(), retry.ops, func(current *batchTree, operation model.EditOp) error {
 					if precondition == nil {
 						return s.validateTableEditAnchors(ctx, artifactID, current, operation)
 					}
@@ -528,15 +529,14 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				if checkErr := checkEditPrecondition(cmp.Or(write.asRead, before), *precondition); checkErr != nil {
 					return checkErr
 				}
-				start := newBatchTree(retry.batch.beforeTree)
+				start := retry.start()
 				start.asRead = write.asRead
 				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, working); checkErr != nil {
 					return checkErr
 				}
 			}
 			if removal == model.RemovalNeedsToken {
-				held := retry.batch.beforeTree
-				if _, checkErr := runBatch(newBatchTree(held), retry.ops, refuseUnquotedRemoval(held), nil, working); checkErr != nil {
+				if _, checkErr := runBatch(retry.start(), retry.ops, refuseUnquotedRemoval(retry.batch.beforeTree), nil, working); checkErr != nil {
 					return checkErr
 				}
 			}
@@ -561,11 +561,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if checkErr := working(); checkErr != nil {
 				return checkErr
 			}
-			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
+			markdown, offsets, renderErr := retry.rendered(ctx)
 			if renderErr != nil {
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
-			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
+			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid, codec: s.codec}
 			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},

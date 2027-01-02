@@ -932,7 +932,15 @@ The six share one module, which pins their dependency versions, and one image; t
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
 
 - A step that decides what an edit answers, and that asks no database, stands in a function of its own, which `docs.AnswerEditForTest` also calls in the order of a write.
-  Through it `internal/dispatch/docs/editcompare` answers generated edits two times, by two copies of the rules of an edit or by one, and judges whether the two answers are one.
+  Through it `internal/dispatch/docs/editcompare` answers generated edits two times, by the server's rules in Go and by those of the document editor's code, and judges whether the two answers are one.
+  Its label `edits` runs the editor's code under Bun, for the operations that `testdata/ruled.json` names, and `edits_v8`, which a person runs, has it run in V8.
+
+- With a codec that has rules for an edit, those rules answer an agent's edit, and the server's Go copy of them does not (`askEditor` in `internal/dispatch/docs/editor_edit.go`).
+  The server gives them the changes and the whole document with its stored text, once and before the batch runs, and takes from the answer the document after each change, the finished text of each block that changed, or the refusal.
+  The batch then goes its usual way over these documents, so what concerns the server alone stays in Go: the guards, the checks of open questions and of anchored table rows, the elements that no write may make yet, the facts of the answer and each question to the database.
+  A batch whose block stands in a place that cannot hold it gets the answers for the other places in the same call.
+  An answer that the server cannot check whole is no answer, so the edit ends in an error and stores nothing (`internal/dispatch/docs/editor_refusals.go` makes each refusal the error value that the Go copy gives).
+  A preview, a repeated table deletion on a document whose marks were moved meanwhile, and the advice about a block that a guard names and the document lost still use the Go copy.
 
 - An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.

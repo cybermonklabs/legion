@@ -290,7 +290,7 @@ func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBac
 	checked, err := writtenInput(markdown, parsed, read, parseErr)
 	size := renderingOf(checked.markdown)
 	if reading := checked.layout.Reading(); reading.Known() {
-		size.measured = func() pmdoc.DocumentSize { return reading.Size(checked.markdown) }
+		size.measured = func() (pmdoc.DocumentSize, error) { return reading.Size(checked.markdown), nil }
 	}
 	return checked, size, err
 }

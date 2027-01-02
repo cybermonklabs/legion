@@ -261,7 +261,7 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 				if reads == "another document" {
 					prevalidated.batch.beforeTree = &pmdoc.Node{Type: "doc"}
 				}
-				if got := answerWithNumberedBlocks(write.run(edit.start(t))); !got.equal(want) {
+				if got := answerWithNumberedBlocks(write.run(t.Context(), edit.start(t))); !got.equal(want) {
 					t.Fatalf("seed %d: a write that reads %s after the first run of %+v under the guard %+v answers\n%v\nwant, as two runs answer,\n%v",
 						seed, reads, edit.ops, edit.guard.Blocks, got, want)
 				}

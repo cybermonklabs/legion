@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,6 +44,7 @@ type editBatch struct {
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
 	distinctIDs  bool
+	editor       *editorEdit
 }
 
 type operationWrite struct {
@@ -516,6 +518,8 @@ type batchTree struct {
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
 	distinctIDs      bool
+	editor           *editorEdit
+	change           int
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -612,7 +616,12 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 			wrote[id] = struct{}{}
 		}
 	}
-	return &batchTree{node: node, prior: t.valid, wrote: wrote, footnotes: t.footnotes}
+	next := &batchTree{node: node, prior: t.valid, wrote: wrote, footnotes: t.footnotes}
+	if t.editor != nil {
+		next.editor, next.change = t.editor, t.change+1
+		next.valid, next.done = t.editor.steps[t.change].valid, true
+	}
+	return next
 }
 
 func validatedBatchTree(valid pmdoc.ValidDocument) *batchTree {
@@ -668,7 +677,7 @@ type placementRetry struct {
 
 func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, working stillWorking) {
 	e.tried = true
-	try := func(field, id string) (*placementRetry, error) {
+	try := func(field, id string, edit *editorEdit) (*placementRetry, error) {
 		retry := slices.Clone(ops)
 		retry[index].Before, retry[index].After = "", ""
 		if field == "before" {
@@ -677,7 +686,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 			retry[index].After = "block:" + id
 		}
 		again := newBatchTree(start.node)
-		again.rendered, again.distinctIDs = start.rendered, start.distinctIDs
+		again.rendered, again.distinctIDs, again.editor = start.rendered, start.distinctIDs, edit
 		batch, err := runBatch(again, retry, nil, newBlockReadBacks(), working)
 		if err != nil {
 			return nil, err
@@ -695,15 +704,36 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		return &placementRetry{ops: retry, batch: batch, valid: valid}, nil
 	}
 	if e.ReadingID != "" {
-		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID)
+		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID, e.aheadEdit)
 	}
 	if field, id := e.outsideAnchor(); id != "" {
-		e.outsideRetry, e.OutsideRefused = try(field, id)
+		e.outsideRetry, e.OutsideRefused = try(field, id, e.outsideEdit)
 	}
 }
 
+func (r *placementRetry) start() *batchTree {
+	start := newBatchTree(r.batch.beforeTree)
+	start.editor = r.batch.editor
+	return start
+}
+
+func (r *placementRetry) rendered(ctx context.Context) (string, []pmdoc.BlockOffset, error) {
+	if r.batch.editor == nil {
+		return documentMarkdownValidWithOffsets(r.valid)
+	}
+	rendered, err := r.batch.editor.rendered(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return rendered.Markdown, rendered.Offsets, nil
+}
+
 func settleBatchTree(batch editBatch) (editBatch, error) {
-	batch.tree = pmdoc.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree, batch.distinctIDs)))
+	if batch.editor != nil {
+		batch.tree = batch.editor.settled
+	} else {
+		batch.tree = pmdoc.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree, batch.distinctIDs)))
+	}
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}
@@ -711,6 +741,9 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 }
 
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, backs *blockReadBacks, working stillWorking) (editBatch, error) {
+	if start.editor != nil {
+		return runBatchWithFootnotes(start, ops, validate, backs, nil, nil, working)
+	}
 	var labels []string
 	var replacements map[int][]string
 	for index, op := range ops {
@@ -808,9 +841,12 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		var deleted deleteTarget
 		var next *pmdoc.Node
 		var err error
-		if op.Op == "delete" {
+		switch {
+		case tree.editor != nil:
+			deleted, next, err = tree.editorStep()
+		case op.Op == "delete":
 			deleted, next, err = deleteOperation(tree, op)
-		} else {
+		default:
 			next, err = applyOperation(tree, op, budget, backs, kept)
 		}
 		if err != nil {
@@ -864,6 +900,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		}
 		tree = tree.next(next, wrote)
 	}
+	if start.editor != nil && start.editor.refused != nil {
+		return editBatch{}, stampOperation(start.editor.refused.change, start.editor.refused.err)
+	}
 	if deferredAt >= 0 {
 		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node, kept); err != nil {
 			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
@@ -887,5 +926,6 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		linked:       budget.ReadLinkDefinition(),
 		kept:         kept,
 		distinctIDs:  distinctIDs,
+		editor:       start.editor,
 	}, nil
 }

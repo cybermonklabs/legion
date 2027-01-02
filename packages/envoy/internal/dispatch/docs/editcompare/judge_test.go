@@ -84,7 +84,8 @@ type difference struct {
 func judge(asked edit, first, second side) difference {
 	given := givenIDs(asked)
 	one, other := settled(first.answer, given), settled(second.answer, given)
-	if reflect.DeepEqual(one, other) && (one.markdown == "" || first.text == second.text) {
+	miscount := cmp.Or(first.answer.Miscount, second.answer.Miscount)
+	if miscount == "" && reflect.DeepEqual(one, other) && (one.markdown == "" || first.text == second.text) {
 		return difference{}
 	}
 	for _, op := range asked.changes() {
@@ -96,6 +97,9 @@ func judge(asked edit, first, second side) difference {
 				return difference{kind: readerDiffers, detail: differing(was, now)}
 			}
 		}
+	}
+	if miscount != "" {
+		return difference{kind: factsDiffer, detail: miscount}
 	}
 	lost := lostWords(one, other, first.text, second.text)
 	if (lost != "" || one.misread() != other.misread()) && writerIsTheCause(asked, one, other, first, second) {
@@ -537,6 +541,11 @@ func TestTheJudgeTellsEachKind(t *testing.T) {
 		{
 			name: "new text that the two copies read in two ways", ops: []model.EditOp{{Op: "insert", Markdown: "==new==", After: "end"}},
 			one: answerOf(t, "==new==\n"), other: answerOf(t, "new\n"), second: &otherCopy{reads: map[string]string{"==new==": "a mark"}}, want: readerDiffers,
+		},
+		{
+			name: "a text that one side counts wrongly",
+			one:  answerOf(t, "One.\n"), other: answerOf(t, "One.\n", func(answer *docs.EditAnswerForTest) { answer.Miscount = "5 elements, and 4" }),
+			second: &otherCopy{}, want: factsDiffer,
 		},
 		{name: "a refusal of a text that one side cannot write", one: answerOf(t, "One.\n"), other: misread, second: &otherCopy{writesNone: &writesNone}, want: textDiffers},
 		{name: "a refusal of a text that both sides can write", one: answerOf(t, "One.\n"), other: misread, second: &otherCopy{}, want: refusalDiffers},

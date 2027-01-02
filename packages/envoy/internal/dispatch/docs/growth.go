@@ -13,7 +13,7 @@ import (
 
 type growth struct {
 	before, after string
-	measured      func() pmdoc.DocumentSize
+	measured      func(markdown string) (pmdoc.DocumentSize, error)
 	unchanged     bool
 	margin        *marginWatch
 	anchors       anchorWatch
@@ -42,37 +42,45 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		after := renderingOf(g.after)
-		if g.measured != nil {
-			after.measured = g.measured
+		measured := g.measured
+		if measured == nil {
+			measured = measuredByGo
 		}
-		if err := weigh(renderingOf(g.before), after); err != nil {
-			return &renderingRefusal{err}
-		}
+		return refusedRendering(weigh(renderingBy(measured, g.before), renderingBy(measured, g.after)))
 	}
 	return nil
 }
 
-func weighRendering(before, after string) error {
-	if err := weigh(renderingOf(before), renderingOf(after)); err != nil {
+func refusedRendering(err error) error {
+	if errors.Is(err, ErrDocumentTooLarge) {
 		return &renderingRefusal{err}
 	}
-	return nil
+	return err
+}
+
+func weighRendering(before, after string) error {
+	return refusedRendering(weigh(renderingOf(before), renderingOf(after)))
 }
 
 type rendering struct {
 	bytes    int
-	measured func() pmdoc.DocumentSize
+	measured func() (pmdoc.DocumentSize, error)
 }
 
-func renderingOf(markdown string) rendering {
-	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown) })}
+func measuredByGo(markdown string) (pmdoc.DocumentSize, error) {
+	return pmdoc.MeasureDocument(markdown), nil
 }
 
-func (r rendering) size() pmdoc.DocumentSize {
-	size := r.measured()
+func renderingOf(markdown string) rendering { return renderingBy(measuredByGo, markdown) }
+
+func renderingBy(measured func(markdown string) (pmdoc.DocumentSize, error), markdown string) rendering {
+	return rendering{bytes: len(markdown), measured: sync.OnceValues(func() (pmdoc.DocumentSize, error) { return measured(markdown) })}
+}
+
+func (r rendering) size() (pmdoc.DocumentSize, error) {
+	size, err := r.measured()
 	size.Bytes = r.bytes
-	return size
+	return size, err
 }
 
 func weigh(before, after rendering) error {
@@ -80,12 +88,16 @@ func weigh(before, after rendering) error {
 		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
 			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
 	}
-	size := after.size()
-	if size.TooHeavy() && heavier(before.size(), size) {
-		return fmt.Errorf("%w: this change would make the document's markdown make %s elements, past the %d one document may hold (it made %s); shorten the change, or split the document",
-			ErrDocumentTooLarge, elements(size), pmdoc.MaxDocumentElements, elements(before.size()))
+	size, err := after.size()
+	if err != nil || !size.TooHeavy() {
+		return err
 	}
-	return nil
+	was, err := before.size()
+	if err != nil || !heavier(was, size) {
+		return err
+	}
+	return fmt.Errorf("%w: this change would make the document's markdown make %s elements, past the %d one document may hold (it made %s); shorten the change, or split the document",
+		ErrDocumentTooLarge, elements(size), pmdoc.MaxDocumentElements, elements(was))
 }
 
 const maxMarginBytes = pmdoc.MaxDocumentBytes
