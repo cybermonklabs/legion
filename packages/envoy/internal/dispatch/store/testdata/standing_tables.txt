@@ -277,8 +277,6 @@ message_send_request_keys
 messages
 near_copy_checks
 new_issue_settings
-outbox_answer_take_backs
-outbox_kept_answer_forwards
 outbox_kept_expiry_cursor
 outbox_role_copy_expiries
 outbox_role_undelivered_notes
