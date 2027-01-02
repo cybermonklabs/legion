@@ -1043,7 +1043,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 			r.changeTheDesign()
 			r.signsOffTwoTasks()
 			r.toldBefore(r.child.Key, 3)
-			dice, version, current, back := rand.New(rand.NewPCG(seed, 8609)), 5, 5, "implementing or reviewing"
+			dice, version, current, left := rand.New(rand.NewPCG(seed, 8609)), 5, 5, false
 			opened, openings, readBefore := "The design gate of "+r.root.Key+" opened", 0, 0
 			var events, read []string
 			opens := func(ways ...bool) { r.gateMoves(ways...); openings, readBefore = openings+1, len(read) }
@@ -1059,10 +1059,18 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 				texts[sent.IdempotencyKey], read = sent.Text, append(read, sent.Text)
 				reads[sent.Text]++
 				events = append(events, "the agent reads, and the answer is lost: "+sent.Text)
-				for _, word := range []string{fmt.Sprintf("version %d", version), "to move it back to " + back + ", with"} {
+				for _, word := range []string{fmt.Sprintf("version %d", version), "report the acceptance of " + r.root.Key + " as the end of its task's text says"} {
 					if strings.Contains(sent.Text, "which you hold in accepting") && !strings.Contains(sent.Text, word) {
 						t.Errorf("the words that count as told do not say %q: %q", word, sent.Text)
 					}
+				}
+				for _, word := range []string{"sign_off", "request_backward_move", "to move it back to"} {
+					if strings.Contains(sent.Text, word) {
+						t.Errorf("an agent by command reads %q, a word of the legion tool: %q", word, sent.Text)
+					}
+				}
+				if strings.Contains(sent.Text, "Each issue of the tree of "+r.root.Key) && strings.Contains(sent.Text, "- "+r.root.Key+", in testing: ") != left {
+					t.Errorf("a task left acceptance=%t, and the words that count as told say otherwise: %q", left, sent.Text)
 				}
 				if current > version && strings.Contains(sent.Text, opened) &&
 					!strings.Contains(sent.Text, fmt.Sprintf("reports current for version %d", current)) {
@@ -1094,7 +1102,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 					})
 				}},
 				{"the gate closes and opens again", func() { opens(false, true) }},
-				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); back = "implementing" }},
+				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); left = true }},
 				{"another issue takes its news", func() { r.toldBefore(r.child.Key, version) }},
 				{"the daemon looks", func() { r.gateMoves(); r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise) }},
 			}
@@ -1365,7 +1373,7 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 		says    string
 	}{
 		{"a task of its issue left acceptance", (*commandArchitect).signsOffTwoTasks, (*commandArchitect).taskLeavesAcceptance,
-			"to move it back to implementing or reviewing, with a reason"},
+			"report the acceptance of LEGION-310 as the end of its task's text says"},
 		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) { r.approvalCountsFor(6) },
 			"a person approved version 5 of its spec document (artifact-spec), and"},
 		{"another issue of the tree took its news", func(r *commandArchitect) { r.toldBefore(r.child.Key, 3) },
