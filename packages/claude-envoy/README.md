@@ -1467,6 +1467,45 @@ joins the subagent to its call; the plugin reads the meta files it does not hold
 finds the session's transcript and on each watch or replay message. It writes nothing in a
 subagent record.
 
+A subagent's own Agent or Task call adds a row to the same list, read from that subagent's record.
+The plugin keeps what the records tell of the row, each fact with its timestamp: the launch, a
+resume by SendMessage, the rows of the row's own record, the result of the call, the notices of
+its end, and each stop of all the session's agents. Copies of one notice count once, at the
+earliest time of the copies it keeps. The facts join by the call's tool use id and by the agent
+id, which comes from the `agentId:` line of the launch result, the meta file, a notice that names
+both ids, or the resume.
+The latest fact gives the state. After the launch, a resume or a row of its own record the row
+runs; after a result or a notice it shows that end; a stop of all agents ends a running row as
+incomplete. At equal times an end wins. After a stop, or a notice that it was killed, only a
+resume runs the row again. A row whose launch or last activity is older than the start of the
+process, with no end, shows incomplete. The row is listed while the row of the subagent that
+launched it is listed, if its latest fact is not older than the start of that row; that row can
+itself be such a row. It stands among the other rows at the time of its launch. So the list is the
+same in whatever order the plugin reads the records, live or after a restart. When the subagent
+that launched the row leaves the list, the row leaves with it, also while it runs. Where the list
+is full, the session's own subagents come first; a nested row takes a place only together with
+each row above it, rows that run before rows that ended, and the latest end first.
+
+A notice counts only where Claude Code wrote it (`taskNotificationText` in
+`src/claude-transcript-events.ts`, the reader that also shows the notice on the page): a queue
+operation in the session's record whose whole text is one notice in the form Claude Code writes
+(the fields in their order, then only whole elements, with no other words between them), a
+`queued_command` attachment of a task notification, a prompt with `promptSource`
+`system` that has the origin and the `turnOrigin` of a task notification or no named origin and a
+notice with a summary, and in a subagent's record also a prompt with the origin of a task
+notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
+own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
+does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
+inside one of its elements, still ends its subagent. A notice names its work only in the fields above
+its status. Claude Code escapes the text it puts into a notice, so an ID that stands in the summary
+or the result names nothing.
+
+The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
+the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
+order in which it reads the records. It keeps one entry for each id it meets, with no limit: the
+joins of ids, the records it read and the SendMessage calls that wait for a result. While it reads
+a subagent's record for the first time, it computes the nested rows once, when that read ends.
+
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session

@@ -137,6 +137,11 @@ bun_output(
     tools = ["//bazel/tools:omp"],
 )
 
+_HARNESS_TESTS = [
+    "extensions/harness-explore.test.ts",
+    "extensions/harness-rows.test.ts",
+]
+
 _LIFECYCLE_TESTS = [
     "extensions/envoy-relay-socket.test.ts",
     "extensions/stopping-gates.test.ts",
@@ -155,6 +160,21 @@ _REGISTRATION_TESTS = [
     "extensions/heartbeat-registration.test.ts",
     "extensions/registration-retry.test.ts",
 ]
+
+bun_test(
+    name = "bun_test_harness",
+    size = "small",
+    srcs = _HARNESS_TESTS,
+    bun_args = ["--parallel=2"] + _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["omp"],
+)
 
 bun_test(
     name = "bun_test_lifecycle",

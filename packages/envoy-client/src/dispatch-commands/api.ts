@@ -83,11 +83,17 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/agents/{session}/comments", commands: ["comment"] },
   { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["comment"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
   {
     method: "POST",
     pattern: "/api/v1/artifacts/{id}/approval-requests",
+    commands: ["request-approval"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v2/artifacts/{id}/approval-requests",
     commands: ["request-approval"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },

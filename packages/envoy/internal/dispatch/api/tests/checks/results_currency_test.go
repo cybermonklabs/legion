@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -214,7 +214,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					if verdict != "pass" || retracted {
 						wantPass = "no"
 					}
-					currency := issues.CompatibilityCurrencyForTest(result)
+					currency := results.CompatibilityCurrencyForTest(result)
 					if currency != wantCurrency {
 						t.Errorf("currency=%q, want %q", currency, wantCurrency)
 					}

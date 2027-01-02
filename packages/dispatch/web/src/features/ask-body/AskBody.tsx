@@ -1,3 +1,5 @@
+import type { Ask } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
@@ -14,10 +16,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
@@ -27,6 +27,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -79,7 +80,6 @@ import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
-import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";

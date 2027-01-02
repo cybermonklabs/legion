@@ -1201,7 +1201,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 	}
 	if len(i.kept) > 0 {
 		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
-		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
+		b.QueueList(len(i.kept), fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
 			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
 			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
 			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
@@ -1254,7 +1254,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
 	if len(i.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+		b.QueueList(len(i.dropped), fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			`+namedLinks("", "")+`
 			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
@@ -1263,13 +1263,14 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		return
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+	b.QueueList(len(pairs), fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		`+namedLinks("", "")+`
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
+		where true`+store.EndListPlan(len(pairs))+`
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }

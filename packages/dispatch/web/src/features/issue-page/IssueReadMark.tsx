@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import { useIssueReadMark } from "./use-issue-read-mark";
+import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { issueCommentsQuery } from "./useIssueTree";
 
 export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {

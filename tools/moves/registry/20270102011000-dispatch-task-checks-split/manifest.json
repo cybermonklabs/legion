@@ -1,0 +1,41 @@
+{
+  "id": "20270102011000-dispatch-task-checks-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/workflowstore/task_checks.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/workflowstore/task_ci_results.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_review_checks.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_ci_results.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_review_checks.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "95cebbf8260ed0faa23219cd3ab29fd9e3ba398e"
+}

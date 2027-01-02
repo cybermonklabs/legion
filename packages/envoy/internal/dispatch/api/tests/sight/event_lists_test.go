@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,7 +43,7 @@ type plantedEvent struct {
 	forNobody, closed              bool
 }
 
-func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent) {
+func plantEvents(t *testing.T, f *routedrives.SightFixture, events []plantedEvent) {
 	t.Helper()
 	person := map[string]any{"kind": "user", "id": "alice"}
 	for index := range events {
@@ -74,7 +75,7 @@ func seedStepRun(t *testing.T, database *store.Store, id, issue string, maker mo
 	})
 }
 
-func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
+func plantDocumentQuestion(t *testing.T, f *routedrives.SightFixture, document string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "ask a question on a document", `insert into asks (id, artifact_id, author, question)
@@ -94,12 +95,12 @@ func plantedAuthor(author, writer string) model.Actor {
 	return actor
 }
 
-func plantMessage(t *testing.T, f *testserver.SightFixture, author, target string) string {
+func plantMessage(t *testing.T, f *routedrives.SightFixture, author, target string) string {
 	t.Helper()
 	return plantMessageBy(t, f, "", nil, author, target)
 }
 
-func plantMessageBy(t *testing.T, f *testserver.SightFixture, writer string, answers *string, author, target string) string {
+func plantMessageBy(t *testing.T, f *routedrives.SightFixture, writer string, answers *string, author, target string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a message", `
@@ -108,12 +109,12 @@ func plantMessageBy(t *testing.T, f *testserver.SightFixture, writer string, ans
 	return id
 }
 
-func plantDirectComment(t *testing.T, f *testserver.SightFixture, author, session string) string {
+func plantDirectComment(t *testing.T, f *routedrives.SightFixture, author, session string) string {
 	t.Helper()
 	return plantDirectCommentBy(t, f, "", nil, author, session)
 }
 
-func plantDirectCommentBy(t *testing.T, f *testserver.SightFixture, writer string, answers *string, author, session string) string {
+func plantDirectCommentBy(t *testing.T, f *routedrives.SightFixture, writer string, answers *string, author, session string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a comment", `
@@ -144,27 +145,27 @@ func personReader(t *testing.T, login string) eventReader {
 	}}
 }
 
-func agentReader(t *testing.T, f *testserver.SightFixture, project string) eventReader {
+func agentReader(t *testing.T, f *routedrives.SightFixture, project string) eventReader {
 	t.Helper()
 	return tokenReader(t, f, apitest.PersonScopedTokenAnswer, project)
 }
 
-func tokenReader(t *testing.T, f *testserver.SightFixture, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
+func tokenReader(t *testing.T, f *routedrives.SightFixture, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
 	t.Helper()
 	return tokenReaderOf(t, f, apitest.SightControl, form, project)
 }
 
-func sessionReader(t *testing.T, f *testserver.SightFixture, session, project string) eventReader {
+func sessionReader(t *testing.T, f *routedrives.SightFixture, session, project string) eventReader {
 	t.Helper()
 	return tokenReaderAs(t, f, session, apitest.SightOutsider, apitest.PersonScopedTokenAnswer, project)
 }
 
-func tokenReaderOf(t *testing.T, f *testserver.SightFixture, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
+func tokenReaderOf(t *testing.T, f *routedrives.SightFixture, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
 	t.Helper()
 	return tokenReaderAs(t, f, uuid.NewString(), person, form, project)
 }
 
-func tokenReaderAs(t *testing.T, f *testserver.SightFixture, session, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
+func tokenReaderAs(t *testing.T, f *routedrives.SightFixture, session, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	answer := form(caller.Jkt)
@@ -185,7 +186,7 @@ func sharedTokenReader(t *testing.T) eventReader {
 	}}
 }
 
-func readEventList(t *testing.T, f *testserver.SightFixture, path string, reader eventReader) *httptest.ResponseRecorder {
+func readEventList(t *testing.T, f *routedrives.SightFixture, path string, reader eventReader) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
 	f.Rig.Handler.ServeHTTP(response, reader.request(path))
@@ -202,7 +203,7 @@ func eventItems(t *testing.T, path string, response *httptest.ResponseRecorder) 
 	}](t, response).Items
 }
 
-func eventRows(t *testing.T, f *testserver.SightFixture, path string, reader eventReader) (ids []int64, rows map[int64]string) {
+func eventRows(t *testing.T, f *routedrives.SightFixture, path string, reader eventReader) (ids []int64, rows map[int64]string) {
 	t.Helper()
 	response := readEventList(t, f, path, reader)
 	apitest.RequireTaken(t, path+" as "+reader.name, response, http.StatusOK)
@@ -229,7 +230,7 @@ func eventRows(t *testing.T, f *testserver.SightFixture, path string, reader eve
 // once the project is public.
 func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	const seen = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "tie the hidden agent to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, f.HiddenSession, apitest.SightControl)
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
@@ -344,15 +345,15 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 	t.Parallel()
 	const never = "never@example.com"
 	for name, row := range map[string]struct {
-		open, shut func(t *testing.T, f *testserver.SightFixture)
+		open, shut func(t *testing.T, f *routedrives.SightFixture)
 		sawIt      []string
 		neverSaw   []string
 	}{
 		"a member was on the list": {
-			open: func(t *testing.T, f *testserver.SightFixture) {
+			open: func(t *testing.T, f *routedrives.SightFixture) {
 				testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", f.Hidden.Key)
 			},
-			shut: func(t *testing.T, f *testserver.SightFixture) {
+			shut: func(t *testing.T, f *routedrives.SightFixture) {
 				apitest.AccessWrite(t, f.Rig.Database, "take the outsider off the project's list", func(tx pgx.Tx) error {
 					_, _, err := access.RemovePrincipal(t.Context(), tx, f.Rig.Deps.Events, f.Hidden.Key, access.PrincipalPerson, apitest.SightOutsider,
 						model.Actor{Kind: "user", ID: "alice"})
@@ -362,8 +363,8 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 			sawIt: []string{apitest.SightOutsider}, neverSaw: []string{never},
 		},
 		"the project was public": {
-			open: func(t *testing.T, f *testserver.SightFixture) { f.HiddenNoLonger(t) },
-			shut: func(t *testing.T, f *testserver.SightFixture) {
+			open: func(t *testing.T, f *routedrives.SightFixture) { f.HiddenNoLonger(t) },
+			shut: func(t *testing.T, f *routedrives.SightFixture) {
 				testserver.MakeProjectPrivate(t, f.Rig.Database, f.Rig.Deps, f.Hidden.Key)
 			},
 			sawIt: []string{apitest.SightOutsider, never},
@@ -371,7 +372,7 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewSightFixture(t)
+			f := routedrives.NewSightFixture(t)
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, never, "full", "")
 			row.open(t, f)
 			log := fmt.Sprintf("/api/v1/events/log?after=%d", apitest.EventHead(t, f.Rig.Database))
@@ -429,7 +430,7 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 // outsider once the project is public.
 func TestTheEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	missing := f.Hidden.Key + "-404"
 	path := "/api/v2/events/pages?" + url.Values{"issue": {f.Hidden.Issue, missing, f.Seen.Issue}}.Encode()
 	type page struct {
@@ -497,7 +498,7 @@ func (event namingEvent) check(t *testing.T, where, row string, sees bool) {
 	}
 }
 
-func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
+func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
@@ -638,7 +639,7 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	return rows
 }
 
-func plantNamingRows(t *testing.T, f *testserver.SightFixture, rows []namingEvent) {
+func plantNamingRows(t *testing.T, f *routedrives.SightFixture, rows []namingEvent) {
 	t.Helper()
 	planted := make([]plantedEvent, len(rows))
 	for index, row := range rows {
@@ -650,7 +651,7 @@ func plantNamingRows(t *testing.T, f *testserver.SightFixture, rows []namingEven
 	}
 }
 
-func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+func plantNamingEvents(t *testing.T, f *routedrives.SightFixture) (rows []namingEvent, after int64) {
 	t.Helper()
 	rows = namingEventsOf(t, f)
 	after = apitest.EventHead(t, f.Rig.Database)
@@ -671,7 +672,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	planted, after := plantNamingEvents(t, f)
 	lists := map[string]func(plantedEvent) bool{
 		fmt.Sprintf("/api/v2/events?after=%d", after):                func(plantedEvent) bool { return true },
@@ -734,7 +735,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 // of theirs on it does too, and everyone gets the visible issue's own result whole.
 func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	commit := strings.Repeat("c", 40)
 	check := map[string]any{"check_issue": f.Seen.Issue, "check_artifact_id": f.Seen.Document, "check_block_id": "b-unit", "check_version": 3, "when": "before_merge"}
 	pull := map[string]any{"repo": "acme/widgets", "number": 42, "url": "https://github.com/acme/widgets/pull/42", "from": nil, "to": f.Seen.Issue, "source": "branch"}
@@ -826,7 +827,7 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
 	const seen, other = "session-in-seen-0001", "session-in-seen-0002"
 	var roles storetest.RequestRoles
-	f := testserver.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
 	apitest.SeedExec(t, f.Rig.Database, "record the project of the hidden agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
 		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, f.HiddenSession, f.Hidden.Key)
 	for _, session := range []string{seen, other} {
@@ -934,7 +935,7 @@ func TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHidden
 	t.Parallel()
 	const writer, own = "session-that-writes-01", "session-of-the-same-person"
 	var roles storetest.RequestRoles
-	f := testserver.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
 	for _, session := range []string{own, f.HiddenSession} {
 		apitest.SeedExec(t, f.Rig.Database, "place "+session+" on the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
 			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, f.Hidden.Key)
@@ -974,7 +975,7 @@ func TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHidden
 // takes neither change where the two differ, so an answer that hides the actor of an event starts no child.
 func TestAnEventGivesTheActorThatTheWorkflowAnswerGives(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	daemon := agentReader(t, f, f.Seen.Key)
 	for kind, status := range map[string]string{"issue.updated": "todo", "issue.closed": "done"} {
 		child := apitest.CreatedIssue(t, "file a visible child", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
@@ -1034,7 +1035,7 @@ func citedIDs(t *testing.T, row string) (ids []string) {
 // Control: a member on the hidden project's list gets both, and so does an agent of theirs on it.
 func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	cites := func(noted bool) map[string]any {
 		var entries []map[string]any
 		for _, project := range []apitest.ProjectFixture{f.Hidden, f.Seen} {
@@ -1090,7 +1091,7 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // whom nothing tells the project or the person stays out for each reader, since nobody may read it.
 func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	const agent = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, f.Seen.Key)
 	apitest.SeedExec(t, f.Rig.Database, "record the use of the visible agent", `insert into agent_sessions (id, person) values ($1, $2)
@@ -1169,7 +1170,7 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 // agent of theirs on it does too, and a visible child's event stays as it is for everyone.
 func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	parent := f.Seen.Issue
 	const words = "A child that nobody outside may know of"
 	child := apitest.CreatedIssue(t, "file a hidden child", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
@@ -1312,7 +1313,7 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 // parent's three events too, and so does an agent of theirs on it.
 func TestTheLogTellsOfAVisibleChildByItsOwnEvents(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	unseen := []eventReader{personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key)}
 	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key)}
 	child := apitest.CreatedIssue(t, "file a visible child of the hidden issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",

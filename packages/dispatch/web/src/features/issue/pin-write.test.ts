@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { UserIssueState, UserState } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { settle } from "../../__tests__/fake-clock";
 import { api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { UserIssueState, UserState } from "../../api/types";
 import { writesOf } from "../writes/useWrites";
 import { applyPinStateOperation, writePin } from "./pin-write";
 import { isPinnedConversation, pinnedConversations, pinnedItemMarker } from "./pins";

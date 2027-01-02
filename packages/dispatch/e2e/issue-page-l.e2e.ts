@@ -1,9 +1,9 @@
 /** @stack real
  *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
-import type { Locator, Page } from "@playwright/test";
 
-import type { ArtifactBlock } from "../web/src/api/types";
+import type { ArtifactBlock } from "@legion/contracts";
+import type { Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
@@ -28,7 +28,7 @@ import {
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { serveNextBuild, updateBanner } from "./foot-floats";
+import { offerReload, serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { afterPress, holdEnter } from "./held-press";
@@ -95,12 +95,13 @@ import {
 import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { loadThreads, recordEntry } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
-import { spendPageClock } from "./round-trips";
+import { spendPageClock, spendTwoDwells } from "./round-trips";
 import { expect, test } from "./test";
-import { type ApiRequests, watchApiRequests } from "./traffic";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
@@ -1095,8 +1096,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
+      await offerReload(page);
       const wrapper = await composer(page).locator("..").boundingBox();
       const reach = size.height - (wrapper?.y ?? size.height);
       await expect
@@ -1530,8 +1530,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         })
         .toBe(seeded.own.id);
       if (size === PHONE) {
-        await page.keyboard.press("t");
-        await page.keyboard.press("t");
+        await pressChord(page, "t", "t");
       } else {
         await pickPreset(page, THREADS);
       }
@@ -1586,26 +1585,6 @@ async function seedReadMarks() {
       ":::requirement{#r-one}\nThe spec of this issue is read whole at its view.\n:::\n"
     ),
   };
-}
-
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
@@ -2127,11 +2106,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      updateBanner(page),
-      "today's Conversation tab shows no update banner"
-    ).toBeVisible();
+    await offerReload(page);
     const docked = page.getByRole("form", { name: "Comment composer" });
     await expect(docked, "today's Conversation tab draws no docked composer").toBeVisible();
     const bottomOf = async () => {

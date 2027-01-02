@@ -157,7 +157,7 @@ func (p *pacing) failsUseless(now time.Time, c call) {
 func (p *pacing) failsBetween(now time.Time, shortest, longest []time.Duration) {
 	pause := longest[min(max(p.tries, p.goes-1)+p.late, len(longest)-1)]
 	p.late, p.unread = 0, false
-	least := min(shortest[min(p.tries-p.before, len(shortest)-1)], shortest[max(min(p.least, len(shortest)-1), 0)])
+	least := min(shortest[max(min(p.tries-p.before, len(shortest)-1), 0)], shortest[max(min(p.least, len(shortest)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++
@@ -416,7 +416,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		isDue := lists.free && w.untilStored
 		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
 			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
-			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
+			lists.tries, lists.before, lists.late, lists.least, lists.sent = p.tries, 0, p.late, 0, time.Time{}
 			lists.fails(now)
 			lists.tries, lists.least, lists.goes, lists.from = 0, 0, 0, now
 			if waits {

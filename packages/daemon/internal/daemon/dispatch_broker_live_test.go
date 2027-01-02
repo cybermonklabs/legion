@@ -1856,6 +1856,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("ReadTaskImportSteps", true, func() error { _, err := client.ReadTaskImportSteps(ctx, issueKey); return err })
 	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
@@ -1916,8 +1917,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
-			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+		if !slices.ContainsFunc(ends, func(got report.StepRecord) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == int64(step.Generation) &&
 				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
 		}) {
 			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
@@ -2680,6 +2681,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
+		"PutDesignGates":       {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes the design gates of %s's issues, and %s is no daemon's session", rigP, rigP, other.session)},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},

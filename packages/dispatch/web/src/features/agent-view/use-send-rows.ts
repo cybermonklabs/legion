@@ -1,7 +1,7 @@
-import type { CommentWithTrees } from "@legion/contracts";
+import type { CommentWithTrees, DeliveryCapability } from "@legion/contracts";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { AgentComment } from "../../api/read-shapes";
 
-import type { AgentComment, DeliveryCapability } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { directPost, isSessionSend } from "../conversation/send-request";

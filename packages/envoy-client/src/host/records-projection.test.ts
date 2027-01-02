@@ -34,7 +34,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
-import { followChange, savedFollows } from "./saved-follows";
+import { followChange, relayPosition, savedFollows } from "./saved-follows";
 
 describe("a record that an older build wrote of a message", () => {
   const replaced = (record: HostRecord, change: (post: object) => object): HostRecord =>
@@ -872,4 +872,302 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
   ])
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
   expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
+});
+
+describe("gap state round trip through relay-position records", () => {
+  const record = (id: string, kind: string, payload: unknown) =>
+    JSON.stringify({ format: 1, required: true, ...BINDING, recordedAt: T0, id, kind, payload });
+  const position = (fields: object) => ({ consumer: "stream-1", sequence: 5, ...fields });
+
+  test("gap_floor and gap_pending survive a full position write and read", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+          gap_pending: true,
+        })
+      ),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.gap_floor).toBe(150);
+    expect(result.position?.gap_pending).toBe(true);
+    expect(result.position?.resume).toEqual({ stream_id: "stream-1", seq: 5 });
+  });
+
+  test("a compact position (cursor only) preserves gap state from an earlier full write", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 100,
+          gap_pending: true,
+        })
+      ),
+      record("p2", "relay-position", { consumer: "stream-1", sequence: 6 }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-1", seq: 6 });
+    expect(result.position?.follows).toEqual({ topic: T0 });
+    expect(result.position?.gap_floor).toBe(100);
+    expect(result.position?.gap_pending).toBe(true);
+  });
+
+  test("a full write that clears gap_pending is not revived by a later compact position", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 100,
+          gap_pending: true,
+        })
+      ),
+      record(
+        "p2",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 100,
+        })
+      ),
+      record("p3", "relay-position", { consumer: "stream-1", sequence: 7 }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-1", seq: 7 });
+    expect(result.position?.gap_floor).toBe(100);
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+
+  test("a stream change clears gap state from the earlier stream", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+          gap_pending: true,
+        })
+      ),
+      record("p2", "relay-position", {
+        consumer: "stream-2",
+        sequence: 3,
+        follows: { topic: T0 },
+      }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-2", seq: 3 });
+    expect(result.position?.gap_floor).toBeUndefined();
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+
+  test("a cleared gap_pending does not revive from an earlier record", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+          gap_pending: true,
+        })
+      ),
+      record(
+        "p2",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+        })
+      ),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.gap_floor).toBe(150);
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+
+  test("gap_pending true on a different stream after a cleared one does not leak backward", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+          gap_pending: true,
+        })
+      ),
+      record(
+        "p2",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+        })
+      ),
+      record("p3", "relay-position", {
+        consumer: "stream-2",
+        sequence: 1,
+        follows: { topic: T0 },
+        gap_pending: true,
+      }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-2", seq: 1 });
+    expect(result.position?.gap_floor).toBeUndefined();
+    expect(result.position?.gap_pending).toBe(true);
+  });
+
+  test("a compact position on a different stream does not inherit the prior stream's gap flags", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { topic: T0 },
+          gap_floor: 150,
+          gap_pending: true,
+        })
+      ),
+      record("p2", "relay-position", { consumer: "stream-2", sequence: 1 }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-2", seq: 1 });
+    expect(result.position?.follows).toEqual({ topic: T0 });
+    expect(result.position?.gap_floor).toBeUndefined();
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+
+  test("a compact position on a different stream preserves follows but clears gap state", () => {
+    const records = [
+      record(
+        "p1",
+        "relay-position",
+        position({
+          follows: { alpha: T0, beta: T0 - HOUR },
+          ended: { gamma: T0 },
+          gap_floor: 200,
+          gap_pending: true,
+        })
+      ),
+      record("p2", "relay-position", { consumer: "stream-2", sequence: 3 }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-2", seq: 3 });
+    expect(result.position?.follows).toEqual({ alpha: T0, beta: T0 - HOUR });
+    expect(result.position?.ended).toEqual({ gamma: T0 });
+    expect(result.position?.gap_floor).toBeUndefined();
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+});
+
+describe("relayPosition serialization round trip", () => {
+  const serialize = (id: string, snapshot: Parameters<typeof relayPosition>[0]) =>
+    JSON.stringify({
+      format: 1,
+      required: true,
+      ...BINDING,
+      recordedAt: T0,
+      id,
+      kind: "relay-position",
+      payload: relayPosition(snapshot),
+    });
+
+  test("a full snapshot survives the production serializer and reader", () => {
+    const snapshot = {
+      resume: { stream_id: "stream-1", seq: 10 },
+      gap_floor: 200,
+      gap_pending: true,
+      follows: { topic: T0 },
+    } as const;
+    const records = [serialize("p1", snapshot)];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-1", seq: 10 });
+    expect(result.position?.gap_floor).toBe(200);
+    expect(result.position?.gap_pending).toBe(true);
+    expect(result.position?.follows).toEqual({ topic: T0 });
+  });
+
+  test("a cleared snapshot written through relayPosition drops gap_pending", () => {
+    const full = {
+      resume: { stream_id: "stream-1", seq: 10 },
+      gap_floor: 200,
+      gap_pending: true,
+      follows: { topic: T0 },
+    } as const;
+    const cleared = {
+      resume: { stream_id: "stream-1", seq: 11 },
+      gap_floor: 200,
+      follows: { topic: T0 },
+    } as const;
+    const records = [serialize("p1", full), serialize("p2", cleared)];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.gap_floor).toBe(200);
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
+
+  test("a compressed cursor-only record after a full write preserves gap state on same stream", () => {
+    const full = {
+      resume: { stream_id: "stream-1", seq: 10 },
+      gap_floor: 150,
+      gap_pending: true,
+      follows: { topic: T0 },
+    } as const;
+    const { consumer, sequence } = relayPosition({
+      resume: { stream_id: "stream-1", seq: 11 },
+      follows: { topic: T0 },
+    });
+    const records = [
+      serialize("p1", full),
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0,
+        id: "p2",
+        kind: "relay-position",
+        payload: { consumer, sequence },
+      }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-1", seq: 11 });
+    expect(result.position?.gap_floor).toBe(150);
+    expect(result.position?.gap_pending).toBe(true);
+  });
+
+  test("a compressed cursor on a new stream does not carry gap state from the previous stream", () => {
+    const full = {
+      resume: { stream_id: "stream-1", seq: 10 },
+      gap_floor: 150,
+      gap_pending: true,
+      follows: { topic: T0 },
+    } as const;
+    const { consumer, sequence } = relayPosition({
+      resume: { stream_id: "stream-2", seq: 1 },
+      follows: { topic: T0 },
+    });
+    const records = [
+      serialize("p1", full),
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0,
+        id: "p2",
+        kind: "relay-position",
+        payload: { consumer, sequence },
+      }),
+    ];
+    const result = savedFollows(found(projectRecords(BINDING, records)));
+    expect(result.position?.resume).toEqual({ stream_id: "stream-2", seq: 1 });
+    expect(result.position?.follows).toEqual({ topic: T0 });
+    expect(result.position?.gap_floor).toBeUndefined();
+    expect(result.position?.gap_pending).toBeUndefined();
+  });
 });

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A listener that stops, and whose first release of its lease failed or left a record that it could not clear, now waits up to 250 ms for its drained subscription to leave the durable before it writes the record a last time. Until now that record could keep `stale_binding`, and the next listener took it as a sign of another holder. The log of a request to an address of `/api/v2` that ended now shows the fixed words of that address.
+time: 2027-01-02T02:45:00Z
+custom:
+  Issue: INFRA-7181

@@ -1,0 +1,128 @@
+{
+  "bazel/bun": [
+    "//packages/claude-envoy:typecheck",
+    "//packages/contracts:typecheck",
+    "//packages/contracts:typecheck_readers",
+    "//packages/pi-legion:typecheck"
+  ],
+  "packages/cipher-client": [
+    "//packages/claude-envoy:typecheck",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/envoy-client:typecheck",
+    "//packages/envoy/scripts/approve:typecheck",
+    "//packages/pi-envoy:typecheck",
+    "//packages/pi-legion:typecheck",
+    "//packages/pi-shared:typecheck",
+    "//scripts/dispatch:typecheck",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "packages/claude-envoy": ["//scripts/e2e/lib:typecheck"],
+  "packages/contracts": [
+    "//docs/site:typecheck",
+    "//packages/cipher-client:typecheck",
+    "//packages/claude-envoy:typecheck",
+    "//packages/dispatch:typecheck_app",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test",
+    "//packages/envoy-client:typecheck",
+    "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+    "//packages/envoy/scripts/approve:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//packages/pi-envoy:typecheck",
+    "//packages/pi-legion:typecheck",
+    "//packages/pi-shared:typecheck",
+    "//packages/proof-editor:typecheck",
+    "//scripts/dispatch:typecheck",
+    "//scripts/e2e/lib:typecheck",
+    "//scripts/owner-proxy-audit:typecheck"
+  ],
+  "packages/daemon": ["//scripts/e2e/lib:typecheck"],
+  "packages/design": [
+    "//packages/dispatch:typecheck_app",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test",
+    "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//packages/proof-editor:typecheck"
+  ],
+  "packages/dispatch": [
+    "//docs/site:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//packages/pi-legion:typecheck",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "packages/envoy-client": [
+    "//docs/site:typecheck",
+    "//packages/claude-envoy:typecheck",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test",
+    "//packages/envoy/scripts/approve:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//packages/pi-envoy:typecheck",
+    "//packages/pi-legion:typecheck",
+    "//packages/pi-shared:typecheck",
+    "//plugins/pi-dispatch:typecheck",
+    "//scripts/dispatch:typecheck",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "packages/envoy/internal/dispatch/pmdoc": [
+    "//packages/dispatch:typecheck_app",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test"
+  ],
+  "packages/pi-envoy": ["//packages/pi-legion:typecheck", "//scripts/e2e/lib:typecheck"],
+  "packages/pi-legion": ["//scripts/e2e/lib:typecheck"],
+  "packages/pi-legion/scripts/skill-scenarios/run-names": ["//packages/pi-legion:typecheck"],
+  "packages/pi-shared": [
+    "//packages/claude-envoy:typecheck",
+    "//packages/envoy-client:typecheck",
+    "//packages/pi-envoy:typecheck",
+    "//packages/pi-legion:typecheck",
+    "//plugins/pi-dispatch:typecheck",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "packages/proof-editor": [
+    "//packages/dispatch:typecheck_app",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test",
+    "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "packages/test-fixtures": [
+    "//docs/site:typecheck",
+    "//packages/cipher-client:typecheck",
+    "//packages/claude-envoy:typecheck",
+    "//packages/contracts:typecheck",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_test",
+    "//packages/envoy-client:typecheck",
+    "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+    "//packages/envoy/scripts:count_filters_typecheck",
+    "//packages/pi-envoy:typecheck",
+    "//packages/pi-legion:typecheck",
+    "//packages/pi-shared:typecheck",
+    "//packages/proof-editor:typecheck",
+    "//plugins/pi-dispatch:typecheck",
+    "//scripts/dispatch:typecheck",
+    "//scripts/e2e/lib:typecheck",
+    "//scripts/owner-proxy-audit:typecheck",
+    "//scripts/owner-proxy:typecheck"
+  ],
+  "packages/test-fixtures/sleep-rule": ["//packages/test-fixtures:typecheck"],
+  "scripts": [
+    "//packages/claude-envoy:typecheck",
+    "//packages/dispatch:typecheck_e2e",
+    "//packages/dispatch:typecheck_scripts",
+    "//packages/dispatch:typecheck_test",
+    "//scripts/e2e/lib:typecheck"
+  ],
+  "scripts/e2e/lib": ["//packages/envoy-client:typecheck", "//packages/pi-legion:typecheck"],
+  "scripts/owner-proxy": ["//scripts/owner-proxy-audit:typecheck"],
+  "scripts/sessions": ["//packages/pi-legion:typecheck"]
+}
