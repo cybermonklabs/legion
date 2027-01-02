@@ -75,7 +75,7 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 	var pools []store.Option
 	prepare := PrepareSignIn
 	if judges {
-		pools, prepare = []store.Option{readOnly}, prepareJudge
+		pools, prepare = nil, prepareJudge
 	}
 	database, err := openDatabase(ctx, nats, options.Fallback, measured, pools...)
 	if err != nil {

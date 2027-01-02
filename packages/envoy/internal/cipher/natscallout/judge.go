@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -22,7 +24,7 @@ var (
 	ErrJudgeKeyRefused = errors.New(refusedKey)
 )
 
-var judges = part{judgeName, nil, func(hub levelHub, _ []int, now func() time.Time, report func(loginAnswer)) loop {
+var judges = part{judgeName, (*nats.Msg).Respond, func(hub levelHub, _ []int, now func() time.Time, report func(loginAnswer)) loop {
 	return &judgeLoop{hub: hub, now: now, report: report}
 }}
 

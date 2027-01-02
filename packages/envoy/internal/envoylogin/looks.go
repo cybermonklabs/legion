@@ -65,7 +65,7 @@ func databaseLook(want string, own func() string, broker *ciphertoken.LoginReade
 		case err != nil:
 			return err
 		case id == "":
-			return errBrokerNamesNone
+			return nil
 		case id != want:
 			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, id)
 		}
