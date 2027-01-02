@@ -1690,7 +1690,7 @@
 #       past-60 steps run at the hour's mean rate (loadgen run -mean-rate), each checked with loadgen
 #       replay-plan before the clone, and their records say so. A shared run's --neighbour-start-minute must be M,
 #       refused before the clone otherwise, and shape.json's schedule gives {file, start_minute,
-#       steps: the steps it ran in} (null without it). A second run, a control and a control-delay run (--run-kind second,
+#       steps: the steps it ran in} (null without it). A control and a control-delay run (--run-kind
 #       control, control-delay) take no --headroom and no --prewarm: they hold the warm-up, the
 #       graph wait and the measured hour alone. control-delay is the head's run with a delay on the
 #       search route, and needs --fault-delay. run.json in the shape step, which job-files ships with verbs.json and

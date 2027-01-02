@@ -13931,7 +13931,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_unboun
 { ((RC != 0)) && grep -qF -- "--graph-bound is required" "$tmp/out"; } || fail "shape took no --graph-bound: $(cat "$tmp/out")"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_unbound[@]}" "${bounds[@]}" --wave 1 --run-kind first --drop-neighbours
 { ((RC != 0)) && grep -qF -- "--graph-kinds FILE is required" "$tmp/out"; } || fail "shape took --graph-bound without --graph-kinds: $(cat "$tmp/out")"
-for kind in second control-delay; do
+for kind in control control-delay; do
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind "$kind" --drop-neighbours \
     --fault-delay 'GET /api/v1/search=2s' --headroom 1.2 --headroom-duration 1m
   { ((RC != 0)) && grep -qF -- "--run-kind $kind takes no --headroom" "$tmp/out"; } || fail "shape --run-kind $kind took --headroom: $(cat "$tmp/out")"

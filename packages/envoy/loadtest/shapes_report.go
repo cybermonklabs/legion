@@ -2611,7 +2611,7 @@ func firstPassWave(s shapeResult, hosts map[string]shapeVerdictWave) (shapeVerdi
 
 func tableRestarts(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
 	var want []string
-	if shape, ok := tableShapeOf(t, arg, kind); ok && kind.firstSteps() {
+	if shape, ok := tableShapeOf(t, arg, kind); ok && shape.takesLaterSteps(kind) {
 		nth := map[string]int{}
 		for _, r := range shape.Restarts {
 			k, _, _ := strings.Cut(r, ":")

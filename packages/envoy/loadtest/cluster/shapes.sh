@@ -51,11 +51,15 @@ cmd_shape() {
   [[ ${OPT[run-kind]:-} =~ ^(first|second|control|control-delay|rerun|ladder)$ ]] ||
     die "shape: --run-kind '${OPT[run-kind]:-}' is not first, second, control, control-delay, rerun or ladder: the kind of run run.json records for the campaign's late-run rule"
   case ${OPT[run-kind]} in
-    second | control | control-delay)
+    control | control-delay)
       for f in headroom prewarm connection-memory-split; do
         [ -z "${OPT[$f]:-}" ] ||
-          die "shape: --run-kind ${OPT[run-kind]} takes no --$f: a second run and each control run hold the warm-up, the graph wait and the measured hour alone, since their headroom and prewarm steps would repeat the first run's"
+          die "shape: --run-kind ${OPT[run-kind]} takes no --$f: a control run holds the warm-up, the graph wait and the measured hour alone, since its headroom and prewarm steps would repeat the first run's"
       done
+      ;;
+    second)
+      [ -z "${OPT[connection-memory-split]:-}" ] ||
+        die "shape: --run-kind second takes no --connection-memory-split: the split would repeat the first run's"
       ;;
   esac
   [ "${OPT[run-kind]}" != control-delay ] || [ -n "${OPT[fault-delay]:-}" ] ||

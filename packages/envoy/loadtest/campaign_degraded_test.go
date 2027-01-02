@@ -381,3 +381,28 @@ func TestCampaignWithoutASharedShapeNeedsNoSharedDryRun(t *testing.T) {
 		t.Errorf("the campaign of two shapes alone made %d runs", made)
 	}
 }
+
+func TestCampaignTakesTheLaterStepsInTheRunsThatItsTableNames(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	table := testShapeTable()
+	alone, n4 := testTableShapeAt(table, 2), testTableShapeAt(table, 3)
+	alone["later_steps"], n4["later_steps"] = []any{"second"}, []any{"first", "second"}
+	table["shapes"] = []any{alone, n4}
+	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	got := map[string]string{}
+	for _, j := range tc.cluster.jobs {
+		if j.role == campaignRoleShape {
+			got[j.shape+"/"+string(j.kind)] += argAfter(j.args, "--headroom") + " " + argAfter(j.args, "--prewarm") + ";"
+		}
+	}
+	steps := "1.2,1.5 restart:DISPATCH_MEANING_PREWARM_SESSIONS=3;"
+	if want := map[string]string{"alone-32/first": " ;", "n4-48/first": steps, "alone-32/second": steps, "alone-32/control": " ;", "alone-32/control-delay": " ;"}; !maps.Equal(got, want) {
+		t.Errorf("the runs took the headroom and restart steps %q, want them where the table's later_steps names the run, and no run made again for a step that it had not to take: %q", got, want)
+	}
+}

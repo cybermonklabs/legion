@@ -184,6 +184,7 @@ A worker that read 178 GiB only after the graphs would need 140 minutes, more th
 A shape's `search_pages_warm_bytes` in the table is the most that this read takes into memory; without it the server goes by `effective_cache_size`, as on a ladder's tier, which is another machine than its shape.
 The campaign sets it on the servers at the head's build and prices the longer of the graphs' wait and that read at 40 MB/s.
 The shapes report names it beside the shape's search times, and voids a run whose servers did not have it.
+A shape's `later_steps` in the table names the runs that take the headroom and restart steps after the judged hour, `first`, `second` or both; without it each first run takes them and no second run does.
 The line alone is no proof of the read.
 It counts with `complete=true`, and with `complete=false` where every part of `left_out` ends in `, no room in memory`: then the shapes report names `left_out` and the machine beside the shape's search times, and says so where the table or its index by words is part of it, since those times do not compare with others.
 With another reason, as `, out of time`, the run ends with the line's own text.
