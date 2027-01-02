@@ -1,0 +1,18 @@
+Fault: Credit a merge from a later head using the revision the owner accepted.
+Expect: the merge of example-org/source#[0-9]+ at a later head [0-9a-f]{40} (delivered the attempt|made the task)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go b/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
+index e7f5197a062..bd47cad9e3c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_deliveries.go
+@@ -261,4 +261,9 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
+ 	pull, task := w.assignedReviewDelivery(a)
+-	if pull == nil || !a.PassStands || a.Report.Commit == "" || pull.Head != a.Report.Commit ||
+-		w.JoinedDeliveryOwed(pull, a.Report) || !w.checkStandsAtPull(a, *task, pull, true) {
++	if pull == nil || !a.PassStands || a.Report.Commit == "" || w.JoinedDeliveryOwed(pull, a.Report) {
++		return nil
++	}
++	accepted := *pull
++	accepted.Head = a.Report.Commit
++	pull = &accepted
++	if !w.checkStandsAtPull(a, *task, pull, true) {
+ 		return nil
