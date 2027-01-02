@@ -618,8 +618,7 @@ func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
 		launch == nil || launch.Retired || uint64(launch.Number) != a.Report.Launch {
 		return nil
 	}
-	if closed := w.pullFacts(pull).closedAt; reason == "" &&
-		(closed == nil || a.Report.ReceivedAt == nil || !closed.After(*a.Report.ReceivedAt)) {
+	if reason == "" && w.pullFacts(pull).closedAt == nil {
 		return nil
 	}
 	return pull
