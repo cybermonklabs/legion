@@ -160,9 +160,6 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 		where issue_key = $1 and head_sha = $2)`, issue, head).Scan(&carried); err != nil || carried {
 		return false, false, err
 	}
-	if waiting {
-		return false, true, nil
-	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return false, false, nil
@@ -174,6 +171,9 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
 	if err != nil {
 		return false, false, err
+	}
+	if waiting {
+		return false, true, nil
 	}
 	if base == "" {
 		base = tip
