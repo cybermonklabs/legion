@@ -174,7 +174,7 @@ func holdTaskWaitReasonsToSight(ctx context.Context, q store.Queryer, workflow *
 		return err
 	}
 	for _, runner := range slices.Sorted(maps.Keys(shown)) {
-		if err := core.HoldWaitReasonsTo(ctx, q, model.Viewer{Restricted: true, Sees: []string{runner}}, shown[runner]); err != nil {
+		if err := core.HoldWaitReasonsTo(ctx, q, model.Viewer{All: true}, shown[runner]); err != nil {
 			return err
 		}
 	}

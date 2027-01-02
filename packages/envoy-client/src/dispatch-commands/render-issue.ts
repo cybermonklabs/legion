@@ -546,7 +546,7 @@ function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined, legion:
     if (!current || wait == null) continue;
     const job = wait.own_job === undefined ? "" : ` · own job: ${wait.own_job ? "yes" : "no"}`;
     lines.push(
-      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · ${taskWaitClaim(claims, wait)} · wait ${wait.id} · ${oneLineJson(wait.shown_waiting_on ?? WAIT_REASON_WITHHELD)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
+      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · ${taskWaitClaim(claims, wait)} · wait ${wait.id} · ${oneLineJson(wait.waiting_on ?? WAIT_REASON_WITHHELD)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
     );
   }
   return lines.length === 0 ? lines : ["Task waits:", ...lines];
