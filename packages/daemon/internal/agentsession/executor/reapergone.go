@@ -73,13 +73,6 @@ func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
 	if boot != recorded {
 		return false, fmt.Errorf("the reaper was recorded under boot %s, not this boot %s, so the record does not name a reaper this executor reached", recorded, boot)
 	}
-	var ns unix.Stat_t
-	if err := unix.Stat(filepath.Join(proc, "self", "ns", "pid"), &ns); err != nil {
-		return false, fmt.Errorf("read this executor's pid namespace: %w", err)
-	}
-	if ns.Ino != f.PIDNamespace {
-		return false, fmt.Errorf("the reaper's pid %d is in pid namespace %d, not this executor's %d", f.PID, f.PIDNamespace, ns.Ino)
-	}
 	fd, err := unix.PidfdOpen(f.PID, 0)
 	if errors.Is(err, unix.ESRCH) {
 		return true, nil
