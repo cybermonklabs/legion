@@ -1489,34 +1489,41 @@ func (w *workflowRuntime) importedSessionRoleTypes(ctx context.Context, issue st
 		return nil, err
 	}
 	types, processGeneration := retainedServedRoleTypes(source, worker)
-	if len(types) == 0 {
-		return nil, nil
+	if len(types) == 0 || processGeneration == worker.Generation {
+		return types, nil
 	}
-	if processGeneration != worker.Generation {
-		if worker.State != supervise.StateQueued || worker.Locator != nil {
-			return nil, nil
-		}
-		if launched, err := w.bootStore.ClaimProcessLaunchedAfter(ctx, worker.Token, processGeneration); launched || err != nil {
-			return nil, err
-		}
+	if given, err := w.bootStore.ClaimTookAnotherTaskAfter(ctx, worker.Token, processGeneration, attempt.ID); given || err != nil {
+		return nil, err
 	}
 	return types, nil
 }
 
 func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) ([]string, uint64) {
-	var generation, entry int64
-	var processGeneration uint64
-	for _, kept := range source.Claims {
-		if kept.Token != string(worker.Token) {
+	var kept *store.LegacyTaskClaim
+	for i := range source.Claims {
+		if source.Claims[i].Token != string(worker.Token) {
 			continue
 		}
-		if entry != 0 || kept.Session == "" || kept.Session != worker.Session || kept.Generation == 0 ||
-			kept.Generation > worker.Generation || kept.Role != string(worker.Role) || kept.ServingGeneration <= 0 || kept.ServedEntry <= 0 {
+		if kept != nil {
 			return nil, 0
 		}
-		generation, entry, processGeneration = kept.ServingGeneration, kept.ServedEntry, kept.Generation
+		kept = &source.Claims[i]
 	}
-	if entry == 0 {
+	if kept == nil || kept.Session == "" || kept.Session != worker.Session || kept.Generation == 0 || kept.Generation > worker.Generation ||
+		kept.Role != string(worker.Role) || kept.ServingGeneration < 0 || kept.ServedEntry < 0 ||
+		worker.ServingGeneration > uint64(kept.ServingGeneration) ||
+		worker.ServingGeneration == uint64(kept.ServingGeneration) && worker.ServedEntry > kept.ServedEntry {
+		return nil, 0
+	}
+	generation, entry, state := kept.ServingGeneration, kept.ServedEntry, "ended"
+	if generation == 0 && entry == 0 {
+		given, ok := onlyGivenLegacyEntry(source, *kept)
+		if !ok {
+			return nil, 0
+		}
+		generation, entry, state = given.Generation, cmp.Or(given.Entry, given.PhaseAssignmentEntry), "open"
+	}
+	if generation <= 0 || entry <= 0 {
 		return nil, 0
 	}
 	var types []string
@@ -1529,7 +1536,7 @@ func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) 
 			(run.StartedAt == nil || !run.StartedAt.After(worker.Abandoned.At)) {
 			continue
 		}
-		if run.State != "ended" || run.Kind != "step" || run.Record.Type == "" || run.PlanVersion == nil || *run.PlanVersion <= 0 {
+		if run.State != state || run.Kind != "step" || run.Record.Type == "" || run.PlanVersion == nil || *run.PlanVersion <= 0 {
 			return nil, 0
 		}
 		selected := false
@@ -1546,7 +1553,26 @@ func retainedServedRoleTypes(source legacyTaskWorkflow, worker supervise.Claim) 
 			types = append(types, run.Record.Type)
 		}
 	}
-	return types, processGeneration
+	return types, kept.Generation
+}
+
+func onlyGivenLegacyEntry(source legacyTaskWorkflow, kept store.LegacyTaskClaim) (store.LegacyTaskDelivery, bool) {
+	for _, served := range kept.RoleEntries {
+		if served.Served != 0 {
+			return store.LegacyTaskDelivery{}, false
+		}
+	}
+	var given []store.LegacyTaskDelivery
+	for _, d := range source.Deliveries {
+		if d.Claim == kept.Token {
+			given = append(given, d)
+		}
+	}
+	if len(given) != 1 || given[0].ID == "" || given[0].NewsOnly || given[0].CheckLook != 0 || given[0].RetroRun != 0 ||
+		given[0].DeliveredAt != nil || given[0].ConfirmedAt != nil || cmp.Or(given[0].Role, kept.Role) != kept.Role {
+		return store.LegacyTaskDelivery{}, false
+	}
+	return given[0], true
 }
 
 func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {
