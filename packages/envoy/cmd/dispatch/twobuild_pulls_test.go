@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
+
+var sqlStateOfAMissingObject = regexp.MustCompile(`SQLSTATE (?:42703|42704|42883|42P01)`)
 
 type pullsRoll struct {
 	*twoBuilds
@@ -127,8 +130,10 @@ func (r *pullsRoll) requireNoErrors(t *testing.T) {
 		}}); len(lines) != 0 {
 			t.Errorf("a build logged %d SQL errors:\n%s", len(lines), rawLines(lines))
 		}
-		if lines := missingObjectLines(process.Output.String()); len(lines) != 0 {
-			t.Errorf("a build used an object that the schema lacks:\n%s", strings.Join(lines, "\n"))
+		if lines := process.linesMatching(lineWant{what: "an object that the schema lacks", holds: func(line dispatchlog.Line) bool {
+			return sqlStateOfAMissingObject.MatchString(line.Raw) && line.Message != indexBuildFailedLine
+		}}); len(lines) != 0 {
+			t.Errorf("a build used an object that the schema lacks:\n%s", rawLines(lines))
 		}
 	}
 	if ended := rollDeadlocks(t, r.database); ended != r.deadlocks {

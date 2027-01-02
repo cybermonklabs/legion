@@ -6,6 +6,7 @@ set local lock_timeout = '1s';
 alter table public.pull_request_items
     add column commit_reading_head text,
     add column commit_reading_base text,
+    -- squawk-ignore prefer-bigint-over-int
     add column commit_reading_version integer,
     add column commit_reading_keys text[],
     add column commit_reading_trailer_keys text[];

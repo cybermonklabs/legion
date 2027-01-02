@@ -89,7 +89,7 @@ create function public.pull_request_commit_readings_apart() returns table (repo 
     from (select regexp_replace(lower(h.repo), '\.git$', '') as item, h.* from public.pull_request_heads h where h.commit_keys_head is not null) h
     left join public.pull_request_items i on i.repo = h.item and i.number = h.number
     group by h.item, h.number
-    having not bool_or((i.commit_reading_head, i.commit_reading_base, i.commit_reading_version, public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_keys, i.own_inputs, 'CommitKeys'), public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_trailer_keys, i.own_inputs, 'CommitTrailerKeys'))
+    having not bool_and((i.commit_reading_head, i.commit_reading_base, i.commit_reading_version, public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_keys, i.own_inputs, 'CommitKeys'), public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_trailer_keys, i.own_inputs, 'CommitTrailerKeys'))
         is not distinct from (h.commit_keys_head, h.commit_keys_base, h.commit_keys_version, coalesce(h.commit_keys, '{}'), coalesce(h.commit_trailer_keys, '{}')))
     union all
     select i.repo, i.number from public.pull_request_items i

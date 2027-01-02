@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ItemClaimSQL is the SQL of the tables, the functions and the triggers that keep the claims of each pull request.
+// ItemClaimSQL is the SQL of the tables, the functions and the triggers that keep the claims of each pull request. The functions
+// also read the last stored reading of the commits, for which a later migration adds the commit_reading columns to the table.
 func ItemClaimSQL() string {
 	var b strings.Builder
 	b.WriteString(`-- The issues that claim each pull request, and the commits it had. Both stay after its live head is deleted.
