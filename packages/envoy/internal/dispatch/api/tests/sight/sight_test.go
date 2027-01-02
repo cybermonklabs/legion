@@ -97,16 +97,20 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
 // refusal whatever row its path names answers each viewer that refusal, and no handler
 // (answersEveryBrowserItsRule), or, where its late part refuses them, to each viewer the sight
-// gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
+// gate passes (refusesEveryBrowserLate). A route whose request names its owner by a key is sent each
+// of its keys, and is held at an issue or a project as a sightPath row of that thing is: two made-up
+// operations, a read and a write, are walked beside the table for it (scratchNotesOfOneOwner). Each
+// pass's count is held to the routes the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
-	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
+	register, composed := apptest.WithOperations(scratchNotesOfOneOwner()...)
+	fixture := routedrives.NewSightFixtureServing(t, register)
 	table := testserver.ServedRoutes(fixture.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(fixture.Rig.Served)
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := map[string]bool{}, 0
-		visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, apptest.EveryRoute)
+		visits := apptest.VisitsAmong(t, composed, apptest.EveryRoute)
 		for served, route := range testserver.ServedWithRows(table) {
 			name := route.Method + " " + route.Pattern
 			row, addressed := core.SightRowsForTest[route.ProjectOf]
@@ -114,8 +118,8 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 			if addressed && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
 				spellings = append(spellings, true)
 			}
-			for _, short := range spellings {
-				path := fixture.Path(route, fixture.Hidden, short)
+			for _, ask := range asksAtHidden(fixture, route, spellings) {
+				path, short := ask.path, ask.short
 				hiddenValue := ""
 				if addressed {
 					hiddenValue = fixture.Value(route, core.SightRowValueForTest(&row), fixture.Hidden)
@@ -134,9 +138,9 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux := http.NewServeMux()
 					mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(fixture.Rig.Served, probed))
 					response := httptest.NewRecorder()
-					mux.ServeHTTP(response, sightRequest(route, path, login))
+					mux.ServeHTTP(response, sightRequestWith(route.Method, path, ask.body, login))
 					visits.Add(served)
-					if closedToLimitedMembers(route, login) {
+					if closedToLimitedMembers(ask.class, login) {
 						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
@@ -150,7 +154,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						}
 						continue
 					}
-					refused := sightWalkWant(route, login, hiddenPrivate)
+					refused := sightWalkWant(ask.class, login, hiddenPrivate)
 					if !refused && refusesEveryBrowserLate(route.Caller) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's late refusal, %s",
@@ -177,11 +181,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused:
-						if runs != 0 || !testserver.RefusedByTheGate(route, response) {
+						if runs != 0 || !testserver.RefusedByTheGate(ask.class, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's own answer",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
 						}
-					case testserver.RefusedByTheGate(route, response):
+					case testserver.RefusedByTheGate(ask.class, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case hiddenPrivate && login == apitest.SightOutsider && (route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest) &&

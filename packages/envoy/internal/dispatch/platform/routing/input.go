@@ -29,6 +29,16 @@ func (chain *Chain) of() *Request {
 
 func (chain *Chain) Callers() Callers { return chain.of().Callers }
 
+// Owner is what the request works on, as the server decided it by the owner keys that the operation's
+// policy states. It panics where the policy states none.
+func (chain *Chain) Owner() DecidedOwner {
+	owner := chain.of().Owner
+	if owner == nil {
+		panic("routing: the handler asks for the owner of its request, and the policy of its operation states no owner keys")
+	}
+	return *owner
+}
+
 // Version is the version of the API that the request was sent to, 1 or 2.
 func (chain *Chain) Version() int { return chain.of().Version }
 
