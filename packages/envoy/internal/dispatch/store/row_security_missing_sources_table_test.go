@@ -144,6 +144,9 @@ func unstoredSources(tables []string) []unstoredSource {
 			excused(event(fmt.Sprintf("%s.created on no issue with the post as %s", post.kind, field), columnValues{"type": post.kind + ".created", "payload": payload}, post.source), storedFirst)
 		}
 	}
+	for _, field := range []string{"answers", "reply_to"} {
+		excused(event("an answer in a conversation that names its "+field, columnValues{"type": "comment.answered", "payload": columnValues{"id": unstoredRowID(11), field: unstoredID}}, "comments"), storedFirst)
+	}
 	excused(event("a reply with the first words of its message", columnValues{"type": "message.answered", "payload": columnValues{"id": unstoredRowID(31), "in_reply_to": unstoredID, "reply_body": "words"}}, "messages"), storedFirst)
 	excused(event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues"), storedFirst)
 	event("child.added without its parent", columnValues{"issue_key": unstoredIssue, "type": "child.added", "payload": columnValues{"child_key": "KXA-1"}}, "issues")
