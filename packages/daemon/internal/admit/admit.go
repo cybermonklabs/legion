@@ -1481,6 +1481,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		o.Status = stored.Status
 		return a.recordObservation(ctx, tx, stored, o)
 	}
+	if a.engine.NeedsTaskRootReopen(stored) && observation.Status == "in_progress" {
+		return a.readmit(ctx, tx, stored, o, false)
+	}
 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
 		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 			return nil

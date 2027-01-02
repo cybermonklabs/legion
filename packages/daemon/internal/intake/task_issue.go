@@ -121,7 +121,7 @@ func TaskIssueParked(status string) bool {
 
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" || p.explicitStop() ||
-		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
+		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo" || p.Status == "in_progress" && slices.Contains(p.Changed, "closed_at"))
 }
 
 func (p taskLifecyclePayload) explicitStop() bool {

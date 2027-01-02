@@ -2364,7 +2364,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	if err != nil {
 		return false, err
 	}
-	resume := (change.Resumed || ownResume) && !parked
+	resume := (change.Resumed || ownResume || fact.Status == "in_progress") && !parked
 	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
 	// person asked for, which the apply transaction's own-write attribution settles.
 	asked := false
