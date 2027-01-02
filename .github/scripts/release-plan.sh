@@ -127,6 +127,7 @@ while IFS= read -r -d '' path; do
     printf 'Not a Changie fragment: %s\n' "$path" >&2
     exit 1
   }
+  [ -z "$(grep -lxF -- "$(git show "HEAD:$path" | grep '^kind:')" "$work/.changes/unreleased/"*.yaml 2>/dev/null)" ] || continue
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
 

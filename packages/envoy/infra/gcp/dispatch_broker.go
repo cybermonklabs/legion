@@ -124,6 +124,9 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
 	if strings.Contains(raw, "$(") || strings.Contains(raw, "$$") {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must not contain Kubernetes environment expansion syntax for broker-backed GitHub reads (not echoed)")
 	}
+	if !validDispatchGitHubReadBrokerHost(parsed) {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
+	}
 	if !cipherclient.TrustedBrokerURL(raw) {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
 	}
