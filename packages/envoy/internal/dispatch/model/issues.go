@@ -80,7 +80,7 @@ type Issue struct {
 	CancelledCloseSeq int64           `json:"cancelled_close_seq,omitempty"`
 	issues.PrimaryArtifact
 	VerificationArtifactID string `json:"verification_artifact_id"`
-	PlanArtifactID         string `json:"plan_artifact_id"`
+	issues.PlanArtifact
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`

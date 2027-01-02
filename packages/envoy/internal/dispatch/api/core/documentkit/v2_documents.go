@@ -33,18 +33,12 @@ var (
 )
 
 type ArtifactV2 struct {
-	documents.ArtifactLookup
-	IssueKey          *string                                `json:"issue_key"`
-	Project           string                                 `json:"project"`
-	SessionID         *string                                `json:"session_id"`
+	documents.ArtifactAddress
 	RefKey            string                                 `json:"ref_key"`
-	Kind              string                                 `json:"kind"`
-	Role              string                                 `json:"role,omitempty"`
 	CreatedBy         model.Actor                            `json:"created_by"`
 	CreatedAt         time.Time                              `json:"created_at"`
 	Retired           bool                                   `json:"retired,omitempty"`
 	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
-	LatestVersion     *int                                   `json:"latest_version"`
 	LatestVersionAt   *time.Time                             `json:"latest_version_at"`
 	LatestVersionSize *int                                   `json:"latest_version_size"`
 	VersionCount      int                                    `json:"version_count"`
@@ -66,12 +60,15 @@ type ArtifactV2Include struct {
 func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHead) ArtifactV2 {
 	artifact = core.VisibleArtifactAttribution(ctx, artifact)
 	row := ArtifactV2{
-		ArtifactLookup: artifact.ArtifactLookup,
-		IssueKey:       artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
-		RefKey: artifact.RefKey, Kind: artifact.Kind, Role: artifact.Role,
+		ArtifactAddress: documents.ArtifactAddress{
+			ArtifactLookup: artifact.ArtifactLookup,
+			IssueKey:       artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID, Role: artifact.Role,
+			Kind: artifact.Kind, LatestVersion: head.Number,
+		},
+		RefKey:    artifact.RefKey,
 		CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
 		Retired: artifact.Retired, DeletedBy: artifact.DeletedBy,
-		LatestVersion: head.Number, LatestVersionAt: head.WrittenAt, LatestVersionSize: head.Size, VersionCount: head.Count,
+		LatestVersionAt: head.WrittenAt, LatestVersionSize: head.Size, VersionCount: head.Count,
 	}
 	row.Approval = ArtifactApprovalWithTree(artifact.Approval)
 	return row
