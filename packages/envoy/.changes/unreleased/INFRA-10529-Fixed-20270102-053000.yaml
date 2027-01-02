@@ -1,0 +1,5 @@
+kind: Fixed
+body: The workflow read of an issue with many questions and a long event log no longer rescans the log for each question or declared wait.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10529
