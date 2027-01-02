@@ -26,6 +26,20 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
   It builds a prosemirror-model schema from plain specs and parses and writes through `@milkdown/transformer`, and loads neither `@milkdown/core`, `@milkdown/utils` nor a Milkdown preset, so a page that draws Markdown takes no prosemirror-view.
 
+- The engine's file (`src/engine-bundle.ts`): the headless engine as one script for a bare JavaScript engine inside another process, such as V8 in a Go server.
+  It needs no global of a browser or of Node, and Dispatch's server runs it (`packages/envoy/internal/dispatch/editorengine`).
+  It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
+  The operations come from the modules that it lists in `MODULES`: `src/engine-host.ts` reads, writes and changes blocks, and `src/server-text-ops.ts` gives the server's reader and writer.
+
+- The server's reader and writer (`src/server-text.ts`): `createServerText` builds one headless engine with the writing settings of the server (`src/server-writing.ts`) and answers in the engine's nodes.
+  `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
+  Its writer leaves out a backslash in a word, and angle brackets around an address, that the text reads the same without (`src/bare-words.ts`), and writes a rule as `---`, because stored texts are spelled so.
+  The reading of each paragraph and heading in its place decides that, so the shared writer's settings stay as the page has them.
+  `readPieces` reads a text or a piece of one, says at which byte each block stands, and counts what the server's limits count (`src/markdown-counts.ts`).
+  It refuses each text that the server's Go code refuses (`src/server-refusals.ts`), because what Dispatch takes must not depend on which code reads it.
+  A rule that the block schema states stays in Go: there the answer names the typed block and its attributes as written.
+  `src/engine-host.ts` takes the same writing settings and the same reading of a part (`src/part-reading.ts`).
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
@@ -37,11 +51,46 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
-- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
+- The live editor and the headless engine take their Markdown writer's settings from one object (`markdownWriterSettings`, `src/markdown-writer.ts`), so a document is written alike wherever it is written, and neither names a handler of its own.
+  A paragraph, a heading or a table cell is written in two spellings: the plain one, which leaves text that ends in a space before a mark as it is, and the one with every escape.
+  The plain one goes out where the engines read both alike, or where it alone reads back as what the block holds, because stored texts hold it and the server's own spelling is nearer to it.
+  The escaped one goes out everywhere else, also where neither reads back whole and where the reading fails, since it loses less.
+  The two are read in their place alone (`src/trial-reading.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
+  The root handler notes those footnotes first, so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
+
+- The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
+  The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
+  A character that the writer codes is coded whole, never one of its two units (`src/coded-neighbours.ts`).
+
+- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/table-writer.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
+
+- A reader matches the references of a footnote with its definition by the characters that spell the name in the Markdown, before it decodes them.
+  So the writer spells one name in one way wherever it stands (`src/footnote-writer.ts`).
+
+- A Markdown table has no cell over several columns or rows.
+  The writer puts an empty cell in each place that such a cell covers, so each cell after it stays under its own heading (`src/table-writer.ts`).
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
+
+- The engine's file makes no block id.
+  A typed block's Markdown holds its id, so a typed block that brings none takes the next of the request's `ids`, and a call whose list is too short fails.
+  Every other block without an id comes back without one.
+
+- A position that the server's reader and writer answer counts the bytes of UTF-8 (`src/utf8-offsets.ts`), because Go counts bytes and JavaScript does not.
+  The writer takes each position while it writes (`src/written-blocks.ts`), so it holds where the text reads back otherwise too.
+
+- A change inside a long block costs what its piece costs, and gives what the whole block gives.
+  `src/engine-piece.ts` cuts one piece for each change that stands apart from the others, at spaces that the block's stored Markdown shows as they are, and the engine reads the written pieces back.
+  Where it finds no such space, or a piece reads otherwise, it takes the whole block.
+  `tests/engine-piece.test.ts` holds the two against each other.
+
+- Words of a long paragraph can be read and written without the rest of it (`src/stretch.ts`).
+  The caller cuts them out at blanks, and says which signs and marks stand in the rest of the paragraph.
+  They stand alone only where their stored text reads as their stored nodes and no sign in them can pair with one outside them, so what is read and written is what the whole paragraph gives.
+  Where that is not sure there is no answer, and the caller hands over the block: a doubt costs time, and never another text.
+  `src/upload-stretches.ts` is the operation for words that are sent, and `tests/stretch.test.ts` holds it against the whole block.
 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
@@ -79,6 +128,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
   The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- A copy's plain text holds the spaces at the two ends of the selection as spaces, and none at the other line ends, because the writer stores a space there as `&#x20;` and a person would read that code (`src/record-mark-copies.ts`).
 
 ## Decisions
 
@@ -183,7 +234,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 ## Build and deploy
 
-There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The entries have no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+`bun run build-engine-bundle --out <path>` builds the engine's file, which `exports` does not serve.
+`scripts/engine-answers.ts` writes what the engine's file answers under Bun, which the server compares with its own answers.
 The package is private.
 
 ## Where to start
