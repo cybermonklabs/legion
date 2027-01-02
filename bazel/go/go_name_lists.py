@@ -64,28 +64,31 @@ run in two, and stay green. This program holds the targets' lists, read from Baz
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 6. No test of a package runs whole in two Go test targets of the package that one CI selection runs
-   and that run it alike (run_alike): a part's `-test.run` names it whole, or a target with no
-   `-test.run` does not skip it, in each of them; a race target runs none of the tests that only a
-   plain run covers (rule 3). So a part's test that its package's own target does not skip, or that
+   and that run it alike (run_alike, clashing): a part's `-test.run` names it whole, or a target with
+   no `-test.run` does not skip it, in each of them; a race target runs none of the tests that only a
+   plain run covers (rule 3). A target that skips some of the test's subtests runs the rest, so it
+   counts beside a target that runs the test whole, but two such targets do not, as their skips may
+   share the subtests out. So a part's test that its package's own target does not skip, or that
    two parts name, fails. CI runs a target that is not opt_in and not tagged manual in one selection
    or two (ci_selections): the required ci job runs the small tests and the medium ones of
    .github/scripts/ci-required.py's GRAPH_TESTS that a change reaches, and Full CI the medium, large
    and enormous ones. So a small part may keep a test that a larger target of its package runs too
    (CONTRIBUTING.md, the issue key census), unless that target is a medium one of GRAPH_TESTS. Two
    targets run a test alike when their binaries build the same sources with the same race setting,
-   wrapper tag and gotags, the wrapper options that choose an earlier build, a declared runfile or a
-   tool are the same (runner_choices), their args are the same but for Go testing's own flags other
-   than -test.short and -test.fuzz (case_args), their tags that change what the test can reach or the
-   machine that runs it are the same (ENVIRONMENT_TAGS), the env their rules set for the test is the
-   same but for the case caps, arg count, runners and names of tool variables of the Bazel macros
-   (PLUMBING_ENV) and the Go runtime's tuning (TUNING_ENV), and their rules let them inherit the same
-   variables. A tool's own variables name the program the test runs, so they count. So parts that run
-   one test against another database, build, tool or case (an env variable, -test.short, fuzzing or a
-   flag of the test's own), in another sandbox or on another machine pass, and a part that differs
-   only by how many tests it runs at once, what it prints, its deadline, its garbage collector, its
-   runner or its scheduling tags does not. The shards of one target (`<name>_shard_<n>`) count as that
-   one target. A tagged wrapper with no `-test.run` runs only its tag's tests, which this check does
-   not list by tag, and a model's Go test is no target, so neither counts. The rule reads the packages
+   wrapper tag and gotags, the Dispatch launcher's options that choose an earlier build or a declared
+   runfile are the same (runner_choices), their args are the same but for Go testing's own flags
+   other than -test.short and -test.fuzz (case_args), their tags that change what the test can reach
+   or the machine that runs it are the same (ENVIRONMENT_TAGS), the env that their public route sets
+   for the test is the same but for the case caps, arg count, runners, PATH programs and names of
+   tool variables of the Bazel macros (PLUMBING_ENV), the Go runtime's tuning (TUNING_ENV) and the
+   tool variables, their rules let them inherit the same variables, and each tool variable that both
+   set names one program (clashing). So parts that run one test against another database, build,
+   program or case (an env variable, -test.short, fuzzing or a flag of the test's own), in another
+   sandbox or on another machine pass, and a part that differs only by how many tests it runs at
+   once, what it prints, its deadline, its garbage collector, its runner, a tool the other lacks or
+   its scheduling tags does not. The shards of one target (`<name>_shard_<n>`) count as that one
+   target. A tagged wrapper with no `-test.run` runs only its tag's tests, which this check does not
+   list by tag, and a model's Go test is no target, so neither counts. The rule reads the packages
    whose test names this check lists: a package that one of its targets gives a name flag
    (NAME_FLAGS), that holds a test groups file, or whose tests a model Go test runs.
 
@@ -985,6 +988,7 @@ def executable_label(word, package):
     return absolute(variable.group(1), package) if variable else None
 
 
+DISPATCH_LAUNCHER = "//packages/envoy/scripts:dispatch-build-test.sh"
 DISPATCH_OPTION_WIDTHS = {"--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2, "--tagged": 4, "--check": 2,
                           "--test": 2, "--guard": 2}
 
@@ -1011,12 +1015,12 @@ def service_executable_index(args, dispatch, package):
 
 def runner_choices(before) -> tuple:
     """The options of packages/envoy/scripts/dispatch-build-test.sh, among the words ahead of the inner Go
-    test, that choose what it runs against, each with its value, in order: the earlier build (--base-build),
-    a declared runfile (--declare) and a tool (--tool). The launcher reads its options up to the first word
-    that is none of them."""
+    test, that choose what it runs against, each with its value, in order: the earlier build (--base-build)
+    and a declared runfile (--declare). Its --tool only puts a program on PATH, as a tool does
+    (tool_variables). The launcher reads its options up to the first word that is none of them."""
     choices, at = [], 0
     while at < len(before) and (option := before[at]) in DISPATCH_OPTION_WIDTHS:
-        if option in ("--base-build", "--declare", "--tool") and at + 1 < len(before):
+        if option in ("--base-build", "--declare") and at + 1 < len(before):
             choices.append((option, before[at + 1]))
         at += DISPATCH_OPTION_WIDTHS[option]
     return tuple(choices)
@@ -1087,8 +1091,9 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
             variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
             wrapped_label = absolute(variable.group(1), package) if variable else None
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped_label, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY"),
+                             DISPATCH_LAUNCHER in {absolute(src, package) for src in srcs}))
+    for label, package, args, data, wrapped_label, model_binary, dispatch in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -1125,7 +1130,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
         tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag, route=route,
-                                      options=runner_choices(before))
+                                      options=runner_choices(before) if dispatch else ())
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1148,7 +1153,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         if with_tools:
             wrapped = executable_label(env_of(service_attrs).get("LEGION_WRAPPED_TEST", ""), service_package)
             sources = {wrapped}
-        dispatch = "//packages/envoy/scripts:dispatch-build-test.sh" in sources
+        dispatch = DISPATCH_LAUNCHER in sources
         wraps_go = dispatch or bool(sources & {"//bazel/go:wrapper.sh", "//bazel/go:service-test-run.sh"})
         if not held and not wraps_go and wrapped not in inners:
             continue
@@ -1203,7 +1208,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             if dispatch or not wraps_go:
                 args = named_test_args(before) + args
-            options = runner_choices(before)
+            options = runner_choices(before) if dispatch else ()
         route = ((label, "args"), (label, "data"), (label, "env"),
                  *(((label, "service"),) if kind == "timed_service_test" else ()),
                  (service_label, "test"), (service_label, "env"),
@@ -1269,12 +1274,12 @@ NO_TESTS = "^$"
 SHARD_SUFFIX = re.compile(r"_shard_\d+$")
 # The env that bazel/go/defs.bzl, bazel/go/test_pipeline.bzl and bazel/tools/defs.bzl write to set a run up: the case
 # caps, the count of a target's own args, the mark of a run from Bazel, the runner that execs the test (the service
-# runner, with-tools.sh, the wrapped test) and the names of the tools' variables. A tool's own variables are not here
-# (LEGION_TOOL_PATH, and each that LEGION_TOOL_FILES or LEGION_TOOL_DIRS names): they name the program a test runs, as
-# PGBIN names PostgreSQL 18 for postgresql_server and 17 for dispatch_script_postgres.
+# runner, with-tools.sh, the wrapped test), the programs put on PATH and the names of the tools' variables. Each tool
+# variable that LEGION_TOOL_FILES or LEGION_TOOL_DIRS names is held apart too (tool_variables).
 PLUMBING_ENV = frozenset({"LEGION_CASE_CAPS", "LEGION_CASE_CAP_CHECK", "LEGION_CASE_CAP_TARGET",
                           "LEGION_GO_TARGET_ARG_COUNT", "GO_TEST_RUN_FROM_BAZEL", "SERVICE_TEST_INNER",
-                          "SERVICE_TEST_TOOLS", "LEGION_WRAPPED_TEST", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"})
+                          "SERVICE_TEST_TOOLS", "LEGION_WRAPPED_TEST", "LEGION_TOOL_PATH", "LEGION_TOOL_FILES",
+                          "LEGION_TOOL_DIRS"})
 # The Go runtime's variables that tune a run, and rules_go's -test.v (GO_TEST_WRAP_TESTV): no case reads them.
 TUNING_ENV = frozenset({"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GO_TEST_WRAP_TESTV"})
 # The tags that change what a test can reach: the network, the host outside the sandbox, root in it, Docker, user
@@ -1325,27 +1330,55 @@ def case_args(args) -> tuple:
     return ("-test.short", *kept) if short else tuple(kept)
 
 
-def run_alike(graph, label: str, test: GoTest) -> tuple:
-    """What decides how the target `label`, the entry point of `test` with its args as the graph gives them,
-    runs a test that it runs whole, besides its name lists and the CI selections that run it (rule 6): its
-    package, the build of its binary, the wrapper options that choose what it runs against (runner_choices),
-    the words of its args that can change a case (case_args), its tags that change what the test can reach
-    (ENVIRONMENT_TAGS), the env that the rules on its route set for the test apart from PLUMBING_ENV and
-    TUNING_ENV, and the variables that those rules let it inherit. Two targets that give one answer run such a
-    test the same way."""
-    public = graph.rules[label].attrs
-    inner = graph.rules[test.binary].attrs if test.binary in graph.rules else {}
-    build = (test.race, test.tag, tuple(test.gotags), *(held_value(inner, name) for name in BUILD_ATTRIBUTES))
+def route_env(graph, label: str, test: GoTest) -> tuple:
+    """The env that the rules on the route of the target `label` set for `test`, and the variables that they let
+    it inherit. Bazel gives a test's env and env_inherit to the test it runs itself alone (bazel/go/defs.bzl), so
+    a wrapped binary's own count for nothing."""
     env, inherited = {}, set()
-    for owner in dict.fromkeys([test.binary, label, *(owner for owner, name in test.route if name == "env")]):
+    for owner in dict.fromkeys([label, *(owner for owner, name in test.route if name == "env")]):
         if owner in graph.rules:
             env.update(env_of(graph.rules[owner].attrs))
             inherited.update(strings(graph.rules[owner].attrs, "env_inherit"))
-    unread = PLUMBING_ENV | TUNING_ENV
+    return env, inherited
+
+
+def tool_variables(env: dict) -> dict:
+    """The variables of `env` that name a tool's program (bazel/tools/defs.bzl's tool_attributes), by name: each
+    that LEGION_TOOL_FILES or LEGION_TOOL_DIRS names."""
+    names = " ".join(env.get(name, "") for name in ("LEGION_TOOL_FILES", "LEGION_TOOL_DIRS")).split()
+    return {name: env[name] for name in names if name in env}
+
+
+def run_alike(graph, label: str, test: GoTest) -> tuple:
+    """What decides how the target `label`, the entry point of `test` with its args as the graph gives them,
+    runs a test that it runs whole, besides its name lists, the CI selections that run it and its tools (rule
+    6): its package, the build of its binary, the wrapper options that choose what it runs against
+    (runner_choices), the words of its args that can change a case (case_args), its tags that change what the
+    test can reach (ENVIRONMENT_TAGS), the env that the rules on its route set for the test (route_env) apart
+    from PLUMBING_ENV, TUNING_ENV and the tool variables, and the variables that those rules let it inherit."""
+    public = graph.rules[label].attrs
+    inner = graph.rules[test.binary].attrs if test.binary in graph.rules else {}
+    build = (test.race, test.tag, tuple(test.gotags), *(held_value(inner, name) for name in BUILD_ATTRIBUTES))
+    env, inherited = route_env(graph, label, test)
+    unread = PLUMBING_ENV | TUNING_ENV | tool_variables(env).keys()
     set_for_test = tuple(sorted((name, value) for name, value in env.items() if name not in unread))
     reach = tuple(sorted(ENVIRONMENT_TAGS.intersection(strings(public, "tags"))))
     return (test.package, build, test.options, case_args(test.args), reach, set_for_test,
             tuple(sorted(inherited)))
+
+
+def clashing(runs: dict) -> list:
+    """The targets of `runs` (label -> whether it runs the test whole, and its tool variables), each of which
+    runs one test alike with another of them (rule 6). Two targets clash when one of them runs the test whole,
+    as two that each skip some of its subtests may share the subtests out, and when each tool variable that
+    both set names one program, as PGBIN names PostgreSQL 18 for postgresql_server and 17 for
+    dispatch_script_postgres. A tool that one of them lacks does not keep them apart: a test that needs it fails
+    or skips without it, and one that does not need it runs the same."""
+    found = set()
+    for (one, (whole, tools)), (other, (other_whole, other_tools)) in itertools.combinations(sorted(runs.items()), 2):
+        if (whole or other_whole) and all(tools[name] == other_tools[name] for name in tools.keys() & other_tools):
+            found |= {one, other}
+    return sorted(found)
 
 
 def spelled_set(node, names: dict):
@@ -1378,11 +1411,12 @@ def graph_tests() -> frozenset:
     return frozenset(tests)
 
 
-def ci_selections(label: str, size: str, required_larger: frozenset) -> tuple:
-    """The CI selections that run the target `label` of `size` (rule 6): the required ci job runs the small
-    tests and the medium ones of GRAPH_TESTS (required_larger), and Full CI the medium, large and enormous
+def ci_selections(labels: set, size: str, required_larger: frozenset) -> tuple:
+    """The CI selections that run a target of `size` whose labels (its own, and its suite's for a shard) are
+    `labels` (rule 6): the required ci job runs the small tests and the medium ones of GRAPH_TESTS
+    (required_larger), which may name a suite or one of its shards, and Full CI the medium, large and enormous
     ones."""
-    required = size == "small" or (size == "medium" and label in required_larger)
+    required = size == "small" or (size == "medium" and bool(labels & required_larger))
     return (*((REQUIRED_JOB,) if required else ()), *((FULL_CI,) if size != "small" else ()))
 
 
@@ -2218,11 +2252,12 @@ def main() -> str | None:
         if run is None and test.tag is not None:
             continue
         base, way = re.sub(SHARD_SUFFIX, "", label), run_alike(graph, label, tests[label])
+        tools = tool_variables(route_env(graph, label, tests[label])[0])
         size = (held_value(graph.rules[label].attrs, "size") or ("medium",))[0]
-        chosen_by = ci_selections(base, size, required_larger)
-        if (base, way, chosen_by, run, skip) in counted:
+        chosen_by = ci_selections({label, base}, size, required_larger)
+        if (base, way, tuple(sorted(tools.items())), chosen_by, run, skip) in counted:
             continue
-        counted.add((base, way, chosen_by, run, skip))
+        counted.add((base, way, tuple(sorted(tools.items())), chosen_by, run, skip))
         if run is not None:
             names = whole_of.get(label, set())
         else:
@@ -2231,16 +2266,17 @@ def main() -> str | None:
             names = unskipped[test.package, skip]
         if test.race:
             names = names - plain_only.get(test.package, set())
+        partly = set(selections(skip, names)) if skip else set()
         for name in names:
             for selection in chosen_by:
-                runners.setdefault((selection, way, name), set()).add(base)
-    for (selection, (package, *_), name), labels in sorted(
+                runners.setdefault((selection, way, name), {})[base] = (name not in partly, tools)
+    for (selection, (package, *_), name), runs in sorted(
             runners.items(), key=lambda item: (item[0][1][0], item[0][2], item[0][0] != REQUIRED_JOB)):
-        if len(labels) > 1:
+        if len(labels := clashing(runs)) > 1:
             problems.append(f"//{package}: {name} runs whole in {len(labels)} Go test targets that {selection} runs "
-                            f"and that run it alike, {', '.join(sorted(labels))}, so that selection runs it "
-                            f"{len(labels)} times: leave it in one target's -test.run and skip it in the others (a "
-                            "part's list in its package's -test.skip)")
+                            f"and that run it alike, {', '.join(labels)}, so that selection runs it {len(labels)} "
+                            "times: leave it in one target's -test.run and skip it in the others (a part's list in "
+                            "its package's -test.skip)")
 
     return given.get("--findings")
 
