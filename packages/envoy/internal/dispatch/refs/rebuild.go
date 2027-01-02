@@ -62,9 +62,6 @@ func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Re
 			}
 		}
 	}
-	if _, err := pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'scope' and enqueued_at <= $1`, started); err != nil {
-		return report, fmt.Errorf("clear the scopes owed an index with the whole grammar: %w", err)
-	}
 	orphans, err := sweepOrphans(ctx, pool)
 	if err != nil {
 		return report, err
@@ -88,6 +85,9 @@ func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Re
 			return report, fmt.Errorf("mark every %s owed a block index: %w", mark.kind, err)
 		}
 		report.ItemsOwed += int(owed.RowsAffected())
+	}
+	if _, err := pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'scope' and enqueued_at <= $1`, started); err != nil {
+		return report, fmt.Errorf("clear the scopes owed an index with the whole grammar: %w", err)
 	}
 	if err := pool.QueryRow(ctx, `select count(*) from refs`).Scan(&report.Edges); err != nil {
 		return report, fmt.Errorf("count references: %w", err)

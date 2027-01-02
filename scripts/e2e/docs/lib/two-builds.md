@@ -24,7 +24,7 @@ Each item below names a function, then what it does.
 
 - `two_builds_prerequisites REFUSAL [CHECK…]`
 
-  makes these checks, in this order: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
+  makes these checks, in this order: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), whose host it keeps in `database_host`, the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
 - `two_builds_head_commit`

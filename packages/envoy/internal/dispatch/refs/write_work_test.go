@@ -153,6 +153,12 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
 	}
+	for _, table := range []string{"block_refs", "refs", "comment_block_refs"} {
+		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s disable trigger text_links_follow_insert,
+			disable trigger text_links_follow_update, disable trigger text_links_follow_delete`, table)); err != nil {
+			t.Fatalf("keep the links of %s out of text_links: %v", table, err)
+		}
+	}
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
 		createReferenceIssue(t, tx, "CORE-1", "CORE")

@@ -764,3 +764,47 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	}
 	requireNoRelayedFormsOwed(t, database.Pool, "after this build's block index of the comment")
 }
+
+func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedRefsGrammarIssue(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'A comment.');
+		insert into refs_grammar_owed (kind, id) values ('scope', gen_random_uuid());
+		create function refuse_the_mark() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the mark loses a deadlock' using errcode = 'deadlock_detected';
+		end $$;
+		create trigger refuse_the_mark before insert or update of owed_at on ask_block_state
+			for each statement execute function refuse_the_mark();
+	`); err != nil {
+		t.Fatalf("owe a scope and refuse the last mark: %v", err)
+	}
+	scopes := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from refs_grammar_owed where kind = 'scope'`).Scan(&count); err != nil {
+			t.Fatalf("count the scopes owed: %v", err)
+		}
+		return count
+	}
+
+	if _, err := RebuildAll(ctx, database.Pool, testOrigins); err == nil {
+		t.Fatal("rebuild-refs passes although its last mark fails")
+	}
+	if got := scopes(); got != 1 {
+		t.Fatalf("%d scopes are owed after a rebuild whose last mark failed, want the 1 that no mark replaces", got)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_the_mark on ask_block_state`); err != nil {
+		t.Fatalf("let the mark pass: %v", err)
+	}
+	if _, err := RebuildAll(ctx, database.Pool, testOrigins); err != nil {
+		t.Fatalf("rebuild-refs: %v", err)
+	}
+	if got := scopes(); got != 0 {
+		t.Fatalf("%d scopes are owed after a whole rebuild, want none", got)
+	}
+}
