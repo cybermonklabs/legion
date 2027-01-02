@@ -85,6 +85,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
+  readonly copyNote?: string;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -486,6 +487,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
+  copyNote,
   editing,
   draft,
   serves,
@@ -669,6 +671,14 @@ function TreeRowView({
               data-tree-refusal=""
             >
               {note}
+            </span>
+          )}
+          {copyNote === undefined ? null : (
+            <span
+              className="col-span-full min-w-0 py-1 text-xs font-semibold text-page-failed [overflow-wrap:anywhere]"
+              data-tree-copy-note=""
+            >
+              {copyNote}
             </span>
           )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
