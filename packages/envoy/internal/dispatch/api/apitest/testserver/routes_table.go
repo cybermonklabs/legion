@@ -40,7 +40,8 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"actor":` + actor + `,"held_messages":{"count":0}}`
 	case "POST /api/v2/markdown-round-trips":
 		return `{"actor":` + actor + `,"markdown":"probe"}`
-	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
+	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply",
+		"POST /api/v1/comments/{id}/direct-replies", "POST /api/v2/comments/{id}/direct-replies":
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	case "PUT /api/v2/issues/{key}/claim-plan":
 		body, _ := json.Marshal(TourClaimPlanBody())

@@ -231,6 +231,7 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
+	noSuggestionInADirectPost = "a post to one session, and an agent's answer to it, may suggest no replacement (direct_posts.go)"
 )
 
 var NoTextAtPath = map[string]map[string]string{
@@ -456,7 +457,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			}
 			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
 		}
-	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "comment.delivery", "handoff.recorded",
 		"issue.claim_plan_changed", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"milestone.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
@@ -559,8 +560,6 @@ var LoggedEventTexts = []string{
 	"issue.created payload.components.reason",
 	"issue.updated payload.components.reason",
 	"issue.updated payload.reason",
-	"message.answered payload.reply_block.text",
-	"message.answered payload.reply_body",
 }
 
 func ReplyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {

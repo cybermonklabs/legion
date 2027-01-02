@@ -1,6 +1,5 @@
 import type { PlannedStep, StepRecord } from "@legion/contracts";
-import { answeredText, isActiveRun, setModelText } from "@legion/contracts";
-import type { IssueRuns, IssueRunTask } from "@legion/contracts/dispatch-api-v2";
+import { answeredText, setModelText } from "@legion/contracts";
 import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
@@ -52,9 +51,9 @@ function stepLine(record: StepRecord): string {
     orDash(record.agent),
     orDash(record.model),
     orDash(record.started_at),
-    ...(isActiveRun(record)
+    ...(record.ended_at === null
       ? ["running", "running"]
-      : [orDash(record.ended_at), orDash(record.result)]),
+      : [record.ended_at, orDash(record.result)]),
     "set",
     orDash(setModelText(record)),
     "answered",
@@ -83,69 +82,16 @@ function variantLines(records: readonly StepRecord[]): string[] {
   return named === undefined ? [] : [`Experiment ${named.experiment}: variant ${named.variant}.`];
 }
 
-export interface TaskRuns extends Omit<IssueRunTask, "planned"> {
-  readonly planned?: IssueRunTask["planned"];
-  readonly steps: readonly StepRecord[];
-}
-
-function sortableStart({ started_at }: StepRecord): string {
-  return started_at?.replace("Z", "") ?? "";
-}
-
-function textOrder(left: string, right: string): number {
-  return Number(left > right) - Number(left < right);
-}
-
-function runOrder(left: StepRecord, right: StepRecord): number {
-  return (
-    left.generation - right.generation ||
-    textOrder(sortableStart(left), sortableStart(right)) ||
-    textOrder(left.id, right.id)
-  );
-}
-
-function runsByTask({ tasks, runs }: IssueRuns): TaskRuns[] {
-  const stepsOf = new Map<string, StepRecord[]>(tasks.map(({ task }) => [task, []]));
-  for (const run of [...runs].sort(runOrder)) {
-    const steps = stepsOf.get(run.task);
-    if (steps === undefined) stepsOf.set(run.task, [run]);
-    else steps.push(run);
-  }
-  const plan = new Map(tasks.map((task) => [task.task, task]));
-  return [...stepsOf].map(([task, steps]) => {
-    const { document = null, needs = null, planned = [] } = plan.get(task) ?? {};
-    return { task, document, needs, ...(planned.length === 0 ? {} : { planned }), steps };
-  });
-}
-
 export async function stepsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, issue } = context;
   const read = await client.listSteps(issue());
-  const tasks = runsByTask(read);
+  const tasks = read.tasks.map((task) => ({ ...task, steps: task.steps ?? [] }));
   const records = tasks.flatMap((task) => task.steps);
-  const claimTasks = read.claim_tasks ?? [];
-  const claim = claimTasks[0]?.claim_plan;
-  if (claim != null) {
-    const outline = claimTasks.map((task) =>
-      taskLine(task.task, task.needs ?? null, task.planned ?? [])
-    );
-    return {
-      text: [
-        read.issue,
-        `Claim plan v${claim.version}`,
-        ...outline,
-        ...(records.length === 0
-          ? []
-          : ["Earlier runs", ...variantLines(records), ...records.map(stepLine)]),
-      ].join("\n"),
-      details: { issue: read.issue, tasks: [...claimTasks, ...tasks] },
-    };
-  }
   const lines = tasks.flatMap((task) => {
     const runs = task.steps.map(stepLine);
     const planned = task.planned ?? [];
     if (planned.length === 0) return runs;
-    return [taskLine(task.task, task.needs, planned), ...runs];
+    return [taskLine(task.task, task.needs ?? null, planned), ...runs];
   });
   return {
     text: [
