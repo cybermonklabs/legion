@@ -1292,10 +1292,12 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('ALSO', 'Public too', 'alice', 'alice', 'public', 'acme/also'),
 			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/old'),
 			('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/new'),
 			('HUSH', 'Hidden too', 'alice', 'alice', 'private', 'acme/closed')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('ALSO-1', 'ALSO', 1, 'Public work too', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
@@ -1311,6 +1313,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
 			('HIDE-1', 'https://github.com/acme/is/pull/7', 'url'),
 			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
+			('ALSO-1', 'https://github.com/acme/shut/pull/15', 'url'),
 			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
 			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
 		`insert into github_repository_observations
@@ -1351,6 +1354,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
 		{"acme/shown", 9, "", false},
+		{"acme/shown", 15, "PUB-1", true},
 		{"acme/quiet", 9, "", false},
 		{"acme/before", 7, "PUB-1", true},
 	} {
@@ -1369,7 +1373,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the fixture: %v", err)
 	}
-	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}, "acme/before": {7}} {
+	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}, "acme/shown": {15}, "acme/before": {7}} {
 		storetest.StoreWholeRead(t, database.Pool, repo, numbers...)
 	}
 	hidden := GitHubItemUse{Hidden: true}
@@ -1379,6 +1383,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		"of an issue the outsider sees":                             unlinked,
 		"of a repository that GitHub answered for under both names": linked,
 		"linked by a hidden issue under the old name":               linked,
+		"that another project links under the old name":             linked,
 		"a branch of an issue the outsider sees, by the new name":   unlinked,
 	}
 	items := []struct {
@@ -1406,6 +1411,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"not stored, where a hidden project alone uses a repository whose last name is unknown, by the other name", PullRequestKey{Repo: "acme/still", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
 		{"not stored, where a hidden project uses the other name of such a repository and the outsider's the asked one", PullRequestKey{Repo: "acme/later", Number: 10}, GitHubItemUse{}, nil},
 		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
+		{"that another project links under the old name", PullRequestKey{Repo: "acme/shown", Number: 15}, GitHubItemUse{}, []string{"ALSO", "PUB"}},
 		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
 		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
 	}
@@ -1434,9 +1440,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		return answer
 	}
 	for _, reader := range []struct{ everyProject, unfilled bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
-		everyProject, sees := reader.everyProject, []string{"PUB"}
+		everyProject, sees := reader.everyProject, []string{"ALSO", "PUB"}
 		if everyProject {
-			sees = []string{"HIDE", "HUSH", "PUB"}
+			sees = []string{"ALSO", "HIDE", "HUSH", "PUB"}
 		}
 		if reader.unfilled && !everyProject {
 			exec(`delete from pull_request_item_claim_marks`)

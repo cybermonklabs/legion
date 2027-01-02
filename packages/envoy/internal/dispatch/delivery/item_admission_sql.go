@@ -24,8 +24,7 @@ func pullRequestItemDecisionQuery(observed string) string {
 		from metadata m
 	)
 	select d.hidden, not d.hidden and d.unknown_kind as unobserved_kind,
-		case when d.hidden or d.unknown_kind then '{}'::text[]
-			when c.unread then array['*']::text[] || d.projects
+		case when c.unread then array['*']::text[] || d.projects
 			else d.projects end as target_project_keys
 	from decision d`
 }

@@ -33,6 +33,7 @@ func TestALinkInAnUnusualFormIsStoredBehindItsUsualAddress(t *testing.T) {
 		"https://github.com/acme/web.git/pull/12.diff":                        "acme/web/pull/12",
 		"https://github.com/acme/other/../web/pull/12":                        "acme/web/pull/12",
 		"https://github.com/acme/web/pull/12//../../34":                       "acme/web/pull/34",
+		"https://github.com/acme/web/pull/12/../../issues/12":                 "acme/web/issues/12",
 		"https://\uff27ithub.com/acme/web/pull/12":                            "acme/web/pull/12",
 		"  https://github.com/acme/web/pull/12.diff ":                         "acme/web/pull/12",
 	} {
