@@ -81,16 +81,18 @@ func backlogMsgID(p backlogPlan) string {
 }
 
 func runBacklog(args []string) error {
-	fs := flag.NewFlagSet("backlog", flag.ExitOnError)
+	fs := newCommandFlagSet("backlog", flag.ExitOnError)
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
-	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
-	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")
+	natsURL := fs.String("nats", "", "the stack's own NATS URL, which is the default; any other is refused")
+	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...; required)")
 	per := fs.Int("per", 1, "envelopes per session")
 	over := fs.Duration("over", 25*time.Second, "spread the publishes evenly over this time")
 	idBase := fs.Int64("id-base", backlogIDBase, "event id of the first envelope")
 	out := fs.String("out", "", "write the summary here as well as to stdout")
 	wait := fs.Duration("ack-wait", 60*time.Second, "how long to wait for the acknowledgements once every envelope is sent")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *sessions <= 0 || *per <= 0 {
 		return fmt.Errorf("-sessions and -per are required and must be above 0")
 	}
@@ -144,6 +146,7 @@ func backlogTarget(stackPath, given string) (url, monURL, name string, err error
 		}
 		return "", "", "", fmt.Errorf("read stack: %w", err)
 	}
+	warnRetiredStackKeys(stackPath, st)
 	url = fmt.Sprintf("nats://127.0.0.1:%d", st.Ports.NATS)
 	if given != "" && given != url {
 		return "", "", "", fmt.Errorf("-nats %s is not the NATS of the stack in %s (%s); a backlog run publishes to the sessions' own subjects, so it is refused",

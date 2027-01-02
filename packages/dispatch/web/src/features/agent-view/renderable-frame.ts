@@ -1,8 +1,16 @@
-import type { AgentStreamCommand, AgentStreamFrame } from "@legion/contracts";
+import type {
+  AgentStreamAuthor,
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamPart,
+  AgentStreamSendState,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  isAgentStreamPlanFrame,
+  isAgentStreamSubagentsFrame,
   isAgentStreamTurnFrame,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
@@ -13,6 +21,41 @@ const COMMAND_SOURCES: Record<AgentStreamCommand["source"], true> = {
   prompt: true,
   skill: true,
 };
+
+const PART_TYPES: Record<AgentStreamPart["type"], true> = {
+  reasoning: true,
+  text: true,
+  "tool-call": true,
+};
+
+const AUTHOR_KINDS: Record<AgentStreamAuthor["kind"], true> = {
+  session: true,
+  system: true,
+  user: true,
+};
+
+function isAuthor(author: unknown): author is AgentStreamAuthor {
+  return (
+    typeof author === "object" &&
+    author !== null &&
+    "id" in author &&
+    typeof author.id === "string" &&
+    "kind" in author &&
+    typeof author.kind === "string" &&
+    Object.hasOwn(AUTHOR_KINDS, author.kind)
+  );
+}
+
+function isSendState(state: unknown): state is AgentStreamSendState {
+  if (typeof state !== "object" || state === null || !("name" in state)) return false;
+  if (state.name !== "refused") return state.name === "waiting" || state.name === "dropped";
+  return (
+    "reason" in state &&
+    typeof state.reason === "string" &&
+    state.reason.length <=
+      AGENT_STREAM_LIMITS.stopReasonChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
 
 function isCommand(command: unknown): command is AgentStreamCommand {
   if (typeof command !== "object" || command === null) return false;
@@ -84,6 +127,8 @@ export function isRenderableFrame(
     return false;
   }
   if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
+  if (frame.kind === "plan") return isAgentStreamPlanFrame(frame);
+  if (frame.kind === "subagents") return isAgentStreamSubagentsFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -128,6 +173,8 @@ export function isRenderableFrame(
   ) {
     return false;
   }
+  if (message.author !== undefined && !isAuthor(message.author)) return false;
+  if (message.state !== undefined && !isSendState(message.state)) return false;
   if (!Array.isArray(message.parts)) return false;
   return message.parts.every((part) => {
     if (typeof part !== "object" || part === null) return false;
@@ -140,7 +187,35 @@ export function isRenderableFrame(
       message.role === "assistant" &&
       typeof part.toolCallId === "string" &&
       typeof part.toolName === "string" &&
-      typeof part.argsText === "string"
+      typeof part.argsText === "string" &&
+      (part.title === undefined || typeof part.title === "string")
     );
   });
+}
+
+function isUnknownPart(part: unknown): boolean {
+  return (
+    typeof part === "object" &&
+    part !== null &&
+    "type" in part &&
+    typeof part.type === "string" &&
+    !Object.hasOwn(PART_TYPES, part.type)
+  );
+}
+
+function withoutUnknownParts(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("message" in value)) return value;
+  const { message } = value;
+  if (typeof message !== "object" || message === null || !("parts" in message)) return value;
+  const { parts } = message;
+  if (!Array.isArray(parts) || !parts.some(isUnknownPart)) return value;
+  const known = parts.filter((part) => !isUnknownPart(part));
+  return known.length === 0 ? value : { ...value, message: { ...message, parts: known } };
+}
+
+export function readRenderableFrame(
+  value: unknown
+): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
+  const frame = withoutUnknownParts(value);
+  return isRenderableFrame(frame) ? frame : undefined;
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -37,16 +38,17 @@ type controllerKeeper struct {
 	backoff                time.Duration
 	release                *projectRelease
 	heldLogged, heldReason string
-	turnBound              time.Duration
 	confirm                func(ctx context.Context, c supervise.Claim) error
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
 	ticks                  <-chan time.Time
+	reads                  *appauth.LaunchReads
+	queued                 bool
+	byCommand              *controllerByCommand
 }
 
-func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
-	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst,
-		turnBound: turnBound}
+func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
+	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst}
 }
 
 func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store) {
@@ -82,15 +84,28 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
 		}
+		var opened <-chan struct{}
+		var again <-chan time.Time
+		if k.byCommand != nil {
+			opened = k.byCommand.opened
+			if k.byCommand.again > 0 {
+				again = time.After(k.byCommand.again)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+		case <-opened:
+		case <-again:
 		}
 	}
 }
 
 func (k *controllerKeeper) keep() error {
+	if k.byCommand != nil {
+		k.byCommand.again = 0
+	}
 	if k.release.held() {
 		return nil
 	}
@@ -106,15 +121,23 @@ func (k *controllerKeeper) keep() error {
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
 	}
+	if k.byCommand != nil {
+		k.byCommand.look(m.Claim())
+	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed {
+	wasQueued := k.queued
+	k.queued = state == supervise.StateQueued
+	if !supervise.IsGone(state) {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
+		if created || !wasQueued {
+			k.reads.Spawn()
+		}
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -131,18 +154,25 @@ func (k *controllerKeeper) keep() error {
 		retrying := []any{"claim", token, "state", state, "nextRetryAt", k.retryAt}
 		if k.heldReason != "" {
 			retrying = append(retrying, "reason", k.heldReason)
+		} else if parked := k.reads.Parked(); parked != "" {
+			retrying = append(retrying, "reason", parked)
 		}
 		k.log.Warn("controller: retrying the daemon's controller", retrying...)
+		k.reads.Relaunch()
 		request = supervise.RequestRetry{Claim: token}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
-		return k.mind(ctx, m)
+		k.reads.Running()
+		return errors.Join(k.openByCommand(ctx, m), k.compareProfile(ctx, m))
 	default:
 		return nil
 	}
 	err = m.Handle(ctx, request)
-	if retry, ok := request.(supervise.RequestRetry); ok && !retry.FreshSession && supervise.IsSessionHeldElsewhere(err) {
+	if supervise.IsSessionHeldElsewhere(err) {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
+		if state == supervise.StateQueued {
+			request = supervise.RequestFreshSession{Claim: token, By: supervise.AskedByDaemon}
+		}
 		err = m.Handle(ctx, request)
 	}
 	var refusedLookup *notify.RoleLookupRefused
@@ -153,7 +183,7 @@ func (k *controllerKeeper) keep() error {
 			"status", unreadableLookup.Status)
 		return nil
 	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits for the Envoy listener to free its role, or to answer who holds it", token, err)
+		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits until its role is free, or until an answer says who holds it", token, err)
 		return nil
 	case err != nil && errors.As(err, &refusedLookup):
 		k.held(slog.LevelError, "controller: the retry of the daemon's controller is refused: the Envoy listener refuses the lookup of its role's holder", token, err,
@@ -180,14 +210,17 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 func (k *controllerKeeper) ready(c supervise.Claim) {
 	m, ok := k.supervisor.Machine(c.Token)
-	if !ok {
+	if !ok || m.TakesTasksByCommand() {
 		return
 	}
 	k.confirmLaunch(c)
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, ClaimGeneration: c.Generation,
+		Task: ControllerStartMessage})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
+	case errors.Is(err, claim.StaleGeneration):
+		k.log.Info("controller: the claim began another generation before its start message, which went nowhere", "claim", c.Token, "generation", c.Generation)
 	case errors.Is(err, supervise.ErrDeliveryPending):
 		k.log.Info("controller: the start message waits behind the controller's pending delivery", "claim", c.Token)
 	case errors.As(err, &refused):
@@ -266,16 +299,18 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
-func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
-	return controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log,
-	})
+func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
+	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
+	if p.roleService != nil {
+		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
+	}
+	return controller.NewProber(options)
 }
 
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
 	launched := cfg.ControllerLaunch == config.ControllerLaunchDaemon
 	log = log.With("mode", string(cfg.ControllerLaunch))
-	prober := controllerProber(cfg, p, log)
+	prober := controllerProber(cfg, p, st.Pool(), log)
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()
 	var logged time.Time

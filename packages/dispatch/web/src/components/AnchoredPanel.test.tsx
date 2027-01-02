@@ -1,16 +1,81 @@
 import { expect, spyOn, test } from "bun:test";
+import { DialogPopup, Popover, PopoverPopup, Dialog as SharedDialog } from "@legion/design/ui";
 // biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { layOutPanel, stacked } from "../__tests__/scroll-box";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
-import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
+import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
+import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
+import { AnchoredPanel } from "./AnchoredPanel";
+import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
+import { KeymapProvider } from "./KeymapProvider";
+import { PanelPopover } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
+import { PanelTrigger } from "./PanelTrigger";
+
+function LayeredPanel() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={anchor} type="button">
+        Labels
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Labels"
+          onDismiss={() => setOpen(false)}
+          role="dialog"
+        >
+          <button type="button">Bug</button>
+        </AnchoredPanel>
+      ) : null}
+    </>
+  );
+}
+
+test("a panel lies on the layer of the design package's popups, and on the layer above its modal dialog when it opens inside one", async () => {
+  const user = userEvent.setup();
+  const layers: Record<string, string> = {};
+  for (const [place, page] of [
+    ["on the page", <LayeredPanel key="page" />],
+    [
+      "in a popover",
+      <Popover key="popover" open>
+        <PopoverPopup aria-label="Filter">
+          <LayeredPanel />
+        </PopoverPopup>
+      </Popover>,
+    ],
+    [
+      "in a modal dialog",
+      <SharedDialog key="dialog" open>
+        <DialogPopup aria-label="Edit">
+          <LayeredPanel />
+        </DialogPopup>
+      </SharedDialog>,
+    ],
+  ] as const) {
+    const view = render(page);
+    try {
+      await user.click(screen.getByRole("button", { name: "Labels" }));
+      layers[place] = screen.getByRole("dialog", { name: "Labels" }).style.zIndex;
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(layers).toEqual({
+    "in a modal dialog": "var(--layer-popup-in-modal)",
+    "in a popover": "var(--layer-popup)",
+    "on the page": "var(--layer-popup)",
+  });
+});
 
 function Page({ taken }: { taken: string[] }) {
   const [open, setOpen] = useState(false);
@@ -215,17 +280,30 @@ test("a press outside on a control that stops it from propagating still closes t
   }
 });
 
+const PANEL_KINDS = ["drawn by hand", "of the design package"] as const;
+
+const PanelKind = createContext<(typeof PANEL_KINDS)[number]>("drawn by hand");
+
 function OpenPanel({
   children,
   label,
+  onDismiss,
   opened = false,
 }: {
   children: ReactNode;
   label: string;
+  onDismiss?: (how: PanelDismissal) => void;
   opened?: boolean;
 }) {
   const [open, setOpen] = useState(opened);
   const anchor = useRef<HTMLButtonElement>(null);
+  if (useContext(PanelKind) === "of the design package") {
+    return (
+      <PanelTrigger label={label} onOpenChange={setOpen} open={open}>
+        {() => children}
+      </PanelTrigger>
+    );
+  }
   return (
     <>
       <button onClick={() => setOpen(true)} ref={anchor} type="button">
@@ -236,7 +314,10 @@ function OpenPanel({
           anchorRef={anchor}
           className=""
           label={label}
-          onDismiss={() => setOpen(false)}
+          onDismiss={(how) => {
+            onDismiss?.(how);
+            setOpen(false);
+          }}
           role="dialog"
         >
           {children}
@@ -273,9 +354,7 @@ function Dialog({
 }
 
 function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }) {
-  const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
-  const anchor = useRef<HTMLButtonElement>(null);
   useKeymap("global", [
     {
       effect: "moves the reader",
@@ -288,60 +367,50 @@ function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }
   ]);
   return (
     <>
-      <button onClick={() => setOpen(true)} ref={anchor} type="button">
-        Filters
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label="Filters"
-          onDismiss={(how) => {
-            dismissals.push(how);
-            setOpen(false);
-          }}
-          role="dialog"
-        >
-          {buttons(["Assignee", "Status"])}
-        </AnchoredPanel>
-      ) : null}
+      <OpenPanel label="Filters" onDismiss={(how) => dismissals.push(how)}>
+        {buttons(["Assignee", "Status"])}
+      </OpenPanel>
       {searching ? <Dialog label="Search" onClose={() => setSearching(false)} /> : null}
     </>
   );
 }
 
-test("a dialog a key opens with the focus in an open panel closes the panel first, and Escape then closes the dialog alone and puts the focus on the panel's trigger", async () => {
-  const user = userEvent.setup();
-  const dismissals: PanelDismissal[] = [];
-  const view = render(
-    <KeymapProvider>
-      <PanelUnderTheSearchKey dismissals={dismissals} />
-    </KeymapProvider>
-  );
-  try {
-    const trigger = screen.getByRole("button", { name: "Filters" });
-    await user.click(trigger);
-    expect(screen.getByRole("button", { name: "Assignee" })).toHaveFocus();
-    const mod = MOD_KEY_LABEL === "⌘" ? "Meta" : "Control";
-    await user.keyboard(`{${mod}>}k{/${mod}}`);
-    expect(screen.queryByRole("dialog", { name: "Filters" }), "the panel stayed open").toBeNull();
-    expect(dismissals).toEqual(["dialog"]);
-    const search = screen.getByRole("dialog", { name: "Search" });
-    await waitFor(() => expect(within(search).getByRole("textbox")).toHaveFocus());
+for (const kind of PANEL_KINDS) {
+  test(`a dialog a key opens with the focus in an open panel ${kind} closes the panel first, and Escape then closes the dialog alone and puts the focus on the panel's trigger`, async () => {
+    const user = userEvent.setup();
+    const dismissals: PanelDismissal[] = [];
+    const view = render(
+      <KeymapProvider>
+        <PanelKind.Provider value={kind}>
+          <PanelUnderTheSearchKey dismissals={dismissals} />
+        </PanelKind.Provider>
+      </KeymapProvider>
+    );
+    try {
+      const trigger = screen.getByRole("button", { name: "Filters" });
+      await user.click(trigger);
+      expect(screen.getByRole("button", { name: "Assignee" })).toHaveFocus();
+      const mod = MOD_KEY_LABEL === "⌘" ? "Meta" : "Control";
+      await user.keyboard(`{${mod}>}k{/${mod}}`);
+      expect(screen.queryByRole("dialog", { name: "Filters" }), "the panel stayed open").toBeNull();
+      if (kind === "drawn by hand") expect(dismissals).toEqual(["dialog"]);
+      const search = screen.getByRole("dialog", { name: "Search" });
+      await waitFor(() => expect(within(search).getByRole("textbox")).toHaveFocus());
 
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByRole("dialog", { name: "Search" }),
-      "Escape left the dialog open"
-    ).toBeNull();
-    expect(
-      trigger,
-      `the dialog gave the focus to ${document.activeElement?.tagName}`
-    ).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
+      await user.keyboard("{Escape}");
+      expect(
+        screen.queryByRole("dialog", { name: "Search" }),
+        "Escape left the dialog open"
+      ).toBeNull();
+      expect(
+        trigger,
+        `the dialog gave the focus to ${document.activeElement?.tagName}`
+      ).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 function SheetWithItsLists() {
   const [open, setOpen] = useState(false);
@@ -438,78 +507,86 @@ function DueChoices() {
   );
 }
 
-test("a dialog drawn inside a panel's own element closes neither that panel, nor a panel opened from inside it, nor the panel it was opened from", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <KeymapProvider>
-      <OpenPanel label="Filters">
-        <OpenPanel label="Due">
-          <DueChoices />
-        </OpenPanel>
-      </OpenPanel>
-    </KeymapProvider>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Filters" }));
-    await user.click(screen.getByRole("button", { name: "Due" }));
-    await user.click(screen.getByRole("button", { name: "Time" }));
-    await user.click(screen.getByRole("button", { name: "Pick a date" }));
-    const due = screen.getByRole("dialog", { name: "Due" });
-    expect(due.contains(screen.getByRole("dialog", { name: "Calendar" }))).toBe(true);
-    const open = ["Filters", "Due", "Time"].filter(
-      (name) => screen.queryByRole("dialog", { name }) !== null
+for (const kind of PANEL_KINDS) {
+  test(`a dialog drawn inside a panel's own element, a panel ${kind}, closes neither that panel, nor a panel opened from inside it, nor the panel it was opened from`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <PanelKind.Provider value={kind}>
+          <OpenPanel label="Filters">
+            <OpenPanel label="Due">
+              <DueChoices />
+            </OpenPanel>
+          </OpenPanel>
+        </PanelKind.Provider>
+      </KeymapProvider>
     );
-    expect(open, "the panels left open as the date picker opened").toEqual([
-      "Filters",
-      "Due",
-      "Time",
-    ]);
-  } finally {
-    view.unmount();
-  }
-});
+    try {
+      await user.click(screen.getByRole("button", { name: "Filters" }));
+      await user.click(screen.getByRole("button", { name: "Due" }));
+      await user.click(screen.getByRole("button", { name: "Time" }));
+      await user.click(screen.getByRole("button", { name: "Pick a date" }));
+      const due = screen.getByRole("dialog", { name: "Due" });
+      expect(due.contains(screen.getByRole("dialog", { name: "Calendar" }))).toBe(true);
+      const open = ["Filters", "Due", "Time"].filter(
+        (name) => screen.queryByRole("dialog", { name }) !== null
+      );
+      expect(open, "the panels left open as the date picker opened").toEqual([
+        "Filters",
+        "Due",
+        "Time",
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
-test("Escape in a dialog drawn inside a panel's own element closes the dialog alone, and every panel stays open", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <KeymapProvider>
-      <OpenPanel label="Filters">
-        <OpenPanel label="Due">
-          <DueChoices />
-        </OpenPanel>
-      </OpenPanel>
-    </KeymapProvider>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Filters" }));
-    await user.click(screen.getByRole("button", { name: "Due" }));
-    await user.click(screen.getByRole("button", { name: "Time" }));
-    const pick = screen.getByRole("button", { name: "Pick a date" });
-    await user.click(pick);
-    const calendar = screen.getByRole("dialog", { name: "Calendar" });
-    await waitFor(() => expect(within(calendar).getByRole("textbox")).toHaveFocus());
-
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByRole("dialog", { name: "Calendar" }),
-      "Escape left the date picker open"
-    ).toBeNull();
-    const open = ["Filters", "Due", "Time"].filter(
-      (name) => screen.queryByRole("dialog", { name }) !== null
+for (const kind of PANEL_KINDS) {
+  test(`Escape in a dialog drawn inside a panel's own element, a panel ${kind}, closes the dialog alone, and every panel stays open`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <PanelKind.Provider value={kind}>
+          <OpenPanel label="Filters">
+            <OpenPanel label="Due">
+              <DueChoices />
+            </OpenPanel>
+          </OpenPanel>
+        </PanelKind.Provider>
+      </KeymapProvider>
     );
-    expect(open, "the panels left open by the date picker's Escape").toEqual([
-      "Filters",
-      "Due",
-      "Time",
-    ]);
-    expect(
-      pick,
-      `the date picker gave the focus to ${document.activeElement?.tagName}`
-    ).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
+    try {
+      await user.click(screen.getByRole("button", { name: "Filters" }));
+      await user.click(screen.getByRole("button", { name: "Due" }));
+      await user.click(screen.getByRole("button", { name: "Time" }));
+      const pick = screen.getByRole("button", { name: "Pick a date" });
+      await user.click(pick);
+      const calendar = screen.getByRole("dialog", { name: "Calendar" });
+      await waitFor(() => expect(within(calendar).getByRole("textbox")).toHaveFocus());
+
+      await user.keyboard("{Escape}");
+      expect(
+        screen.queryByRole("dialog", { name: "Calendar" }),
+        "Escape left the date picker open"
+      ).toBeNull();
+      const open = ["Filters", "Due", "Time"].filter(
+        (name) => screen.queryByRole("dialog", { name }) !== null
+      );
+      expect(open, "the panels left open by the date picker's Escape").toEqual([
+        "Filters",
+        "Due",
+        "Time",
+      ]);
+      expect(
+        pick,
+        `the date picker gave the focus to ${document.activeElement?.tagName}`
+      ).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 function DueAtOnce() {
   const [both, setBoth] = useState(false);
@@ -555,45 +632,15 @@ test("a panel opened in the commit that opens a dialog drawn inside the panel it
 });
 
 // If this test fails because it is brittle, delete it.
-test("a control a pointer press focuses in a panel scrolls nothing while the press is down, and a key's focus after it still shows its control whole", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <OpenPanel label="Filters">
-      {buttons(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"])}
-    </OpenPanel>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Filters" }));
-    const panel = screen.getByRole("dialog", { name: "Filters" });
-    layOutPanel(panel, 320, stacked(within(panel).getAllByRole("button")));
-    const delta = screen.getByRole("button", { name: "Delta" });
-    await user.pointer({ keys: "[MouseLeft>]", target: delta });
-    expect([document.activeElement?.textContent, panel.scrollTop]).toEqual(["Delta", 0]);
-    await user.pointer({ keys: "[/MouseLeft]", target: delta });
-    await user.tab();
-    expect([document.activeElement?.textContent, panel.scrollTop]).toEqual(["Epsilon", 62]);
-  } finally {
-    view.unmount();
-  }
-});
-
-for (const [ending, end] of [
-  // user-event has no form for a press the browser cancels.
-  ["its pointercancel", (target: HTMLElement) => fireEvent.pointerCancel(target)],
-  // user-event has no form for a context menu that takes the press's release.
-  ["its context menu", (target: HTMLElement) => fireEvent.contextMenu(target)],
-  // user-event has no form for a drag, and so none for a drag's end.
-  ["its drag's end", (target: HTMLElement) => fireEvent.dragEnd(target)],
-  // user-event has no form for the window losing the focus.
-  ["the window's blur", () => fireEvent.blur(window)],
-] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a pointer press in a panel that ends at ${ending} lets a key's focus after it show its control whole`, async () => {
+for (const kind of PANEL_KINDS) {
+  test(`a control a pointer press focuses in a panel ${kind} scrolls nothing while the press is down, and a key's focus after it still shows its control whole`, async () => {
     const user = userEvent.setup();
     const view = render(
-      <OpenPanel label="Filters">
-        {buttons(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"])}
-      </OpenPanel>
+      <PanelKind.Provider value={kind}>
+        <OpenPanel label="Filters">
+          {buttons(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"])}
+        </OpenPanel>
+      </PanelKind.Provider>
     );
     try {
       await user.click(screen.getByRole("button", { name: "Filters" }));
@@ -601,7 +648,8 @@ for (const [ending, end] of [
       layOutPanel(panel, 320, stacked(within(panel).getAllByRole("button")));
       const delta = screen.getByRole("button", { name: "Delta" });
       await user.pointer({ keys: "[MouseLeft>]", target: delta });
-      act(() => end(delta));
+      expect([document.activeElement?.textContent, panel.scrollTop]).toEqual(["Delta", 0]);
+      await user.pointer({ keys: "[/MouseLeft]", target: delta });
       await user.tab();
       expect([document.activeElement?.textContent, panel.scrollTop]).toEqual(["Epsilon", 62]);
     } finally {
@@ -610,53 +658,93 @@ for (const [ending, end] of [
   });
 }
 
-// If this test fails because it is brittle, delete it.
-test("a control in a scroll box of its own inside the panel: the panel scrolls the least that shows whole what that box shows of it, and nothing for one that box shows none of", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <OpenPanel label="Filters">
-      {buttons(["Before", "Middle"])}
-      <div data-testid="scroll-box" style={{ overflowY: "auto" }}>
-        {buttons(["First", "Second", "Third", "Fourth"])}
-      </div>
-      {buttons(["After"])}
-    </OpenPanel>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Filters" }));
-    const panel = screen.getByRole("dialog", { name: "Filters" });
-    const box = screen.getByTestId("scroll-box");
-    const [before, middle, first, second, third, fourth, after] =
-      within(panel).getAllByRole("button");
-    Object.defineProperty(box, "clientHeight", { configurable: true, get: () => 120 });
-    layOutPanel(panel, 292, [
-      [before, 8, 44],
-      [middle, 60, 44],
-      [box, 112, 120],
-      [first, 112, 44],
-      [second, 164, 44],
-      [third, 216, 44],
-      [fourth, 268, 44],
-      [after, 240, 44],
-    ]);
-    expect(before).toHaveFocus();
-    const walked: [string, number][] = [];
-    for (let press = 0; press < 6; press += 1) {
-      await user.tab();
-      walked.push([document.activeElement?.textContent ?? "nothing", panel.scrollTop]);
-    }
-    expect(walked).toEqual([
-      ["Middle", 0],
-      ["First", 0],
-      ["Second", 10],
-      ["Third", 34],
-      ["Fourth", 34],
-      ["After", 86],
-    ]);
-  } finally {
-    view.unmount();
+for (const kind of PANEL_KINDS)
+  for (const [ending, end] of [
+    // user-event has no form for a press the browser cancels.
+    ["its pointercancel", (target: HTMLElement) => fireEvent.pointerCancel(target)],
+    // user-event has no form for a context menu that takes the press's release.
+    ["its context menu", (target: HTMLElement) => fireEvent.contextMenu(target)],
+    // user-event has no form for a drag, and so none for a drag's end.
+    ["its drag's end", (target: HTMLElement) => fireEvent.dragEnd(target)],
+    // user-event has no form for the window losing the focus.
+    ["the window's blur", () => fireEvent.blur(window)],
+  ] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`a pointer press in a panel ${kind} that ends at ${ending} lets a key's focus after it show its control whole`, async () => {
+      const user = userEvent.setup();
+      const view = render(
+        <PanelKind.Provider value={kind}>
+          <OpenPanel label="Filters">
+            {buttons(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"])}
+          </OpenPanel>
+        </PanelKind.Provider>
+      );
+      try {
+        await user.click(screen.getByRole("button", { name: "Filters" }));
+        const panel = screen.getByRole("dialog", { name: "Filters" });
+        layOutPanel(panel, 320, stacked(within(panel).getAllByRole("button")));
+        const delta = screen.getByRole("button", { name: "Delta" });
+        await user.pointer({ keys: "[MouseLeft>]", target: delta });
+        act(() => end(delta));
+        await user.tab();
+        expect([document.activeElement?.textContent, panel.scrollTop]).toEqual(["Epsilon", 62]);
+      } finally {
+        view.unmount();
+      }
+    });
   }
-});
+
+// If this test fails because it is brittle, delete it.
+for (const kind of PANEL_KINDS) {
+  test(`a control in a scroll box of its own inside a panel ${kind}: the panel scrolls the least that shows whole what that box shows of it, and nothing for one that box shows none of`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <PanelKind.Provider value={kind}>
+        <OpenPanel label="Filters">
+          {buttons(["Before", "Middle"])}
+          <div data-testid="scroll-box" style={{ overflowY: "auto" }}>
+            {buttons(["First", "Second", "Third", "Fourth"])}
+          </div>
+          {buttons(["After"])}
+        </OpenPanel>
+      </PanelKind.Provider>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Filters" }));
+      const panel = screen.getByRole("dialog", { name: "Filters" });
+      const box = screen.getByTestId("scroll-box");
+      const [before, middle, first, second, third, fourth, after] =
+        within(panel).getAllByRole("button");
+      Object.defineProperty(box, "clientHeight", { configurable: true, get: () => 120 });
+      layOutPanel(panel, 292, [
+        [before, 8, 44],
+        [middle, 60, 44],
+        [box, 112, 120],
+        [first, 112, 44],
+        [second, 164, 44],
+        [third, 216, 44],
+        [fourth, 268, 44],
+        [after, 240, 44],
+      ]);
+      expect(before).toHaveFocus();
+      const walked: [string, number][] = [];
+      for (let press = 0; press < 6; press += 1) {
+        await user.tab();
+        walked.push([document.activeElement?.textContent ?? "nothing", panel.scrollTop]);
+      }
+      expect(walked).toEqual([
+        ["Middle", 0],
+        ["First", 0],
+        ["Second", 10],
+        ["Third", 34],
+        ["Fourth", 34],
+        ["After", 86],
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("a control the focus reaches in a panel stands whole between the panel's sticky top and bottom children, and one inside such a child scrolls nothing", async () => {
@@ -742,31 +830,34 @@ test("a control the focus reaches in a panel opened from inside a panel stands w
 function FlooredPanel({ parts }: { parts: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
+  const placed = { anchorRef: anchor, className: "", focusOnOpen: false, label: "Labels" };
+  const drawn = (
+    <>
+      {parts ? (
+        <div data-testid="head" style={{ position: "sticky", top: 0 }}>
+          <input aria-label="Search labels" />
+        </div>
+      ) : null}
+      {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
+      {parts ? (
+        <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>
+          {buttons(["Clear labels"])}
+        </div>
+      ) : null}
+    </>
+  );
   return (
     <>
       <button onClick={() => setOpen(true)} ref={anchor} type="button">
         Labels
       </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          focusOnOpen={false}
-          label="Labels"
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          {parts ? (
-            <div data-testid="head" style={{ position: "sticky", top: 0 }}>
-              <input aria-label="Search labels" />
-            </div>
-          ) : null}
-          {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
-          {parts ? (
-            <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>
-              {buttons(["Clear labels"])}
-            </div>
-          ) : null}
+      {useContext(PanelKind) === "of the design package" ? (
+        <PanelPopover {...placed} onOpenChange={setOpen} open={open}>
+          {drawn}
+        </PanelPopover>
+      ) : open ? (
+        <AnchoredPanel {...placed} onDismiss={() => setOpen(false)} role="dialog">
+          {drawn}
         </AnchoredPanel>
       ) : null}
     </>
@@ -890,6 +981,17 @@ test("a panel the page cannot scroll far enough to show at its least height is c
   ]);
 });
 
+test("a panel whose button stands below or above the window opens whole inside the window", async () => {
+  const placed = [
+    await openFloored({ height: 900, pageEnd: 1200, top: 1000 }),
+    await openFloored({ height: 360, pageEnd: 400, top: -100 }),
+  ];
+  expect(placed).toEqual([
+    ["240px", "none", 0],
+    ["8px", "344px", 0],
+  ]);
+});
+
 // If this test fails because it is brittle, delete it.
 test("a scroll of the reader's that leaves an open panel less room than its least height cuts it to that room, and the page stays where the reader put it", async () => {
   const user = userEvent.setup();
@@ -912,6 +1014,123 @@ test("a scroll of the reader's that leaves an open panel less room than its leas
       ["206px", "146px", 0],
       ["206px", "146px", 0],
     ]);
+  } finally {
+    laid.restore();
+    view.unmount();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("under a panel of the design package too the page scrolls the least that gives it its text box, one row and its foot, or as far as it can, and never after a scroll of the reader's", async () => {
+  const user = userEvent.setup();
+  const pages: number[][] = [];
+  for (const [layout, parts] of [
+    [{ height: 360, pageEnd: 400, top: 158 }, true],
+    [{ height: 300, pageAt: 100, pageEnd: 400, top: 140 }, true],
+    [{ height: 120, pageEnd: 400, top: 38 }, false],
+    [{ height: 360, pageEnd: 0, top: 158 }, true],
+    [{ height: 360, pageEnd: 10, top: 158 }, true],
+    [{ height: 900, pageEnd: 1200, top: 1000 }, true],
+  ] as const) {
+    const panel = (
+      <PanelKind.Provider value="of the design package">
+        <FlooredPanel parts={parts} />
+      </PanelKind.Provider>
+    );
+    const resizes = installResizeObserver();
+    const view = render(panel);
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    const laid = layOutWindow(trigger, layout, parts);
+    try {
+      await user.click(trigger);
+      expect(screen.getByRole("dialog", { name: "Labels" })).toBeInTheDocument();
+      const opened = laid.page();
+      document.documentElement.scrollTop = 0;
+      // user-event has no form for a scroll of the page.
+      fireEvent.scroll(window);
+      resizes.resize(screen.getByRole("dialog", { name: "Labels" }));
+      await act(async () => undefined);
+      pages.push([opened, laid.page()]);
+    } finally {
+      laid.restore();
+      view.unmount();
+      resizes.restore();
+    }
+  }
+  expect(pages).toEqual([
+    [22, 0],
+    [60, 0],
+    [20, 0],
+    [0, 0],
+    [10, 0],
+    [0, 0],
+  ]);
+});
+
+// If this test fails because it is brittle, delete it.
+test("in a low window, a panel opened from inside an open panel leaves the page where it was", async () => {
+  const user = userEvent.setup();
+  const pages: Record<string, number> = {};
+  for (const outer of PANEL_KINDS) {
+    for (const inner of PANEL_KINDS) {
+      const view = render(
+        <PanelKind.Provider value={outer}>
+          <OpenPanel label="Filter">
+            <PanelKind.Provider value={inner}>
+              <FlooredPanel parts={false} />
+            </PanelKind.Provider>
+          </OpenPanel>
+        </PanelKind.Provider>
+      );
+      try {
+        await user.click(screen.getByRole("button", { name: "Filter" }));
+        const trigger = screen.getByRole("button", { name: "Labels" });
+        const laid = layOutWindow(
+          trigger,
+          { height: 120, pageAt: 100, pageEnd: 400, top: 38 },
+          false
+        );
+        try {
+          await user.click(trigger);
+          expect(screen.getByRole("dialog", { name: "Labels" })).toBeInTheDocument();
+          pages[`${inner}, in one ${outer}`] = laid.page();
+        } finally {
+          laid.restore();
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+  expect(pages).toEqual({
+    "drawn by hand, in one drawn by hand": 100,
+    "drawn by hand, in one of the design package": 100,
+    "of the design package, in one drawn by hand": 100,
+    "of the design package, in one of the design package": 100,
+  });
+});
+
+function Ring() {
+  const [open, setOpen] = useState(false);
+  return (
+    <ContextRing
+      onOpenChange={setOpen}
+      open={open}
+      usage={{ contextWindow: 200_000, tokens: 68_000 }}
+    />
+  );
+}
+
+// If this test fails because it is brittle, delete it.
+test("in a low window, the context ring's panel leaves the page where it was", async () => {
+  const user = userEvent.setup();
+  const view = render(<Ring />);
+  const trigger = screen.getByRole("button");
+  const laid = layOutWindow(trigger, { height: 60, pageAt: 100, pageEnd: 400, top: 8 }, false);
+  try {
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Context window" })).toBeInTheDocument();
+    expect(laid.page()).toBe(100);
   } finally {
     laid.restore();
     view.unmount();

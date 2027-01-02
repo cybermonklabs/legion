@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  An upload that replaces a document and names no version of it is refused
+  `PRECONDITION_REQUIRED`, and nothing is written. This holds on the upload routes of issues and
+  of projects, on `/api/v1` with the status 400 and on `/api/v2` with 428, for JSON and for multipart. Before, Dispatch took the
+  upload unchecked, so it could overwrite a text that its sender had never read. Read the document
+  with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again with
+  `--precondition-json '{"document":"sha256:…"}'`, or with the same JSON as `precondition` in a call
+  of the API. `dispatch artifact --force` with no token gets this refusal where the name holds a
+  document. An upload under a new name, an upload of a file or a picture, an upload that turns an
+  issue's plan or Verification file into a document, and an upload over a document whose content
+  does not fit Dispatch's block schema (`DOC_SCHEMA`) still need no version. An upload over a
+  document that holds content of a newer Dispatch is still refused `409 DOC_NEWER_CONTENT`. An
+  upload repeated under its `Idempotency-Key` still gets the answer of its first call. Each refusal
+  for the missing version writes one log line,
+  `dispatch: refused an upload that names no version of the document it replaces`, with the document's
+  id and the caller. The counter `envoy_dispatch_document_replacements_unguarded_total` is gone: take it
+  out of each dashboard and alert that reads it.
+  `envoy_dispatch_file_replacements_unguarded_total` and `envoy_dispatch_document_repairs_total`
+  stay.
+time: 2027-01-01T00:49:00Z
+custom:
+  Issue: INFRA-7363

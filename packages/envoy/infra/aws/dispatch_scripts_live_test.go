@@ -28,9 +28,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -45,6 +47,8 @@ const (
 )
 
 var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
+
+var smallestAurora = []string{"max_connections=189", "max_locks_per_transaction=64"}
 
 var loadsPgTextsearch = []string{"shared_preload_libraries=pg_textsearch", "pg_textsearch.compress_segments=off"}
 
@@ -369,6 +373,8 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
+		require.Equal(t, "f", r.sql(t, "postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'dispatch_reader'"),
+			"the bootstrap makes the read role, which cannot log in")
 		require.Equal(t, "public", r.sql(t, "dispatch", "SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector'"))
 		require.NotContains(t, out, "pg_textsearch", "the server offers it and does not load it")
 		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")
@@ -388,6 +394,44 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.False(t, ok)
 		require.Contains(t, out, `permission denied for database "dispatch"`)
 	})
+
+	t.Run("the request roles", func(t *testing.T) {
+		for role, inherits := range map[string]string{"dispatch_app": "f", "dispatch_open": "f", "dispatch_row_limited": "t"} {
+			require.Equal(t, role+"|f|f|f|f|f|"+inherits, r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls, rolinherit FROM pg_roles WHERE rolname = '`+role+`'`))
+		}
+		for _, role := range []string{"dispatch_app", "dispatch_open"} {
+			require.Equal(t, "t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', '`+role+`', 'SET'), pg_has_role('`+login.username+`', '`+role+`', 'USAGE')`), role)
+		}
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_open', 'dispatch_app', 'MEMBER')`))
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
+		require.NotZero(t, code)
+		require.Contains(t, out, "permission denied to create role")
+	})
+
+	for _, role := range []string{"dispatch_app", "dispatch_open"} {
+		for attribute, held := range map[string]string{"CREATEROLE": "rolcreaterole", "LOGIN": "rolcanlogin"} {
+			t.Run("an existing "+role+" with "+attribute, func(t *testing.T) {
+				r.sql(t, "postgres", `ALTER ROLE `+role+` `+attribute)
+				defer r.sql(t, "postgres", `ALTER ROLE `+role+` NO`+attribute)
+				code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+				require.NotZero(t, code)
+				require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+				require.Equal(t, "t", r.sql(t, "postgres", `SELECT `+held+` FROM pg_roles WHERE rolname = '`+role+`'`))
+				require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+			})
+		}
+
+		t.Run("an unsafe membership of "+role, func(t *testing.T) {
+			r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO `+role+` WITH INHERIT FALSE, SET TRUE`)
+			defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM `+role+`; DROP ROLE unsafe_parent`)
+			code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+			require.NotZero(t, code)
+			require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+			require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('`+role+`', 'unsafe_parent', 'MEMBER')`))
+			require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+		})
+	}
 
 	t.Run("the state a failed first run left", func(t *testing.T) {
 		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
@@ -666,6 +710,21 @@ func (d *dataRig) runBootstrap(t *testing.T, db string) (int, string) {
 	return d.script(t, d.bootstrap, bootstrapEnv(d.login, db, d.login.username))
 }
 
+func (d *dataRig) migrate(t *testing.T) {
+	t.Helper()
+	at, err := url.Parse(d.login.url)
+	require.NoError(t, err)
+	at.Host = "127.0.0.1:" + d.port
+	at.RawQuery = url.Values{"sslmode": {"require"}}.Encode()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	home := t.TempDir()
+	migrate := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	migrate.Dir = home
+	migrate.Env = []string{"DATABASE_URL=" + at.String(), "DISPATCH_WEB_DIST=" + home, "HOME=" + home}
+	output, err := migrate.CombinedOutput()
+	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
+}
+
 func (d *dataRig) newDatabase(t *testing.T, db string) {
 	t.Helper()
 	d.sql(t, "postgres", "CREATE DATABASE "+db+" OWNER "+d.login.username+" STRATEGY file_copy")
@@ -830,6 +889,8 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Equal(t, dumped, d.state(t))
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+		d.asService(t, `SET ROLE dispatch_app; SELECT 1`)
+		d.asService(t, `SET ROLE dispatch_open; SELECT 1`)
 	})
 }
 
@@ -905,6 +966,29 @@ CREATE INDEX issues_title_bm25 ON issues USING bm25 (title) WITH (text_config = 
 	require.Equal(t, dumped, d.state(t))
 	require.Equal(t, "pg_textsearch "+masterRole+",vector "+masterRole, d.sql(t, "dispatch",
 		"SELECT string_agg(extname || ' ' || extowner::regrole, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
+}
+
+// The restore, run as rendered over a database that holds Dispatch's whole schema: its one
+// transaction locks each relation that it drops and each that it makes, and a server's room for
+// locks follows its max_connections and its max_locks_per_transaction. This server has the fewest of
+// both that Aurora gives at 1 ACU, the lowest databaseMaxCapacity the component takes:
+// https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2.setting-capacity.html
+func TestTheRestoreOfTheWholeSchemaFitsTheSmallestAurora(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t, smallestAurora...)
+	d.migrate(t)
+	d.asService(t, "INSERT INTO people (email, member_kind) VALUES ('before@example.com', 'full')")
+	code, out := d.backupDump(t, "nightly.dump")
+	require.Zero(t, code, out)
+	d.asService(t, "INSERT INTO people (email, member_kind) VALUES ('after@example.com', 'full')")
+
+	code, out = d.restoreFrom(t, "nightly.dump")
+	if strings.Contains(out, "out of shared memory") {
+		t.Fatal("the restore of today's schema needs more locks than the smallest Aurora has room for: " +
+			"give the component's Aurora cluster a parameter group with a higher max_locks_per_transaction, and set the same value in smallestAurora")
+	}
+	require.Zero(t, code, out)
+	require.Equal(t, "before@example.com", d.sql(t, "dispatch", "SELECT string_agg(email, ',' ORDER BY email) FROM people WHERE email LIKE '%@example.com'"))
 }
 
 // The asset copy, run as rendered: the source container copies every file of the web app's
@@ -1149,27 +1233,22 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, "
 // shellQuote is s as one single-quoted sh word.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
-// envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
-// exec of the server, so a failed write stops the start rather than starting a server without it.
 func TestTheStartCommandAsRendered(t *testing.T) {
 	t.Parallel()
-	children := renderedDispatch(t)
-	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
-	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
-	require.NotEmpty(t, config)
+	start := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
 	r := newScriptRig(t)
-	// The server stands in for envoy-dispatch: it prints the file it was started after.
-	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
-	code, out := r.script(t, start, nil)
+	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
+	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
+test "$#" -eq 0 || exit 2
+printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
+`), 0o755))
+	entry := append(r.scriptEntry(start), start.Command...)
+	require.NotEmpty(t, entry)
+	entry[0] = r.paths.Replace(entry[0])
+	env := start.env()
+	require.NoError(t, os.MkdirAll(r.paths.Replace("/home/envoy/.config/legion/envoy.json"), 0o755))
+	code, out := r.run(t, entry, env)
 	require.Zero(t, code, out)
-	require.Equal(t, "started\n"+config+"\n", out)
-	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
-	require.Equal(t, config+"\n", written)
-
-	// A write that fails stops the start: the server is never run.
-	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
-	code, out = r.script(t, start, nil)
-	require.NotZero(t, code)
-	require.NotContains(t, out, "started")
+	inputs := readOracleValues(t, "oracle/dispatch.values.json")
+	require.Equal(t, "started\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
 }

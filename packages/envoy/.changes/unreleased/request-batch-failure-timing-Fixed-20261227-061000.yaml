@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A request's access-log line counts a database batch that fails before it is sent once in
+  db_ms and db_calls. It counted such a batch twice.
+time: 2026-12-27T06:10:00Z
+custom:
+    Issue: pr9237

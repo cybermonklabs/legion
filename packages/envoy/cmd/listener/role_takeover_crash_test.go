@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -303,20 +304,12 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 		if recorder := rig.send(rig.mux, http.MethodDelete, "/v1/sessions/"+holder, ""); recorder.Code != http.StatusOK {
 			rig.t.Fatalf("DELETE /v1/sessions/%s: status %d %s", holder, recorder.Code, recorder.Body.String())
 		}
-		testwait.Eventually(rig.t, holder+" read as not live", func() bool {
-			_, state := rig.harness.sessions.Lookup(holder)
-			return state != session.Live
-		})
+		rig.awaitNotLive(holder)
 		if claimed := rig.holder(role); claimed != holder {
 			rig.t.Fatalf("role %s's claim names %q after %s deregistered; want %s, for the reaper to delete", role, claimed, holder, holder)
 		}
 		ageRoleClaim(rig.t, rig.deps, role, 2*session.LiveWindow)
-		isAlive := func(sessionID string) bool {
-			return roleHolderMayBeLive(rig.harness.config.logger, rig.harness.config.clk(), rig.harness.sessions, sessionID)
-		}
-		if sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow); err != nil || sweep.Reaped != 1 {
-			rig.t.Fatalf("reap the role claims = %+v, %v; want role %s's claim deleted", sweep, err, role)
-		}
+		rig.reap(store.RoleClaimSweep{Reaped: 1})
 	})
 }
 
@@ -782,8 +775,8 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	}
 	rig.release(b, role, instance)
 	t.Logf("the takeover records ahead of the kept lane: %+v", rig.records(role, a))
-	lane := keptLane{role: role}
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || wakes {
+	wait := keptLaneWait{lane: keptLane{role: role}, from: 1}
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.cfg(), wait, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %v, %v; want no wake", role, wakes, err)
 	}
 	kept := rig.publish(role, "kept behind a takeover record")
@@ -791,7 +784,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 		t.Fatalf("publish to the unclaimed role %s: status %d %s; want 202 kept", role, kept.status, kept.raw)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.cfg(), wait, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || !wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds the kept copy: %v, %v; want a wake", role, wakes, err)
 	}
 	cursor, err := rig.harness.client.ReadKeptRoleCursor(rig.ctx, role)

@@ -206,8 +206,8 @@ func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.U
 			return fmt.Errorf("drop of #%d is not of the half %v of split %s", d.Member.Number, half, split)
 		}
 		l := d.Left(repo, split)
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
-			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			on conflict do nothing`, stagingLeftRow(l.Repo, l.Staging, l)...); err != nil {
 			return err
 		}
 	}
@@ -223,11 +223,15 @@ func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	return err
 }
 
+const consumeHalfSQL = `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`
+
+func lockSplitTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (halves [][]int, consumed []int, members []memberRow, err error) {
+	err = tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, repo, id).Scan(&halves, &consumed, &members)
+	return halves, consumed, members, err
+}
+
 func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
-	var halves [][]int
-	var consumed []int
-	var members []memberRow
-	err := tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, staging.Repo, staging.HalfOf).Scan(&halves, &consumed, &members)
+	halves, consumed, members, err := lockSplitTx(ctx, tx, staging.Repo, staging.HalfOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -244,7 +248,7 @@ func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Stagi
 			if slices.Contains(consumed, i+1) {
 				return false, nil
 			}
-			tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, staging.Repo, staging.HalfOf, i+1)
+			tag, err := tx.Exec(ctx, consumeHalfSQL, staging.Repo, staging.HalfOf, i+1)
 			if err != nil || tag.RowsAffected() != 1 {
 				return false, err
 			}

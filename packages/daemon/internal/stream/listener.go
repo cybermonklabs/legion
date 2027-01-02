@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 var _ runtime.Conns = (*Listener)(nil)
@@ -43,6 +44,9 @@ type Options struct {
 	Log          *slog.Logger
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
+
+	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	NegotiateModelTotalsOnConnect bool
 }
 
 type Listener struct {
@@ -58,6 +62,7 @@ type Listener struct {
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
+	shut              chan struct{}
 	launcherInstalled chan struct{}
 	launcherWait      time.Duration
 	launcherWaits     uint64
@@ -65,9 +70,13 @@ type Listener struct {
 	narrowed          bool
 	registrations     uint64
 
+	recordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	negotiateModelTotalsOnConnect bool
+
 	wg sync.WaitGroup
 }
 
+// Listen shares the API listener for secure WebSockets so no second socket must be exposed.
 func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Options) (*Listener, error) {
 	if opts.RPCTimeout <= 0 {
 		return nil, fmt.Errorf("worker stream: the RPC timeout must be positive, got %s", opts.RPCTimeout)
@@ -77,13 +86,16 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		return nil, err
 	}
 	var ln net.Listener
-	if opts.Listen != nil {
-		ln, err = opts.Listen(network, address)
-	} else {
-		ln, err = listen(network, address, opts.RPCTimeout)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+	if network != "wss" {
+		if opts.Listen != nil {
+			ln, err = opts.Listen(network, address)
+		} else {
+			ln, err = listen(network, address, opts.RPCTimeout)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("worker stream %s is unavailable: %w", addr, err)
+		}
+		addr = network + "://" + ln.Addr().String()
 	}
 	if network == "unix" {
 		if err := opts.Modes.Apply(address, opts.Modes.Socket()); err != nil {
@@ -100,7 +112,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait = defaultLauncherWait
 	}
 	l := &Listener{
-		addr:              network + "://" + ln.Addr().String(),
+		addr:              addr,
 		ln:                ln,
 		resolve:           resolve,
 		timeout:           opts.RPCTimeout,
@@ -109,17 +121,26 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		conns:             map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
+		shut:              make(chan struct{}),
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
+
+		recordTaskScopeEnd:            opts.RecordTaskScopeEnd,
+		negotiateModelTotalsOnConnect: opts.NegotiateModelTotalsOnConnect,
 	}
-	l.wg.Add(1)
-	go l.accept()
+	if ln != nil {
+		l.wg.Add(1)
+		go l.accept()
+	}
 	context.AfterFunc(ctx, l.shutdown)
 	return l, nil
 }
 
 func (l *Listener) Addr() string { return l.addr }
+
+// Closed is closed once the listener has shut down: from then on no worker and no launcher can connect through it.
+func (l *Listener) Closed() <-chan struct{} { return l.shut }
 
 func (l *Listener) Events() <-chan Event { return l.events.out }
 
@@ -211,7 +232,10 @@ func parseAddr(addr string) (network, address string, err error) {
 		}
 		return "tcp", hostPort, nil
 	}
-	return "", "", fmt.Errorf("worker stream address %q is neither unix:///<path> nor tcp://<host>:<port>", addr)
+	if strings.HasPrefix(addr, "wss://") {
+		return "wss", addr, transport.ValidateAddress(addr)
+	}
+	return "", "", fmt.Errorf("worker stream address %q must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path, addr)
 }
 
 func listen(network, address string, probeTimeout time.Duration) (net.Listener, error) {
@@ -256,17 +280,23 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
-		l.mu.Lock()
-		if l.closed {
-			l.mu.Unlock()
-			nc.Close()
-			continue
+		if l.trackOrClose(nc) {
+			go l.serve(nc)
 		}
-		l.accepted[nc] = struct{}{}
-		l.wg.Add(1)
-		l.mu.Unlock()
-		go l.serve(nc)
 	}
+}
+
+func (l *Listener) trackOrClose(nc net.Conn) bool {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		nc.Close()
+		return false
+	}
+	l.accepted[nc] = struct{}{}
+	l.wg.Add(1)
+	l.mu.Unlock()
+	return true
 }
 
 func (l *Listener) serve(nc net.Conn) {
@@ -288,6 +318,15 @@ func (l *Listener) serve(nc net.Conn) {
 	if launcher != nil {
 		launcher.ServeLauncher(nc, src, shimwire.NewWriter(nc))
 		return
+	}
+	if l.negotiateModelTotalsOnConnect && conn.modelTotals {
+		l.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
+			defer cancel()
+			if err := conn.Negotiate(ctx); err != nil {
+				l.log.Debug("worker-stream: initial model totals negotiation did not finish", "claim", conn.claim, "error", err)
+			}
+		})
 	}
 	conn.read(src)
 	conn.finish()
@@ -430,13 +469,14 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 		return nil, "connection closed before hello_ack"
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
+	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
 	l.conns[token] = conn
-	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
+	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
 	close(l.registered)
 	l.registered = make(chan struct{})
 	return conn, ""
@@ -470,10 +510,13 @@ func (l *Listener) shutdown() {
 	l.closed = true
 	close(l.registered)
 	close(l.launcherInstalled)
-	l.ln.Close()
+	if l.ln != nil {
+		l.ln.Close()
+	}
 	for nc := range l.accepted {
 		nc.Close()
 	}
+	close(l.shut)
 	l.mu.Unlock()
 	l.wg.Wait()
 	l.events.close()

@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -31,7 +31,7 @@ type memoryWindow struct {
 }
 
 func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
-	release, err := p.holdBlockIndexLease()
+	release, err := p.holdPassLeases()
 	if err != nil {
 		return 0, err
 	}

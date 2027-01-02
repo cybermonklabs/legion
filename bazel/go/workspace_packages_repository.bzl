@@ -30,6 +30,24 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
+def _tracked_go_mod_files(ctx):
+    git_entry = ctx.workspace_root.get_child(".git")
+    ctx.watch(git_entry)
+    if not git_entry.exists:
+        return ""
+    git = ctx.which("git")
+    if not git:
+        fail("git is required to enumerate the workspace's tracked go.mod files")
+    root = str(ctx.workspace_root)
+    index = ctx.execute([git, "rev-parse", "--path-format=absolute", "--git-path", "index"], working_directory = root)
+    if index.return_code:
+        fail("could not find the workspace's Git index: %s" % index.stderr)
+    ctx.watch(ctx.path(index.stdout.strip()))
+    manifests = ctx.execute([git, "ls-files", "-z", "--deduplicate", "--", "go.mod", "*/go.mod"], working_directory = root)
+    if manifests.return_code or not manifests.stdout:
+        fail("could not enumerate the workspace's tracked go.mod files: %s" % manifests.stderr)
+    return manifests.stdout
+
 def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
     deleted = _deleted_packages(ctx)
@@ -54,11 +72,11 @@ def _workspace_packages_repository_impl(ctx):
         # parent's changed listing stops the check before Bazel asks for the deleted child. The line
         # numbers are Bazel 8.9.0's, and this guard depends on how that Bazel batches its checks:
         # after changing .bazelversion and the bazel row of .github/ci-tools.yaml, run
-        # bazel/go/workspace-packages-deletion-check.sh. Remove these watches on Bazel 9.3.0 or
+        # bazel/go/deletion-check.sh. Remove these watches on Bazel 9.3.0 or
         # later, and measure this rule's server-start cost then: 9.3.0 checks each directory listing
         # in a batch of its own.
         if depth:
-            ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))
+            ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))  # keep: bazelbuild/bazel#30883. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
         for path, relative, module, embed_scope in level:
             entries = path.readdir(watch = "yes")
@@ -71,20 +89,26 @@ def _workspace_packages_repository_impl(ctx):
 
             # A Go directory can embed any filename below it, up to another
             # BUILD file. Gazelle also checks whether its testdata is empty.
-            embed_scope = (embed_scope and not has_build) or any([name.endswith(".go") for name in names])
+            has_go_file = any([
+                entry.basename.endswith(".go") and not (entry.is_dir and entry == entry.realpath)
+                for entry in entries
+            ])
+            embed_scope = (embed_scope and not has_build) or has_go_file
             for entry in entries:
                 name = entry.basename
                 child = relative + "/" + name if relative else name
                 if child in ignored or name in ignored_basenames:
                     continue
                 if entry.is_dir and entry == entry.realpath:
+                    ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
                     below.append((entry, child, module, embed_scope))
                 elif embed_scope:
                     gazelle_paths.append(child)
         level = below
     if level or "" not in packages:
         fail("could not enumerate the main repository's Bazel packages")
-    ctx.file("BUILD.bazel", "")
+    ctx.file("BUILD.bazel", 'exports_files(["tracked-go-mod-files"])')
+    ctx.file("tracked-go-mod-files", _tracked_go_mod_files(ctx), executable = False)
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 

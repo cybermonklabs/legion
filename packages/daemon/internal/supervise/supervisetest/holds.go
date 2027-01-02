@@ -88,3 +88,6 @@ func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, super
 	slices.SortFunc(freed, supervise.CompareHolds)
 	return freed, over, nil
 }
+
+// HighestRoleEpoch is 0: a fake with these holds has seen no holder of any role.
+func (h *Holds) HighestRoleEpoch(context.Context, string) (uint64, error) { return 0, nil }

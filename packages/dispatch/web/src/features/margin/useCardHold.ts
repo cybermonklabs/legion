@@ -1,10 +1,9 @@
 import { type RefObject, useEffect, useRef } from "react";
-
-import { putTheBoxAt } from "../doc/readers-place";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { putTheBoxAt } from "../../lib/readers-place";
 import type { MarginTab } from "./useMarginItems";
 
-function cardInMargin(container: HTMLElement, id: string): HTMLElement | null {
+export function cardInMargin(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`[data-margin-item="${CSS.escape(id)}"]`);
 }
 

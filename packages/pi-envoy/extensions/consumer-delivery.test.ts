@@ -4,7 +4,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { REPLAY_NOTICE_ENTRY, REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -36,6 +36,7 @@ import {
   type SubscriptionControls,
   standInFetch,
 } from "../test/listener-stand-in";
+import { followsIn, positionsIn, recordEntry } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -151,7 +152,7 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "the session file carries the follows map only when it changes, and either shape restores",
+    "the session file carries the follows map only when it changes or a topic is followed again, and either shape restores",
     inRow(async () => {
       const issueTopic = legacyDispatchIssueSubject("INFRA-7", ">");
 
@@ -164,11 +165,14 @@ describe("consumer delivery", () => {
         rowProbe(() => first.replies(inbox).includes("done"))
       );
 
-      const states = first.fixture.entries
-        .filter((entry) => entry.customType === "envoy-consumer-state")
-        .map((entry) => entry.data as Record<string, unknown>);
-      expect(states.filter((state) => "follows" in state)).toHaveLength(1);
-      expect(states.at(-1)).toEqual({ session_id: SESSION, resume: { stream_id: STREAM, seq: 4 } });
+      const states = positionsIn(first.fixture.entries);
+      const [saved, ...others] = states.filter((state) => "follows" in state);
+      expect(saved?.follows).toEqual({
+        [issueTopic]: expect.any(Number),
+        [issueTopic.slice(0, -2)]: expect.any(Number),
+      });
+      expect(others).toEqual([]);
+      expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
       const whole = {
@@ -184,12 +188,9 @@ describe("consumer delivery", () => {
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(
-        third.fixture.entries
-          .filter((entry) => entry.customType === "envoy-consumer-state")
-          .map((entry) => entry.data as Record<string, unknown>)
-          .filter((state) => "follows" in state)
-      ).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([
+        { consumer: STREAM, sequence: 4, follows: saved?.follows },
+      ]);
     })
   );
 
@@ -201,12 +202,10 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-state-not-carried", {
         hostSessionID: () => live,
       });
-      const ledgerStates = () =>
-        session.fixture.entries.filter((entry) => entry.customType === REPLAY_STATE_ENTRY);
 
       await session.follow(kept);
       await settle();
-      expect(JSON.stringify(ledgerStates())).toContain(kept);
+      expect(followsIn(session.fixture.entries)?.topics).toContain(kept);
 
       const mark = session.fixture.entries.length;
       live = "ses_after_state";
@@ -215,7 +214,7 @@ describe("consumer delivery", () => {
 
       expect(session.registrations.at(-1)?.topics).toContain("notifications.team.moved-to");
       const appended = session.fixture.entries.slice(mark);
-      expect(appended.filter((entry) => entry.customType === REPLAY_STATE_ENTRY)).toEqual([]);
+      expect(followsIn(appended)).toBeUndefined();
       expect(JSON.stringify(appended)).not.toContain(kept);
       expect(JSON.stringify(appended)).not.toContain("notifications.team.moved-to");
     })
@@ -259,10 +258,7 @@ describe("consumer delivery", () => {
           .filter((published) => published.subject === inbox)
           .map((published) => new TextDecoder().decode(published.data));
       };
-      const consumerStates = () =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === "envoy-consumer-state")
-        );
+      const consumerStates = () => JSON.stringify(positionsIn(fixture.entries));
       const cards = () =>
         fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
       const first = "ses_probe_first";
@@ -338,6 +334,200 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "a gap notice lost to losesRow is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-losesrow-a", {
+        gap: true,
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-losesrow-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to refuseEntry on REPLAY_NOTICE_ENTRY is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-refuseentry-a", {
+        gap: true,
+        turn: "streaming",
+        refuseEntry: (customType) => customType === REPLAY_NOTICE_ENTRY,
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(0);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-refuseentry-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to losesRow is retold after heartbeat and restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-losesrow-beat-a", {
+        gap: true,
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-losesrow-beat-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to refuseEntry survives heartbeat and retells after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-refuseentry-beat-a", {
+        gap: true,
+        turn: "streaming",
+        refuseEntry: (customType) => customType === REPLAY_NOTICE_ENTRY,
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(0);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-refuseentry-beat-b", {
+        entries: first.entries(),
+      });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a saved gap notice is not duplicated after heartbeat and restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-saved-beat-a", { gap: true });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-saved-beat-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(0);
+    })
+  );
+
+  test(
+    "a lost new gap after a prior gap card is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-prior-gap-a", { gap: true });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-prior-gap-b", {
+        gap: true,
+        entries: first.entries(),
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+      await second.stop();
+
+      const third = await bootConsumer("consumer-prior-gap-c", { entries: second.entries() });
+      await third.tick();
+
+      expect(gapNotices(third.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a lost new gap after an unrelated localNotice card is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-unrelated-a", { gap: false });
+      await first.stop();
+      const unrelatedCard = {
+        type: "custom_message",
+        customType: "envoy-message",
+        content: "unrelated notice",
+        details: { localNotice: true, noticeId: "old-id" },
+      };
+
+      const second = await bootConsumer("consumer-unrelated-b", {
+        gap: true,
+        entries: [...first.entries(), unrelatedCard],
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+      await second.stop();
+
+      const third = await bootConsumer("consumer-unrelated-c", { entries: second.entries() });
+      await third.tick();
+
+      expect(gapNotices(third.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  for (const [name, turn, refused, stream] of [
+    ["held in a running turn is stored, so the new stream is saved with it", "streaming", "", 2],
+    [
+      "held in a running turn that the session file refused leaves the old stream saved",
+      "streaming",
+      REPLAY_NOTICE_ENTRY,
+      1,
+    ],
+    ["handed to an idle host leaves the old stream saved", "idle", "", 1],
+  ] as const) {
+    test(
+      `a notice of a new stream ${name}`,
+      inRow(async () => {
+        const session = await bootConsumer(`stream-notice-${turn}-${refused}`, {
+          turn,
+          refuseEntry: (customType) => customType === refused,
+        });
+        const place = () => {
+          const position = positionsIn(session.entries()).at(-1);
+          return position && { stream_id: position.consumer, seq: position.sequence };
+        };
+        const done = (inbox: string) =>
+          until(
+            "the frame's done",
+            rowProbe(() => session.replies(inbox).includes("done"))
+          );
+        const first = session.relay(1, peer("before"));
+        await settle();
+        await session.take();
+        await done(first);
+        expect(place()).toEqual({ stream_id: STREAM, seq: 1 });
+
+        await done(session.relay(1, peer("before"), { streamID: "stream-2" }));
+        await settle();
+
+        const told = [...session.fixture.deliveries, ...session.heldNotices("was recreated")];
+        expect(JSON.stringify(told).includes("was recreated")).toBe(refused === "");
+        expect(place()).toEqual({ stream_id: `stream-${stream}`, seq: 1 });
+      })
+    );
+  }
+
   // If this test fails because it is brittle, delete it.
   test(
     "a relayed subscription removal registers the session again without the topic, and stops taking its frames",
@@ -364,6 +554,36 @@ describe("consumer delivery", () => {
         rowProbe(() => session.replies(inbox).includes("done"))
       );
       expect(session.cards("evt-after-removal")).toHaveLength(0);
+    })
+  );
+
+  test(
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
+    inRow(async () => {
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        },
+        dispatch: (url, init) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
+        },
+      });
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
     })
   );
 
@@ -429,7 +649,7 @@ describe("consumer delivery", () => {
     registry.refusing = true;
     const answer = await session.unfollow(topics);
     registry.refusing = false;
-    expect(answer?.details).toMatchObject({ registrationError: expect.any(String) });
+    expect(answer?.details).toMatchObject({ registration_error: expect.any(String) });
     return answer;
   }
 
@@ -454,15 +674,12 @@ describe("consumer delivery", () => {
       expect(second.registrations.at(-1)?.topics).not.toContain(base);
       expect([...registry.topics]).not.toContain(topic);
       expect([...registry.topics]).not.toContain(base);
-      const states = second.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
-      );
-      expect(states.at(-1)?.data).not.toHaveProperty("unfollowed");
+      expect(followsIn(second.fixture.entries)).not.toHaveProperty("unfollowed");
     })
   );
 
   test(
-    "a resume follows again a topic whose follow the ledger never wrote, and releases the person's unfollow",
+    "a resume releases a topic whose follow was never saved, together with the topic the person unfollowed",
     inRow(async () => {
       const unfollowed = "notifications.team.alpha";
       const unwritten = "notifications.team.deploys";
@@ -470,31 +687,171 @@ describe("consumer delivery", () => {
       let refusingState = false;
       const first = await bootConsumer("resume-unwritten-a", {
         registry,
-        refuseEntry: (customType) => refusingState && customType === REPLAY_STATE_ENTRY,
+        refuseEntry: (customType, data) =>
+          refusingState && followsIn([{ type: "custom", customType, data }]) !== undefined,
       });
       await first.follow(unfollowed);
       await settle();
       await unfollowRefused(first, registry, [unfollowed]);
       refusingState = true;
-      await first.follow(unwritten);
-      await settle();
-      expect([...registry.topics]).toContain(unwritten);
-      const states = first.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
+      const following = first.follow(unwritten);
+      await until(
+        "the listener's row to name the topic",
+        rowProbe(() => registry.topics.has(unwritten))
       );
-      expect(JSON.stringify(states.at(-1)?.data)).not.toContain(unwritten);
+      await settle();
+      expect(followsIn(first.fixture.entries)?.topics).not.toContain(unwritten);
       await first.stop();
+      await following;
 
       const releasesBefore = registry.releases.length;
       const second = await bootConsumer("resume-unwritten-b", {
         registry,
         entries: first.entries(),
       });
-      expect(second.registrations.at(-1)?.topics).toContain(unwritten);
-      expect([...registry.topics]).toContain(unwritten);
-      expect(second.registrations.at(-1)?.topics).not.toContain(unfollowed);
-      expect([...registry.topics]).not.toContain(unfollowed);
-      expect(registry.releases.slice(releasesBefore).flat()).toEqual([unfollowed]);
+      for (const topic of [unwritten, unfollowed]) {
+        expect(second.registrations.at(-1)?.topics).not.toContain(topic);
+        expect([...registry.topics]).not.toContain(topic);
+      }
+      expect(registry.releases.slice(releasesBefore).flat().sort()).toEqual([
+        unfollowed,
+        unwritten,
+      ]);
+    })
+  );
+
+  test(
+    "a resume trusts the saved follows and releases what else the listener's row holds, but no private address",
+    inRow(async () => {
+      const saved = "notifications.team.alpha";
+      const putBack = "notifications.team.deploys";
+      const privateTopics = [
+        "notifications.agent.ses_someone_else",
+        "notifications.role._.reviewer",
+      ];
+      const registry = interestEntry();
+      const first = await bootConsumer("resume-row-only-a", { registry });
+      await first.follow(saved);
+      await settle();
+      await first.stop();
+      for (const topic of [putBack, ...privateTopics]) registry.topics.add(topic);
+
+      const second = await bootConsumer("resume-row-only-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const registered = second.registrations.at(-1)?.topics;
+      expect(registered).toContain(saved);
+      for (const topic of [putBack, ...privateTopics]) expect(registered).not.toContain(topic);
+      expect(registry.releases).toEqual([[putBack]]);
+      expect([...registry.topics]).toEqual(expect.arrayContaining([saved, ...privateTopics]));
+    })
+  );
+
+  test.each([
+    ["releases a topic of an ended role whose release failed", ["notifications.team.alpha"], false],
+    ["keeps such a topic that the person follows too", ["notifications.team.role-notices"], true],
+    [
+      "keeps such a topic that the person follows too, next to another one",
+      ["notifications.team.role-notices", "notifications.team.alpha"],
+      true,
+    ],
+    ["keeps such a topic where the session never saved a follow", [], true],
+  ] as const)("a resume %s", (_, follows, stays) =>
+    inRow(async () => {
+      const notice = "notifications.team.role-notices";
+      const registry = interestEntry();
+      const dispatch = (url: URL, init?: RequestInit) => {
+        if (url.pathname !== "/v1/roles/set") return undefined;
+        const { role } = JSON.parse(init?.body?.toString() ?? "{}") as { readonly role: string };
+        return response({
+          session_id: SESSION,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [`notifications.role.${role}`],
+        });
+      };
+      const label = `resume-role-notice-${follows.length}-${stays}`;
+      const first = await bootConsumer(`${label}-a`, { registry, dispatch });
+      const [claims] = envoyPluginInterface().roleClaim.instances;
+      await claims?.claim(SESSION, "alpha");
+      await claims?.subscribe(SESSION, notice, undefined, "alpha");
+      for (const topic of follows) await first.follow(topic);
+      expect([...registry.topics]).toContain(notice);
+      registry.refusing = true;
+      await claims?.claim(SESSION, "beta");
+      await settle();
+      registry.refusing = false;
+      expect([...registry.topics]).toContain(notice);
+      await first.stop();
+
+      const second = await bootConsumer(`${label}-b`, {
+        registry,
+        dispatch,
+        entries: first.entries(),
+      });
+      expect(second.registrations.at(-1)?.topics.includes(notice)).toBe(stays);
+      expect(registry.topics.has(notice)).toBe(stays);
+    })()
+  );
+
+  test.each([
+    [
+      "its state line",
+      {
+        type: "custom",
+        customType: REPLAY_STATE_ENTRY,
+        data: { topics: ["notifications.team.alpha"] },
+      },
+    ],
+    [
+      "a follow record",
+      recordEntry(SESSION, "follow-change", {
+        operation: "replace",
+        topics: ["notifications.team.alpha"],
+      }),
+    ],
+  ])(
+    "the first resume after an older plugin, which saved in %s, keeps a follow that only the listener's row holds, and the next resume takes out what came there since",
+    (_, older) =>
+      inRow(async () => {
+        const saved = "notifications.team.alpha";
+        const unsaved = "notifications.team.deploys";
+        const putBack = "notifications.team.reviews";
+        const registry = interestEntry();
+        for (const topic of [saved, unsaved]) registry.topics.add(topic);
+        const label = `resume-older-${older.customType}`;
+        const first = await bootConsumer(`${label}-a`, { registry, entries: [older] });
+        await settle();
+        expect(first.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(registry.releases).toEqual([]);
+        await first.stop();
+        registry.topics.add(putBack);
+
+        const second = await bootConsumer(`${label}-b`, {
+          registry,
+          entries: first.entries(),
+        });
+        expect(second.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(second.registrations.at(-1)?.topics).not.toContain(putBack);
+        expect(registry.releases).toEqual([[putBack]]);
+        expect([...registry.topics]).toEqual(expect.arrayContaining([saved, unsaved]));
+      })()
+  );
+
+  test(
+    "a resume that finds no saved follows follows what the listener's row holds",
+    inRow(async () => {
+      const topic = "notifications.team.deploys";
+      const registry = interestEntry();
+      registry.topics.add(topic);
+      const session = await bootConsumer("resume-row-kept", { registry, entries: [{}] });
+      expect(session.registrations.at(-1)?.topics).toContain(topic);
+      expect(registry.releases).toEqual([]);
     })
   );
 
@@ -547,6 +904,43 @@ describe("consumer delivery", () => {
       });
     })
   );
+
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
 
   // If this test fails because it is brittle, delete it.
   test(

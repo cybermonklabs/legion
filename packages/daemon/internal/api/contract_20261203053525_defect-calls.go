@@ -9,7 +9,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // checks of its goal, and the issues' `closeWait`, which names what the close waits for, are the
 // verifying entry's (verifyingContract), which stands below this one.
 // `POST /legion/v1/defects/report` (`api.DefectReportRequest`: `grantId`, `issue`, `defect`,
-// `head`, 40 lowercase hex, and an optional `check`) records a defect of the issue's change for
+// `head`, a whole SHA-1 commit id, and an optional `check`) records a defect of the issue's change for
 // its next change and answers `api.DefectReportResponse`: `defect`, the defect's id as a decimal
 // string, `state`, `recorded`, `same` (an open defect of the issue whose text, trimmed with its
 // white space folded, is the report's) or `joined` (a reason of the issue the report's `check`
@@ -57,7 +57,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // issue whose close waits read before this entry gave the wait a word of its own, the one older
 // word of the field that stands another in for it (shaping.go's heldReasonStandIn). It is a value
 // strip that reads the word's arrival from answers.go's EnumeratedFields, to which this entry adds
-// it (`heldReasons`), and follows the contract the caller states, else its pod's lowest:
+// it (`heldReasons`), and follows the contract the caller states:
 // `withoutUnadmittedHeldWords`, 219's frozen row of shaping.go's `valueStrips`, so this entry adds
 // no row of its own. `at_work` arrived with the field at heldContract, so every reader that knows
 // `admission.held` admits it.

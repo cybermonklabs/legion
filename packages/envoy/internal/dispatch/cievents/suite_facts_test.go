@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,7 +30,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 	pool, ctx := testPool(t)
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	listener, err := cirecordtest.Open(ctx, envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -41,7 +42,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := cistore.OpenReader(conn, js)
+	reader, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}
@@ -49,7 +50,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 	const number, suiteID, runID = "42", int64(7100), int64(9100)
 	sha := strings.Repeat("e", 40)
 	owner, repo, _ := strings.Cut(testRepo, "/")
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: sha, AppID: contracts.GithubActionsAppID, CheckName: "build",
 		CheckRunID: 71001, SuiteID: strconv.FormatInt(suiteID, 10), URL: "https://example.invalid/runs/71001",
 		Status: "completed", Conclusion: "success", ObservedAt: stamp(50).Format(time.RFC3339),
@@ -86,14 +87,14 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 		if len(observations) != 1 {
 			t.Fatalf("the delivery maps to %d listener observations, want 1", len(observations))
 		}
-		if err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
+		if _, err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
 			t.Fatalf("fold the delivery into the listener's record: %v", err)
 		}
 	}
 	applyEach(t, pool, runDelivery(t, 71001, suiteID, sha, "build", stamp(20), stamp(50), seq.take()),
 		newTestSuite(suiteID, sha, 1, stamp(240)).delivery(t, seq.take()))
 
-	listened := testwait.Until(t, "the listener's record to hold both attempts", func() (cistore.SuiteFacts, bool) {
+	listened := testwait.Until(t, "the listener's record to hold both attempts", func() (cirecord.SuiteFacts, bool) {
 		state, ok, err := reader.Head(ctx, owner, repo, number, sha)
 		facts := state.SuiteFacts[strconv.FormatInt(suiteID, 10)]
 		return facts, err == nil && ok && len(facts.Attempts) == 2

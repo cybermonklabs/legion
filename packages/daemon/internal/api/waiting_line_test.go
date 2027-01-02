@@ -103,26 +103,3 @@ func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 		}
 	}
 }
-
-func mergeWaitsServed(t *testing.T, body []byte) map[string]MergeWaitView {
-	t.Helper()
-	var state struct {
-		Issues map[string]map[string]json.RawMessage `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode state %s: %v", body, err)
-	}
-	waits := make(map[string]MergeWaitView, len(state.Issues))
-	for key, issue := range state.Issues {
-		raw, carried := issue[MergeWaitField]
-		if !carried {
-			continue
-		}
-		var wait MergeWaitView
-		if err := json.Unmarshal(raw, &wait); err != nil {
-			t.Fatalf("decode the %s of %s, %s: %v", MergeWaitField, key, raw, err)
-		}
-		waits[key] = wait
-	}
-	return waits
-}

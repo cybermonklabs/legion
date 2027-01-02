@@ -124,31 +124,27 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 }
 
 type Run struct {
-	Ref           StepRef
-	Claim         claim.Token
-	Role          claim.Role
-	Entry         RunEntry
-	PlanArtifact  string
-	PlanVersion   int
-	Branch        string
-	PullRequest   *RunPullRequest
-	StartedAt     time.Time
-	Mark          StepRun
-	Kept          StepRecord
-	StartTotals   *StartTotals
-	OwnerTold     OwnerTold
-	NoticeEndedAt time.Time
-	StartCommit   string
-	EndCommit     string
-	Wait          *RunWait
+	Ref            StepRef
+	Claim          claim.Token
+	Role           claim.Role
+	Entry          RunEntry
+	PlanArtifact   string
+	PlanVersion    int
+	Branch         string
+	PullRequest    *RunPullRequest
+	StartedAt      time.Time
+	Mark           StepRun
+	Kept           StepRecord
+	StartTotals    *StartTotals
+	AwaitStartRead bool
+	OwnerTold      OwnerTold
+	NoticeEndedAt  time.Time
+	StartCommit    string
+	EndCommit      string
+	Wait           *RunWait
 }
 
-func (r Run) ClaimOf(project string) (claim.Token, bool) {
-	if of, ok := r.Claim.Project(); ok && of == project {
-		return r.Claim, true
-	}
-	return "", false
-}
+func (r Run) ClaimOf(project string) (claim.Token, bool) { return r.projected().ClaimOf(project) }
 
 func RunWorker(project, issue string, role claim.Role, run Run, found bool) (claim.Token, error) {
 	if found {
@@ -219,13 +215,13 @@ func runRoleSQL(row string) string {
 	return row + `.role`
 }
 
-var runRole = builtSQL(runRoleSQL("step_starts"))
+const runRole builtSQL = "role"
 
 func stepRoleSQL(key, generation string) string {
-	return `coalesce((select ` + runRoleSQL("r") + ` from step_starts r
+	return `coalesce((select ` + runRoleSQL("r") + ` from retained_runs r
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
 		and (case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
-		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+		and (r.run = 'open' or exists (select 1 from retained_tasks t where t.issue = r.issue and t.generation = r.generation
 			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
@@ -244,9 +240,9 @@ func standsAtStepSQL(issue string) string {
 		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state,
 			a.at, coalesce(`) +
 		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
-			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
+			from retained_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
 				when '` + PlaceMerge + `' then '` + string(phase.Merging) + `'
-				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from plan_steps s
+				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from retained_roles s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
 				else '` + string(phase.Admitted) + `' end as at) a`) +
 		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
@@ -274,23 +270,23 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
 	leadPhase := `case joined.lead_role` + string(stepRolePhasesSQL)
-	return `exists (select 1 from step_starts r
-		left join lateral (select coalesce(nullif((select lr.role from step_starts lr
+	return `exists (select 1 from retained_runs r
+		left join lateral (select coalesce(nullif((select lr.role from retained_runs lr
 				where lr.issue = t.issue and lr.generation = t.generation and lr.task = t.task
 					and lr.kind = 'step' and lr.place = t.position
 					and (lr.run = 'open' or t.position = any(t.join_reported))
 				order by (lr.run = 'open') desc, lr.starts desc limit 1), ''), lead.role) as lead_role, t.join_reported
-			from plan_tasks t
-			join plan_steps lead on lead.issue = t.issue and lead.generation = t.generation
+			from retained_tasks t
+			join retained_roles lead on lead.issue = t.issue and lead.generation = t.generation
 				and lead.task = t.task and lead.position = t.position
 			where t.issue = r.issue and t.generation = r.generation and t.task = r.task
 				and t.running_kind = 'step' and r.kind = 'step' and r.place >= t.position
-				and exists (select 1 from plan_steps following where following.issue = t.issue
+				and exists (select 1 from retained_roles following where following.issue = t.issue
 					and following.generation = t.generation and following.task = t.task
 					and following.position = t.position + 1 and following.together)
-				and exists (select 1 from plan_steps own where own.issue = t.issue
+				and exists (select 1 from retained_roles own where own.issue = t.issue
 					and own.generation = t.generation and own.task = t.task and own.position = r.place)
-				and not exists (select 1 from plan_steps gap where gap.issue = t.issue
+				and not exists (select 1 from retained_roles gap where gap.issue = t.issue
 					and gap.generation = t.generation and gap.task = t.task
 					and gap.position > t.position and gap.position <= r.place and not gap.together)
 		) joined on true
@@ -299,8 +295,8 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 		and (case when joined.lead_role is not null then (` + leadPhase + `)
 			else (` + runPhase + `) end) = ` + current + taskMatches + `
 		and (joined.lead_role is null or not r.place = any(joined.join_reported))
-		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state in ('held', 'stopped')))`
+		and not exists (select 1 from retained_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and (t.state in ('held', 'stopped') or (r.kind = 'merge' and t.state = 'done'))))`
 }
 
 func queuedStartClaimSQL(row string) string {
@@ -317,12 +313,12 @@ func queuedStartStandsSQL(row string) string {
 			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
-var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
+const runColumns builtSQL = `issue, generation, task, kind, (attempt).place, (attempt).starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
 	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
 
-const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
+const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and attempt = row($5::integer, $6::bigint)::retained_attempt`
 
 func (r StepRef) keyArgs(extra ...any) []any {
 	args := make([]any, 6+len(extra))
@@ -358,7 +354,7 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	var starts int64
-	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
+	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from retained_runs where issue = $1 and task = $2 and kind = $3 and place = $4`,
 		task.issue, task.id, place.Kind, place.Position).Scan(&starts); err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -395,10 +391,10 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	}
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
-		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
+		insert into step_starts (issue, generation, task, kind, attempt, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
 		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, block_id)
-		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
+		select $1::text, $2::bigint, $3::text, $4::text, row($5::integer, $6::bigint)::retained_attempt, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
 			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5),
@@ -417,7 +413,45 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	return run, nil
 }
 
+type startTotalsState struct {
+	*StartTotals
+	AwaitRead     bool   `json:"awaitRead,omitempty"`
+	BoundaryNanos *int64 `json:"startBoundaryUnixNanos,omitempty"`
+}
+
+func (s *Postgres) KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error {
+	if _, err := tx.Exec(ctx, `update step_starts
+		set start_totals = jsonb_set(coalesce(start_totals, '{}'::jsonb), '{endBoundaryUnixNanos}', to_jsonb($7::bigint))
+		where `+runKey+` and run = 'ended'`, ref.keyArgs(boundary.UnixNano())...); err != nil {
+		return fmt.Errorf("keep the model end boundary of %s: %w", ref.describe(), err)
+	}
+	return nil
+}
+
+func (s *Postgres) LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error) {
+	var nanos *int64
+	err := tx.QueryRow(ctx, `select max((start_totals->>'endBoundaryUnixNanos')::bigint) from step_starts
+		where issue = $1 and claim = $2 and run = 'ended'`, issue, string(agent)).Scan(&nanos)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the latest model end boundary of %s for %s: %w", issue, agent, err)
+	}
+	if nanos == nil {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, *nanos), nil
+}
+
 func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error {
+	return s.keepStartTotals(ctx, tx, ref, startTotalsState{StartTotals: &totals})
+}
+
+func (s *Postgres) KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error {
+	return s.keepStartTotals(ctx, tx, ref, startTotalsState{
+		StartTotals: &totals, AwaitRead: true, BoundaryNanos: new(boundary.UnixNano()),
+	})
+}
+
+func (s *Postgres) keepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals startTotalsState) error {
 	if ref.zero() {
 		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), errNoRun)
 	}
@@ -435,6 +469,41 @@ func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, 
 	return nil
 }
 
+func KeepStartRead(ctx context.Context, tx pgx.Tx, ref StepRef, agent claim.Token, totals StartTotals, boundary time.Time) (bool, error) {
+	state := startTotalsState{StartTotals: &totals, BoundaryNanos: new(boundary.UnixNano())}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `update step_starts set start_totals = (start_totals - 'awaitRead') || $7::jsonb where `+runKey+
+		` and run in ('open', 'ended') and claim = $8
+		  and ((start_totals - 'endBoundaryUnixNanos') = (($7::jsonb - 'read') || '{"awaitRead":true}'::jsonb)
+		    or ($7::jsonb ? 'read' and (start_totals - 'endBoundaryUnixNanos') = $7::jsonb))`,
+		ref.keyArgs(encoded, string(agent))...)
+	return tag.RowsAffected() == 1, err
+}
+
+// KeepAwaitedStartRead attaches a covering authenticated read to its run and any already committed end.
+func KeepAwaitedStartRead(ctx context.Context, tx pgx.Tx, project, issue string, boundary time.Time, key LaunchKey, read LaunchRead) error {
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `with saved as (
+		update step_starts s
+		set start_totals = (s.start_totals - 'awaitRead') || jsonb_build_object('read', $6::jsonb)
+		where s.issue = $2 and s.claim = $3 and s.run in ('open', 'ended')
+		  and s.start_totals @> jsonb_build_object('awaitRead', true, 'generation', $5::bigint, 'startBoundaryUnixNanos', $4::bigint)
+		  and exists (select 1 from issues i where i.key = s.issue and i.project = $1)
+		returning s.record->>'id' as id
+	)
+	update step_late_counts pending set count = jsonb_set(pending.count, '{startRead}', $6::jsonb)
+	from saved where pending.id = saved.id and pending.project = $1 and pending.issue = $2
+	  and pending.agent = $3 and (pending.count->>'startGeneration')::bigint = $5`,
+		project, issue, string(key.Claim), boundary.UnixNano(), int64(key.Generation), encoded)
+	return err
+}
+
 func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {
 	if ref.zero() {
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), errNoRun)
@@ -447,7 +516,7 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 }
 
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from retained_runs
 		where issue = $1 and generation = (select generation from issues where key = $1)
 			and task = $2 and kind = $3 and place = $4 and starts = $5`,
 		issue, step.Task, step.Kind, step.Place, step.Starts))
@@ -459,7 +528,7 @@ func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, ste
 }
 
 func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from retained_runs
 		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
@@ -471,7 +540,7 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
 		where issue = any($1) and run = 'open' order by issue, task, kind, place, starts`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the open runs of %v: %w", issues, err)
@@ -479,12 +548,71 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	return runs, nil
 }
 
+// TaskRunMovements reads when each task of the named issues last moved in the daemon, at the issue's
+// generation: its newest run start or end. It reads every named issue alike. Whether an issue's
+// movement is shown is the projection's to decide: an issue imported into Dispatch's task workflow
+// (ImportedTaskWorkflows) moves in Dispatch, and the state shows no movement of its tasks here.
+func (s *Postgres) TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select s.issue, s.task,
+			max(greatest(s.started_at, s.ended_at))
+		from step_starts s
+		join issues i on i.key = s.issue and i.generation = s.generation
+		where s.issue = any($1)
+		group by s.issue, s.task`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	moves := make(map[string]map[string]time.Time)
+	var issue, task string
+	var at *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &task, &at}, func() error {
+		if at != nil {
+			if moves[issue] == nil {
+				moves[issue] = make(map[string]time.Time)
+			}
+			moves[issue][task] = *at
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	return moves, nil
+}
+
+// ImportedTaskWorkflows reads which of the named issues the daemon imported into Dispatch's task
+// workflow: those whose import completed (task_workflow_imports.imported_at, which the daemon sets
+// when Dispatch accepts the import, or at once when the import has nothing to send). The import
+// deletes nothing, so the plan, plan tasks and runs the daemon keeps of such an issue are the copy
+// the import read, and its tasks move in Dispatch from then on.
+func (s *Postgres) ImportedTaskWorkflows(ctx context.Context, tx pgx.Tx, issues []string) (map[string]bool, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select issue from task_workflow_imports
+		where issue = any($1) and imported_at is not null`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues are imported into Dispatch's task workflow: %w", len(issues), err)
+	}
+	imported := make(map[string]bool)
+	var issue string
+	if _, err := pgx.ForEachRow(rows, []any{&issue}, func() error {
+		imported[issue] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which of %d issues are imported into Dispatch's task workflow: %w", len(issues), err)
+	}
+	return imported, nil
+}
+
 func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
 	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+string(runColumns)+`
-		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
+		from retained_runs where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
 	}
@@ -492,7 +620,7 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 }
 
 func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from retained_runs
 		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4
 		order by task, run = 'open' desc, started_at desc nulls last, starts desc, kind, place limit 2`,
 		issue, int64(generation), task, string(role))
@@ -509,7 +637,7 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 }
 
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from retained_runs
 		where issue = $1 and generation = $3 and claim = $2
 		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation)))
@@ -520,7 +648,7 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from retained_runs
 		where issue = $1 and generation = $3 and claim = $2 and role = $5 and entry = $4
 		order by started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation), entry, string(role)))
@@ -543,7 +671,7 @@ func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, ge
 	return tasks, nil
 }
 
-func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
+func (r Run) Phase() (phase.Phase, bool) { return r.projected().Phase() }
 
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool
@@ -696,7 +824,7 @@ type StepEntry struct {
 
 func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error) {
 	var entry StepEntry
-	err := tx.QueryRow(ctx, `select task, kind, place, starts from step_starts
+	err := tx.QueryRow(ctx, `select task, kind, place, starts from retained_runs
 		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and run = 'open'
 		order by started_at desc nulls last, task, kind, place limit 1`, issue, int64(generation), task).
 		Scan(&entry.Place.Task, &entry.Place.Kind, &entry.Place.Place, &entry.Starts)
@@ -721,6 +849,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 	return run, found, nil
 }
 
+func (s *Postgres) MarkRunEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error {
+	if ref.zero() {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), errNoRun)
+	}
+	if _, err := tx.Exec(ctx, `update step_starts set ended_at = $7 where `+runKey+` and run = 'ended'`, ref.keyArgs(at)...); err != nil {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), err)
+	}
+	return nil
+}
+
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
 	if err := startRefusal(task, place, start); err != nil {
@@ -732,7 +870,7 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 	var kept RunEntry
 	err := tx.QueryRow(ctx, `select generation, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back,
 		given_pull_known, given_pull_repo, given_pull_number
-		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
+		from retained_runs where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
 		task.issue, task.id, place.Kind, place.Position).Scan(&generation, &latest.starts, &mark,
 		&kept.Entry, &kept.Task, &kept.Given, &kept.From, &kept.MovedBack,
 		&kept.GivenPull.Known, &kept.GivenPull.Repo, &kept.GivenPull.Number)
@@ -773,7 +911,7 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
 	var entry RunEntry
 	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
-		from phases p
+		from retained_phases p
 		where p.issue = $1 and p.role = step_run_role($1, $2, $3, $4, $5)
 			and (p.step_task = $3 and p.step_place = $5 or p.step_task = '' and p.step_place = 0)
 		order by p.step_task = '' limit 1`,
@@ -832,10 +970,11 @@ func scanRun(row pgx.Row) (Run, error) {
 		}
 	}
 	if totals != nil {
-		run.StartTotals = new(StartTotals)
-		if err := json.Unmarshal(totals, run.StartTotals); err != nil {
+		var stored startTotalsState
+		if err := json.Unmarshal(totals, &stored); err != nil {
 			return Run{}, fmt.Errorf("read the start totals of %s: %w", run.Ref.describe(), err)
 		}
+		run.StartTotals, run.AwaitStartRead = stored.StartTotals, stored.AwaitRead
 	}
 	if waiting != nil {
 		run.Wait = new(RunWait)

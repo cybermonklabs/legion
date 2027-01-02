@@ -73,28 +73,30 @@ describe("a relay socket", () => {
     expect(server.malformed).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("closed 4401 reopens at once with a fresh token, and takes its subject again", async () => {
     const server = standIn();
     const logs: string[] = [];
-    const relay = await opened(server, "ses_a", { logs });
-    relay.subscribe(standInDeliverSubject("ses_a"));
-    await relay.flush();
-    server.close(4401, "credential_expired");
-    await until(
-      () => opens(server).length === 2,
-      () => `no reopen after a 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    expect(logs.filter((line) => line.includes(" closed ("))).toEqual([
+    const logged = () => logs.filter((line) => line.includes(" closed ("));
+    await onFakeClock(async () => {
+      const relay = await opened(server, "ses_a", { logs });
+      relay.subscribe(standInDeliverSubject("ses_a"));
+      await turnsUntil("the first subscription", () => server.subs.length === 1);
+      server.close(4401, "credential_expired");
+      await turnsUntil("the 4401 close", () => logged().length === 1);
+      jest.advanceTimersByTime(1);
+      const state = () =>
+        `upgrades ${JSON.stringify(server.upgrades)}, subscriptions ${JSON.stringify(server.subs)}`;
+      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2, {
+        state,
+      });
+      await turnsUntil("the subject taken again", () => server.subs.length === 2, { state });
+    });
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (4401 credential_expired); it opens again in 0 ms",
     ]);
     const [before, after] = opens(server);
     expect(after?.token).not.toBe(before?.token);
     expect(server.minted.map((one) => one.session)).toEqual(["ses_a", "ses_a"]);
-    await until(
-      () => server.subs.length === 2,
-      () => `the reopened socket took no subject again; it took ${JSON.stringify(server.subs)}`
-    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -295,21 +297,6 @@ describe("a relay socket", () => {
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 0 ms",
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 1000 ms",
     ]);
-  });
-
-  test("closed 4401 opens again and takes its subject again with the clock moved 1 ms", async () => {
-    const server = standIn();
-    const logs: string[] = [];
-    await onFakeClock(async () => {
-      const relay = await opened(server, "ses_a", { logs });
-      relay.subscribe(standInDeliverSubject("ses_a"));
-      await turnsUntil("the first subscription", () => server.subs.length === 1);
-      server.close(4401, "credential_expired");
-      await turnsUntil("the 4401 close", () => logs.some((line) => line.includes("4401")));
-      jest.advanceTimersByTime(1);
-      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2);
-      await turnsUntil("the subject taken again", () => server.subs.length === 2);
-    });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -925,6 +912,23 @@ describe("a relay socket", () => {
       "the listener's relay socket for ses_a answered publish_not_granted",
       "the listener's relay socket for ses_a answered bad_frame",
     ]);
+  });
+
+  test("an err code with a surrogate pair at the 64-unit boundary is clipped without splitting the pair", async () => {
+    const server = standIn();
+    const logs: string[] = [];
+    await opened(server, "ses_b", { logs });
+    const code = `${"y".repeat(63)}${String.fromCodePoint(0x1f600)}z`;
+    server.sendRaw("ses_b", JSON.stringify({ op: "err", code }));
+    server.sendRaw("ses_b", JSON.stringify({ op: "err", code: "bad_frame" }));
+    await until(
+      () => logs.some((line) => line.includes("answered bad_frame")),
+      () => `the last err was never logged; the log holds ${JSON.stringify(logs)}`
+    );
+    const shown = logs[0] ?? "";
+    expect(shown).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(shown).toContain(`${"y".repeat(63)}…`);
+    expect(shown).not.toContain(String.fromCodePoint(0x1f600));
   });
 
   test("drain unsubscribes every subscription, waits for the listener to take that, and closes", async () => {

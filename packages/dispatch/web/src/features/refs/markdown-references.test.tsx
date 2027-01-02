@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "@legion/contracts";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
@@ -6,8 +7,8 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { api } from "../../api/client";
-import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -17,6 +18,7 @@ import { readTextReferences, type TextSource } from "./text-references";
 const origin = "https://dispatch.test";
 
 const source = {
+  authorKind: undefined,
   document: undefined,
   id: "message-1",
   issue: "CORE-1",
@@ -54,11 +56,10 @@ function spyTitleReads(): () => void {
   const spies: { mockRestore: () => void }[] = [
     spyOn(api, "getAgentArtifact").mockImplementation(stillOut),
     spyOn(api, "listAgentStates").mockImplementation(stillOut),
-    spyOn(api, "getKnownSessions").mockImplementation(stillOut),
+    stubKnownSessions(stillOut),
     spyOn(api, "listUsers").mockImplementation(stillOut),
     spyOn(api, "getAsk").mockImplementation(stillOut),
     spyOn(api, "getComment").mockImplementation(stillOut),
-    spyOn(api, "getMessage").mockImplementation(stillOut),
     spyOn(api, "getProjectArtifact").mockImplementation(stillOut),
     spyOn(api, "getProjectDocumentSummary").mockImplementation(stillOut),
   ];

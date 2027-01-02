@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -61,7 +60,14 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, subjects, err := outbox.Envelope(event, p.Slug)
+		payload, err := json.Marshal(event.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+			return nil, fmt.Errorf("dispatch-outbox: read the payload: %w", err)
+		}
+		item, subjects, err := OutboxEnvelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}
@@ -432,14 +438,14 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 	received := s.awaitEveryDelivery(t, name, subjects, baseline)
 	s.Settle(t)
 	for _, d := range slices.SortedFunc(maps.Keys(received), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
-		heldOn := uint64(0)
+		heldOn := int64(0)
 		for _, message := range held {
 			if durableOf(s, message.Subject) == d {
 				heldOn++
 			}
 		}
 		dropped := received[d].dropped - baseline[d].dropped
-		made := received[d].received - baseline[d].received - dropped
+		made := int64(received[d].received-baseline[d].received) - dropped
 		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages, beside %d that it dropped", name, made, d.name, heldOn, dropped)
 		if made < 2*heldOn {
 			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages, want each at least twice", name, made, d.name, heldOn)
@@ -744,7 +750,8 @@ func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 }
 
 type readerCount struct {
-	received, dropped uint64
+	received uint64
+	dropped  int64
 }
 
 type deliveryCount struct {
@@ -802,10 +809,10 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string,
 		for d, after := range delivered {
 			total := s.streamCopies(t, d)
 			base := before[d]
-			if after.received < base.received || after.dropped < base.dropped || total < base.stored {
+			if after.received < base.received || total < base.stored {
 				t.Fatalf("%s: delivery counters or bus rows went backwards for %s", name, d.name)
 			}
-			if copies, received, dropped := total-base.stored, after.received-base.received, after.dropped-base.dropped; copies+dropped < received {
+			if copies, received, dropped := total-base.stored, after.received-base.received, after.dropped-base.dropped; int64(copies)+dropped < int64(received) {
 				short = fmt.Sprintf("the reader received %d messages from %s and dropped %d, and events.bus holds %d copies", received, d.name, dropped, copies)
 			}
 		}

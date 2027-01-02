@@ -68,12 +68,11 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 	}
 	for _, token := range fakeTokens() {
 		for name, reader := range map[string]struct{ body, place string }{
-			"worker_backends":             {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 18 "},
-			"role_config_files":           {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 18 "},
-			"worker_stall_backstop_hours": {minimalFile + "worker_stall_backstop_hours: {" + token.text + ": 6}\n", " at line 18 "},
-			"role_types":                  {minimalFile + "role_types: [security, " + token.text + "]\n", "role_types entry 2 "},
-			"a hook's roles":              {minimalFile + hookOf(token.text), "hooks[0].roles entry 1 "},
-			"default_steps":               {stepsOf(token.text), "projects.DEMO.default_steps entry 2 "},
+			"worker_backends":   {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 18 "},
+			"role_config_files": {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 18 "},
+			"role_types":        {minimalFile + "role_types: [security, " + token.text + "]\n", "role_types entry 2 "},
+			"a hook's roles":    {minimalFile + hookOf(token.text), "hooks[0].roles entry 1 "},
+			"default_steps":     {stepsOf(token.text), "projects.DEMO.default_steps entry 2 "},
 			"an experiment's roles": {experimentsFile("{alpha: {roles: [implementer, "+token.text+"], variants: [{name: only}]}}", ""),
 				"projects.DEMO.experiments.alpha.roles entry 2 "},
 			"production_check": {productionCheckFile(token.text), "projects.DEMO.production_check at line 7 "},
@@ -106,7 +105,7 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 			holdsNoPiece(t, err, digitToken)
 		})
 	}
-	want := `worker_backends names "ghost", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
+	want := `worker_backends names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`
 	if _, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
 		t.Fatalf("Load of a role of the grammar = %v, want it named as written: %q", err, want)
 	}

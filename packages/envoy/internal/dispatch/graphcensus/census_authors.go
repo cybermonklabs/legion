@@ -7,15 +7,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// answerer is the person node an asks row's answer names, written as asks.AnswererOf names it:
-// the canonical login of the answer's user (user_threads_login is model.CanonicalLogin in SQL),
-// empty where it names nobody. It reads `asks k`.
-const answerer = `coalesce(user_threads_login(k.answer->>'user'), '')`
+// answerer is the person node an asks row's answer names, as asks.AnswererOf names it. It reads
+// `asks k`.
+var answerer = askrows.RowAnswererOf("k")
 
 // authorNode is the far end of the authored_by tuple a row whose author is the jsonb actor states,
 // written kind:id: the node graphstore.AuthorOf reads off the actor the row stored (actorAuthor),
@@ -39,9 +41,8 @@ func authoredLink(actor string) string {
 // token's actor carries, each canonicalised the way user_threads_login canonicalises a login
 // (migration 0095, which is model.CanonicalLogin in SQL); a session's id is the session. It is
 // spelled once here for every reading of who wrote a row: the far end of the authored_by a
-// comment's or a run's row states (authorNode, which authoredLink reads for the census and the
-// sizing alike), the people an actor names (actorPeople, read by commentWriterPeople and
-// commentPeople) and the person whose aliases the sizing counts (sizingWritesWith).
+// comment's or a run's row states (authorNode, which authoredLink reads) and the people an actor
+// names (actorPeople, read by commentWriterPeople and commentPeople).
 func actorAuthor(actor string) string {
 	return `case
 			when ` + actor + `->>'kind' = 'user' and coalesce(` + actor + `->>'id', '') <> ''
@@ -72,9 +73,7 @@ func actorPeople(actor string) string {
 // proven session whose proven act names the daemon that acted for it, and the session is within
 // the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
 // whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
-// of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so that
-// commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
-// (sizingWritesWith) read one rule.
+// of (graphstore.AuthorFacts). It is actorPeople's second arm.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
 		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
@@ -85,30 +84,26 @@ func provedSessionOwner(actor string) string {
 }
 
 // commentWriters are the comments the store holds, each as the actor that wrote it and the time it
-// was written: every comments row the store holds (refs.CommentInTheStore). It is who wrote a
-// comment, as commentWriterPeople and recordedSessions read it.
+// was written: every comments row the store holds (refs.CommentInTheStore) but a moved post's whose
+// node the comment pass has not stated yet (movedClass). It is who wrote a comment, as
+// commentWriterPeople and recordedSessions read it.
 var commentWriters = `
 	select c.author as actor, c.created_at as at
 	from comments c` + refs.CommentStoreJoins + `
-	where ` + refs.CommentInTheStore
+	where ` + refs.CommentInTheStore + ` and not ` + movedClass
 
 // commentWriterPeople is each person a comment the store holds names as its writer
-// (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
-// off it (actorAuthor) and, where the actor is a session the server proved within the store's
-// bound, that session's owner (provedSessionOwner).
+// (commentWriters), one row for each such comment and person. It reads each comment's actor
+// through actorPeople: the person graphstore.AuthorOf reads off it (actorAuthor) and, where the
+// actor is a session the server proved within the store's bound, that session's owner
+// (provedSessionOwner).
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
 // store, so it states no authored_by and makes no author node, and a person whose only comment is
 // one of those is no node of the store and no difference of this census.
-//
-// It is the one reading of who a comment names, read by two: the census's person row side
-// (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
-// the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it on a database the store does not exist in yet.
 var commentWriterPeople = `
-	select user_threads_login(author.login) as login, written.at
+	select user_threads_login(author.login) as login
 	from (` + commentWriters + `) written
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
@@ -129,10 +124,9 @@ var commentWriterPeople = `
 // whose answer a reopen took off the row is still the person that answer named: every person an
 // ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
 // store's own log, which holds that answer still. Only an answer the store took names anybody so,
-// and an answer a build before the store wrote and took off again names nobody, since the
-// backfill states a row's answer as it stands (graphcensus' asks pass). The log is read from the
-// person's node through graph_tuples_as_of_in, whose partial predicate the arm states beside its
-// join, so the planner keys the index rather than reading the table whole.
+// and an answer a build before the store wrote and took off again names nobody. The log is read
+// from the person's node through graph_tuples_as_of_in, whose partial predicate the arm states
+// beside its join, so the planner keys the index rather than reading the table whole.
 //
 // Who wrote each decision, reading and ask the store holds an authored_by or decided_by of names
 // people too, and so does every person an ask's answer ever named, and every author of a lens, a
@@ -157,7 +151,7 @@ func commentPeople(authors string) string {
 		) ask_author (login)
 		where k.node_kind is not null
 		union all
-		select k.answer->>'user' from asks k where k.node_kind is not null and k.answer is not null
+		select ` + answerer + ` from asks k where k.node_kind is not null and k.answer is not null
 		union all
 		select runner.login
 		from going_requests r
@@ -173,7 +167,7 @@ func commentPeople(authors string) string {
 
 // reasoningAuthored is the author every lens, finding (graphstore.FindingIDSQL), risk and
 // constraint states now, as (kind, id, at) (storedAuthors): the far end of its current
-// authored_by into a person or a session. Their one writer (api's writeReasoningNodes)
+// authored_by into a person or a session. Their one writer (api's WriteReasoningNodes)
 // states that tuple to the writer graphstore.AuthorOf names of the node's made_by, and that
 // writer's own node beside it (graphstore.AuthorFacts), whatever the credential proved (spec v46
 // R12), so the far end is a person or a session the store owes a node, and the owner the server
@@ -184,7 +178,7 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
 
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
-// and removed the rows of an hour after it was asked (api's sweepGoingRequests), or one a process
+// and removed the rows of an hour after it was asked (api's SweepGoingRequests), or one a process
 // of the release before deleted an hour old during a roll, whose interaction the sweep or the
 // backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
 // the author went with the run, so the store's own record of the writer stands on the row side, as
@@ -207,16 +201,6 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // author's node all the same. Each names a node the store must hold, so a writer that stated the
 // tie and not the node is a difference here. An ask a build before the store wrote states no
 // authored_by until the backfill marks its row, so it names no author here.
-//
-// A node is history and never goes: a decision or a reading deleted or retyped since takes its
-// row and its current tie away and leaves its author's node standing, so every person and session
-// a block's decided_by or authored_by ever named, asserted or retracted since, is read too, off
-// the store's log (writtenHistory), and so is every person a decision's kept_by ever named: a
-// person's Keep (api's keepDecisionNode, and the conversion's Keep it carries onto a section's
-// decision) writes the keeper's node beside it, and a person whose only act is a Keep is held to
-// that node by it alone. So is every person an ask's answered_by or decided_by ever named
-// (answeredHistory): a person whose answer a reopen took off the row is still the person that
-// answer named.
 //
 // The census reads it once for its run (readStoredAuthors) and binds what it read into the names
 // of the person and session kinds (censusAuthors), so its two reads of the log cost one statement
@@ -252,6 +236,10 @@ const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored 
 
 var inlineAuthors = `(` + storedAuthors + `) stored`
 
+var censusAuthorsRead = `select stored.kind, stored.id, stored.at from (` + storedAuthors + `
+	union all
+	` + agreedHistory + `) stored`
+
 // answeredHistory is every person an ask's answered_by or decided_by ever named, and every person
 // an ask's removed_by ever named (the person who took the ask's block out of its document, whose
 // node that write makes), asserted or retracted since, as (kind, id, at) (storedAuthors), read
@@ -265,18 +253,21 @@ var answeredHistory = `select answered.kind, answered.id, answered.made_at from 
 			  and t.kind in ('` + graphstore.TupleAnsweredBy + `', '` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleRemovedBy + `')
 			  and t.from_kind = '` + graphstore.KindAsk + `')`
 
-// writtenHistory is every person and session a block's decided_by or authored_by ever named, and
-// every person a decision's kept_by ever named, asserted or retracted since, as (kind, id, at)
-// (storedAuthors), read as answeredHistory reads its people, from each writer's node. The join to
-// a writer of either kind gives the planner no constant to prove graph_tuples_as_of_in's predicate
-// from, so the probe binds it itself.
 var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	from graph_nodes writer
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + refs.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
+
+var agreedHistory = `select agreed.kind, agreed.id, agreed.made_at
+	from graph_nodes agreed
+	where agreed.kind = '` + graphstore.KindPerson + `' and agreed.id in (
+		select held.login from ` + agreements.OnDecisions + ` held
+		union all
+		select lower(e.actor->>'id') from events e
+		where e.type = 'decision.kept' and e.actor->>'kind' = 'user' and e.issue_key is not null)`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:
 // the far end of its current authored_by into a person or a session, as (kind, id, at), read
@@ -320,21 +311,23 @@ func storedOwners(authors string) string {
 // each once, with the first event that named it (null for a session only a row names) and the
 // earliest time a row or an event names it. They are every write R14 records a session from: a
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
-// session a delivery reached - a comment mention's and a targeted message's attempt alike,
-// whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic or
-// on Dispatch's form of its copy (outbox.fallbackDelivered, model.SessionOfTopicSQL); an ask
-// a session opened, every session that follows an ask now, and every session an ask.follower_added event
-// ever named (asks.Follow), so a follower added and removed before the store existed is held to a
-// node as well. A node is history and never goes, so a session that once followed still owes it.
-// The same holds of a session that asked: every session an ask.opened event named as the ask's
-// author is read too, so a session that asked still owes its node whatever becomes of the ask's
-// row, and the log keeps addressing it. And every session that wrote a decision, a reading or an
-// ask the store names an author of (storedAuthors).
+// session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
+// them, whose message's attempts are its comment's - whether the outbox's record states it
+// (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
+// fallback copy an older build's outbox published on a session's agent subject in either form or on
+// Dispatch's form of its copy (subjectnames.AgentSessionSQL); an ask a session opened, every session that follows an ask
+// now, and every session an ask.follower_added event ever named (asks.Follow), so a follower added
+// and removed before the store existed is held to a node as well. A node is history and never goes,
+// so a session that once followed still owes it. So does every session a thread.follower_added or
+// thread.follower_removed event named: a leave is a link of the thread's first comment to the session
+// too, and can be its first. The same holds of a session that asked: every
+// session an ask.opened event named as the ask's author is read too, so a session that asked still
+// owes its node whatever becomes of the ask's row, and the log keeps addressing it. And every
+// session that wrote a decision, a reading or an ask the store names an author of (storedAuthors).
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
-// (api's settleRelayIntent), from which the outbox records that session as well
+// (api's SettleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
 // mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
@@ -372,10 +365,7 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select d.session_id, null, d.created_at from message_deliveries d
-		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
-		union all
-		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
+		select ` + subjectnames.AgentSessionSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
 		where f.published
 		union all
@@ -384,11 +374,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'comment.delivery')
+		              then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
-		where e.type in ('ask.follower_added', 'ask.opened')
+		where e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'ask.opened')
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'
@@ -399,13 +390,12 @@ func recordedSessions(authors string) string {
 
 // addressedRoles are the roles a row of the store addresses now or an event of the log has ever
 // addressed (R19), each once, with the first event that named it, null for a role only a row
-// names. The rows are a comment mention's target, a message's target and an issue's route as they
+// names. The rows are an attempt's target, a moved post's among them, and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
 // every message event recorded, the target of each mention a comment's create or edit event named,
-// and each role an answer's text named (an ask.answered event's named_targets), which no row holds. A
-// node is history and never goes, so an issue routed to one role and then re-routed to another
-// still owes the first its node and its page: issues.route names only the second, and the
-// issue's own events name both.
+// and each role an answer's text named (an ask.answered event's named_targets). A node is history
+// and never goes, so an issue routed to one role and then re-routed to another still owes the first
+// its node and its page: issues.route names only the second, and the issue's own events name both.
 //
 // It is one definition read by two: the census's role and page row side (roleNames)
 // and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
@@ -421,8 +411,6 @@ const addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event
 		from comment_deliveries d where d.target like 'role:%'
-		union all
-		select substring(m.target from 6), null from messages m where m.target like 'role:%'
 		union all
 		select substring(i.route from 6), null from issues i where i.route like 'role:%'
 		union all
@@ -487,7 +475,7 @@ type storedWriters struct {
 // the session row sides, whatever plan the planner takes for those arms. It runs inside the
 // census's snapshot, as readNames does, so every statement after it reads what that snapshot holds.
 func readStoredAuthors(ctx context.Context, tx pgx.Tx) (*storedWriters, error) {
-	rows, err := tx.Query(ctx, `select stored.kind, stored.id, stored.at from `+inlineAuthors)
+	rows, err := tx.Query(ctx, censusAuthorsRead)
 	if err != nil {
 		return nil, fmt.Errorf("read who wrote the decisions, readings and asks the store holds: %w", err)
 	}

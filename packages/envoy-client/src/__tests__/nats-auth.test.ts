@@ -3,7 +3,8 @@ import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { connect, nkeys } from "nats";
+import { nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -17,18 +18,11 @@ import type { NatsCredential } from "../nats-credential";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
-interface TestKeyPair {
-  getSeed(): Uint8Array;
-  getPublicKey(): string;
-}
-
-const testKeys: { createUser(): TestKeyPair; createAccount(): TestKeyPair } = nkeys;
-
 const makeDirectory = temporaryDirectories("nats-seed");
 const serverDirectory = useNatsServerDirectory();
 
 function createUser(): { readonly seed: string; readonly publicKey: string } {
-  const user = testKeys.createUser();
+  const user = nkeys.createUser();
   return { seed: new TextDecoder().decode(user.getSeed()), publicKey: user.getPublicKey() };
 }
 
@@ -63,7 +57,7 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
   const open = natsServer(serverDirectory);
   const authorized = natsServer(serverDirectory, user.publicKey);
@@ -120,7 +114,7 @@ describe("natsAuthOptions", () => {
     const missing = path.join(dir, "missing");
     const blank = seedFile(" \n");
     const notASeed = seedFile("SUNOTASEED");
-    const account = seedFile(new TextDecoder().decode(testKeys.createAccount().getSeed()));
+    const account = seedFile(new TextDecoder().decode(nkeys.createAccount().getSeed()));
     const cases: [NodeJS.ProcessEnv, string][] = [
       [
         { NATS_NKEY_SEED_FILE: missing, NATS_NKEY_SEED: user.seed },

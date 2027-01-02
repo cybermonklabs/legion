@@ -4,15 +4,15 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 type clickhouseGitStore struct {
-	client      *telemetry.Client
+	client      *eventstoreaccess.Client
 	mergeQuorum int
 }
 
-func newClickhouseGitStore(ctx context.Context, endpoint string, login telemetry.Login) (*clickhouseGitStore, error) {
+func newClickhouseGitStore(ctx context.Context, endpoint string, login eventstoreaccess.Login) (*clickhouseGitStore, error) {
 	pinned, err := newClickhouseCodeStore(ctx, endpoint, login)
 	if err != nil {
 		return nil, err
@@ -87,6 +87,13 @@ func (s *clickhouseGitStore) pullItems(ctx context.Context, repository string) (
 FROM events.github_pull_items
 WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
+}
+
+func (s *clickhouseGitStore) mergedCloses(ctx context.Context, repository string) ([]mergedClose, error) {
+	return rowsOf[mergedClose](ctx, s.client, `SELECT DISTINCT number, repository_id, merge_commit_sha,
+    ifNull(toUnixTimestamp64Milli(merged_at), 0) AS merged_ms
+FROM events.github_pull_items
+WHERE repository = `+quote(repository)+` AND kind = 'pr' AND action = 'closed' AND merged`+jsonRows)
 }
 
 func (s *clickhouseGitStore) reviewItems(ctx context.Context, repository string) ([]reviewItem, error) {

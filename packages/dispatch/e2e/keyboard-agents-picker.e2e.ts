@@ -2,6 +2,7 @@
  *  refusals */
 import {
   agentRow,
+  getSentMessages,
   issueListOf,
   issueOption,
   issueSearchIn,
@@ -11,7 +12,7 @@ import {
   seedAgents,
   shownAgentRows,
 } from "./agents";
-import { createAgentMessage, createMessage, listComments, patchIssue } from "./api";
+import { createComment, createDirectPost, listComments, patchIssue } from "./api";
 import { openFromSidebar } from "./editor";
 import {
   answerTo,
@@ -20,17 +21,17 @@ import {
   type KeyedWrite,
   keyedWrite,
   runClockUntil,
+  watchWritesUnder,
 } from "./keyed-writes";
-import { holdPosts, MESSAGE_REFUSED, refusePosts } from "./sends";
+import { DIRECT_POST_REFUSED, holdPosts, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const messageRefused = `Couldn't send — ${MESSAGE_REFUSED.error}`;
+const postRefused = `Couldn't send — ${DIRECT_POST_REFUSED.error}`;
 
 async function sendAndCapturePath(page: Page, field: Locator): Promise<string> {
   const sent = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" && /\/(comments|messages)$/.test(new URL(request.url()).pathname)
+    (request) => request.method() === "POST" && /\/comments$/.test(new URL(request.url()).pathname)
   );
   await field.fill("Status please");
   await field.press("Control+Enter");
@@ -157,7 +158,7 @@ test.describe("agents page", () => {
       await expect(toggle).toContainText("No issue");
 
       expect(await sendAndCapturePath(page, field)).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/messages`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
     } finally {
       await context.close();
@@ -207,7 +208,7 @@ test.describe("agents page", () => {
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -246,10 +247,10 @@ test.describe("agents page", () => {
 
   test("a reply sent on an issue leaves the direct composer empty", async ({ browser }) => {
     const issueKey = await seedAgents();
-    await createMessage(issueKey, {
+    await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     const context = await asUser(browser, "alice");
     try {
@@ -268,7 +269,7 @@ test.describe("agents page", () => {
       const sent = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/messages`
+          new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/comments`
       );
       await field.press("Control+Enter");
       expect((await sent).ok()).toBe(true);
@@ -286,10 +287,10 @@ test.describe("agents page", () => {
     browser,
   }) => {
     const issueKey = await seedAgents();
-    await createMessage(issueKey, {
+    await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     const context = await asUser(browser, "alice");
     try {
@@ -297,7 +298,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const send = await holdPosts(page, "**/api/v1/issues/*/messages");
+      const send = await holdPosts(page, "**/api/v1/issues/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -324,7 +325,7 @@ test.describe("agents page", () => {
     browser,
   }) => {
     const issueKey = await seedAgents();
-    await createAgentMessage(plannerSession.session_id, {
+    await createDirectPost(plannerSession.session_id, {
       body: "Are you free?",
       delivery: "btw",
     });
@@ -336,7 +337,7 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const cancelReply = row.getByRole("button", { name: "Cancel reply" });
       const picker = issueSearchIn(row);
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
@@ -351,7 +352,7 @@ test.describe("agents page", () => {
       await expect(cancelReply).toBeDisabled();
       refuse();
 
-      await expect(row.getByText(messageRefused)).toBeVisible();
+      await expect(row.getByText(postRefused)).toBeVisible();
       await expect(field).toHaveValue("Yes");
       await cancelReply.click();
       await expect(row.getByRole("button", { name: "Choose issue" })).toContainText(issueKey);
@@ -375,10 +376,10 @@ test.describe("agents page", () => {
     browser,
   }) => {
     const issueKey = await seedAgents();
-    await createMessage(issueKey, {
+    await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     const context = await asUser(browser, "alice");
     try {
@@ -387,11 +388,11 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
       const reply = row.getByRole("button", { name: "Reply" }).first();
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/messages`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
 
       await page.keyboard.press("j");
@@ -403,14 +404,14 @@ test.describe("agents page", () => {
       await expect(reply).toBeDisabled();
       refuse();
 
-      await expect(row.getByText(messageRefused)).toBeVisible();
+      await expect(row.getByText(postRefused)).toBeVisible();
       await expect(field).toBeEnabled();
       await expect(field).toHaveValue("Status please");
       await expect(reply).toBeEnabled();
       const retried = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/messages`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       await row.getByRole("button", { name: "Retry" }).click();
       const first = keyedWrite(await sent);
@@ -426,46 +427,78 @@ test.describe("agents page", () => {
     }
   });
 
+  // SLOW(>=2s): resets Dispatch and checks refusal and real delivery in one browser case.
   test("a same-task Reply cannot re-address a direct send", async ({ browser }) => {
     const issueKey = await seedAgents();
-    await createMessage(issueKey, {
+    const body = "Status please";
+    await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      const directPath = `/api/v2/agents/${plannerSession.session_id}/comments`;
+      const agentPosts = "**/api/v2/agents/*/comments";
+      const postPath = /\/api\/(v2\/agents\/[^/]+|v1\/issues\/[^/]+)\/comments$/;
+      const refuse = await refusePosts(page, agentPosts, DIRECT_POST_REFUSED);
+      const writes = watchWritesUnder(page, ["/api/v1/agents", "/api/v2/agents", "/api/v1/issues"]);
       await openAgents(page);
-      const row = shownAgentRows(page).nth(0);
+      const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
-      const sent = page.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/messages$/.test(
-            new URL(request.url()).pathname
-          )
-      );
+      const send = row.locator('button[type="submit"]');
+      const conversation = row.getByRole("list", { name: "Conversation with Planner" });
+      const reply = conversation.getByRole("button", { exact: true, name: "Reply" });
+      const clickSendThenReply = () =>
+        row.evaluate((node) => {
+          const sendButton = node.querySelector<HTMLButtonElement>('button[type="submit"]');
+          const replyButton = node.querySelector<HTMLButtonElement>('button[aria-label="Reply"]');
+          if (sendButton === null) throw new Error("Planner's Send control disappeared");
+          if (replyButton === null) throw new Error("Planner's Reply control disappeared");
+          sendButton.click();
+          replyButton.click();
+        });
 
-      await page.keyboard.press("j");
-      await page.keyboard.press("Enter");
-      await field.fill("Status please");
-      await row.evaluate((node) => {
-        const send = node.querySelector<HTMLButtonElement>('button[type="submit"]');
-        const reply = node.querySelector<HTMLButtonElement>('button[aria-label="Reply"]');
-        if (send === null || reply === null) throw new Error("expected send and Reply controls");
-        send.click();
-        reply.click();
-      });
+      await row.press("Enter");
+      await field.fill(body);
+      await expect(send, "Planner's Send is ready").toBeEnabled();
+      await expect(reply, "Planner's conversation has loaded its Reply").toBeEnabled();
+      const [sent] = await Promise.all([
+        page.waitForRequest(
+          (request) => request.method() === "POST" && postPath.test(new URL(request.url()).pathname)
+        ),
+        clickSendThenReply(),
+      ]);
 
-      expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/messages`
-      );
+      expect(new URL(sent.url()).pathname).toBe(directPath);
       refuse();
-      await expect(row.getByText(messageRefused)).toBeVisible();
-      await expect(field).toHaveValue("Status please");
+      await expect(row.getByText(postRefused)).toBeVisible();
+      await expect(field).toHaveValue(body);
       await expect(row.getByRole("button", { name: "Cancel reply" })).toHaveCount(0);
+
+      await page.unroute(agentPosts);
+      await expect(send, "Planner's Send returns after the refusal").toBeEnabled();
+      await expect(reply, "Planner's Reply returns after the refusal").toBeEnabled();
+      const [accepted] = await Promise.all([
+        answerTo(page, "POST", directPath),
+        clickSendThenReply(),
+      ]);
+      expect(accepted.status()).toBe(201);
+      await expect(conversation.getByText(body, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      expect(
+        writes
+          .filter(({ method, path }) => method === "POST" && postPath.test(path))
+          .map(({ path }) => path)
+      ).toEqual([directPath, directPath]);
+      await expect
+        .poll(async () =>
+          (await getSentMessages())
+            .filter((send) => send.message === body)
+            .map((send) => send.target_session)
+        )
+        .toEqual([plannerSession.session_id]);
     } finally {
       await context.close();
     }
@@ -481,11 +514,11 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/messages$/.test(
+          /\/api\/(v2\/agents\/[^/]+|v1\/issues\/[^/]+)\/comments$/.test(
             new URL(request.url()).pathname
           )
       );
@@ -505,10 +538,10 @@ test.describe("agents page", () => {
       }, option);
 
       expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/messages`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       refuse();
-      await expect(row.getByText(messageRefused)).toBeVisible();
+      await expect(row.getByText(postRefused)).toBeVisible();
       await expect(field).toHaveValue("Status please");
       await expect(toggle).toContainText("No issue");
     } finally {
@@ -539,10 +572,8 @@ test.describe("agents page", () => {
       await expect(field).toHaveValue(`${plannerMention} `);
       await toggle.click();
       const option = await issueOption(row, "CORE-2").elementHandle();
-      await row.evaluate((node, pick) => {
-        const textarea = node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
-        if (textarea === null || !(pick instanceof HTMLElement))
-          throw new Error("expected the composer and the issue's option");
+      await field.evaluate((textarea, pick) => {
+        if (!(pick instanceof HTMLElement)) throw new Error("expected the issue's option");
         const data = new DataTransfer();
         data.items.add(new File(["# Notes\n"], "notes.md", { type: "text/markdown" }));
         const paste = new Event("paste", { bubbles: true, cancelable: true });
@@ -561,7 +592,7 @@ test.describe("agents page", () => {
 
   test("a same-task Cancel reply keeps the direct reply it sent", async ({ browser }) => {
     await seedAgents();
-    await createAgentMessage(plannerSession.session_id, {
+    await createDirectPost(plannerSession.session_id, {
       body: "Are you free?",
       delivery: "btw",
     });
@@ -571,11 +602,11 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/messages`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
 
       await page.keyboard.press("j");
@@ -592,10 +623,10 @@ test.describe("agents page", () => {
       });
 
       expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/messages`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       refuse();
-      await expect(row.getByText(messageRefused)).toBeVisible();
+      await expect(row.getByText(postRefused)).toBeVisible();
       await expect(field).toHaveValue("Yes");
       await expect(row.getByRole("button", { name: "Cancel reply" })).toBeVisible();
     } finally {
@@ -613,15 +644,15 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const notice = row.getByText(messageRefused);
+      const notice = row.getByText(postRefused);
       const retry = row.getByRole("button", { name: "Retry" });
       let posts = 0;
       page.on("request", (request) => {
-        if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/messages")) {
+        if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/comments")) {
           posts += 1;
         }
       });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -659,7 +690,7 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
       const discard = row.getByRole("button", { name: "Discard" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -673,7 +704,7 @@ test.describe("agents page", () => {
       await expect(discard).toHaveCount(0);
       refuse();
 
-      await expect(row.getByText(messageRefused)).toBeVisible();
+      await expect(row.getByText(postRefused)).toBeVisible();
       await expect(field).toBeEnabled();
       await expect(field).toHaveValue("Status please");
       await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
@@ -756,11 +787,11 @@ test.describe("agents page", () => {
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
       const comments = `/api/v1/issues/${issueKey}/comments`;
-      const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
+      const direct = `/api/v2/agents/${plannerSession.session_id}/comments`;
       const sends: (KeyedWrite<unknown> & { path: string })[] = [];
       page.on("request", (request) => {
         const path = new URL(request.url()).pathname;
-        if (request.method() !== "POST" || !/\/(comments|messages)$/.test(path)) return;
+        if (request.method() !== "POST" || !/\/comments$/.test(path)) return;
         sends.push({ ...keyedWrite(request), path });
       });
       const send = async (text: string, path: string) => {
@@ -793,7 +824,7 @@ test.describe("agents page", () => {
       await toggle.click();
       await issueOption(row, "").click();
       await expect(field).toHaveValue("");
-      await send("third", messages);
+      await send("third", direct);
       await expect(field).toHaveValue("");
 
       const firstSends = firstWritePerKey(sends);
@@ -813,7 +844,7 @@ test.describe("agents page", () => {
         {
           input: { body: "third", delivery: "aside" },
           key,
-          path: messages,
+          path: direct,
         },
       ]);
     } finally {
@@ -858,10 +889,10 @@ test.describe("agents page", () => {
     browser,
   }) => {
     const issueKey = await seedAgents();
-    await createMessage(issueKey, {
+    await createComment(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
-      target: `session:${plannerSession.session_id}`,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
     });
     const context = await asUser(browser, "alice");
     try {
@@ -871,7 +902,7 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const reply = row.getByRole("button", { name: "Reply" }).first();
-      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");

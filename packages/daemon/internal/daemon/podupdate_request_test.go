@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -95,9 +94,9 @@ func (r *podUpdateRoute) refused(issue string, status int, code string) string {
 
 var requestedRound = api.PodUpdateResponse{Round: podUpdateRound, Reasons: requestedPodUpdateReasons, Opened: true}
 
-func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole(t *testing.T) {
+func TestPodUpdateTheControllerAsksForOpensTheRoundOverEachReadyRole(t *testing.T) {
 	t.Parallel()
-	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
+	inRound := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleArchitect),
 		readyWorker(claim.RoleImplementer),
@@ -108,7 +107,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 
 	route.answered(podUpdateIssue, requestedRound)
 
-	for _, role := range asked {
+	for _, role := range inRound {
 		if c := rig.awaitRound(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
 			t.Errorf("the %s records the reasons %q, want %q", role, c.UpdateReasons, requestedPodUpdateReasons)
 		}
@@ -116,32 +115,8 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	if c := rig.claimOf(claim.RolePlanner); c.UpdateRound != "" {
 		t.Errorf("the planner, which never had a worker, is in round %q; want none", c.UpdateRound)
 	}
-	for _, role := range asked {
-		rig.awaitAsked(role, podUpdateRound)
-	}
-	rows := map[claim.Role]int{}
-	for _, ask := range rig.asks() {
-		rows[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
-		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
-			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
-		}
-	}
-	_, published := rig.listener.snapshot()
-	topics := map[string]int{}
-	for _, publish := range published {
-		topics[publish.topic]++
-	}
-	for _, role := range asked {
-		if rows[role] != 1 || topics[rig.roleTopic(role)] != 1 {
-			t.Errorf("the %s was asked %d times and its topic delivered %d asks, want one of each", role, rows[role], topics[rig.roleTopic(role)])
-		}
-	}
-	if len(rows) != len(asked) {
-		t.Errorf("asks went to %v, want the %v alone", rows, asked)
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
+	if asks := rig.asks(); len(asks) != 0 {
+		t.Errorf("the round queued update asks %+v, want none", asks)
 	}
 	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
@@ -153,23 +128,26 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	for _, role := range roles {
+		rig.reportsBackgroundWork(role, "subagent")
+	}
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
+		t.Fatalf("ReplacePod called %d times while both roles' subagents ran", len(calls))
 	}
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.tick()
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
+		t.Fatalf("ReplacePod called %d times while the tester's subagent ran", len(calls))
 	}
 	rig.signal(claim.RoleTester, "")
 
-	calls := rig.awaitReplacement(1, "once every role answered the round the controller asked for over a pod that never drifted")
+	calls := rig.awaitReplacement(1, "once nothing held the round the controller asked for over a pod that never drifted")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
 		t.Fatalf("ReplacePod called with %+v, want a process of pod %s", calls[0].Pod, podUpdatePod)
 	}
@@ -250,13 +228,16 @@ func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("the sweep opened the drifted issue's round", drifted)
 
-	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_max_open_rounds (1)") {
-		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1)", refusal)
+	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_max_open_rounds (1)") ||
+		!strings.Contains(refusal, "None can open before the round of one of these issues ends: "+drifted) {
+		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1) and the issue whose round is open, %s", refusal, drifted)
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
-	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_rounds_per_minute (1)") {
-		t.Errorf("the refusal under the rounds a minute says %q, want it to name pod_update_rounds_per_minute (1)", refusal)
+	rig.clock.advance(20 * time.Second)
+	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_rounds_per_minute (1)") ||
+		!strings.Contains(refusal, "None can open before 2026-10-30T09:00:50Z") {
+		t.Errorf("the refusal under the rounds a minute says %q, want it to name pod_update_rounds_per_minute (1) and 2026-10-30T09:00:50Z, 50 seconds after the last opening", refusal)
 	}
 	rig.awaitRounds("two refused requests", drifted)
 
@@ -319,7 +300,7 @@ func keepPodUpdateCodexAdmission(t *testing.T, s *supervision, issue string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(s.cfg.Project), issue)
+		_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(s.cfg.Project), issue)
 		return err
 	}); err != nil {
 		t.Fatalf("record scoped Codex admission for %s: %v", issue, err)
@@ -516,7 +497,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	}
 }
 
-func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondLostWorkMessage(t *testing.T) {
+func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnDoesNotEndTheOldRoundTwice(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
@@ -530,13 +511,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
 	rig.tick()
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the sweep that ended the round wrote on the issue %d times, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	rig.awaitClaim(claim.RoleTester, "the end of the round to reach the tester",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
@@ -561,8 +536,9 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 
 	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
 
-	if messages := rig.messages(); len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != next {
+		t.Fatalf("the stale sweep left the tester in round %q, want %q", c.UpdateRound, next)
 	}
 }
 
@@ -740,24 +716,17 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 }
 
-func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t *testing.T) {
+func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-
-	rig.answerControllersRound(roles...)
-	rig.roundEndsKept("over a workspace that holds an unpushed commit", roles...)
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
-	}
 	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift})
-	rig.noRoundOver("by the walk over the kept pod, whose drift only drains", roles...)
+	rig.noRoundOver("with only image drift", roles...)
 
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
-		if c := rig.awaitAsked(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
+		if c := rig.awaitInRound(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
 			t.Fatalf("the %s records the reasons %q, want %q", role, c.UpdateReasons, requestedPodUpdateReasons)
 		}
 	}
@@ -766,11 +735,9 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 	rig.settleAll()
 
-	rig.roundEndsKept("over a kept pod whose workspace still holds the unpushed commit", roles...)
-	if reads := rig.workspaceReads(); reads != 2 {
-		t.Fatalf("the workspace was read %d times, want once before each round's replacement", reads)
+	replaced := rig.awaitReplacement(1, "of the explicitly requested pod")
+	if got := podOf(replaced[0].Pod.Locator); len(replaced) != 1 || got != podUpdatePod {
+		t.Fatalf("replacement calls = %+v, want one for pod %s", replaced, podUpdatePod)
 	}
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q after the requested round, want unpushed_work of the kept pod %s", reason, pod, podUpdatePod)
-	}
+	rig.wantRoundEnded()
 }

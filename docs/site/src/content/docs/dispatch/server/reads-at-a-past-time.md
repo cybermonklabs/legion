@@ -3,198 +3,185 @@ title: Reads at a past time
 ---
 ## Reads at a past time
 
-A read route of kind *answers* takes `as_of`, a past time, and answers what existed at that time, the cut, from the records that Dispatch keeps.
-`as_of` is an RFC 3339 time with a date, a time and an offset, with or without a fraction of a second, such as `2026-11-10T12:00:00Z`.
-A fraction of a second follows a period: RFC 3339 does not allow a comma there, though Go's `time.Parse` reads one.
-The time in UTC is in the year 1 or later: PostgreSQL does not read an earlier year in a `timestamptz` literal.
-Dispatch rounds it down to the microsecond, the precision of PostgreSQL (`asof.ParseCut`).
-The description of each GET row in the generated API reference says how its declared read class handles `as_of` and tokens with a cut (`asOfDescription` in `internal/dispatch/api/read_classes.go`), other than the reads of several records, which answer no `as_of` themselves: their row's own description says how each member read answers `as_of` and a token that carries a cut (`asOfMemberReadsDescription`).
-A decoded row that declares no history does not document `as_of`.
-The [HTTP API](/legion/dispatch/reference/api/) and [HTTP API v1](/legion/dispatch/reference/api-v1/) references are generated from the mounted declarations; a route's own read class, not its version or an assumed successor policy, decides whether it serves a cut.
-For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
-A route that is not a GET row does not document `as_of` and [refuses it](#request-refusals).
+A fraction of a second in `as_of` follows a period, though Go's `time.Parse` also reads a comma.
+The time in UTC must be in year 1 or later, because the literal that Dispatch writes names no era.
+PostgreSQL's timestamp precision is one microsecond.
 
-**Each GET row has one of four kinds** (`readEntry.AsOf`, `internal/dispatch/api/read_classes.go`), which the route's own declaration states in its read class: `routeDecl.Read` in a route file, or `routeRow.Read` in the row file of an `/api/v2` row.
-`register` refuses to mount a GET row whose declaration leaves the kind unset, as it refuses a row with no read class.
-It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/v2/me`, `asOfMemberReads` on each row but the two reads of several records, a row of kind answers whose read class has no `AtACut`, and a row of another kind whose read class has one.
+Resolve the caller before the cut goes on the context, because a resolution can write the caller's own bookkeeping.
 
-- *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
-  The descriptions on the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) name the members each of these routes can leave out.
-  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`, or `commentReadQuery` in `internal/dispatch/api/comment_queries.go` for `GET /api/v1/comments/{id}`), but `GET /api/v1/search`.
-  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
-  `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
-
-- *No history* (`asOfNoHistory`): each other GET row but the caller rows and the reads of several records, including the `/api/v2` rows in this build.
-  Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
-  A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
-  A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, except for a [caller-introspection route](/legion/dispatch/server/credentials-and-scopes/#caller-introspection), which answers with no cut.
-  A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too, unless it is a caller-introspection route.
-  The reference graph (`GET /api/v1/references`, `GET /api/v1/issues/{key}/references`), an issue's coverage, the live sessions (`GET /api/v1/agents`), the credential requests, the read marks (`GET /api/v1/me/replies`) and the search coverage are of this kind, because no record keeps their past.
-
-- *Caller* (`asOfCaller`): `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me`.
-  Each describes the caller now.
-  Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN`.
-  Each answers a read-only token that carries a cut, and its `cut` member names that cut.
-
-- *Member reads* (`asOfMemberReads`): the reads of several records, which run other rows' single reads.
-  Such a route keeps no history of its own and answers no `as_of`: it decodes its query, so it refuses `as_of` with `400 QUERY_KEY_UNKNOWN`, as it refuses every key it does not declare.
-  It puts no cut on its own context and refuses no read-only token that carries a cut before its members run.
-  Each member answers what its single read answers that caller: at the token's cut where that read answers `as_of`, and with `403 AS_OF_TOKEN_NOT_SERVED` in the member's own body where it holds no history.
-
-A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or with `400 QUERY_KEY_UNKNOWN` where the decoder reads its query.
-`GET /ws/live` and `/ws/doc/{room}` are not rows of the table, and `asOfGate` does not read their `as_of`.
-A token that may read a route may send `as_of` to it, a read-only token with no cut included.
-
-**How a read at a cut runs.**
-`asOfGate` (`internal/dispatch/api/server.go`) is the one reader of `as_of`.
-It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
-On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
-It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the decorator that the server composes over its pool binds each statement to the cut (`asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
-So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement but one that begins with `set`, `show`, `savepoint`, `release` or `rollback`, which it passes unchanged unless its form can lead out of the read-only transaction (`pgmigrate.LeavesReadOnly`) or it fails a check every statement must pass (one statement, a text PostgreSQL's lexer takes, no `U&"..."` identifier), and the decorator refuses at a cut each connection that the pool hands out and each copy (`asof.RefusedAtCutError`).
-The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
-That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The pools beside the shared one either send through the same decorator or give no connection at a cut (`internal/dispatch/store/README.md`).
-A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason, or where `pg_partition_tree` gives it as a partition of a listed table, as `text_trees_v<N>` is of `text_trees`.
-A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
-Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
-An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
-A document's approval at a cut first picks the requests whose state events at the cut name a document the read asks for (`asof.ApprovalAsksNamingDocuments`, through the index `events_approval_documents`), then reads each of them at the cut through the asks shadow (`openApprovalAsksAtCutStatement`, `internal/dispatch/api/reviews.go`).
-The shadows still give each request's state, the documents it names with their versions, and whose turn it is, so a request closed now, or one that no longer names a secondary document, still matches at a cut where it was open and named that document.
-A request whose newest state event at the cut was written before approval requests held a documents list matches by its one document (`approval.artifact_id`), and the answer names that approval's `documents` in `Dispatch-As-Of-Absent`.
-At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
-Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.
-The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
-A version that stores the empty markdown reads as the empty document it is.
-At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
-It keeps each recorded result but omits `not_counted` where qualification depends on the current deploy or on the issue's current workflow steps, selected plan or role holders.
-An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting, even when the same check block now reads the live deploy.
-With `results=standing` the read at a cut leaves out only results that are known not to count, and never the newest: it reads none of what decides which of the others stood.
-A [search at a cut](/legion/dispatch/server/search/) still stores its record.
-It removes the cut from the context for that write (`asof.WithoutCut`), since the decorator refuses writes at a cut.
-The search record stores the cut as its `as_of` filter.
-
-**The headers of an answer at a cut.**
-Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.
-A refusal carries no such header.
-A build before this change ignores a query parameter that it does not know, and answers the present with no `Dispatch-As-Of`.
-So a client refuses an answer to a request with `as_of` that does not carry the header (`AsOfNotAnswered`, `packages/envoy-client/src/dispatch-http.ts`).
-An answer that leaves out members names each one once in `Dispatch-As-Of-Absent` (`contracts.DispatchAsOfAbsentHeader`), sorted, for example `/open_asks/*/referenced_by_count,/route_status` (`asof.HeaderValue`).
-An answer that leaves out no member carries no such header.
-The value is a comma-separated list of RFC 6901 JSON Pointers, in which `*` stands for each member of an array.
-The answer leaves such a member out of its object, and never writes it as `null`, because `null` already means "none" on these answers.
-A member whose payload key an older event does not have, because its column held nothing at that time, is not left out: the answer gives its default.
+An answer at a cut leaves a member that the records cannot supply out of its object rather than write it as `null`, because `null` already means "none" on these answers; three exceptions remain: a delivery attempt that no event dates gives `error` as `null` and `duplicate` as `false`, `resolved_repo` is `null` where no record gives the project's default repository, and `progress.tasks` is `null` where the spec's version at the cut cannot be read.
+A session's answers give an empty `text` for a body that no record gives.
 
 ## Fields left out at a cut
 
-[`asof.AbsentFields`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/asof/absent.go) lists the JSON pointers each route can omit at a cut, and the `reason*` constants in the same file explain why the records cannot supply them.
+The route roster and the Envoy listener keep no past state.
+The reference graph combines present projections with tuple history, so it cannot supply past backlink counts or past block links at a cut.
+Imports replace the component rows, so those rows cannot supply a past component model.
+Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
+`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
+`issue_role_session_holders` keeps only the present sessions, so it cannot supply the holders of an issue's roles at a cut.
+A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
+An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
+The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
+A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed; the block of a deleted post reads removed with no text at every cut, even one before the delete.
+Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
+An old document version stored without a token has no dated record from which to recover one.
+A review whose `content_sha256_source` is `backfill` took its content hash after its insert, with no event and no record of the time, so its hash and source are unknown at a cut.
+The person an ask waits on can be unknown where no event at the cut records the project default.
+The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.
+An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
+The time at which the outbox settles an event does not show when each topic received it.
+Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
+
+## Tables read as they stand now
+
+A statement at a cut reads a table that has no shadow as it stands now, so such a read must not show content from after the cut.
+The access predicates read present grants, so an earlier cut cannot restore the right to read content.
+
+Three tables hold only the state of Dispatch's own machinery, and no content:
+
+- `issue_task_progress_rules` holds, for each issue, the version and the rule that its present stored task count was read by.
+  The stamp says whether the stored count is right for the version that it names (`docs.TaskProgressDrift`), and the shadows of `artifacts` and `artifact_versions` decide which version the cut holds.
+  So a stamp of a later version never makes a cut trust that version's count.
+
+- `search_text_versions_fill` holds how far the fill of the keyword table reached, which decides whether a search at a cut is answered (`store.TextVersionsAt`), the token that says which marks count, and whether each stored version has its end (`ends_written`).
+
+- `session_projects_filled` records that the fill of `session_projects` finished, which decides whether `access.SessionClause` reads a session's project pairs.
+
+These tables decide who may read, as it stands now:
+
+- `access_group_members`, `people` and `project_access` give the present membership and grants.
+
+- `item_person_mentions` decides which logins a limited member can see in the answer.
+
+- `graph_nodes` gives only a node's visibility (`refs.VisibleKind`, `refs.VisibleEnd`), because the store keeps no history of it.
+  For a direct message it also gives the parties and the writer, so that `access.DirectPostClause` decides whether the caller may read it today.
+
+These tables hold content, and a read at a cut uses only the rows that the cut allows:
+
+- `artifact_version_forms`: the form rows of the versions that the `artifact_versions` shadow gives.
+  A version's form row is written with the version, and a later change to a delta changes no text.
+
+- `ask_block_texts` and `comment_block_texts`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
+
+- `ask_blocks`: the node and the id of the part that a reply names, which the reply's own row names.
+  A read that gives the reply leaves out the part's text and whether the part is removed (`core.ReplyBlockAtTheCut`).
+  A read that gives the ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
+
+- `comment_blocks` and `message_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
+  The block index rewrites these rows with no event, so the answer leaves out the text of every other block that a reply names, and whether it is removed.
+
+- `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
+
+- `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
+  A session's answers also take the intents that their post's own write created at or before the cut, whose attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
+  The receipts of attempts that a Retry in another mode replaced do not count there.
+  Such an intent names the event that its write appended beside it, and shares that event's `created_at`.
+  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest intent of that post and target created by the cut, whoever wrote it.
+
+- `event_recipients`: the rows of an event that the cut holds, each where the write wrote it at the event's commit (`at_commit`), or else where the event's `published_at` is at or before the cut (`recipientsArm` in `sessionanswers`).
+  The outbox's lookup path or the catch-up pass can write such a row after the cut, and nothing deletes a row that a read can list.
+
+- `message_send_request_keys`: the key of a message that the cut holds, which the transaction of a direct Send writes and nothing changes.
+
+- `document_blocks` and `document_search`: only the documents whose newest version at the cut is their present newest version.
+
+- `document_block_texts`: the newest text of each block at or before the document's version at the cut, where `document_indexed_versions` holds that version.
+
+- `embeddings`: the windows of items that did not change after the cut, embedded at or before the cut.
+
+- `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
+  No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+  A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
+  Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
+
+- `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
+  The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
+
+- `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
+  A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
+
+- `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.
+  A tree is made from its text and that schema, so a read at a past time shows the words of that time in today's schema.
 
 ## Read-only tokens with a cut
 
-A [read-only token](/legion/dispatch/server/credentials-and-scopes/#read-only-tokens) with a cut (`model.Credential.Cut`, the broker's `as_of`) reads at that cut.
-On a route of kind answers, Dispatch answers as of the token's cut, whatever `as_of` the request sends (none, an earlier one or a later one), and reads no `as_of`.
-It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
-`GET /api/v1/whoami` and `GET /api/v2/me` describe the token and name its cut.
-Caller-introspection routes answer with no cut.
-Each other read of the read class that holds no past answer (`asOfNoHistory`), `GET /ws/live`, and `GET /ws/doc/{room}` for a broker-issued token, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
-The reads of several records, `GET /api/v1/reference-reads` and `GET /api/v2/reference-reads` (`asOfMemberReads`), refuse no such token themselves: each member read answers it as its single read does.
-Each socket checks the cut before it gives `READ_ONLY_TOKEN`.
-A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token, unless it is a caller-introspection route.
+Dispatch does not compare a read-only token's cut with `now()`, because the broker refuses a cut later than the trade.
 
 ## Request refusals
 
-- `400 INVALID_AS_OF` (`contracts.DispatchInvalidAsOf`): an `as_of` that is not an RFC 3339 time with a date, a time and an offset, a comma before the fraction of a second, a time before the year 1 in UTC, a cut later than the database's `now()`, or an `as_of` that the request sends more than once.
-  A query that names `as_of` (a pair whose key, as sent or decoded, is `as_of`) and does not decode is refused the same, because the pair that `url.ParseQuery` drops can be the `as_of`.
-  Examples are `as_of=%zz`, an `as_of` whose value ends in a `%` that escapes nothing, and an `as_of` pair that holds a semicolon.
-  A route that does not answer `as_of` refuses such a query with `400 AS_OF_NOT_SERVED`, as it refuses every `as_of`.
-  A query that names no `as_of` is served as before, whatever else in it does not decode.
-
-- `400 AS_OF_NOT_SERVED` (`contracts.DispatchAsOfNotServed`): an `as_of` sent to a route that does not answer it, with the message `as_of: <route> holds no history; it answers the present only`.
-  A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
-  `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
-
-- `403 AS_OF_TOKEN_NOT_SERVED`: a [read-only token with a cut](#read-only-tokens-with-a-cut), on `GET /ws/live`, on `GET /ws/doc/{room}` or on a read that holds no past answer other than the two identity reads and caller-introspection routes.
-
-- `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a [search at a cut](#search-at-a-cut) that the fill of the keyword table has not reached.
+On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
+A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
 
 ## Search at a cut
 
-`GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
-The keyword legs of issues, comments, messages and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
-For the documents selected by [the past-time document keyword leg](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), that leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
-It reads a document whose newest version at the cut is its newest version now through `document_search`.
-Only issues, asks and messages have meaning legs at a cut.
-Those legs use an item's window only when the item did not change after the cut.
-The window must have been embedded at or before the cut with the query's model.
-Comments and documents keep their keyword legs, with no own-window meaning score or `block_id` on their hits.
-A search at a cut of only comments, documents or both runs its keyword statement alone.
-It takes no meaning slot and makes no embedding call, and its answer has no degraded marker even with no configured embedder.
-The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.
-They read displayed anchors and ask blocks for the result page, and the ask and message meaning legs read the issue of the windows they keep after their walk, once for each issue.
-The ask and message legs test each post once for all of its windows, and a search of one project tests that project's posts alone.
-Every meaning leg tests whether the reader may see a window's item before it reads the item.
-Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
-A post deleted after the cut gives no hit and no snippet.
-If a wording restore [left no event](#fields-left-out-at-a-cut), the keyword leg finds the ask by the wording of its newest event at the cut.
-Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
-The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
-Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
-A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.
-It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword statement that setting starts beside a running meaning statement is a search of the present's alone (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)).
-The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
-While the meaning statement at a cut held the whole 15 s, such a search on production answered `503 SEARCH_TIMEOUT` and found nothing, and a fallback of 1 s after it cannot hold a keyword statement of 2.9 s.
-As at the present, a nonempty fallback page is answered with `degraded: "meaning_timeout"`, and an empty or failed one with `503 SEARCH_TIMEOUT` (`GET /api/v1/search` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-That 503's message names the bound that ran out, 9 s for the meaning statement at a cut.
-Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
-Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
-Where the fill has reached no time yet, its message says so, and the answer carries no such header.
-While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
+The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
+The present-time fallback's one-second allowance cannot cover that measured keyword read.
+The reads that complete a page at a cut have at least `searchAfterPageBound` of their own, so that a fallback page found at the end of the bound is still answered.
+The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
 
-**Windows count from the cut.**
-At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.
-It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, and answers no item for a `since` after the cut.
-An agent host's own poll sends `since` 72 hours before the present, and no `since` where the list it keeps was answered at a cut or a read since then was answered with the list left out at one (`readSessionAnswers`, `packages/envoy-client/src/session-answers.ts`).
-A read answered at a cut when it asked at the present, or at the present when it asked at a cut, asks again at once as it was answered.
-So under a token that carries a cut, that poll gets the items of the 72 hours before the cut, and it is never refused.
-At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
-At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
+Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
+Production's Cloud SQL runs with JIT off too, so a time measured with JIT on includes compilation that production never pays.
+A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
+pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
+Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
+A moved post at a cut is its comment: the comments shadow reads that post's `message.*` events through `events_message_state` beside its own `comment.*` events (`commentStates`, `asof/shadows_posts.go`), and no shadow reads a message table.
+The keyword table's versions of kind `message`, which a build before this one wrote of a post that was a message, read as the versions of the comment with that id (`store.TextVersionKinds`).
+Write each shadow `NOT MATERIALIZED`, so that PostgreSQL pushes the statement's own filters into it and drops the columns that the statement does not read.
+A materialized shadow is read once, but for every row of its table and with every column.
+On a copy of production's event log, the issue listing took 6.7 s against 8.5 s with the `issues` shadow materialized, one issue's row 0.15 s against 7.5 s, and an issue's asks 0.4 s against 11 s.
+The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
+Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
+Build it concurrently outside a transaction so ordinary event reads and writes can continue; a failed build can leave an invalid index, which the migration runner removes before retrying.
 
-**A response member named `as_of`** is not proof that Dispatch read at a cut.
-`GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.
-`GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
-Present-time `GET /api/v2/asks` also answers `as_of`, from `statement_timestamp()` in its repeatable-read transaction ([`listAsksV2`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/v2_asks.go)).
-That member adds no historical-cut support to the route.
-A build before historical reads already sent the v1 members.
-Only `Dispatch-As-Of` tells a client that Dispatch read at a cut.
+Outside the event log's own reads, a member whose payload key an older event lacks, because its column held nothing then, is not left out, but for `approval.documents` and `anchor.block_id`: the answer gives its default.
+An invalid omission must discard the handler's answer, because it can otherwise expose a present value as a past one.
+If the status has already gone out, abort the response rather than letting a partial body look complete.
 
 **The error of a cut.**
-Nothing records when a transaction committed.
-So the cut compares the time at which the transaction of each record began: `events.created_at`, and the `created_at` of each append-only table, each the `now()` of the transaction that wrote the row.
-Dispatch answers a cut at or before the database's `now()` whatever transactions are still open, so a write that began before the cut and committed after it reads as made at its start.
-A priority tuple's `at` is its handler's clock, a time later than the start of its transaction, so its error is the length of that transaction.
-Three measurements of production (INFRA-4620's plan, 2026-11-19) bound the error of a cut by the length of one write transaction.
-The longest write request in a sample of the access log took 46,578 ms (`POST /api/v1/issues/{key}/results`), and a request's time bounds its transaction's time.
-The sample was the write requests of at least 1 s from 2026-11-16 00:55Z to 2026-11-19 21:22Z, 20,000 lines, which is the most that Cloud Logging gives one read.
-In the whole event log, the largest amount by which an event was older than an event with a lower id was 249 s (2026-10-26, `artifact.version`).
-Within one issue, the largest amount by which an event was older than an event with a lower `seq` was 8.9 s.
+Dispatch dates events and most append-only rows by transaction start time rather than commit time, so a write that begins before the cut and commits after it reads as made at its start.
+A priority tuple takes its handler's clock, so its error is at most the length of its transaction plus any difference between the server's clock and the database's.
+A close stamps `closed_at` with `clock_timestamp()`, so it can be later than the cut when the cut falls inside the close transaction.
+A close recorded by a build from before `as_of` carries its transaction's start, so `closed_at` at a cut can be earlier than the time the row held.
+Read the timestamp from the newest state event at the cut, not the present issue row, which can reflect a later close.
+The longest write request in a sample of production's access log took 46,578 ms, which bounds that request's transaction time.
+The sample contains 20,000 write requests lasting at least one second, from 2026-11-16 00:55Z to 2026-11-19 21:22Z; it does not bound every production write.
+In the event log on 2026-11-19, an event was up to 249 s older than an event with a lower id, and up to 8.9 s older than an event with a lower sequence within one issue.
 
-At a cut, an issue's `closed_at` is the one that its newest `issue.created`, `issue.updated` or `issue.closed` at the cut gives, never the row's, and at a cut inside a close's own transaction it can be later than the cut.
-A close written by a release older than the first one that answers `as_of` records there the start of its transaction, earlier than the stamp its row held by at most the length of that transaction, which is the error of a cut, so the answer does not leave `closed_at` out.
+**What a read at a cut builds.**
+A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
+The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
+`GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
+With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
+The pick of the documents allows the same hour for another reason.
+A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
+A document whose transaction had run for more than an hour is found only from an hour before its row's time on, not from its first version's time.
+The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments with an attempt to that session (`asof.PostsAttemptedTo`).
+The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
+A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
+The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts`; an attempt of a moved post that a build before release 1 made has its receipt in a `message.delivery` event, which `events_message_copy` finds.
+So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
+A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
+The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).
+Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, with three exceptions.
+A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`), or `sort=closed_at` in either direction, reads one event of each closed issue.
+`ref` and, without `own=true`, `advances` read the newest state event of every issue, since the links and the parent of an issue at a cut stand in no other record.
+At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`issues.answerIssueListV2AtCut`).
+A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed after the cut, between two pages, is neither skipped nor shown twice.
+A write that begins before the cut and commits between two pages is the exception, as under "The error of a cut": the later page can then skip an issue or show one twice.
+An issue's row can speak for the cut because each write of a column that `asof.IssueRowsAtCut` names raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
+A post kept for a role with no holder has a receipt that names no agent.
+From the reply that answers it on, a read at a cut names the agent that its row names.
 
 **What a read at a cut costs.**
-`TestAsOfCostOnACorpusCopy` (`internal/dispatch/api/as_of_cost_test.go`) times the statements of the past-time reads against a copy of production's events, and skips unless `DISPATCH_ASOF_CORPUS_URL` names one.
-`TestAsOfMeaningCostOnASyntheticCorpus` (`as_of_meaning_cost_test.go`) times a search with meaning on a corpus it makes up at production's counts, 1,647,646 windows of random vectors among them, and skips unless `DISPATCH_ASOF_SYNTHETIC_URL` names an empty database.
-Each opens its database with `jit` off, as Cloud SQL runs: with `jit` on, compiling a search with meaning at a cut took 7.5 s of 8.3 s.
-On a copy of 1,307,926 events in a gVisor pod (to 2026-11-27T09:05Z), the listing of every issue at a cut took, on its first run, 2.9 s at 2026-10-26T12:00Z (1,410 issues), 4.9 s at 2026-11-10T00:00Z (5,465 issues) and 12.7 s at the copy's newest event (14,289 issues), where the present listing of the 14,289 issues took 1.5 s, and 0.8 s as the median of three.
-The listing names `issues` in about 11 places, and each reads the state of every issue through the shadow: its newest state payload, its claim, its `last_seq` and `updated_at` from its other events, and, through two recursive walks up its parents at the cut, its components and its repository, so its time grows with the issues at the cut.
-The read of the issue with the most events took 1.3 s to 2.9 s on its first run at a cut, and 0.6 s to 0.8 s as the median of three where it ran three times, where the present read took 0.8 s on its first run and 0.2 s as the median.
-A search at a cut ranks the matches of each kind of post on their rank first, and reads the post and its issue at the cut only for the rows that can enter the kind's first 100 (`searchAsOfBoundedPosts`); a filter of status, author or time, a query of excluded words alone, and a query whose plain words are all stop words read every match.
-On a copy of 1,127,985 events in the pod, with PostgreSQL restarted before each query and the copy in the pod's page cache, a keyword search for the commonest word at the copy's newest event took 6.3 s on its first run and 5.7 s warm, a common word 2.9 s and 2.6 s, and no past-time first run took more than 6.3 s.
-With the copy out of the page cache, each first run read its pages from the pod's disk and took up to 15.1 s, as the present search for the commonest word took 16.6 s there, against 4.8 s with the copy in the page cache.
-A query of excluded words alone at the copy's newest event, which matches nearly every post, took 19 s warm.
-On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
-On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
-Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
-Those synthetic-corpus times searched every kind with the document and comment meaning arms that a search at a cut no longer runs.
+On a generated database of 1,343,176 events and 30,241 issues, a page of 50 of the 10,295 issues of one project took a median of 42 ms at a cut a day back, which 1,306 of them changed after, and 97 ms at a cut that nearly all changed after.
+The whole project, 9.7 MB of answer, took 1.8 s and 1.5 s.
+The time grows with the issues that changed since the cut and with the issues listed.
+The issue with the most events took 1.3–2.9 s to read at a cut on its first run and a median of 0.6–0.8 s where it ran three times, against 0.8 s and 0.2 s at the present.
+On a copy of 1,127,985 events, with PostgreSQL restarted before each query and the copy in the pod's page cache, the commonest-word keyword search took 6.3 s on its first run and 5.7 s warm.
+A common word took 2.9 s and 2.6 s, and no past-time first run in that cached-copy measurement exceeded 6.3 s.
+Outside the page cache, first runs took up to 15.1 s; the present commonest-word search took 16.6 s there, against 4.8 s in the page cache.
+A query of excluded words alone, matching nearly every post at the newest event, took 19 s warm.
+Those keyword measurements exclude document text, which the event-log copy does not hold.
 

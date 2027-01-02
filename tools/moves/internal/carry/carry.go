@@ -84,7 +84,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", gitx.Short(head), target, gitx.Short(upstream))
 		return Result{}, nil
 	}
-	moves, err := manifest.Enumerate(ctx, r, base, upstream)
+	moves, err := manifest.Enumerate(ctx, r, base, upstream, upstream)
 	if err != nil {
 		return Result{}, err
 	}
@@ -95,6 +95,13 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		_, _ = fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", gitx.Short(base), gitx.Short(upstream), gitx.Short(base))
 	} else {
 		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
+	}
+	moves, leftOut, err := neededMoves(ctx, r, base, head, moves)
+	if err != nil {
+		return result, err
+	}
+	if len(leftOut) > 0 {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: left out, since your branch changed no file that they write and the merge takes %s's: %s\n", target, strings.Join(leftOut, ", "))
 	}
 
 	sides := splitSides{
@@ -170,7 +177,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 	if patches != nil {
 		for _, id := range patches.FormatPending {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
+			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: formatting (bazel_format or biome_format) did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
 		}
 	}
 	if merged.Clean {
@@ -219,7 +226,7 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 	if err != nil {
 		return merged, nil, err
 	}
-	empty, err := r.Line(ctx, "mktree")
+	empty, err := r.EmptyTree(ctx)
 	if err != nil {
 		return merged, nil, err
 	}

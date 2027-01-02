@@ -28,13 +28,13 @@ var ExpectedItemsQuery = `
 	           from artifacts a join artifact_versions v on v.artifact_id = a.id
 	          where a.issue_key = i.key and a.is_primary
 	          order by v.number desc limit 1), '')) as text,
-	       coalesce(i.search, ''::tsvector)::text as search
+	       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text as search
 	  from issues i
 	union all
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,
 	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(latest.text),
-	       coalesce(latest.vector, ''::tsvector)::text
+	       coalesce(latest.vector, document_version_words(latest.text), ''::tsvector)::text
 	  from artifacts a
 	  cross join lateral (
 	    select v.created_at, ` + versions.TextOf("v") + ` as text, ` + versions.SearchOf("v") + ` as vector from artifact_versions v
@@ -42,12 +42,25 @@ var ExpectedItemsQuery = `
 	     order by v.number desc limit 1) latest
 	 where a.kind = 'doc' and a.project_key is not null
 	union all
+	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
+	       a.name, a.slug,
+	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(f.text),
+	       search_vector('', search_document_text(f.text))::text
+	  from artifacts a
+	  cross join lateral (
+	    select v.number, v.created_at from artifact_versions v
+	     where v.artifact_id = a.id
+	     order by v.number desc limit 1) latest
+	  join file_text f on f.artifact_id = a.id and f.number = latest.number and f.state = 'text'
+	 where a.kind = 'file' and a.project_key is not null
+	union all
 	select 'comment', c.id::text,
 	       coalesce((select i.project_key from issues i where i.key = c.issue_key),
 	                (select a.project_key from artifacts a where a.id = c.artifact_id)),
 	       c.issue_key, c.author::text, coalesce(c.edited_at, c.created_at), 'comment', c.id::text, '', '',
 	       search_text(c.body), coalesce(c.search, ''::tsvector)::text
 	  from comments c
+	 where c.issue_key is not null or c.artifact_id is not null
 	union all
 	select 'ask', k.id::text,
 	       coalesce((select i.project_key from issues i where i.key = k.issue_key),
@@ -55,10 +68,4 @@ var ExpectedItemsQuery = `
 	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
 	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
 	       coalesce(k.search, ''::tsvector)::text
-	  from asks k
-	union all
-	select 'message', m.id::text, (select i.project_key from issues i where i.key = m.issue_key), m.issue_key,
-	       m.author::text, coalesce(m.edited_at, m.created_at), 'message', m.id::text, '', '',
-	       search_text(m.body), coalesce(m.search, ''::tsvector)::text
-	  from messages m
-	 where m.issue_key is not null`
+	  from asks k`

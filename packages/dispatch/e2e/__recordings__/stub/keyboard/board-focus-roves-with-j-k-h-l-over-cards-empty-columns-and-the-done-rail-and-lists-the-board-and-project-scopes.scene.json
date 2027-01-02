@@ -34,10 +34,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:41.144513Z",
-    "updated_at": "2026-12-24T16:59:41.144513Z",
+    "created_at": "2026-12-31T04:16:50.212711Z",
+    "updated_at": "2026-12-31T04:16:50.212711Z",
     "closed_at": null,
-    "primary_artifact_id": "d5838071-7823-4375-a71d-21110f152b96",
+    "primary_artifact_id": "112bbfbe-b59d-4c37-ab5e-f1c9b5600245",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -97,10 +97,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:41.494785Z",
-    "updated_at": "2026-12-24T16:59:41.494785Z",
+    "created_at": "2026-12-31T04:16:50.283122Z",
+    "updated_at": "2026-12-31T04:16:50.283122Z",
     "closed_at": null,
-    "primary_artifact_id": "7c85d86d-b7e5-4040-8734-b73686f2e320",
+    "primary_artifact_id": "5d97b0ac-a9e2-41d8-8585-f598972e9a48",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -121,7 +121,7 @@
       "known": true,
       "items": [],
       "event_ids": [
-        4
+        5
       ]
     }
   },
@@ -160,10 +160,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:41.660938Z",
-    "updated_at": "2026-12-24T16:59:41.660938Z",
+    "created_at": "2026-12-31T04:16:50.355845Z",
+    "updated_at": "2026-12-31T04:16:50.355845Z",
     "closed_at": null,
-    "primary_artifact_id": "bc7c7d79-4769-4913-b2e8-cc317b597c83",
+    "primary_artifact_id": "5ed3062b-d80e-4ae7-980a-b22c4919d57c",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -184,7 +184,7 @@
       "known": true,
       "items": [],
       "event_ids": [
-        6
+        8
       ]
     }
   },
@@ -223,10 +223,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:41.931235Z",
-    "updated_at": "2026-12-24T16:59:41.931235Z",
+    "created_at": "2026-12-31T04:16:50.42433Z",
+    "updated_at": "2026-12-31T04:16:50.42433Z",
     "closed_at": null,
-    "primary_artifact_id": "9e9ff5fe-5135-4ddc-b083-f36ad9bc27bd",
+    "primary_artifact_id": "6a3cf4d9-fe3b-4cee-93ad-5cf1b8816de5",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -247,7 +247,7 @@
       "known": true,
       "items": [],
       "event_ids": [
-        8
+        11
       ]
     }
   },
@@ -286,10 +286,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:42.050284Z",
-    "updated_at": "2026-12-24T16:59:42.050284Z",
+    "created_at": "2026-12-31T04:16:50.478447Z",
+    "updated_at": "2026-12-31T04:16:50.478447Z",
     "closed_at": null,
-    "primary_artifact_id": "8e719cd5-6667-4654-b6c6-9c3ea5840acb",
+    "primary_artifact_id": "02805264-63e1-4f96-b86e-677db3e4522d",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -310,7 +310,7 @@
       "known": true,
       "items": [],
       "event_ids": [
-        10
+        14
       ]
     }
   },
@@ -349,10 +349,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-24T16:59:42.225227Z",
-    "updated_at": "2026-12-24T16:59:42.225227Z",
+    "created_at": "2026-12-31T04:16:50.541434Z",
+    "updated_at": "2026-12-31T04:16:50.541434Z",
     "closed_at": null,
-    "primary_artifact_id": "cf48f0a7-f010-40e5-9b4a-706a4d374561",
+    "primary_artifact_id": "7fe02655-b204-4361-808e-a218f587937b",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -373,7 +373,7 @@
       "known": true,
       "items": [],
       "event_ids": [
-        12
+        17
       ]
     }
   }

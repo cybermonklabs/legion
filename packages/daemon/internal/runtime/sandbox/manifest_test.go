@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,17 +23,20 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -545,6 +549,15 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 	return c
 }
 
+func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
+	t.Helper()
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
+	}
+	return configured
+}
+
 func envOf(container corev1.Container) map[string]string {
 	env := map[string]string{}
 	for _, v := range container.Env {
@@ -1002,6 +1015,53 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	}
 }
 
+// buildLockOf is the pod's CodeGraph build lock as @bopstack/pi-codegraph and the image's codegraph read it from env.
+func buildLockOf(env map[string]string) string {
+	if lock := env["CODEGRAPH_BUILD_LOCK"]; lock != "" {
+		return lock
+	}
+	if state := env["XDG_STATE_HOME"]; state != "" {
+		return state + "/codegraph/build.lock"
+	}
+	return env["HOME"] + "/.local/state/codegraph/build.lock"
+}
+
+// Each role has an XDG_STATE_HOME of its own, so the pod names one CodeGraph build lock for all of them; the warm-up
+// that a role's shim starts inherits the role's environment and passes the lock on (workspace.codegraphEnvironment).
+func TestEachRolesAgentTakesThePodsOneCodegraphBuildLock(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := launcher.CodegraphBuildLock
+	if state := TreeRoot + "/scratch/state"; !strings.HasPrefix(lock, state+"/") || !slices.Contains(launcher.ProtectedPaths, state) {
+		t.Errorf("the pod's build lock %q lies outside %s, or the volume trimmer may remove %s", lock, state, state)
+	}
+	for _, root := range launcher.ReclaimableRoots {
+		if overlaps(lock, root.Path) {
+			t.Errorf("the pod's build lock %q lies in %s, which the volume trimmer empties", lock, root.Path)
+		}
+	}
+	roles := r.launcherRoles()
+	if len(roles) < 2 {
+		t.Fatalf("the pod runs the roles %v, want at least two to share the lock", roles)
+	}
+	for _, role := range roles {
+		worker := workerOf(t, r, roleSpec(t, role))
+		env := envOf(worker)
+		if got := buildLockOf(env); got != lock {
+			t.Errorf("%s's agent takes the CodeGraph build lock %q, want the pod's one lock %q", role, got, lock)
+		}
+		if overlaps(lock, env["XDG_STATE_HOME"]) {
+			t.Errorf("%s: the pod's build lock %q lies in the role's own XDG_STATE_HOME %q", role, lock, env["XDG_STATE_HOME"])
+		}
+		if mount := mountHolding(worker, lock); mount == nil || mount.Name != issueVolume || mount.SubPath != "" {
+			t.Errorf("%s: the pod's build lock %q is on mount %+v, want the issue volume's own mount at %s", role, lock, mount, TreeRoot)
+		}
+	}
+}
+
 func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	if role == claim.RoleController {
@@ -1055,6 +1115,56 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
+func TestTheWorkerImagesBazelServerKeepsItsTemporaryFilesInTheTMPDIREveryRoleIsTold(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const systemRC, root = "/etc/bazel.bazelrc", "../../../../.."
+	dockerfile, err := os.ReadFile(filepath.Join(root, "packages/daemon/docker/worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for line := range strings.Lines(string(dockerfile)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" || fields[len(fields)-1] != systemRC {
+			continue
+		}
+		if slices.ContainsFunc(fields[1:len(fields)-2], func(flag string) bool { return strings.HasPrefix(flag, "--from=") }) {
+			t.Errorf("worker.Dockerfile copies %s from another stage (%q), want the checkout's file, which this test reads", systemRC, strings.TrimSpace(line))
+		}
+		sources = append(sources, fields[len(fields)-2])
+	}
+	if len(sources) != 1 {
+		t.Fatalf("worker.Dockerfile copies %v to %s, want one file: Bazel's server is a JVM, which ignores TMPDIR, and Bazel's client unsets JAVA_TOOL_OPTIONS before it starts the server, so a startup line of the system rc is what puts the JVM's temporary files in TMPDIR",
+			sources, systemRC)
+	}
+	rc, err := os.ReadFile(filepath.Join(root, sources[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tmpdirs []string
+	for line := range strings.Lines(string(rc)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		dir, ok := strings.CutPrefix(line, "startup --host_jvm_args=-Djava.io.tmpdir=")
+		if !ok {
+			t.Errorf("%s holds the line %q, want only the startup line that names the JVM's temporary directory", sources[0], line)
+			continue
+		}
+		tmpdirs = append(tmpdirs, dir)
+	}
+	for _, role := range r.launcherRoles() {
+		if told := envOf(workerOf(t, r, roleSpec(t, role)))["TMPDIR"]; !slices.Equal(tmpdirs, []string{told}) {
+			t.Errorf("%s names the JVM's temporary directories %v, want the one %s is told as TMPDIR, %q", sources[0], tmpdirs, role, told)
+		}
+	}
+}
+
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1088,7 +1198,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
+	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK", "CODEGRAPH_BUILD_LOCK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
 			continue
@@ -1363,6 +1473,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
 		runtime.SystemPromptArmsVariable,
+		"LEGION_TASK_WORKTREE_NAME", "LEGION_TASK_WORKTREE_REVISION",
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1382,6 +1493,26 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 	}
 }
 
+func reviewAndTaskRepositorySpecs(t *testing.T) []runtime.SpawnSpec {
+	t.Helper()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.ReviewHead, reviewer.ReviewBaseRef, reviewer.ReviewTask = head, "release", new(true)
+	reviewer.ReviewComparison = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
+	checkout := workerSpec(t)
+	checkout.ReviewHead, checkout.ReviewCheckoutOnly = head, true
+	outside := workerSpec(t)
+	outside.TaskScope, outside.TaskPodUID = true, "team-pod-uid"
+	outside.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	return []runtime.SpawnSpec{reviewer, checkout, outside}
+}
+
+func taskRepositoryCredential(_ context.Context, role appauth.RepositoryLeaseRole, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+		"acme": ghconfig.Render("ghs_task_source", string(role.App), staticCredentialExpiry),
+	}}, nil
+}
+
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1396,7 +1527,9 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
+			opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
+			opts.GitHubRepositoryCredential = taskRepositoryCredential
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1406,9 +1539,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
-			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
+			for _, spec := range append([]runtime.SpawnSpec{stamping, resuming, claudeWorkerSpec(t), controllerSpec(t)}, reviewAndTaskRepositorySpecs(t)...) {
 				spec.Env, spec.Secrets = nil, nil
 				env := envOf(workerOf(t, r, spec))
 				for name := range env {
@@ -1420,6 +1551,32 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 				unset = []string{"DISPATCH_URL"}
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
+		})
+	}
+}
+
+func TestEachAgentOfAPodIsToldTheNativeNATSServersExactlyWhereTheyAreConfigured(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		urls []string
+		want string
+	}{
+		"configured":     {[]string{"wss://a.example.com:443", "wss://b.example.com:443"}, "wss://a.example.com:443,wss://b.example.com:443"},
+		"not configured": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.NativeNATSURLs = tc.urls
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for role, spec := range map[string]runtime.SpawnSpec{"a worker": workerSpec(t), "a Claude Code worker": claudeWorkerSpec(t), "the controller": controllerSpec(t)} {
+				got, set := envOf(workerOf(t, r, spec))["ENVOY_NATIVE_NATS_URL"]
+				if got != tc.want || set != (tc.want != "") {
+					t.Errorf("%s is told ENVOY_NATIVE_NATS_URL=%q (set: %t), want %q", role, got, set, tc.want)
+				}
+			}
 		})
 	}
 }
@@ -1465,6 +1622,7 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
@@ -1796,15 +1954,19 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				if tc.name == "root" || tc.name == "worker" {
+				if tc.name != "probe" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
 				if !slices.ContainsFunc(agent.VolumeMounts, func(m corev1.VolumeMount) bool { return reflect.DeepEqual(m, want) }) {
 					t.Errorf("%s mounts %+v, want %+v among them", agent.Name, agent.VolumeMounts, want)
 				}
 			}
-			if got := envOf(agent)["PI_CONFIG_FILES"]; got != opts.Pod.Env["PI_CONFIG_FILES"] {
-				t.Errorf("%s's PI_CONFIG_FILES = %q, want the operator's %q", agent.Name, got, opts.Pod.Env["PI_CONFIG_FILES"])
+			got := envOf(agent)["PI_CONFIG_FILES"]
+			if tc.name != "probe" {
+				got = configuredWorkerOverlays(t, got, 1)
+			}
+			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
+				t.Errorf("%s's configured PI_CONFIG_FILES = %q, want %q", agent.Name, got, want)
 			}
 			for _, init := range tc.pod.InitContainers {
 				for _, mount := range init.VolumeMounts {
@@ -1979,10 +2141,12 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = virtualSandbox(testVirtual())
+	opts.GitHubRepositoryCredential = taskRepositoryCredential
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),
@@ -2027,14 +2191,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
-				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-				reviewer.Env, reviewer.Secrets = nil, nil
-				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
+				for _, spec := range reviewAndTaskRepositorySpecs(t) {
+					spec.Env, spec.Secrets = nil, nil
+					carry(podOf(t, r, spec), workerOf(t, r, spec))
+				}
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
-				// A warm pod carries the pool's own volumes, its pool token and its store token,
-				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
 			}
@@ -2047,7 +2209,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					volumes[name] = true
 				}
 			}
-			mounts[TestPGLogFile] = true
+			for _, bound := range []string{TestPGLogFile, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+				mounts[bound] = true
+			}
 			exchange := agentSecrets.ExchangeAudience != ""
 			for _, list := range []struct {
 				name    string
@@ -2078,11 +2242,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	t.Parallel()
-	for _, used := range []string{
+	paths := []string{
 		defaultAgent, envoyPlugin, legionPlugin, testOptions().Tools.Legion,
 		ompProfileDir + "/plugins/node_modules", ompAgentDir + "/agent.db", ompAgentDir + "/models.db",
-		claudeBun, claudePluginDir, claudeCodePin + "/package.json", claudeCodePin + "/package-lock.json",
-	} {
+		claudeBun, claudePluginDir,
+	}
+	for _, used := range append(paths, claudeCodePinSources(t)...) {
 		if !slices.ContainsFunc(imageOwnedPaths(), func(owned string) bool {
 			return used == owned || strings.HasPrefix(used, owned+"/")
 		}) {
@@ -2339,7 +2504,7 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, mount := range c.VolumeMounts {
-			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir || mount.MountPath == ControllerWorkloadIdentityDir {
+			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir {
 				t.Errorf("%s mounts %+v", c.Name, mount)
 			}
 		}
@@ -2967,7 +3132,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 						t.Errorf("the controller's launcher runs %q, want %s %s", c.Command, flag, value)
 					}
 				}
-				const tokenDir = "/var/run/legion/workload-identity"
+				const tokenDir = "/var/run/legion/roles/workload-identity"
 				tokenFile := tokenDir + "/" + launcher.WorkloadIdentityTokenFile
 				if mount := mountHolding(c, tokenFile); mount == nil || mount.Name != workloadIdentityTokenVolume || !mount.ReadOnly || mount.MountPath != tokenDir {
 					t.Errorf("the controller's token file %s is held by %+v, want the read-only mount of %s at %s", tokenFile, mount, workloadIdentityTokenVolume, tokenDir)
@@ -3246,6 +3411,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				"--replay-user-messages",
 				"--thinking-display", "summarized",
 				"--permission-mode", "bypassPermissions",
+				"--system-prompt-snapshot", "off",
 				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 				"--plugin-dir", recorder.root,
 			}
@@ -3294,6 +3460,7 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 		"CLAUDE_CONFIG_DIR":                    {want: scratchRoot + "/state/" + string(spec.Role) + "/claude", owned: true},
 		"CLAUDE_CODE_DISABLE_CRON":             {want: "1", owned: true},
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": {want: "", owned: false},
+		"XDG_RUNTIME_DIR":                      {want: "/var/run/legion/state/claude-run", owned: true},
 	} {
 		if claude[name] != expect.want {
 			t.Errorf("a Claude worker is told %s=%q, want %q", name, claude[name], expect.want)
@@ -3366,7 +3533,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare resuming %s = %v, want a refusal naming the file and its expected directory", file, err)
 		}
 	}
-	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := rolestart.ClaudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)
@@ -3426,9 +3593,15 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
+func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignedOptions := goldenOptions()
+	dispatchBroker("")(&assignedOptions)
+	assigned, err := configure(assignedOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3437,18 +3610,20 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 	controllerResumed := controllerSpec(t)
 	controllerResumed.Generation, controllerResumed.BootToken, controllerResumed.ResumeSessionFile = 2, "boot-g2", controllerSession
 	for name, tc := range map[string]struct {
+		rt   *Runtime
 		spec runtime.SpawnSpec
 		want []string
 	}{
-		"a resumed Oh My Pi worker":    {resumed, []string{"1"}},
-		"the resumed controller":       {controllerResumed, []string{"1"}},
-		"a fresh Oh My Pi worker":      {workerSpec(t), nil},
-		"the fresh controller":         {controllerSpec(t), nil},
-		"a resumed Claude Code worker": {claudeResumeSpec(t), nil},
+		"a fresh Oh My Pi worker with an assigned ID":    {assigned, workerSpec(t), []string{"1"}},
+		"a resumed Oh My Pi worker":                      {r, resumed, []string{"1"}},
+		"the resumed controller":                         {r, controllerResumed, []string{"1"}},
+		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), nil},
+		"the fresh controller without an assigned ID":    {r, controllerSpec(t), nil},
+		"a resumed Claude Code worker":                   {r, claudeResumeSpec(t), nil},
 	} {
-		l := launchOf(t, r, tc.spec)
+		l := launchOf(t, tc.rt, tc.spec)
 		var values []string
-		for _, entry := range launcherCommand(l, r).Env {
+		for _, entry := range launcherCommand(l, tc.rt).Env {
 			if variable, value, _ := strings.Cut(entry, "="); variable == "OMP_SESSION_EXCLUSIVE" {
 				values = append(values, value)
 			}
@@ -3456,7 +3631,7 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 		if !slices.Equal(values, tc.want) {
 			t.Errorf("%s's start command sets OMP_SESSION_EXCLUSIVE to %q, want %q", name, values, tc.want)
 		}
-		pod := r.podTemplate(l).Spec
+		pod := tc.rt.podTemplate(l).Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			for _, v := range c.Env {
 				if v.Name == "OMP_SESSION_EXCLUSIVE" {

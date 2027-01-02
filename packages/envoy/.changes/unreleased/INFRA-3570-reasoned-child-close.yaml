@@ -1,0 +1,5 @@
+kind: Added
+body: A managing parent can cancel unfinished child work through Dispatch’s close request with a recorded reason.
+time: 2026-12-26T16:48:36Z
+custom:
+  Issue: INFRA-3570

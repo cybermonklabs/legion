@@ -25,7 +25,6 @@ _PLUGIN_SOURCES = glob(
 
 _PLUGIN_FIXTURES = glob(
     [
-        "scripts/forward-count/**",
         "test/**",
     ],
     exclude = ["**/*.test.ts"],
@@ -48,6 +47,7 @@ _PACK_DATA = _PLUGIN_SOURCES + [
     "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -78,6 +78,8 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_JUDGE_POLICY_TESTS = ["scripts/skill-scenarios/rig-judge-policy.test.ts"]
+
 _VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
@@ -91,24 +93,28 @@ _REPLAY_TESTS = [
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
+_RIG_RPC_TEST = "scripts/skill-scenarios/rig-rpc.test.ts"
+
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS + [_RIG_RPC_TEST],
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
+_SCHEMAS_AT_IMPORT_TESTS = ["extensions/schemas-at-import.test.ts"]
+
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _SCHEMAS_AT_IMPORT_TESTS,
 )
 
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_support",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -158,11 +164,12 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
-    "//packages/dispatch:all_files",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch:controller_scenario_inputs",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
     "//packages/envoy/internal/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/pi-envoy:tree",
@@ -171,6 +178,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//scripts/e2e/lib:all_files",
     "//scripts/sessions:archive_reader",
@@ -200,6 +208,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_CIPHERFAKE": "//packages/envoy/cmd/cipher-fake:cipher-fake",
     "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
@@ -246,6 +255,7 @@ _SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/plan-refusal.ts",
     "scripts/skill-scenarios/plan-tasks.ts",
     "scripts/skill-scenarios/record-values.ts",
+    "scripts/skill-scenarios/run-name-parts.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
 ]
@@ -262,10 +272,13 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
+    "//:go_work",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:target-go-main.go.txt",
+    "//scripts/e2e/lib:target-go.go.txt",
 ]
 
 served_parsers(
@@ -316,6 +329,8 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
+        "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
@@ -331,6 +346,19 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+)
+
+bun_test(
+    name = "bun_test_schemas_at_import",
+    size = "small",
+    srcs = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = ["--timeout=60000"] + _SCHEMAS_AT_IMPORT_TESTS,
+    data = _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    script = None,
 )
 
 _RIG_CAP = go_case_cap(
@@ -352,7 +380,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data + ["//bazel/tools:bun-checkout.sh"],
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -371,7 +399,11 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS + ["loopback_libpq"],
+    tools = _GO_TOOLS + [
+        "go_stdlib",
+        "loopback_libpq",
+        "tar",
+    ],
 )
 
 [
@@ -379,14 +411,17 @@ bun_test(
         name = "bun_test_controller_p0_" + case,
         size = "small",
         srcs = _CONTROLLER_P0_TESTS,
-        before = _IDS_BEFORE + "\n",
+        before = _IDS_BEFORE + ("""
+ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
+[ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ]
+""" if case != "t37" else "\n"),
         bun_args = [
             "--timeout=60000",
             "--test-name-pattern=^controller-p0.%s:" % case.upper(),
         ] + _CONTROLLER_P0_TESTS,
-        data = data + _RIG_BINARIES.values(),
+        data = data + _RIG_BINARIES.values() + (["@bubblewrap//:bwrap"] if case != "t37" else []),
         deadline = 60,
-        env = _RIG_ENV,
+        env = _RIG_ENV | ({"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"} if case != "t37" else {}),
         git_index = "ids",
         overlay = API_GENERATED,
         script = None,
@@ -394,7 +429,11 @@ bun_test(
             "nats_jetstream",
             "postgres_bun",
         ],
-        tags = (["cpu:4"] if case in ("t36", "t38") else []) + ["x86_64"],
+        tags = ([
+            "cpu:16",
+            "exclusive-if-local",
+            "requires-userns",
+        ] if case != "t37" else []) + ["x86_64"],
         tools = _GO_TOOLS + [
             "loopback_libpq",
             "postgresql",
@@ -430,6 +469,7 @@ bun_test(
     data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
         "tsconfig.json",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/test-fixtures:srcs",
     ],
     deadline = 60,
@@ -483,10 +523,29 @@ bun_test(
   { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
 """,
     bun_args = _VISIBLE_WORLD_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    data = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rig-world.ts",
+        "scripts/skill-scenarios/run-name-parts.ts",
+        "scripts/skill-scenarios/scored-scenarios.ts",
+        "scripts/skill-scenarios/test-limit.ts",
+        "scripts/skill-scenarios/testdata/owner-cases.json",
+        "scripts/skill-scenarios/visible-world.ts",
+        "scripts/skill-scenarios/worlds/owner-cases/cases.json",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:pg_url",
+        "//packages/pi-legion/scripts/skill-scenarios/run-names:run-fields.ts",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:bounded_docker_runner",
+        "@bubblewrap//:bwrap",
+    ],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -497,19 +556,121 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_judge_docker",
+    name = "bun_test_launch_network",
     size = "small",
-    srcs = _JUDGE_DOCKER_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _JUDGE_DOCKER_TESTS,
-    data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
+    srcs = [
+        "scripts/skill-scenarios/rig.test.ts",
+        _RIG_RPC_TEST,
+    ],
+    bun_args = [
+        "--test-name-pattern=^(launch.launch.reaches.the.configured.model.host|launch_rpc.reaches.its.model)",
+        _RIG_RPC_TEST,
+        "scripts/skill-scenarios/rig.test.ts",
+    ],
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
-    git_index = "objects",
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
         "requires-userns",
+        "x86_64",
+    ],
+    tools = ["loopback_libpq"],
+)
+
+[
+    bun_test(
+        name = "bun_test_rig_rpc_" + part,
+        size = "small",
+        srcs = [_RIG_RPC_TEST],
+        bun_args = [
+            "--test-name-pattern=" + pattern,
+            _RIG_RPC_TEST,
+        ],
+        data = _RIG_DATA,
+        deadline = 60,
+        overlay = API_GENERATED,
+        script = None,
+        tags = [
+            "block-network",
+            "x86_64",
+        ],
+        tools = ["loopback_libpq"],
+    )
+    for part, pattern in {
+        "lifecycle": "^(RPC.completed.records|rpc_settled|launch_rpc.lifecycle)",
+        "planning": "^launch_rpc.planning",
+        "completion": "^launch_rpc.completion",
+    }.items()
+]
+
+# Each row of rig-judge-omp.test.ts starts a whole judge-omp run under Bubblewrap. On a loaded
+# machine the file's ten runs did not fit one deadline, so the rows that ask where a judge runs when
+# Docker does not serve it have a target of their own; every other row stays in judge_docker.
+_JUDGE_FALLBACK_ROWS = "judge-omp.(the.Bubblewrap.judge.resolves|a.docker.client.whose.daemon|a.daemon.that.does.not.answer)"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = _JUDGE_DOCKER_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = ["--test-name-pattern=" + pattern] + _JUDGE_DOCKER_TESTS,
+        data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
+        deadline = 60,
+        env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+        git_index = "objects",
+        script = None,
+        tags = [
+            "block-network",
+            "requires-userns",
+            "x86_64",
+        ],
+        tools = _PLUGIN_TOOLS + [
+            "git",
+            "jq",
+        ],
+    )
+    for name, pattern in {
+        "bun_test_judge_docker": "^(?!" + _JUDGE_FALLBACK_ROWS + ")",
+        "bun_test_judge_fallback": "^" + _JUDGE_FALLBACK_ROWS,
+    }.items()
+]
+
+bun_test(
+    name = "bun_test_judge_policy",
+    size = "small",
+    srcs = _JUDGE_POLICY_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _JUDGE_POLICY_TESTS,
+    data = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/owner-cases.sh",
+        "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-work-root.ts",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rpc.sh",
+        "scripts/skill-scenarios/test-limit.ts",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "//:.bun-version",
+        "//:.omp-pin",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:reads_judge_policy",
+        "//packages/envoy/scripts:reads_pi_legion",
+        "//packages/test-fixtures:package.json",
+        "//packages/test-fixtures:reads_judge_policy",
+        "//scripts/e2e/lib:reads_judge_policy",
+        "//skills:reads_judge_policy",
+    ],
+    deadline = 60,
+    git_index = "objects",
+    script = None,
+    tags = [
+        "block-network",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS + [
@@ -533,6 +694,7 @@ bun_script_test(
         "scripts/**/*.ts",
         "test/**/*.ts",
     ]) + [
+        "scripts/skill-scenarios/testdata/forward-conflict-source.json",
         "//packages/envoy-client:srcs",
         "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
@@ -561,23 +723,12 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
+        "src/tools.ts",
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-filegroup(
-    name = "reads_run_names",
-    srcs = _SCENARIO_CONTRACTS + [
-        ".env.test",
-        "bunfig.toml",
-        "scripts/skill-scenarios/test-limit.ts",
-        "scripts/skill-scenarios/testdata/owner-cases.json",
-        "test-timeout-preload.ts",
-        "test/omp-logs.ts",
-        "tsconfig.json",
-    ],
-    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(
@@ -591,13 +742,23 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["extensions/legion.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "owner_client",
     srcs = [
         "package.json",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
         "src/tools.ts",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(
@@ -618,12 +779,6 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
 # keep
@@ -673,10 +828,5 @@ bun_build(
 
 exports_files(
     ["scripts/forward-count/control-readings.jsonl"],
-    visibility = ["//scripts:__pkg__"],
-)
-
-exports_files(
-    ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],
 )

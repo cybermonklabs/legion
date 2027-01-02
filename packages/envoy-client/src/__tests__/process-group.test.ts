@@ -24,7 +24,7 @@ import { groupWatchedBy } from ${JSON.stringify(path.resolve(import.meta.dir, ".
 /** How many live processes other than this one are in its group, which it leads. */
 const others = () => {
   let live = 0;
-  for (const entry of readdirSync("/proc")) {
+  for (const entry of new Set(readdirSync("/proc"))) {
     if (!/^[0-9]+$/.test(entry) || Number(entry) === process.pid) continue;
     let stat;
     try {
@@ -51,7 +51,7 @@ console.log("caller survived");
 `;
   const run = Bun.spawn([process.execPath, "-e", caller], {
     cwd: scratch,
-    env: { PATH: process.env.PATH ?? "", LEGION_PROOF_DEADLINE_MS: proofDeadline },
+    env: { PATH: process.env["PATH"] ?? "", LEGION_PROOF_DEADLINE_MS: proofDeadline },
     stdout: "pipe",
     stderr: "pipe",
     detached: true,

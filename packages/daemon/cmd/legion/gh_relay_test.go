@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -72,7 +71,7 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 		airlock.User = url.UserPassword(cipheraddr.AirlockProxyUser, "fixture-password")
 		child := ghChildEnviron([]string{"HTTPS_PROXY=" + airlock.String(), "https_proxy=" + airlock.String(),
 			"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + filepath.Dir(proxy.caFile)}, map[string]string{"GH_CONFIG_DIR": routed})
-		transport, err := ghRelayTransport(child)
+		transport, roots, err := ghRelayTransport(child)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +95,7 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := certificate.Verify(x509.VerifyOptions{Roots: transport.TLSClientConfig.RootCAs}); err == nil {
+		if _, err := certificate.Verify(x509.VerifyOptions{Roots: roots()}); err == nil {
 			t.Fatal("a real directory token kept the airlock's CA")
 		}
 	})
@@ -355,7 +354,7 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 func TestTheRelayDoesNotReadTheCallersProxyWhenTheChildHasNone(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://caller-proxy.invalid:3128")
 	t.Setenv("https_proxy", "http://caller-proxy.invalid:3128")
-	transport, err := ghRelayTransport(nil)
+	transport, _, err := ghRelayTransport(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +436,7 @@ func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testi
 
 func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 	t.Parallel()
-	for _, entry := range []string{"caller", "shared visibility", "pre-push"} {
+	for _, entry := range []string{"caller", "shared visibility"} {
 		t.Run(entry, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -456,10 +455,6 @@ func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 			case "shared visibility":
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				_ = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-			case "pre-push":
-				dir, _, updates := aPushFixture(t, "a fixture commit")
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				_ = ghRelayPrePushRun(t, dir, env, updates)
 			}
 			ghRelayRequireSocket(t, env)
 			if len(proxy.takeConnects()) == 0 {

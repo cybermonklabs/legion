@@ -35,9 +35,9 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient, sleep } from "./token-client";
+import { BrokerTokenClient, type BrokerTokenClientOptions, sleep } from "./token-client";
 import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
-import { SCOPE_READ } from "./wire";
+import { SCOPE_READ, SUBJECT_TOKEN_TYPE_JWT } from "./wire";
 
 export const BROKER_URL_VAR = "AGENT_SECRETS_URL";
 export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
@@ -55,6 +55,7 @@ export const POOL_AUDIENCE_VAR = "AGENT_SECRETS_POOL_AUDIENCE";
 export const POOL_ACCOUNT_VAR = "AGENT_SECRETS_POOL_ACCOUNT";
 
 export const IDENTITY_KUBERNETES = "kubernetes";
+export const IDENTITY_OIDC = "oidc";
 export const IDENTITY_METADATA = "metadata";
 export const IDENTITY_POOL = "pool";
 export const IDENTITY_GITHUB_ACTIONS = "github-actions";
@@ -112,6 +113,12 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       return undefined;
     case IDENTITY_KUBERNETES:
       return projectedToken(required(env, MACHINE_TOKEN_FILE_VAR, kind), MACHINE_TOKEN_FILE_VAR);
+    case IDENTITY_OIDC:
+      return projectedToken(
+        required(env, MACHINE_TOKEN_FILE_VAR, kind),
+        MACHINE_TOKEN_FILE_VAR,
+        SUBJECT_TOKEN_TYPE_JWT
+      );
     case IDENTITY_METADATA:
       return metadataIdentity(required(env, MACHINE_AUDIENCE_VAR, kind));
     case IDENTITY_POOL: {
@@ -140,7 +147,7 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
       throw new SettingError(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_OIDC}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
@@ -199,11 +206,33 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+export const PROCESS_KEY_FILE_VAR = "LEGION_PROCESS_KEY_FILE";
+
+export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const file = env[PROCESS_KEY_FILE_VAR]?.trim() ?? "";
+  if (file !== "") {
+    const named = `the key file that ${PROCESS_KEY_FILE_VAR} names`;
+    let pem: string;
+    try {
+      pem = await readFile(file, "utf8");
+    } catch (error) {
+      throw new SettingError(`read ${named}: ${readErrorCode(error)}`);
+    }
+    return await importDpopKey(pem, named, SettingError);
+  }
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "")
+    throw new SettingError(`neither ${PROCESS_KEY_FILE_VAR} nor ${KEY_DIR_VAR} is set`);
+  return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+}
+
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
-  if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
+  const roleKey =
+    identity === IDENTITY_KUBERNETES || identity === IDENTITY_OIDC || identity === IDENTITY_PANE;
+  if (dir !== "" && roleKey) {
     return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
   }
   return await newDpopKey();
@@ -213,7 +242,8 @@ async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefin
   const dir = value(env, KEY_DIR_VAR);
   if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
   const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
-  const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
+  const key =
+    pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
   const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
   if (unfinished !== "") {
     throw new SettingError(
@@ -262,6 +292,7 @@ function goDurationMs(text: string): number | undefined {
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
 const ENROLLMENT_ERROR_FILE = "enrollment.error";
+const KEY_WAIT_FILE = "enrollment.wait";
 const PENDING_MARKER_LIFE_MS = 160_000;
 const ENROLL_WAIT_MS = 20_000;
 const ENROLL_POLL_MS = 100;
@@ -313,7 +344,8 @@ async function unfinishedEnrollment(
     key ||
     enrollment !== undefined ||
     (await holds(dir, ROLE_KEY_FILE)) ||
-    (await holds(dir, ENROLLMENT_FILE));
+    (await holds(dir, ENROLLMENT_FILE)) ||
+    (await holds(dir, KEY_WAIT_FILE));
   if (!launcherWasHere) return "";
   const lacks: string[] = [];
   if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
@@ -378,10 +410,13 @@ export interface ReadTrade {
   readonly asOf?: string | undefined;
 }
 
+export type PathTrade = Pick<BrokerTokenClientOptions, "paths" | "replaces">;
+
 export async function brokerTokenClient(
   env: BrokerEnvironment,
   own = "",
-  read?: ReadTrade | undefined
+  read?: ReadTrade | undefined,
+  path?: PathTrade | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
@@ -404,6 +439,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
       projects: tradeProjects(env),
+      ...path,
       ...(await heldApart()),
     });
     return { client, signIn: undefined };
@@ -417,6 +453,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
+      ...path,
       ...narrowed,
     });
     return { client, signIn: undefined };
@@ -438,6 +475,7 @@ export async function brokerTokenClient(
     actor: machine,
     session: own.trim() || signInSessionName(record),
     projects: tradeProjects(env),
+    ...path,
     ...(await heldApart()),
   });
   return { client, signIn: { person: record.person, thumbprint: record.thumbprint } };

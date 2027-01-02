@@ -14,16 +14,20 @@ const (
 )
 
 const (
-	SessionWriterDirName   = "session-writer"
-	SessionWriterTokenFile = "token"
-	AgentSecretsTokenDir   = FixedRoot + "/agent-secrets-token"
-	AgentSecretsTokenFile  = "token"
+	SessionWriterDirName     = "session-writer"
+	SessionWriterTokenFile   = "token"
+	AgentSecretsTokenDir     = FixedRoot + "/agent-secrets-token"
+	AgentSecretsTokenFile    = "token"
+	AgentSecretsExchangeDir  = FixedRoot + "/agent-secrets-exchange"
+	AgentSecretsExchangeFile = "token"
 )
 
 const (
-	FixedRoot     = "/var/run/legion"
-	Home          = "/home/legion"
-	HomeMountsDir = FixedRoot + "/home"
-	ConfigHomeDir = ".config"
-	RoleTestPGLog = "testpg.log"
+	FixedRoot         = "/var/run/legion"
+	Home              = "/home/legion"
+	HomeMountsDir     = FixedRoot + "/home"
+	ConfigHomeDir     = ".config"
+	RoleTestPGLog     = "testpg.log"
+	RoleTempDir       = VolumeRoot + "/.role-tmp"
+	RoleHomeLayersDir = VolumeRoot + "/.role-homes"
 )

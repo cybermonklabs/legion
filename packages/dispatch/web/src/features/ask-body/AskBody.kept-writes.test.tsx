@@ -1,17 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Ask } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
@@ -85,8 +84,7 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   }
 });
 
-const picker = () =>
-  within(document.body).queryByRole("textbox", { name: "Hand this question to" });
+const picker = () => within(document.body).queryByRole("dialog", { name: "Hand this question to" });
 
 test("while a kept hand-on's Retry is out, Hand this question to… is refused, a opens no picker, and no second hand-on goes out", async () => {
   const ask = openAsk();
@@ -108,7 +106,7 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       await user.click(
         await within(document.body).findByRole("menuitem", { name: /^Hand this question to/ })
       );
-      await user.click(await within(document.body).findByRole("button", { name: "bob" }));
+      await user.click(await within(document.body).findByRole("option", { name: "bob" }));
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
       key = handedOn.mock.calls[0]?.[2].key ?? "";
       kept = keptWriteOf(key);

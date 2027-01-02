@@ -151,6 +151,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "docker_linux_amd64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker",
+)
+
+ci_tools_archive(
+    name = "docker_linux_arm64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker-aarch64",
+)
+
+ci_tools_archive(
     name = "duckdb_linux_amd64",
     build_file_content = 'exports_files(["duckdb"])',
     ci_tools = "//bazel/tools:pins.yaml",
@@ -267,6 +283,24 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "lean_machcsl_r24_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/cmd/event-jobs:leanreader/lean-toolchain",
+    pin_prefix = "theorem-labs/lean4:v",
+    row = "lean-machcsl-r24",
+    strip_prefix = "lean-v4.36-machcsl-r24-linux",
+)
+
+ci_tools_archive(
+    name = "lean_machcsl_r26_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "lean-machcsl-r26",
+    strip_prefix = "lean-v4.36-machcsl-r26-linux",
+)
+
+ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -283,7 +317,7 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
-    name = "nats_server_linux_amd64",
+    name = "nats_server_2_15_4_published_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server",
@@ -291,7 +325,7 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
-    name = "nats_server_linux_arm64",
+    name = "nats_server_2_15_4_published_linux_arm64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server-aarch64",
@@ -312,6 +346,20 @@ ci_tools_archive(
     ci_tools = "//bazel/tools:pins.yaml",
     row = "node-aarch64",
     strip_prefix = "node-v{version}-linux-arm64",
+)
+
+ci_tools_archive(
+    name = "oras_linux_amd64",
+    build_file_content = 'exports_files(["oras"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "oras",
+)
+
+ci_tools_archive(
+    name = "oras_linux_arm64",
+    build_file_content = 'exports_files(["oras"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "oras-aarch64",
 )
 
 ci_tools_archive(
@@ -558,6 +606,34 @@ http_file(
     urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
 )
 
+http_file(
+    name = "native_clock_bazel_linux_amd64",
+    downloaded_file_path = "bazel",
+    executable = True,
+    sha256 = "bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa",
+    urls = ["https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64"],
+)
+
+http_file(
+    name = "native_clock_bazel_linux_arm64",
+    downloaded_file_path = "bazel",
+    executable = True,
+    sha256 = "db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f",
+    urls = ["https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64"],
+)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "legion_v35_2_2_source",
+    patch_strip = 1,
+    patches = ["//bazel/patches:legion-v87-control-visibility.patch"],
+    sha256 = "f011f5d768e819225ecab980b5b0a1753814fd0b203fa3b1564e2d1a6f4fdee4",
+    strip_prefix = "legion-a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
+    type = "tar.gz",
+    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"],
+)
+
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
 
 pinned_release_archive(
@@ -570,12 +646,14 @@ pinned_release_archive(
     url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )
 
+# Before .claude-code-pin or .codex-pin moves, scripts/e2e/agent-view.sh --case message-ids must pass with the new
+# version: the launcher finds each message of a conversation by its own ID, which no release of a program promises.
 npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
 
 npm_pinned_tarball(
     name = "claude_code_linux_amd64",
     build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-dk1lVMt7n+NlYucKM7dLp/PfrK32pa/4oKQkacfazlSj8rG+hkH67wnDnaFG9Gs2al3OjK8PTVHgZ2WGHXoWUg=="},
+    integrity = {"2.1.355": "sha512-CSrXimA9mQr3AwlocgHq2Z0lIgEx23ISql434RXyrbVCVShcg5UWKJc0whjK9r5rrqsnTHjNV8lUPGOm6u+tjQ=="},
     package = "@anthropic-ai/claude-code-linux-x64",
     pin = "//:.claude-code-pin",
 )
@@ -583,7 +661,7 @@ npm_pinned_tarball(
 npm_pinned_tarball(
     name = "claude_code_linux_arm64",
     build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-yZwDmtXmoZcFcCjCaoznOKqjrjjdQyc6PVuh6brANqQcaKpP+WZGuFlgUjgQh86u8HBybHZBB60WWOumKpO6uQ=="},
+    integrity = {"2.1.355": "sha512-gNPofWp8akdE9/EkbIW+KE+Ib1lLcmmFZ0DatuU1LU4JxlPlVY8omN4Oxq/JfhqzUgCao64spdrxzQCP3jqxag=="},
     package = "@anthropic-ai/claude-code-linux-arm64",
     pin = "//:.claude-code-pin",
 )
@@ -605,3 +683,8 @@ npm_pinned_tarball(
     pin_integrity = True,
     version = "{version}-linux-arm64",
 )
+
+bazel_dep(name = "rules_python", version = "1.7.0")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+use_repo(python, "python_3_11")

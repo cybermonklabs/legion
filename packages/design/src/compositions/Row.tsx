@@ -1,12 +1,14 @@
 import type { AriaAttributes, ComponentPropsWithRef } from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
-import { Person, PersonAvatar } from "../forms/Person";
+import { Person } from "../forms/Person";
+import { PersonAvatar } from "../forms/PersonAvatar";
 import { Priority, Urgency } from "../forms/Priority";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "../forms/types";
 import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
+import { pressOnce } from "../ui/press-once";
 import {
   type ActionValue,
   PlaceActions,
@@ -43,19 +45,6 @@ export interface RowStatus {
 
 export type RowMark = StatusValue | KindValue | { readonly bullet: true };
 
-export type RowKind = KindValue & {
-  readonly kind:
-    | "question"
-    | "decision"
-    | "approval"
-    | "thread"
-    | "message"
-    | "requirement"
-    | "check"
-    | "document"
-    | "file";
-};
-
 export interface RowFold {
   readonly expanded: boolean;
   readonly label: string;
@@ -87,7 +76,7 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly mark?: RowMark;
   readonly fold?: RowFold;
   readonly status?: RowStatusState | RowStatus | StatusMessageValue;
-  readonly kind?: RowKind;
+  readonly kind?: KindValue;
   readonly author?: PersonValue;
   readonly time?: TimeValue;
   readonly contextLines?: readonly RowContextLine[];
@@ -128,7 +117,7 @@ export interface RowApproval {
 export interface CompactRowProps extends RowFrameProps {
   readonly layout: "compact";
   readonly writer: PersonValue;
-  readonly kind?: RowKind;
+  readonly kind?: KindValue;
   readonly unread?: boolean;
   readonly reference?: RowReference;
   readonly title?: string;
@@ -163,11 +152,7 @@ function Mark({ mark, foldExpanded }: { readonly mark: RowMark; readonly foldExp
     );
   }
   if ("domain" in mark) return <Status value={mark} />;
-  return (
-    <span aria-label={mark.word} className="inline-flex" role="img">
-      <Kind markOnly value={mark} />
-    </span>
-  );
+  return <Kind markOnly value={mark} />;
 }
 
 const BULLET_MARK = { bullet: true } as const;
@@ -210,6 +195,7 @@ function CompactContent({
   const referenceWords = reference?.kind === "document" ? reference.name : reference?.key;
   const referenceLabel =
     reference?.kind === "document" ? (reference.label ?? reference.name) : undefined;
+  const writerName = writer.name ?? "Unknown writer";
   return (
     <div
       {...host}
@@ -236,20 +222,21 @@ function CompactContent({
             className={`relative hidden size-9 shrink-0 items-center justify-center lg:flex ${HIDE_FACE}`}
             data-row-part="avatar"
           >
-            {writer.kind !== "unknown" && <PersonAvatar value={writer} />}
+            {writer.kind !== "unknown" && <PersonAvatar size="large" value={writer} />}
             {kind !== undefined && (
               <span
-                className="absolute end-0 bottom-0 grid size-5 place-items-center rounded-sm bg-surface-hover text-text-muted"
+                className="absolute end-0 bottom-0 grid size-5 place-items-center rounded-sm bg-surface-hover"
                 data-row-part="kind-badge"
               >
                 <Kind markOnly value={kind} />
               </span>
             )}
           </span>
+          <span className="sr-only max-lg:hidden">{writerName}</span>
         </span>
         {kind !== undefined && <span aria-label={kind.word} className="sr-only" role="img" />}
         <span className="min-w-0 flex-1 truncate font-semibold lg:hidden" data-row-part="writer">
-          <Person avatar={false} className="text-sm! text-text!" truncate value={writer} />
+          <Person mark="none" truncate value={writer} />
         </span>
         {unread && (
           <span
@@ -332,8 +319,8 @@ function CompactContent({
         <span className={CLIP} data-row-part="preview" title={previewText}>
           <span className={CLIP_WORDS} data-row-clip-words="">
             {prefixWriter && (
-              <span className="hidden font-medium lg:inline">
-                {writer.name ?? "Unknown writer"}:{" "}
+              <span aria-hidden="true" className="hidden font-medium lg:inline">
+                {writerName}:{" "}
               </span>
             )}
             {children ?? previewText}
@@ -418,6 +405,7 @@ export function Row(props: RowProps) {
                   className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
                   data-design-focus=""
                   onClick={fold.onToggle}
+                  onKeyDown={pressOnce()}
                   type="button"
                 >
                   <span
@@ -470,11 +458,11 @@ export function Row(props: RowProps) {
           {}
           <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
-              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
+              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs text-text-muted min-[761px]:justify-end"
               data-row-part="attribution"
             >
               {kind !== undefined && <Kind value={kind} />}
-              {author !== undefined && <Person value={author} />}
+              {author !== undefined && <Person mark="sign" value={author} />}
               {time !== undefined && <Time value={time} />}
             </div>
             <div

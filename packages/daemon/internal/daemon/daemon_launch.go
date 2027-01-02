@@ -90,24 +90,34 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
-		models: cfg.ListedModels(), planRole: planRole,
-		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		commandPrompts:  p.commandPrompts,
+		modelKeyCommand: cfg.ModelKeyCommand,
+		models:          cfg.ListedModels(), planRole: planRole,
+		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, currentRepository: p.currentRepository,
+		owner: p.owner, log: log,
 		appOwners:   p.appOwners,
-		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck,
+		designSteps: cfg.Gates.Steps(),
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
-		backendFor: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
+		backendFor: cfg.BackendFor, agentRole: cfg.ACPRole, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
+		agentRun:      p.agentRuns.ordered,
 		codexIssues:   p.codexIssues,
-		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
-		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile, repositoryRoles: p.repositoryRoles,
+		prepareReview: p.prepareReview, reviewGit: reviewGit,
+		reviewFetchRepo: p.repositories.serving,
+		roleFile:        p.roleFile, controllerRoleFile: p.controllerRoleFile, repositoryRoles: p.repositoryRoles,
 		variants: variants, mergedHeads: mergedHeads,
 		gitBase: cfg.GitOrigin.Base, paneModes: p.paneModes,
 	}
 }
 
+// configuredBackend is the setting for the role that c runs as.
+func configuredBackend(cfg config.Config, c supervise.Claim) runtime.Backend {
+	return cfg.BackendFor(cmp.Or(c.ServedRole(), c.Role))
+}
+
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) != runtime.BackendOmp
+		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
 	}
 }
 
@@ -127,7 +137,7 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 		return nil
 	}
 	return func(c supervise.Claim) []string {
-		return namer.PaneDataDirs(c.Token, cmp.Or(c.RecordedSessionBackend(), cfg.BackendFor(c.Role)))
+		return namer.PaneDataDirs(c.Token, cmp.Or(c.RecordedSessionBackend(), configuredBackend(cfg, c)))
 	}
 }
 

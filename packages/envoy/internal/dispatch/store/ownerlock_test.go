@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,11 +57,10 @@ func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	table, column := ownerRowTable(owner)
 	_, err := s.Pool.Exec(t.Context(),
 		`select 1 from `+table+` where `+column+`::text = $1 for no key update nowait`, owner.Key)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	}
 	t.Fatalf("probe the row of %s: %v", owner.LockKey(), err)
@@ -95,6 +93,12 @@ func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 	}{
 		{"LockOwner", []Owner{owners.issueA}, func(tx pgx.Tx) error { return LockOwner(ctx, tx, owners.issueA) }},
 		{"LockOwners", owners.all(), func(tx pgx.Tx) error { return LockOwners(ctx, tx, owners.all()...) }},
+		{"QueueLockOwners", owners.all(), func(tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(batch *WriteBatch) error {
+				QueueLockOwners(batch, "", owners.all()...)
+				return nil
+			})
+		}},
 		{"LockOwnerAndRead", []Owner{owners.issueA}, func(tx pgx.Tx) error {
 			var title string
 			return LockOwnerAndRead(ctx, tx, owners.issueA, `select title from issues where key = $1`, []any{owners.issueA.Key}, &title)
@@ -251,7 +255,7 @@ func TestConcurrentMultiOwnerWritersLoseNoUpdatesAndNeverDeadlock(t *testing.T) 
 			random.Shuffle(len(writeOrder), func(i, j int) { writeOrder[i], writeOrder[j] = writeOrder[j], writeOrder[i] })
 			go func() {
 				err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					entered <- int32(tx.Conn().PgConn().PID())
+					entered <- int32(BackendPID(tx))
 					seen := make([]int, len(writeOrder))
 					readFrom := 0
 					if worker < 2 {

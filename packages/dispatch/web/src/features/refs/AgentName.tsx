@@ -1,8 +1,7 @@
+import type { Actor, AskResolution } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
-import { firstGrapheme } from "@legion/contracts/text-cut";
+import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
-
-import type { Actor, AskResolution } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
@@ -18,6 +17,7 @@ import {
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
+  sessionTitle,
 } from "./SessionName";
 
 const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
@@ -97,7 +97,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
   if (!isSessionActor(actor)) {
     const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
     const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
-    const named = props.kind === "control" ? props.control(name) : name;
+    const named = props.kind === "control" ? props.children(name) : name;
     return props.className === undefined ? named : <span className={props.className}>{named}</span>;
   }
   return (
@@ -112,24 +112,17 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-function agentInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => firstGrapheme(part).toUpperCase())
-    .join("");
-}
-
 export interface AgentText {
-  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
+  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText"> & {
+    byline(actor: Actor): string;
+  };
   readonly generation: unknown;
   author(actor: Actor | undefined): string;
   label(actor: Actor): string;
   part(part: AgentPart): string;
   sessionText(sessionId: string, storedTitle: string | undefined): string;
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
-  initials(actor: Actor): string;
+  name(actor: Actor): string | undefined;
 }
 
 export function actorLabelText(actor: Actor): string {
@@ -198,11 +191,11 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
         if (actor !== undefined) nameRef({ actor });
         return cached.author(actor);
       },
-      initials: (actor: Actor) => {
-        nameRef({ actor });
-        return agentInitials(resolveAgent({ actor }, registry).name);
-      },
       label: (actor: Actor) => label({ actor }),
+      name: (actor: Actor) => {
+        nameRef({ actor });
+        return isSessionActor(actor) ? sessionTitle({ actor }, registry) : actor.id;
+      },
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) => {
         name(sessionId);
@@ -214,6 +207,27 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
       },
     };
   }, [cached, name, registry]);
+}
+
+export function Avatar({
+  actor,
+  size = "medium",
+}: {
+  actor: Actor;
+  size?: PersonAvatarProps["size"];
+}): ReactNode {
+  const tooltips = useTooltips();
+  const name = useAgentText(actor).name(actor);
+  return (
+    <PersonAvatar
+      size={size}
+      solid={!tooltips}
+      value={{
+        kind: actor.kind === "session" ? "agent" : "person",
+        ...(name === undefined ? {} : { name }),
+      }}
+    />
+  );
 }
 
 export function useCachedAgentText(): AgentText["cached"] {
@@ -230,6 +244,10 @@ function useCachedLabels(registry: RegistryTitles): AgentText["cached"] {
             ? ""
             : labelText({ actor }, registry)
           : authorName(actor, registry, page),
+      byline: (actor) =>
+        isSessionActor(actor)
+          ? `${drawnSessionName({ actor }, registry, page).name}${resolveAgent({ actor }, registry).attribution}`
+          : labelText({ actor }, registry),
       label: (actor) => labelText({ actor }, registry),
       sessionShown: (sessionId, storedTitle) =>
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,
@@ -265,25 +283,15 @@ export function AskResolutionLine({
 
 export type AgentPart = string | AgentRef;
 
-export function AgentParts({
-  parts,
-  text,
-}: {
-  parts: readonly AgentPart[];
-  text?: (part: string, index: number) => ReactNode;
-}): ReactNode {
+export function sessionPart(sessionId: string | null | undefined): AgentPart {
+  return sessionId ? { sessionId, storedTitle: undefined } : "an agent";
+}
+
+export function AgentParts({ parts }: { parts: readonly AgentPart[] }): ReactNode {
   return parts.map((part, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
-      {typeof part === "string" ? (
-        text === undefined ? (
-          part
-        ) : (
-          text(part, index)
-        )
-      ) : (
-        <AgentName {...part} inline />
-      )}
+      {typeof part === "string" ? part : <AgentName {...part} inline />}
     </Fragment>
   ));
 }

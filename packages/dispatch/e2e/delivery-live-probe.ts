@@ -1,36 +1,27 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
-
+import {
+  type DeliveryLiveBody,
+  type DeliveryLiveRevs,
+  type DeliveryLiveView,
+  type LegionBoardResponse,
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+  type LiveServerFrame,
+  type LiveSubscribe,
+} from "@legion/contracts";
+import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
   LIVE_SOCKET_SILENT_MS,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
 } from "../web/src/api/live-socket";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveCounts,
-  DeliveryLiveDelta,
-  DeliveryLiveMap,
-  DeliveryLiveRevs,
-  DeliveryLiveView,
-  DeliveryTimelineWithMeasures,
-  LiveServerFrame,
-  LiveSubscribe,
-} from "../web/src/api/types";
-import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
 import { readUntilSilent } from "./silence-read";
 
 type DeliveryServerFrame = Extract<
   LiveServerFrame,
-  { readonly type: "snapshot" | "delta" | "freshness" | "error" | "heartbeat" }
+  { readonly type: "snapshot" | "delta" | "error" | "heartbeat" }
 >;
-
-export interface ProbeListChanges {
-  readonly upsert: readonly (string | number)[];
-  readonly remove: readonly string[];
-}
 
 export interface ProbeFrameLine {
   readonly at: string;
@@ -38,18 +29,9 @@ export interface ProbeFrameLine {
   readonly bytes: number;
   readonly seq: string | null;
   readonly changed_at: string | null;
-  readonly prs: number | ProbeListChanges | null;
-  readonly runs: number | ProbeListChanges | null;
-  readonly session_groups: number | ProbeListChanges | null;
-  readonly maps: Readonly<Record<string, number | readonly string[]>> | null;
-  readonly counts: Readonly<
-    Record<string, Readonly<Record<string, number | readonly string[]>>>
-  > | null;
   readonly set: readonly string[] | null;
   readonly code?: string;
   readonly message?: string;
-  readonly freshness?: DeliveryTimelineWithMeasures["freshness"];
-  readonly stale?: readonly string[];
 }
 
 export interface ProbeOpenLine {
@@ -77,7 +59,7 @@ export interface ProbeCompareLine {
   readonly route: string;
   readonly status: number;
   readonly equal: boolean;
-  readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
+  readonly differ: readonly string[] | null;
   readonly error?: { readonly code: string; readonly message: string };
 }
 
@@ -102,20 +84,10 @@ const SUB = "probe";
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const SERVICE_RESTART = 1012;
 const REPLACED = 4000;
-const REFUSALS: Readonly<Record<string, true>> = { INVALID_FRAME: true, INVALID_QUERY: true };
-
-const MAPS = [
-  "issue_titles",
-  "session_titles",
-  "session_pr_counts",
-  "components",
-] as const satisfies readonly DeliveryLiveMap[];
-const COUNTS = ["facet_counts", "color_counts"] as const satisfies readonly DeliveryLiveCounts[];
 
 const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
   delta: true,
   error: true,
-  freshness: true,
   heartbeat: true,
   snapshot: true,
 };
@@ -139,8 +111,6 @@ interface Options {
   readonly reconnectSpreadMs: number;
 }
 
-type Sections = Pick<ProbeFrameLine, "prs" | "runs" | "session_groups" | "maps" | "counts" | "set">;
-
 const now = () => new Date().toISOString();
 const write = (line: ProbeLine) => console.log(JSON.stringify(line));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -155,16 +125,8 @@ function isServerFrame(value: unknown): value is DeliveryServerFrame {
   );
 }
 
-const isTimeline = (body: DeliveryLiveBody): body is DeliveryTimelineWithMeasures => "prs" in body;
 const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
   "columns" in body && "header" in body;
-
-function mapValues<V, W>(
-  record: Readonly<Record<string, V>>,
-  fn: (value: V) => W
-): Record<string, W> {
-  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, fn(value)]));
-}
 
 export function reconnectWaitMs(
   attempt: number,
@@ -229,32 +191,20 @@ function parseView(text: string): DeliveryLiveView {
     throw new UsageError("--view is a JSON object");
   }
   const kind = "kind" in value ? value.kind : undefined;
-  if (kind === "timeline" || kind === "measures") {
-    const window = "window" in value ? value.window : undefined;
-    if (typeof window !== "object" || window === null) {
-      throw new UsageError(
-        `a ${kind} view's "window" is {"preset": 7 | 14 | 28 | 84} or {"from": ..., "to": ...}`
-      );
-    }
-    if (!("query" in value) || typeof value.query !== "string") {
-      throw new UsageError(
-        `a ${kind} view's "query" is its filters as a query string, without from and to ("" for none)`
-      );
-    }
-  } else if (kind === "pipeline") {
-    if ("at" in value && typeof value.at !== "string") {
-      throw new UsageError(`a pipeline view's "at" is an RFC 3339 time`);
-    }
-  } else if (kind === "legion") {
+  if (kind === "legion") {
     if (!("project" in value) || typeof value.project !== "string" || value.project === "") {
       throw new UsageError(
         `a legion view's "project" is the key of the project whose board it shows`
       );
     }
+  } else if (kind === "legion_issue") {
+    if (!("issue" in value) || typeof value.issue !== "string" || value.issue === "") {
+      throw new UsageError(
+        `a legion_issue view's "issue" is the key of the issue whose Legion state it shows`
+      );
+    }
   } else {
-    throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline or legion, not ${String(kind)}`
-    );
+    throw new UsageError(`--view's "kind" is legion or legion_issue, not ${String(kind)}`);
   }
   const view = value as DeliveryLiveView;
   return view;
@@ -327,79 +277,27 @@ async function readToken(file: string): Promise<string> {
   return token;
 }
 
-function listChanges(
-  changes:
-    | {
-        readonly upsert: readonly { readonly id: string | number }[];
-        readonly remove: readonly string[];
-      }
-    | undefined
-): ProbeListChanges | null {
-  if (changes === undefined) return null;
-  return { remove: [...changes.remove], upsert: changes.upsert.map((item) => item.id) };
-}
-
-function holds(body: DeliveryLiveBody): Sections {
-  const none: Sections = {
-    counts: null,
-    maps: null,
-    prs: null,
-    runs: null,
-    session_groups: null,
-    set: null,
-  };
-  if (!isTimeline(body)) return none;
-  return {
-    counts: Object.fromEntries(
-      COUNTS.map((name) => [
-        name,
-        mapValues(body[name] ?? {}, (values) => Object.keys(values).length),
-      ])
-    ),
-    maps: Object.fromEntries(MAPS.map((name) => [name, Object.keys(body[name] ?? {}).length])),
-    prs: (body.prs ?? []).length,
-    runs: (body.runs ?? []).length,
-    session_groups: (body.session_groups ?? []).length,
-    set: null,
-  };
-}
-
-function changes(delta: DeliveryLiveDelta): Sections {
-  return {
-    counts: mapValues(delta.counts, (facets) =>
-      mapValues(facets ?? {}, (values) => Object.keys(values))
-    ),
-    maps: mapValues(delta.maps, (entries) => Object.keys(entries ?? {})),
-    prs: listChanges(delta.items.prs),
-    runs: listChanges(delta.items.runs),
-    session_groups: listChanges(delta.items.session_groups),
-    set: Object.keys(delta.set),
-  };
-}
-
 function frameLine(frame: DeliveryServerFrame, bytes: number): ProbeFrameLine {
   const line: ProbeFrameLine = {
     at: now(),
     bytes,
     changed_at: null,
-    counts: null,
-    maps: null,
-    prs: null,
-    runs: null,
     seq: null,
-    session_groups: null,
     set: null,
     type: frame.type,
   };
   switch (frame.type) {
     case "snapshot":
-      return { ...line, ...holds(frame.body), changed_at: frame.changed_at, seq: frame.seq };
+      return { ...line, changed_at: frame.changed_at, seq: frame.seq };
     case "delta":
-      return { ...line, ...changes(frame), changed_at: frame.changed_at, seq: frame.seq };
+      return {
+        ...line,
+        changed_at: frame.changed_at,
+        seq: frame.seq,
+        set: Object.keys(frame.set),
+      };
     case "error":
       return { ...line, code: frame.code, message: frame.message };
-    case "freshness":
-      return { ...line, freshness: frame.freshness, stale: frame.stale };
     case "heartbeat":
       return line;
   }
@@ -441,7 +339,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
 
   const apply = (frame: DeliveryServerFrame) => {
     if (frame.type === "error") {
-      if (frame.sub === SUB && Object.hasOwn(REFUSALS, frame.code)) {
+      if (frame.sub === SUB && frame.code === "INVALID_FRAME") {
         fail(`Dispatch refused the view: ${frame.code}: ${frame.message}`);
       }
       return;
@@ -574,44 +472,30 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-function differences(a: unknown, b: unknown, path: string, tolerance = 0): string[] {
-  if (a === b) return [];
-  if (typeof a === "number" && typeof b === "number") {
-    return Math.abs(a - b) <= tolerance ? [] : [path];
-  }
+function differences(a: unknown, b: unknown, path: string): string[] {
+  if (Object.is(a, b)) return [];
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return [path];
+  if (Array.isArray(a) !== Array.isArray(b)) return [path];
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return [path];
-    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`, tolerance));
+    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`));
   }
-  if (
-    typeof a === "object" &&
-    a !== null &&
-    !Array.isArray(a) &&
-    typeof b === "object" &&
-    b !== null &&
-    !Array.isArray(b)
-  ) {
-    const left = new Map<string, unknown>(Object.entries(a));
-    const right = new Map<string, unknown>(Object.entries(b));
-    const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
-    return keys.flatMap((key) =>
-      differences(left.get(key), right.get(key), `${path}.${key}`, tolerance)
-    );
-  }
-  return [path];
+  const left = new Map<string, unknown>(Object.entries(a));
+  const right = new Map<string, unknown>(Object.entries(b));
+  const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
+  return keys.flatMap((key) => differences(left.get(key), right.get(key), `${path}.${key}`));
 }
 
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
-): NonNullable<ProbeCompareLine["measures"]> {
+): readonly string[] {
   const without = (board: LegionBoardResponse) => {
     const { computed_at: _computed, telemetry, ...rest } = board;
     const { window: _window, ...kept } = telemetry;
     return { ...rest, telemetry: kept };
   };
-  const differ = differences(without(held), without(answer), "board");
-  return { differ, equal: differ.length === 0 };
+  return differences(without(held), without(answer), "board");
 }
 
 async function compareBoard(
@@ -621,7 +505,7 @@ async function compareBoard(
   held: DeliveryLiveBody
 ): Promise<ProbeCompareLine> {
   if (!isLegionBoard(held)) throw new Error("the legion view's snapshot is not a Legion board");
-  const route = `/api/v1/projects/${encodeURIComponent(project)}/legion/board`;
+  const route = `/api/v2/projects/${encodeURIComponent(project)}/legion/board`;
   const { response, text } = await readUntilSilent(
     route,
     (signal) =>
@@ -633,9 +517,9 @@ async function compareBoard(
   );
   const refused = (code: string, reason: string): ProbeCompareLine => ({
     at: now(),
+    differ: null,
     equal: false,
     error: { code, message: reason },
-    measures: null,
     route,
     status: response.status,
     type: "compare",
@@ -655,11 +539,11 @@ async function compareBoard(
       "error" in answer && typeof answer.error === "string" ? answer.error : text.slice(0, 200)
     );
   }
-  const measures = compareLegionBoards(held, answer as LegionBoardResponse);
+  const differ = compareLegionBoards(held, answer as LegionBoardResponse);
   return {
     at: now(),
-    equal: measures.equal,
-    measures,
+    differ,
+    equal: differ.length === 0,
     route,
     status: response.status,
     type: "compare",

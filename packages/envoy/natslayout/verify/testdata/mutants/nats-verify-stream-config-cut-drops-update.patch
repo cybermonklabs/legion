@@ -4,12 +4,12 @@
 # must fail: TestTheVerifierRefuses/listener-bucket-update-kept
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -805,7 +805,7 @@
+@@ -764,7 +764,7 @@
+ 		jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>",
  	}
- 	var forbidden []string
- 	for _, s := range streams {
+ 	for _, s := range append(streams, topology.CIEventsStream) {
 -		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)
 +		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s)
  	}
- 	forbidden = append(forbidden,
- 		jsAPI+"STREAM.CREATE."+topology.CIEventsStream,
+ 	for _, a := range j.l.Accounts {
+ 		for _, i := range a.ServiceImports {

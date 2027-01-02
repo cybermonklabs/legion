@@ -1,0 +1,16 @@
+# nats-mailrules-lost-number-hides-a-list-that-stands-again: the number of a lost list also speaks for the older one that is in force since. That one stands again below it, and nobody hears that it was lost.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANotedNumberSpeaksForItsOwnFindingAlone/the_list_stands_again_below_a_number_that_the_row_showed
+# package: ./internal/catchup/lists/
+# must fail: TestALossBelowANotedOneIsTold/the_list_in_force_stands_again_below_the_lost_number_in_a_log_that_went_back
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -307,7 +307,7 @@
+ 	}
+ 	if again := finishedAgain(f, rowPresent, &row, newest); selected != nil && again != nil && selected.WriteID == again.WriteID {
+ 		out.Status, out.Entry = "take_over", again
+-		if f.Finished.LogID == f.LogID && again.Number > f.NotedListAgain {
++		if f.Finished.LogID == f.LogID && again.Number > max(f.NotedListAgain, f.NotedListLost) {
+ 			gap, out.NotedListAgain = gap.join(unknownListGap(f.Now)), again.Number
+ 		}
+ 		return out, gap

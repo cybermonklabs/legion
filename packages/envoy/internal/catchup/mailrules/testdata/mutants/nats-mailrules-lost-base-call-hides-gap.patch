@@ -1,0 +1,28 @@
+# nats-mailrules-lost-base-call-hides-gap: a lost base is answered without the gap that each call naming it owes.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListGapIDsFollowEachCallsLossCause
+# must fail: TestALowerBaseIsJudgedByTheLeadersAnswer/nothing_for_ten_minutes
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -91,9 +91,6 @@
+ 	out := prepared
+ 	if prepared.Status == "" {
+ 		out = classifyListBase(f)
+-		if out.BaseLost {
+-			gap = gap.join(unknownListGap(f.Now))
+-		}
+ 		out.Base, out.BaseWrite = prepared.Base, prepared.BaseWrite
+ 		out.NumberTooHigh = prepared.NumberTooHigh
+ 		out.BaseLost = out.BaseLost || prepared.BaseLost
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -182,9 +182,6 @@
+ 		f.Base = preparedFacts.Base
+ 		var baseGap owedListGap
+ 		out, gap = reconcileList(f)
+-		if out.BaseLost {
+-			baseGap = unknownListGap(f.Now)
+-		}
+ 		out.Base, out.BaseWrite = prepared.Base, prepared.BaseWrite
+ 		out.NumberTooHigh = prepared.NumberTooHigh
+ 		out.BaseLost = out.BaseLost || prepared.BaseLost

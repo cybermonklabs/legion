@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"time"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -23,42 +21,26 @@ const (
 	IdleHoldNotIdle
 	IdleHoldNoPod
 	IdleHoldReleasing
-	IdleHoldUnpushedWork
-	IdleHoldWorkspaceUnread
 
 	IdleHoldUnownedClaimProcess
 
 	IdleHoldPaused
-
-	IdleHoldUnownedUnpushedWork
-	IdleHoldUnownedWorkspaceUnread
-
-	IdleHoldWorkspaceNoReader
-	IdleHoldUnownedWorkspaceNoReader
 )
 
 var idleHoldNames = map[IdleHold]string{
-	IdleHoldNone:            "none",
-	IdleHoldTreeNotLive:     "tree_not_live",
-	IdleHoldInTurn:          "in_turn",
-	IdleHoldDelivery:        "delivery_waiting",
-	IdleHoldBackgroundWork:  "background_work",
-	IdleHoldUnreported:      "unreported",
-	IdleHoldNotIdle:         "not_idle",
-	IdleHoldNoPod:           "no_pod",
-	IdleHoldReleasing:       "releasing",
-	IdleHoldUnpushedWork:    pods.DeclineUnpushedWork,
-	IdleHoldWorkspaceUnread: pods.DeclineWorkspaceUnread,
+	IdleHoldNone:           "none",
+	IdleHoldTreeNotLive:    "tree_not_live",
+	IdleHoldInTurn:         "in_turn",
+	IdleHoldDelivery:       "delivery_waiting",
+	IdleHoldBackgroundWork: "background_work",
+	IdleHoldUnreported:     "unreported",
+	IdleHoldNotIdle:        "not_idle",
+	IdleHoldNoPod:          "no_pod",
+	IdleHoldReleasing:      "releasing",
 
 	IdleHoldUnownedClaimProcess: "unowned_claim_process",
 
 	IdleHoldPaused: "paused",
-
-	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
-	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
-
-	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
-	IdleHoldUnownedWorkspaceNoReader: "unowned_workspace_no_reader",
 }
 
 func (h IdleHold) String() string {
@@ -72,85 +54,14 @@ type IdleDecision struct {
 	Close     bool
 	Hold      IdleHold
 	Claims    []store.ReleasedClaim
-	Read      bool
 	HoldKinds []string
 }
 
-func (d IdleDecision) Roles() []claim.Role {
-	roles := make([]claim.Role, len(d.Claims))
-	for i, c := range d.Claims {
-		roles[i] = c.Role
-	}
-	return roles
-}
-
-func (d IdleDecision) TurnsOnKeptVolume() bool {
-	return d.Hold == IdleHoldUnownedWorkspaceUnread || d.Hold == IdleHoldUnownedWorkspaceNoReader
-}
-
-func LeftPodClose(view pods.IdleView, now time.Time) IdleDecision {
-	if view.Found && view.WorkspaceCheckQueued {
-		return IdleDecision{Hold: IdleHoldReleasing}
-	}
-	decision := leftPodStops(view)
-	if !decision.Close {
-		return decision
-	}
-	if len(decision.Claims) > 0 {
-		if view.Declined.Stands(view, now) {
-			return IdleDecision{Hold: declineHold(view.Declined)}
-		}
-		return decision
-	}
-	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
-		return IdleDecision{Hold: hold}
-	}
-	decision.Read = true
-	return decision
-}
-
-func declineHold(declined pods.IdleDecline) IdleHold {
-	switch declined.Reason {
-	case pods.DeclineWorkspaceUnread:
-		return IdleHoldWorkspaceUnread
-	case pods.DeclineWorkspaceNoReader:
-		return IdleHoldWorkspaceNoReader
-	}
-	return IdleHoldUnpushedWork
-}
-
-func NoRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
-	if view.Declined.HoldsUnpushedWork(view) {
-		return IdleHoldUnownedUnpushedWork
-	}
-	if view.KeptVolume || !view.Declined.Stands(view, now) {
-		return IdleHoldNone
-	}
-	switch view.Declined.Reason {
-	case pods.DeclineWorkspaceUnread:
-		return IdleHoldUnownedWorkspaceUnread
-	case pods.DeclineWorkspaceNoReader:
-		return IdleHoldUnownedWorkspaceNoReader
-	}
-	return IdleHoldNone
-}
-
-func LeftPodCloseAfterCheck(view pods.IdleView, turnStart time.Time) IdleDecision {
-	decision := leftPodStops(view)
-	if !decision.Close {
-		return decision
-	}
-	if view.NewestTurnStart().After(turnStart) {
-		return IdleDecision{Hold: IdleHoldNotIdle}
-	}
-	return decision
-}
-
-func leftPodStops(view pods.IdleView) IdleDecision {
+func LeftPodClose(view pods.IdleView) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
-	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
+	if !leftToThePodPass(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	claims := liveReleaseClaims(view)
@@ -197,10 +108,14 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 	return live
 }
 
-func leftUnderRunningTree(view pods.IdleView) bool {
-	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
-		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
-		view.RootStanding().InWorkflow(record.OutOfWorkflow)
+func leftToThePodPass(view pods.IdleView) bool {
+	if view.Phase != phase.Done || !record.OutOfWorkflow(view.Status) {
+		return false
+	}
+	if view.Root.LingerUntil != nil {
+		return view.Status == record.DoneStatus
+	}
+	return !view.IsRoot() && view.LingerUntil == nil && view.RootStanding().InWorkflow(record.OutOfWorkflow)
 }
 
 func idleStateReleasable(c pods.IdleClaim) bool {

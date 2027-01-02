@@ -29,6 +29,8 @@ export const messageDeliveryFields = /* @__PURE__ */ lazySchema("messageDelivery
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
   withdrawn_at: z.string().nullable().optional(),
+  first_tried_at: z.string().optional(),
+  stopped_at: z.string().optional(),
 }));
 
 export const MessageDeliverySchema = /* @__PURE__ */ lazySchema("MessageDeliverySchema", () =>

@@ -2,7 +2,8 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { type NatsConnection, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 export type Json = Record<string, unknown>;
 
@@ -63,7 +64,7 @@ export async function publishRoleHolders(
   await dispatchCall(
     base,
     "PUT",
-    issuePath(key, "/role-holders"),
+    `/api/v2/issues/${encodeURIComponent(key)}/role-holder-set`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },
@@ -72,7 +73,11 @@ export async function publishRoleHolders(
   );
 }
 
-const codec = StringCodec();
+export function repositoryIdOf(ids: Readonly<Record<string, number>>, repository: string): number {
+  const id = ids[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
 
 export async function publishPullRequestEnvelope(
   nats: NatsConnection,
@@ -85,19 +90,17 @@ export async function publishPullRequestEnvelope(
   const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;
@@ -108,7 +111,7 @@ export async function awaitDeliveryIntake(
   waitMs: number,
   pollMs: number
 ): Promise<void> {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + waitMs;
   let state = "not read";
   for (;;) {
@@ -167,6 +170,7 @@ export async function runDispatchCommand(
     readonly stdin?: string;
     readonly cwd?: string;
     readonly killAfterMs?: number;
+    readonly env?: Readonly<Record<string, string>>;
   }
 ): Promise<DispatchRun> {
   const home = mkdtempSync(join(tmpdir(), "dispatch-cli-"));
@@ -175,6 +179,7 @@ export async function runDispatchCommand(
     const child = Bun.spawn([...command, ...argv], {
       cwd: run.cwd,
       env: {
+        ...run.env,
         DISPATCH_HOST: "omp",
         DISPATCH_SESSION_ID: run.session,
         DISPATCH_TOKEN: run.token,

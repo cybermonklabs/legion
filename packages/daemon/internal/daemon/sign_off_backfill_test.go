@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"testing"
 	"time"
 
@@ -113,7 +112,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
 	}
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{migrations.RetainedTaskHistory, migrations.TaskRetros, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		newer, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatal(err)
@@ -142,8 +141,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 6 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 8 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment, the round counts' drop, the task retros and the retained task history", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {
@@ -165,29 +164,26 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Fatalf("the boots named the starts %v; want none named before a move into merging", lines)
 	}
 
-	if start := intoMerging(owed, "retro-"+owed); !start.AfterSignOff {
-		t.Fatalf("the merger's start after a sign-off the records prove owed = %+v, want afterSignOff", start)
+	first, signed := unproved[0], unproved[2]
+	for _, key := range []string{owed, used, first, unproved[1], signed} {
+		requireStagedTaskImport(t, r.pool, key)
+		queued := len(r.queuedStarts(key, claim.RoleMerger))
+		result, err := retroEnds(key, "retro-after-import-"+key, engine)
+		if err != nil || result.Refusal == nil || result.Refusal.Code != "TASK_WORKFLOW_OWNED_BY_DISPATCH" {
+			t.Fatalf("the positional retro end of %s = %+v, %v; want the refusal TASK_WORKFLOW_OWNED_BY_DISPATCH", key, result.Refusal, err)
+		}
+		r.wantPhase(key, phase.Retro, "the refused retro end")
+		if got := len(r.queuedStarts(key, claim.RoleMerger)); got != queued {
+			t.Fatalf("the refused retro end of %s left %d merger's starts, want the %d queued before it", key, got, queued)
+		}
 	}
-	if start := intoMerging(used, "retro-again-"+used); start.AfterSignOff {
-		t.Fatalf("the merger's start after a sign-off the records prove used = %+v, want no afterSignOff", start)
+	for _, key := range unproved[:3] {
+		if got := unprovedOf(key); got != reasons[key] {
+			t.Fatalf("the refused retro end left %s's sign-off as %q; want it unproved as the backfill left it, %q", key, got, reasons[key])
+		}
 	}
-	if lines := named(); len(lines) != 0 {
-		t.Fatalf("the moves of proved sign-offs named the starts %v; want none", lines)
-	}
-
-	first, rolled, signed := unproved[0], unproved[1], unproved[2]
-	if start := intoMerging(first, "retro-again-"+first); start.AfterSignOff {
-		t.Fatalf("the merger's start after an unproved sign-off = %+v, want no afterSignOff", start)
-	}
-	if _, err := retroEnds(rolled, "retro-rolled-back-"+rolled, engine, rollsBack{}); !errors.Is(err, errMoveRolledBack) {
-		t.Fatalf("the move of %s whose transaction rolls back = %v, want %v", rolled, err, errMoveRolledBack)
-	}
-	r.wantPhase(rolled, phase.Retro, "a move into merging that rolled back")
-	if got := unprovedOf(rolled); got != reasons[rolled] {
-		t.Fatalf("a move into merging that rolled back left %s's sign-off as %q; want it unproved as before", rolled, got)
-	}
-	if start := intoMerging(rolled, "retro-again-"+rolled); start.AfterSignOff {
-		t.Fatalf("the merger's start after an unproved sign-off a rolled-back move left = %+v, want no afterSignOff", start)
+	if got := unprovedOf(used) + unprovedOf(owed); got != "" {
+		t.Fatalf("the refused retro ends left the sign-off of %s or %s unproved (%q); want both still proved", used, owed, got)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MarkSignedOff(ctx, tx, storedTaskID(t, tx, r.records, signed, 1, "default"),
@@ -195,29 +191,27 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record a sign-off of %s: %v", signed, err)
 	}
-	if start := intoMerging(signed, "retro-again-"+signed); !start.AfterSignOff {
-		t.Fatalf("the merger's start after a sign-off recorded over an unproved one = %+v, want afterSignOff", start)
+	boot("after a sign-off was recorded over an unproved one", 2)
+	if lines := named(); len(lines) != 0 {
+		t.Fatalf("the refused retro ends named the starts %v; want none: no merger starts for an issue its import holds", lines)
 	}
 
-	lines := named()
-	if len(lines) != 2 {
-		t.Fatalf("the moves named the starts %v; want %s's and %s's, once each", lines, first, rolled)
+	native := intoRetro()
+	if staged := textRows(t, r.pool, `select issue from task_workflow_imports where issue = $1`, native); len(staged) != 0 {
+		t.Fatalf("%s, opened after the upgrade, has the task workflow imports %q, want none: the positional workflow still moves it", native, staged)
 	}
-	for i, key := range []string{first, rolled} {
-		line, merger := lines[i], mustClaimToken(t, key, claim.RoleMerger)
-		if line["level"] != "WARN" || line["issue"] != key || line["generation"] != float64(1) || line["claim"] != string(merger) ||
-			line["reason"] != reasons[key] || line["sinceBoot"] != float64(i+1) {
-			t.Errorf("the start of %s was named %v; want a warning naming the issue, generation 1, the claim %s, the reason %q and the count %d",
-				key, line, merger, reasons[key], i+1)
-		}
+	if _, err := retroEnds(native, "retro-rolled-back-"+native, engine, rollsBack{}); !errors.Is(err, errMoveRolledBack) {
+		t.Fatalf("the move of %s whose transaction rolls back = %v, want %v", native, err, errMoveRolledBack)
 	}
-
-	boot("after every unproved sign-off was taken or replaced", 0)
-	sentBack(first)
-	if start := intoMerging(first, "retro-third-"+first); start.AfterSignOff {
-		t.Fatalf("a later merger's start of %s = %+v, want no afterSignOff", first, start)
+	r.wantPhase(native, phase.Retro, "a move into merging that rolled back")
+	if start := intoMerging(native, "retro-"+native); !start.AfterSignOff {
+		t.Fatalf("the merger's start after a sign-off a rolled-back move left = %+v, want afterSignOff", start)
 	}
-	if got := named(); !slices.EqualFunc(got, lines, func(a, b map[string]any) bool { return a["issue"] == b["issue"] }) {
-		t.Fatalf("a later move into merging named the starts %v; want the two named before alone", got)
+	sentBack(native)
+	if start := intoMerging(native, "retro-again-"+native); start.AfterSignOff {
+		t.Fatalf("the merger's start after a sign-off the move before used = %+v, want no afterSignOff", start)
+	}
+	if lines := named(); len(lines) != 0 {
+		t.Fatalf("the moves of %s's proved sign-off named the starts %v; want none", native, lines)
 	}
 }

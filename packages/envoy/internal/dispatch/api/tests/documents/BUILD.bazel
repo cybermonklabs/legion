@@ -1,0 +1,131 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "documents_test",
+    size = "medium",  # keep
+    # keep
+    srcs = [],
+    args = skipped_tests(),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/documents/documents_test.tsv",  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(
+        ["testdata/**"],
+        allow_empty = True,
+    ) + API_DATA,  # keep
+    deadline = 300,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 2,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/envoybus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/answertreetest",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/asks",
+        "//packages/envoy/internal/dispatch/api/conversations",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
+        "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
+        "//packages/envoy/internal/dispatch/api/issues/results",
+        "//packages/envoy/internal/dispatch/api/search/searchkit",
+        "//packages/envoy/internal/dispatch/api/usecases",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/routes",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/decisionread",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docspeer",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/docs/roombus",
+        "//packages/envoy/internal/dispatch/docs/roomowner",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/safedeletehooks",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
+        "@com_github_reearth_ygo//sync",
+    ],
+)
+
+test_parts()

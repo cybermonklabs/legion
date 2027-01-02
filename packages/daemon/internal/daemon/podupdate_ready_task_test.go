@@ -2,17 +2,28 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+const podUpdateTask = "build"
 
 func (r *podUpdateRig) readiesAsTheBootBinds() {
 	r.sup.OnDurableState(podUpdateWorkflow(r.pool, r.records, r.clock, r.log).claimDurableState)
@@ -49,6 +60,141 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	return rig, task
 }
 
+type podUpdateTaskDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	store     *store.Store
+	team      string
+	placement report.Placement
+	confirmed map[uint64]report.Binding
+	retired   []uint64
+}
+
+func (d *podUpdateTaskDispatch) launch(number uint64) claim.TaskLaunch {
+	return claim.TaskLaunch{Issue: podUpdateIssue, Task: podUpdateTask, Attempt: custodyTestAttempt, Launch: number}
+}
+
+func (d *podUpdateTaskDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	l, err := d.store.ReadTaskLaunch(ctx, d.launch(number), d.team)
+	if err != nil || issue != podUpdateIssue || attempt != custodyTestAttempt || binding.TeamRun != d.team ||
+		binding.BindingID != l.BindingID || l.EndedAt != nil || number > 1 && !slices.Contains(d.retired, number-1) {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d of %s/%s: binding=%+v launch=%+v retired=%v err=%v",
+			number, issue, attempt, binding, l, d.retired, err)
+	}
+	d.confirmed[number] = binding
+	return report.Confirmation{Placement: &d.placement}, nil
+}
+
+func (d *podUpdateTaskDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	l, err := d.store.ReadTaskLaunch(ctx, d.launch(number), d.team)
+	if err != nil || issue != podUpdateIssue || attempt != custodyTestAttempt || l.EndedAt == nil || l.BindingID != d.confirmed[number].BindingID {
+		return report.Retirement{}, fmt.Errorf("retirement of launch %d of %s/%s has no matching durable end: launch=%+v err=%v", number, issue, attempt, l, err)
+	}
+	d.retired = append(d.retired, number)
+	return report.Retirement{}, nil
+}
+
+type podUpdateTaskRig struct {
+	*podUpdateRig
+	client   *podUpdateTaskDispatch
+	workflow *workflowRuntime
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+}
+
+func (r *podUpdateTaskRig) reconcile(stage string) {
+	r.t.Helper()
+	if err := r.workflow.launchSelectedTask(r.ctx, r.snapshot, r.slot); err != nil {
+		r.t.Fatalf("%s: %v", stage, err)
+	}
+}
+
+func (r *podUpdateTaskRig) latest() store.SavedTaskLaunch {
+	r.t.Helper()
+	l, found, err := r.st.LatestTaskLaunch(r.ctx, podUpdateIssue, podUpdateTask, custodyTestAttempt)
+	if err != nil || !found {
+		r.t.Fatalf("read the task's latest launch: found=%t err=%v", found, err)
+	}
+	return l
+}
+
+func (r *podUpdateTaskRig) boundAndGiven(number uint64) *supervise.Delivery {
+	r.t.Helper()
+	worker := claim.RoleImplementer
+	r.snapshot.Attempts[0].Launches = append(r.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
+	r.reconcile(fmt.Sprintf("bind launch %d to its ready process", number))
+	given := r.awaitClaim(worker, fmt.Sprintf("the task of launch %d to be acknowledged", number), func(c supervise.Claim) bool {
+		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
+	})
+	if l := r.latest(); l.Launch != number || l.EndedAt != nil || l.ProcessGeneration != given.Generation || l.Session != given.Session ||
+		given.Pending.ID != l.BindingID || given.Pending.TaskLaunch == nil || *given.Pending.TaskLaunch != l.TaskLaunch {
+		r.t.Fatalf("the worker of session %q at generation %d holds %+v, want the task of launch %d under its binding: %+v",
+			given.Session, given.Generation, given.Pending, number, l)
+	}
+	return given.Pending
+}
+
+func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
+	t.Helper()
+	rig := newPodUpdateRig(t)
+	rig.readiesAsTheBootBinds()
+	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
+	worker := claim.RoleImplementer
+	token := mustClaimToken(t, podUpdateIssue, worker)
+	rig.tokens[worker], rig.workers[worker] = token, fake.NewConn()
+	rig.conns.Register(token, rig.workers[worker])
+	rig.rt.ScriptPodRepository(token, podUpdateRepo)
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
+
+	take, err := rig.st.ReserveTaskTake(rig.ctx, podUpdateIssue, podUpdateTask, 5)
+	if err != nil {
+		t.Fatalf("reserve the task: %v", err)
+	}
+	if err := rig.st.RecordTaskTake(rig.ctx, take, custodyTestAttempt); err != nil {
+		t.Fatalf("record the taken task: %v", err)
+	}
+	client := &podUpdateTaskDispatch{store: rig.st, team: take.TeamRun, confirmed: map[uint64]report.Binding{},
+		placement: report.Placement{Workspace: "issue", PlaceKey: podUpdateIssue, Repository: podUpdateRepo}}
+	launched := &podUpdateTaskRig{podUpdateRig: rig, client: client,
+		workflow: &workflowRuntime{pool: rig.pool, bootStore: rig.st, dispatch: client, dispatchProject: "LEGION", projectID: podUpdateProject,
+			outbox: &outbox{supervisor: rig.sup}},
+		snapshot: dispatch.WorkflowSnapshot{Issue: podUpdateIssue, Project: "LEGION", Open: true,
+			Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: podUpdateTask, TeamRun: take.TeamRun, Current: true,
+				Definition: dispatch.WorkflowTask{ID: podUpdateTask, Role: string(worker), Agent: string(worker), Repository: podUpdateRepo}}}},
+		slot: dispatch.WorkflowTaskSlot{Key: podUpdateTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}}
+
+	launched.reconcile("start the task's first process")
+	if l := launched.latest(); l.Launch != 1 || l.Claim != token || l.ProcessGeneration == 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the first launch is %+v after %d spawns, want launch 1 with the implementer's one process", l, len(rig.rt.CallsOf("Spawn")))
+	}
+	_, unpin, found, err := rig.sup.MachineOf(rig.ctx, token)
+	if err != nil || !found {
+		t.Fatalf("load the implementer's machine: found=%t err=%v", found, err)
+	}
+	t.Cleanup(unpin)
+	rig.registerInto(worker, podUpdatePod)
+	return launched, launched.boundAndGiven(1).Task
+}
+
+func (r *podUpdateRig) readyGivenNoStart() {
+	r.t.Helper()
+	var lines []map[string]any
+	testwait.Eventually(r.t, "the engine to take the replacement's ready", func() bool {
+		lines = loggedMessages(r.t, r.logs.String(), workflow.ReadyNoTaskLine)
+		return len(lines) != 0
+	})
+	if len(lines) != 1 || lines[0]["role"] != string(claim.RoleImplementer) || lines[0]["reason"] != workflow.ReadyNoTaskTaskSynchronized {
+		r.t.Fatalf("the replacement's ready was taken as %+v, want once, for the implementer, with no task because %q", lines, workflow.ReadyNoTaskTaskSynchronized)
+	}
+	if starts := r.starts(); len(starts) != 0 {
+		r.t.Fatalf("the replacement's ready queued the starts %+v, want none", starts)
+	}
+	if held := r.claimOf(claim.RoleImplementer).Pending; held != nil {
+		r.t.Fatalf("the replacement holds %+v, want no task from its ready", held)
+	}
+}
+
 func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -73,38 +219,107 @@ func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 
 func (r *podUpdateRig) replacedAndBack(role claim.Role) {
 	r.t.Helper()
+	r.roundEndsWithItsPod(role)
+	r.displacedInto(role, podUpdateReplacementPod)
+}
+
+func (r *podUpdateRig) roundEndsWithItsPod(role claim.Role) {
+	r.t.Helper()
 	r.awaitReplacement(1, "once the worker had answered")
 	r.awaitSwept(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	r.reportsNothingRunning(role)
-	r.displacedInto(role, podUpdateReplacementPod)
 }
 
 func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t *testing.T) {
 	t.Parallel()
-	rig, task := aWorkerWithItsPhasesTask(t)
+	rig, task := aWorkerWithItsLaunchedTask(t)
 	worker := claim.RoleImplementer
-	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
-	rig.replacedAndBack(worker)
-	conn := rig.workers[worker]
-
-	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
-	rig.drain()
-	testwait.Eventually(t, "the worker's task to reach its new process", func() bool { return len(conn.Prompts()) > 0 })
-	want := task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != want {
-		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, %q", sent, want)
+	token := rig.tokens[worker]
+	first := rig.latest()
+	rig.handle(worker, supervise.StreamTurnStart{Claim: token, DeliveryID: first.BindingID})
+	rig.awaitClaim(worker, "the turn to take the task", func(c supervise.Claim) bool {
+		return c.Pending != nil && !c.Pending.ConfirmedAt.IsZero()
+	})
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(worker, podUpdateRound)
+	rig.signal(worker, "a1b2c3d")
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+	rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: first.BindingID, AgentInvoked: true, Status: "completed"})
+	rig.awaitClaim(worker, "the turn's end to leave the launch's task owed", func(c supervise.Claim) bool {
+		return c.State != supervise.StateWorking && c.Pending != nil && c.Pending.ID == first.BindingID
+	})
+	if c := rig.claimOf(worker); c.CompletedPhase.Session != "" {
+		t.Fatalf("the update answer recorded completed phase work: %+v", c.CompletedPhase)
 	}
 
+	// The worker began its task and has not finished it, so its pod stays between turns, and no time
+	// ends that hold.
+	for _, at := range []time.Duration{time.Minute, podUpdateGrace + time.Minute, 24 * time.Hour} {
+		rig.clockAt(podUpdateStart.Add(at))
+		rig.sweepSettled()
+		if n := len(rig.replacements()); n != 0 {
+			t.Fatalf("at %s the pod was replaced %d times while the worker's started task was unfinished", rig.clock.Now(), n)
+		}
+	}
+	held := loggedLines(t, rig.logs.String(), backgroundWaitLine)
+	if len(held) == 0 {
+		t.Fatal("the sweeps logged no hold of the pod, want each to name the worker's unfinished task")
+	}
+	wantField(t, held[len(held)-1], "unfinishedTask", worker)
+
+	// The pod goes another way; the new process gets the unfinished task once.
+	rig.podGone()
+	rig.awaitSwept(worker, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.reportsNothingRunning(worker)
+	rig.displacedFor(worker, podUpdateReplacementPod)
+	if l := rig.latest(); l.Launch != 1 || len(rig.rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("the displacement left launch %d and %d resumed processes, want both left to the task workflow", l.Launch, len(rig.rt.CallsOf("Resume")))
+	}
+	rig.reconcile("retire the replaced process's launch and start the next")
+	second := rig.latest()
+	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration <= first.ProcessGeneration ||
+		len(rig.rt.CallsOf("Resume")) != 1 || !slices.Equal(rig.client.retired, []uint64{1}) {
+		t.Fatalf("after the replacement the launch is %+v, with %d resumed processes and the retired launches %v; want launch 2 with one new process and launch 1 retired",
+			second, len(rig.rt.CallsOf("Resume")), rig.client.retired)
+	}
+	rig.registerInto(worker, podUpdateReplacementPod)
+	conn := rig.workers[worker]
+	if notice := rig.claimOf(worker).Pending; notice != nil && notice.Relaunch() && notice.TaskLaunch == nil {
+		testwait.Eventually(t, "the new process to be sent the notice of its relaunch", func() bool { return len(conn.Prompts()) == 1 })
+		rig.handle(worker, supervise.StreamTurnStart{Claim: token, DeliveryID: notice.ID})
+		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
+		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
+	}
+	rig.snapshot.Attempts[0].Launches[0].Retired = true
+	rig.boundAndGiven(2)
+	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
+	if !marked {
+		t.Fatalf("the task's brief names no report identity: %q", task)
+	}
+	var given []string
+	for _, sent := range conn.Prompts() {
+		if strings.Contains(sent.Message, work) {
+			given = append(given, sent.DeliveryID)
+		}
+	}
+	if !slices.Equal(given, []string{second.BindingID}) {
+		t.Fatalf("the new process was sent the task under %v, want it once, under binding %s: %+v", given, second.BindingID, conn.Prompts())
+	}
+
+	sent := len(conn.Prompts())
+	rig.reconcile("leave the given task alone")
 	rig.drain()
 	rig.settle(worker)
-	if sent := conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the new process was sent %d prompts after another outbox pass, want the one task: %+v", len(sent), sent)
+	if now := conn.Prompts(); len(now) != sent {
+		t.Fatalf("the new process was sent more after another reconcile and outbox pass: %+v", now)
 	}
 }
 
 func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	t.Parallel()
-	rig, task := aWorkerWithItsPhasesTask(t)
+	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	token := rig.tokens[worker]
 	delivery := rig.claimOf(worker).Pending.ID
@@ -125,16 +340,12 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 		t.Fatalf("the stopped task recorded a completion after the round ended: %+v", completed)
 	}
 	rig.displacedInto(worker, podUpdateReplacementPod)
-	testwait.Eventually(t, "the replacement's ready to queue the unfinished task", func() bool { return len(rig.starts()) > 0 })
-	rig.drain()
-	if held := rig.claimOf(worker).Pending; held == nil || held.Task != task {
-		t.Fatalf("the replacement holds %+v, want the unfinished phase task %q", held, task)
-	}
+	rig.readyGivenNoStart()
 }
 
 func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	t.Parallel()
-	rig, task := aWorkerWithItsPhasesTask(t)
+	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	token := rig.tokens[worker]
 	pending := rig.claimOf(worker).Pending
@@ -159,11 +370,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 		t.Fatalf("the interrupted task recorded a completion: %+v", completed)
 	}
 	rig.displacedInto(worker, podUpdateReplacementPod)
-	testwait.Eventually(t, "the replacement's ready to queue the unfinished task", func() bool { return len(rig.starts()) > 0 })
-	rig.drain()
-	if held := rig.claimOf(worker).Pending; held == nil || held.Task != task {
-		t.Fatalf("the replacement holds %+v, want the unfinished phase task %q", held, task)
-	}
+	rig.readyGivenNoStart()
 	t.Run("an answer after the assignment retired preserves its completion", func(t *testing.T) {
 		rig, _ := aWorkerWithItsPhasesTask(t)
 		worker := claim.RoleImplementer
@@ -248,26 +455,5 @@ func (r *podUpdateRig) movesTo(to phase.Phase) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
-	}
-}
-
-func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
-	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
-	worker := claim.RoleImplementer
-	conn := rig.workers[worker]
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answersInsideItsTask(worker, func() {
-		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	})
-	rig.roundEndsKept("over the unpushed commit", worker)
-
-	rig.drain()
-	rig.settle(worker)
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: the pod and its worker's process are kept", podUpdateIssue, got)
-	}
-	if sent := conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the worker was sent %d prompts, want only the task it took before the round: %+v", len(sent), sent)
 	}
 }

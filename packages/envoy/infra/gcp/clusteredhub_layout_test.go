@@ -16,6 +16,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
+	operator := args.Users[1].Permissions
+	operator.Publish.Deny = append(append(operator.Publish.Deny, "envoy.catchup.v1.>"), fanoutDenies()...)
 	return args
 }
 
@@ -72,6 +74,25 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 			require.True(t, strings.Contains(err.Error(), row.message), "%v", err)
 		})
 	}
+}
+
+func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
+	t.Parallel()
+	args := accountLayoutArgs()
+	args.AccountLayout = string(natslayout.StepNative)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "accountLayout")
+	require.ErrorContains(t, err, "is the only user")
+
+	args.Users, args.SessionUser = []gcp.NATSUserArgs{authServiceUser()}, nil
+	hub, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Contains(t, hub.AuthConf, `server_tags: ["envoy-layout-native"]`+"\n")
+	users, err := core.ConfUsers([]byte(hub.AuthConf))
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Empty(t, users[0].Account)
+	require.Equal(t, "native", hub.PodAnnotations[natslayout.StepAnnotation])
 }
 
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever

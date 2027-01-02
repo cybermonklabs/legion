@@ -3,24 +3,28 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var snapshotHead = strings.Repeat("9", 40)
@@ -28,7 +32,7 @@ var snapshotHead = strings.Repeat("9", 40)
 func recordMergeSnapshot(t *testing.T, pool *store.Pool, records record.Store, issue string, number int, head string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.PutMergeSnapshot(ctx, tx, issue, record.Merge{Number: number, Head: head, SHA: strings.Repeat("e", 40),
+		_, err := records.PutMergeSnapshot(ctx, tx, issue, record.Merge{Number: number, Head: head, HeadConfirmed: true, SHA: strings.Repeat("e", 40),
 			Base: "main", Repo: "acme/widgets"})
 		return err
 	}); err != nil {
@@ -40,146 +44,9 @@ func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, iss
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: issue, Repo: "acme/widgets", Number: number,
-			Branch: branch, HeadSHA: head, Failing: []string{}})
+			Branch: branch, HeadSHA: head, HeadConfirmed: state == record.PullRequestMerged, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record pull request #%d of %s: %v", number, issue, err)
-	}
-}
-
-func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
-	t.Parallel()
-	for _, named := range []struct {
-		name string
-		want []string
-	}{
-		{name: "a merge snapshot", want: []string{snapshotHead}},
-		{name: "no merged head"},
-	} {
-		t.Run("the close of a left pod no role runs in/"+named.name, func(t *testing.T) {
-			t.Parallel()
-			rig, _ := noRoleRig(t, true)
-			if named.want != nil {
-				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-			}
-
-			idlePasses(rig)
-			rig.drain(t)
-
-			calls := rig.rt.CallsOf("PodWorkspaceWork")
-			if len(calls) != 1 || !slices.Equal(calls[0].MergedHeads, named.want) {
-				t.Fatalf("the launcher's reads = %+v, want one read sent the merged heads %q", calls, named.want)
-			}
-		})
-	}
-}
-
-type mergedHeadsRefused struct {
-	outboxTrees
-}
-
-func (mergedHeadsRefused) MergedHeads(context.Context, string, string) ([]string, error) {
-	return nil, errors.New("the store refused the read")
-}
-
-func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig, _ := noRoleRig(t, true)
-	rig.runner.trees = mergedHeadsRefused{outboxTrees: rig.st}
-
-	idlePasses(rig)
-	rig.drain(t)
-
-	if read, suspended := rig.rt.CallsOf("PodWorkspaceWork"), suspendedPods(rig); len(read) != 0 || suspended != 0 {
-		t.Fatalf("the workspace was read %d times and %d pods were taken, want no read and the pod kept", len(read), suspended)
-	}
-	var reason string
-	if err := rig.pool.QueryRow(ctx, `select reason from idle_release_declines where issue = $1`, rig.issue.Key).Scan(&reason); err != nil ||
-		reason != pods.DeclineWorkspaceUnread {
-		t.Fatalf("the recorded decline = %q, %v; want %s", reason, err, pods.DeclineWorkspaceUnread)
-	}
-	holds := rig.records(t).Holds
-	if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnownedWorkspaceUnread.String() ||
-		!strings.Contains(holds[0].Detail, "merged heads") || !strings.Contains(holds[0].Detail, "the store refused the read") {
-		t.Fatalf("holds = %+v, want one %s whose detail says the merged heads could not be read, and why", holds, workflow.IdleHoldUnownedWorkspaceUnread)
-	}
-}
-
-func TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing.T) {
-	t.Parallel()
-	first, second, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	for _, tc := range []struct {
-		name   string
-		merged bool
-		heads  string
-	}{
-		{name: "a record that names a merged head", merged: true, heads: "[" + snapshotHead + "]"},
-		{name: "a record that names none", heads: "none"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig, _ := noRoleRig(t, true)
-			var logs syncBuffer
-			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
-			if tc.merged {
-				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-			}
-			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25})
-
-			idlePasses(rig)
-			rig.drain(t)
-
-			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads sent %s",
-				head, first, second, tc.heads)
-			lines := loggedMessages(t, logs.String(), "outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace")
-			if len(lines) != 1 || lines[0]["reason"] != want {
-				t.Fatalf("the decline's lines = %v, want one whose reason is %q", lines, want)
-			}
-			if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnownedUnpushedWork.String() || holds[0].Detail != want {
-				t.Fatalf("holds = %+v, want one %s whose detail is %q", holds, workflow.IdleHoldUnownedUnpushedWork, want)
-			}
-		})
-	}
-}
-
-func TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem(t *testing.T) {
-	t.Parallel()
-	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	for _, tc := range []struct {
-		name string
-		want []string
-	}{
-		{name: "a record whose merge snapshot names a head", want: []string{snapshotHead}},
-		{name: "a record that names no merged head"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			if tc.want != nil {
-				recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
-			}
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{first, second}, Count: 25})
-
-			rig.answerControllersRound(roles...)
-			rig.roundEndsKept("over a workspace that holds unpushed commits", roles...)
-
-			calls := rig.rt.CallsOf("WorkspaceWork")
-			if len(calls) != 1 || !slices.Equal(calls[0].MergedHeads, tc.want) {
-				t.Fatalf("the round's reads = %+v, want one read sent the merged heads %q", calls, tc.want)
-			}
-			lines := loggedMessages(t, rig.logs.String(), "supervise: the read of this update round's pod found work")
-			if len(lines) != 1 {
-				t.Fatalf("the keep's lines = %v, want one", lines)
-			}
-			line := lines[0]
-			commits, _ := line["workspaceCommits"].([]any)
-			heads, _ := line["workspaceMergedHeads"].([]any)
-			if !slices.Equal(commits, []any{first, second}) || line["workspaceCommitCount"] != float64(25) || len(heads) != len(tc.want) ||
-				(len(tc.want) == 1 && heads[0] != tc.want[0]) {
-				t.Fatalf("the keep's line = %v, want the commits %s and %s of 25, and the merged heads %q", line, first, second, tc.want)
-			}
-		})
 	}
 }
 
@@ -228,5 +95,110 @@ func TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames(t *testing.T) {
 	if _, token, err := launch(s, "S1-2"); err == nil || !strings.Contains(err.Error(), "the merged heads of "+string(token)) ||
 		!strings.Contains(err.Error(), "the database refused") {
 		t.Fatalf("a launch whose merged heads cannot be read = %v, want its refusal naming the claim and the read", err)
+	}
+}
+
+func TestMergedHeadsTrustBoundaryReachesWorkReading(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	st := outboxTreeStore(t, pool)
+	jj := fixturegit.CompiledJJ(t)
+	for _, tc := range []struct {
+		name      string
+		issue     string
+		format    string
+		confirmed bool
+		wantWork  bool
+	}{
+		{name: "unconfirmed SHA-1 snapshot still counts work", issue: "S1-101", format: "sha1", confirmed: false, wantWork: true},
+		{name: "confirmed SHA-256 snapshot excludes merged work", issue: "S1-102", format: "sha256", confirmed: true, wantWork: false},
+		{name: "confirmed SHA-1 snapshot excludes merged work", issue: "S1-103", format: "sha1", confirmed: true, wantWork: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "home")
+			remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
+			located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), tc.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{home, filepath.Dir(located.Clone), filepath.Dir(located.Dir)} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := fixtureenv.Isolated(home)
+			run := fixturegit.Isolated(t, home)
+			run.Run(root, "git", "init", "--quiet", "--bare", "--object-format="+tc.format, "--initial-branch=main", remote)
+			run.Run(root, "git", "init", "--quiet", "--object-format="+tc.format, "--initial-branch=main", seed)
+			if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run.Run(seed, "git", "add", "base.txt")
+			run.Run(seed, "git", "commit", "--quiet", "-m", "base")
+			run.Run(seed, "git", "remote", "add", "origin", remote)
+			run.Run(seed, "git", "push", "--quiet", "-u", "origin", "main")
+
+			branch := "legion/" + tc.issue
+			run.Run(seed, "git", "switch", "--quiet", "-c", branch)
+			if err := os.WriteFile(filepath.Join(seed, "change.txt"), []byte("change\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run.Run(seed, "git", "add", "change.txt")
+			run.Run(seed, "git", "commit", "--quiet", "-m", "change")
+			run.Run(seed, "git", "push", "--quiet", "origin", branch)
+			prHead := run.Run(seed, "git", "rev-parse", "HEAD")
+
+			run.Run(root, "git", "clone", "--quiet", "--no-local", remote, located.Clone)
+			run.Run(located.Clone, append([]string{jj}, fixturegit.JJInit(located.Clone, true)[1:]...)...)
+			run.Run(located.Clone, jj, "config", "set", "-R", located.Clone, "--repo", "git.abandon-unreachable-commits", "false")
+			run.Run(located.Clone, jj, "config", "set", "-R", located.Clone, "--repo", "remotes.origin.fetch-tags", "~*")
+			run.Run(located.Clone, jj, "bookmark", "track", "-R", located.Clone, "main@origin", branch+"@origin")
+			run.Run(located.Clone, jj, "workspace", "add", "-R", located.Clone, "--name", filepath.Base(located.Dir), located.Dir)
+			run.Run(located.Dir, jj, "new", "-R", located.Dir, branch)
+
+			run.Run(seed, "git", "switch", "--quiet", "main")
+			if err := os.WriteFile(filepath.Join(seed, "change.txt"), []byte("change\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run.Run(seed, "git", "add", "change.txt")
+			run.Run(seed, "git", "commit", "--quiet", "-m", "squash merge")
+			run.Run(seed, "git", "push", "--quiet", "origin", "main")
+			squashSHA := run.Run(seed, "git", "rev-parse", "HEAD")
+			run.Run(root, "git", "--git-dir="+remote, "update-ref", "-d", "refs/heads/"+branch)
+			run.Run(located.Dir, jj, "git", "fetch", "-R", located.Dir)
+
+			putOutboxIssue(t, pool, records, record.Issue{Key: tc.issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "S1", Tree: tc.issue, Title: tc.issue, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.PutMergeSnapshot(ctx, tx, tc.issue, record.Merge{Number: 11, Head: prHead, HeadConfirmed: tc.confirmed, SHA: squashSHA, Base: "main", Repo: "acme/widgets"})
+				return err
+			}); err != nil {
+				t.Fatalf("record merge snapshot: %v", err)
+			}
+
+			sent, err := st.MergedHeads(ctx, "s1", tc.issue)
+			if err != nil {
+				t.Fatalf("read the merged heads of %s: %v", tc.issue, err)
+			}
+			head, changed, commits, err := workspace.ReadWork(func(args ...string) (string, error) {
+				return workspace.RunCommand(ctx, procgroup.NoReaper, time.Minute, time.Now(), env, located.Dir, nil, args)
+			}, jj, located.Dir, t.TempDir(), sent)
+			if err != nil {
+				t.Fatalf("read the workspace of %s: %v", tc.issue, err)
+			}
+			work := runtime.WorkspaceWork{Head: head, Changed: changed, Commits: commits, Count: len(commits)}
+			if tc.wantWork {
+				if len(sent) != 0 || !slices.Contains(work.Commits, prHead) {
+					t.Fatalf("unconfirmed snapshot sent %q and read %+v; want no merged head and %s counted as work", sent, work, prHead)
+				}
+				return
+			}
+			if !slices.Equal(sent, []string{prHead}) || work.Changed || len(work.Commits) != 0 {
+				t.Fatalf("confirmed snapshot sent %q and read %+v; want [%s] and no work", sent, work, prHead)
+			}
+		})
 	}
 }

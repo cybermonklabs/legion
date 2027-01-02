@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -74,7 +73,7 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
 		}
 		return nil
-	case node.Kind != yaml.MappingNode || node.Style&yaml.FlowStyle == 0:
+	case node.Kind != yaml.MappingNode:
 		d.addFormProblem()
 		return nil
 	}
@@ -107,7 +106,7 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-const dependsOnForm = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
+const dependsOnForm = "depends_on must map each target's id to the kind of the edge, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
 
 func (d *dependsOn) addFormProblem() {
 	if !d.hasFormProblem {
@@ -304,77 +303,7 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	if err := decoder.Decode(&matter); err != nil && !errors.Is(err, io.EOF) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
-	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
-		matter.DependsOn.addFormProblem()
-	}
 	return matter, body, nil
-}
-
-func flowDependsOn(block string) (*yaml.Node, *yaml.Node) {
-	var document yaml.Node
-	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
-		return nil, nil
-	}
-	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil, nil
-	}
-	for pair := 0; pair+1 < len(root.Content); pair += 2 {
-		key, value := root.Content[pair], root.Content[pair+1]
-		if key.Kind != yaml.ScalarNode || key.Value != "depends_on" {
-			continue
-		}
-		if value.Kind != yaml.MappingNode || value.Style&yaml.FlowStyle == 0 {
-			return nil, nil
-		}
-		return key, value
-	}
-	return nil, nil
-}
-
-func dependsOnOnItsLine(block string, key, value *yaml.Node) bool {
-	if value.Line != key.Line {
-		return false
-	}
-	line := blockLine(block, key.Line)
-	at := 0
-	for column := 1; column < value.Column && at < len(line); column++ {
-		_, size := utf8.DecodeRuneInString(line[at:])
-		at += size
-	}
-	depth := 0
-	for ; at < len(line); at++ {
-		switch line[at] {
-		case '{', '[':
-			depth++
-		case '}', ']':
-			if depth--; depth == 0 {
-				return true
-			}
-		case '#':
-			return false
-		case '!':
-			for at+1 < len(line) && line[at+1] != ' ' && line[at+1] != '\t' {
-				at++
-			}
-		}
-	}
-	return false
-}
-
-func blockLine(block string, line int) string {
-	start := 0
-	for at, char := range block {
-		switch {
-		case char == '\r' && strings.HasPrefix(block[at+1:], "\n"):
-		case char == '\r', char == '\n', char == '\u0085', char == '\u2028', char == '\u2029':
-			if line--; line == 0 {
-				return block[start:at]
-			}
-			start = at + utf8.RuneLen(char)
-		}
-	}
-	return block[start:]
 }
 
 func validRepoPath(path string) bool {

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -57,6 +59,118 @@ func kubernetesConfig(t *testing.T, server string) config.Config {
 		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
 	}}
 	return cfg
+}
+
+func TestControllerDeletesOnlyTheIssuesPodThroughTheDaemonAPI(t *testing.T) {
+	t.Parallel()
+	deletePod := func(d *daemon, issue string) (int, []byte) {
+		d.t.Helper()
+		return d.request(http.MethodPost, "/legion/v1/issues/pod-delete",
+			api.PodDeleteRequest{GrantID: (&handoffRow{t: d.t, d: d}).controllerGrant(), Issue: issue, Reason: "retire its node"}, false)
+	}
+	t.Run("sandbox", func(t *testing.T) {
+		kube := newIssueSandboxAPI()
+		var mu sync.Mutex
+		patches := map[string][]byte{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if resource, name, ok := kubePath(r.URL.Path); ok && resource == "sandboxes" && r.Method == http.MethodPatch {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				mu.Lock()
+				patches[name] = body
+				mu.Unlock()
+			}
+			kube.ServeHTTP(w, r)
+		}))
+		t.Cleanup(server.Close)
+		cfg := kubernetesConfig(t, server.URL)
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedPod := func(issue, sandboxUID string) (name, podUID string) {
+			t.Helper()
+			token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name = sandbox.SandboxName(token)
+			object := issueSandbox(name, sandboxUID, issue, issue)
+			labels := object["metadata"].(map[string]any)["labels"].(map[string]any)
+			labels["legion.dev/project"] = string(project)
+			object["spec"].(map[string]any)["podTemplate"] = map[string]any{
+				"metadata": map[string]any{"labels": labels},
+				"spec": map[string]any{"containers": []any{map[string]any{
+					"name": runtime.IssuePodContainer, "image": "fixture",
+				}}},
+			}
+			kube.mu.Lock()
+			kube.putLocked("sandboxes", name, object)
+			podUID = kube.createPodLocked(name, object)
+			kube.mu.Unlock()
+			if podUID == "" {
+				t.Fatalf("the Kubernetes fixture did not create the pod of %s", issue)
+			}
+			return name, podUID
+		}
+		const sandboxUID = "uid-requested-sandbox"
+		issue := cfg.Project + "-1"
+		name, uid := seedPod(issue, sandboxUID)
+		other, otherUID := seedPod(cfg.Project+"-2", "uid-other-sandbox")
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		opts := issueSandboxOptions(t, firstLaunchStore{}, quietLogger())
+		opts.Project, opts.DispatchProject = string(project), cfg.Project
+		rt, err := sandbox.New(ctx, sandboxRESTConfig(server.URL), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+		status, body := deletePod(d, issue)
+		if status != http.StatusOK {
+			t.Fatalf("the controller's pod delete = %d %s, want 200", status, bytes.TrimSpace(body))
+		}
+		var answer api.PodDeleteResponse
+		if err := json.Unmarshal(body, &answer); err != nil || answer.Pod != name {
+			t.Fatalf("the controller's pod delete answered %s (%v), want pod %s", body, err, name)
+		}
+		mu.Lock()
+		body, patched := patches[name], len(patches)
+		mu.Unlock()
+		var patch struct {
+			Metadata struct {
+				UID         string
+				Annotations map[string]string
+			}
+			Spec struct{ OperatingMode string }
+		}
+		if err := json.Unmarshal(body, &patch); err != nil || patched != 1 || patch.Metadata.UID != sandboxUID ||
+			patch.Metadata.Annotations["legion.dev/ended-pod"] != uid || patch.Spec.OperatingMode != "Suspended" {
+			t.Fatalf("Kubernetes received %d Sandbox patches, target patch %s (%v), want suspension of Sandbox UID %s over Pod UID %s",
+				patched, body, err, sandboxUID, uid)
+		}
+		kube.reconcile()
+		if got := kube.podUIDOf(name); got != "" {
+			t.Errorf("the requested pod still has UID %q", got)
+		}
+		if got := kube.podUIDOf(other); got != otherUID {
+			t.Errorf("the other issue's pod has UID %q, want %q", got, otherUID)
+		}
+		kube.requireServed(t)
+	})
+	t.Run("without pods", func(t *testing.T) {
+		cfg := testConfig(t)
+		d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+		status, body := deletePod(d, cfg.Project+"-1")
+		var failure api.Failure
+		if err := json.Unmarshal(body, &failure); err != nil || status != http.StatusNotFound || failure.Code != "NO_POD" {
+			t.Fatalf("the controller's pod delete on a daemon without pods = %d %s (%v), want 404 NO_POD", status, body, err)
+		}
+	})
 }
 
 func defaultReservations(t *testing.T) sandbox.PodResources {
@@ -448,8 +562,8 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			switch {
 			case servedBootCall(t, w, r, project):
 				return
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-				body = []any{}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+				body = dispatchtest.Page(r.URL.Query(), []any{})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
@@ -991,10 +1105,10 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{
 					Volumes:      []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
-					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/launcher", ReadOnly: true}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/state", ReadOnly: true}},
 				}
 			},
-			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
 		},
 		{
 			name: "a volume of the slot of a role",
@@ -1244,6 +1358,31 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	}
 }
 
+func TestTheNativeNATSServersReachBothRuntimesBesideTheDaemonsOwn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.NatsURLs, cfg.NativeNatsURLs = []string{"nats://nats.example.com:4222"}, []string{"wss://a.example.com:443", "wss://b.example.com:443"}
+
+	pods, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	for _, row := range []struct {
+		option    string
+		got, want []string
+	}{
+		{"sandbox NATSURLs", pods.NATSURLs, cfg.NatsURLs},
+		{"sandbox NativeNATSURLs", pods.NativeNATSURLs, cfg.NativeNatsURLs},
+		{"tmux NatsURLs", panes.NatsURLs, cfg.NatsURLs},
+		{"tmux NativeNatsURLs", panes.NativeNatsURLs, cfg.NativeNatsURLs},
+	} {
+		if !slices.Equal(row.got, row.want) {
+			t.Errorf("%s = %q, want %q", row.option, row.got, row.want)
+		}
+	}
+}
+
 func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1352,6 +1491,98 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "enter code") {
 		t.Fatalf("log = %s, want no confirmation code", logged.String())
+	}
+}
+
+func tokenLoginService(r *http.Request) string {
+	var body struct {
+		Request string `json:"request"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return ""
+	}
+	parts := strings.Split(body.Request, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Details []struct {
+			Service string `json:"service"`
+		} `json:"authorization_details"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || len(claims.Details) != 1 {
+		return ""
+	}
+	return claims.Details[0].Service
+}
+
+func TestABrokerThatListsTheDaemonUnderAnotherServiceRefusesEveryOtherService(t *testing.T) {
+	t.Parallel()
+	const listed = "example-daemon"
+	for _, tc := range []struct{ name, service, state, message, cause string }{
+		{"the default service", config.DefaultLauncherService, "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"a service the broker does not list", "other-daemon", "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"the service the broker lists", listed, "issued", "agent-secrets: logged in with the daemon's ServiceAccount token", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/launcher-credentials/token" {
+					http.NotFound(w, r)
+					return
+				}
+				service := tokenLoginService(r)
+				mu.Lock()
+				asked = append(asked, service)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if service != listed {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "ACCOUNT_NOT_LISTED", "error": "this ServiceAccount does not log in as this service"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"credential_id": "cred-1", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			}))
+			t.Cleanup(server.Close)
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{
+				URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600, LauncherService: tc.service,
+			}}}}
+			var logged lockedBuffer
+			_, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			var record map[string]any
+			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool {
+				for _, line := range strings.Split(logged.String(), "\n") {
+					var r map[string]any
+					if json.Unmarshal([]byte(line), &r) == nil && r["msg"] == tc.message {
+						record = r
+					}
+				}
+				return record != nil && client.LoginStatus().State == tc.state
+			}) {
+				t.Fatalf("login state %q, log = %s; want %s and a %q line", client.LoginStatus().State, logged.String(), tc.state, tc.message)
+			}
+			if record["service"] != tc.service {
+				t.Errorf("the line %v names the service %v, want %s", record, record["service"], tc.service)
+			}
+			if cause, _ := record["error"].(string); !strings.Contains(cause, tc.cause) {
+				t.Errorf("the line %v gives the cause %q, want one naming %q", record, cause, tc.cause)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) == 0 || slices.ContainsFunc(asked, func(s string) bool { return s != tc.service }) {
+				t.Errorf("the token logins asked for the services %q, want %s alone: a refused login asks for no other service", asked, tc.service)
+			}
+		})
 	}
 }
 

@@ -793,11 +793,11 @@ func stalePluginClaim(c Claim, contract int) Claim {
 func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = PodUpdateContract + 1
+	h.deps.PluginContract = podUpdateContract + 1
 	const wave = 40
 	machines := make([]*Machine, wave)
 	for i := range machines {
-		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), PodUpdateContract))
+		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), podUpdateContract))
 	}
 
 	for i, m := range machines {
@@ -823,8 +823,8 @@ func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = PodUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract))
+	h.deps.PluginContract = podUpdateContract + 1
+	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), podUpdateContract))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -855,8 +855,8 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = PodUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
+	h.deps.PluginContract = podUpdateContract + 1
+	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), podUpdateContract-1))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -882,35 +882,28 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 
 func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateReady, StateWorking} {
-		t.Run(string(state), func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.deps.PluginContract = PodUpdateContract + 1
-			c := stalePluginClaim(controllerClaim(), PodUpdateContract)
-			c.State = state
-			if state == StateWorking {
-				c.Pending = &Delivery{ID: "delivery-1", Task: "Legion controller start", QueuedAt: epoch, DeliveredAt: epoch, ConfirmedAt: epoch}
-			}
-			controller := h.machineFor(c)
+	h := pacedHarness(t, wakeRate)
+	h.deps.PluginContract = podUpdateContract + 1
+	c := stalePluginClaim(controllerClaim(), podUpdateContract)
+	c.State = StateReady
+	controller := h.machineFor(c)
 
-			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
+	h.must(RequestSpawn{Claim: h.token})
+	h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
 
-			h.wantStarts(c.Token, 1)
-			if got := controller.Claim().UpdateRound; got != "" {
-				t.Fatalf("the controller holds round %q, want none: no controller turn can answer one", got)
-			}
-			h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
-		})
+	h.wantStarts(c.Token, 1)
+	if got := controller.Claim().UpdateRound; got != "" {
+		t.Fatalf("the controller holds round %q, want none: no controller turn can answer one", got)
 	}
+	h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
 }
 
 func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	h.deps.PluginContract = PodUpdateContract + 1
+	h.deps.PluginContract = podUpdateContract + 1
 	launching := h.machineFor(wakeClaim(secondToken, StateQueued))
-	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), PodUpdateContract))
+	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), podUpdateContract))
 	reserved := h.clock.Now()
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -954,7 +947,7 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	sent := len(h.prompts())
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract = podUpdateContract + 1
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 

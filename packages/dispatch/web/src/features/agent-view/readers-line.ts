@@ -1,4 +1,4 @@
-import { moveTheBox } from "../doc/readers-place";
+import { moveTheBox, nearestScroll } from "../../lib/readers-place";
 import type { LivePlace } from "./live-views";
 
 const TURN_ID_ATTRIBUTE = "data-message-id";
@@ -8,36 +8,63 @@ const PROBE_INSET_PX = 1;
 const PROBE_STEPS = 5;
 const PROBE_STEP_PX = 8;
 
+function drawnAt(element: HTMLElement, x: number, y: number): Element | undefined {
+  const hit = document.elementFromPoint(x, y);
+  if (hit !== null && element.contains(hit)) return hit;
+  return [...element.querySelectorAll(TURN_SELECTOR)].find((turn) => {
+    const { bottom, top } = turn.getBoundingClientRect();
+    return top <= y && y < bottom;
+  });
+}
+
 function probeDown<T>(
+  element: HTMLElement,
   rect: DOMRect,
   from: number,
   to: number,
-  found: (at: Element) => T | null
+  found: (at: Element, y: number) => T | null
 ): T | null {
   const x = rect.left + rect.width / 2;
   for (let offset = from; offset <= to; offset += PROBE_STEP_PX) {
-    const at = document.elementFromPoint(x, rect.top + offset);
-    const answer = at === null ? null : found(at);
+    const y = rect.top + offset;
+    const at = drawnAt(element, x, y);
+    const answer = at === undefined ? null : found(at, y);
     if (answer !== null) return answer;
   }
   return null;
 }
 
 function turnAt(element: HTMLElement, rect: DOMRect): HTMLElement | null {
-  return probeDown(rect, PROBE_INSET_PX, PROBE_INSET_PX + PROBE_STEPS * PROBE_STEP_PX, (at) => {
+  const to = PROBE_INSET_PX + PROBE_STEPS * PROBE_STEP_PX;
+  return probeDown(element, rect, PROBE_INSET_PX, to, (at) => {
     const turn = at.closest<HTMLElement>(TURN_SELECTOR);
     return turn !== null && element.contains(turn) ? turn : null;
   });
 }
 
+function placeOf(turn: HTMLElement, top: number): LivePlace | null {
+  const id = turn.getAttribute(TURN_ID_ATTRIBUTE);
+  if (id === null) return null;
+  const dispatchTurn = turn.getAttribute(DISPATCH_TURN_ATTRIBUTE);
+  return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
+}
+
 export function rememberTurn(element: HTMLElement): LivePlace | null {
   const rect = element.getBoundingClientRect();
   const turn = turnAt(element, rect) ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
-  const id = turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
-  if (turn === null || id === null) return null;
-  const top = turn.getBoundingClientRect().top - rect.top;
-  const dispatchTurn = turn.getAttribute(DISPATCH_TURN_ATTRIBUTE);
-  return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
+  return turn === null ? null : placeOf(turn, turn.getBoundingClientRect().top - rect.top);
+}
+
+export function placeShowing(element: HTMLElement, shown: HTMLElement): LivePlace | null {
+  const turn = shown.closest<HTMLElement>(TURN_SELECTOR);
+  if (turn === null || !element.contains(turn)) return null;
+  const rect = element.getBoundingClientRect();
+  const box = shown.getBoundingClientRect();
+  const moved = nearestScroll(
+    { bottom: Math.min(box.bottom, box.top + element.clientHeight), top: box.top },
+    { bottom: rect.top + element.clientHeight, top: rect.top }
+  );
+  return placeOf(turn, turn.getBoundingClientRect().top - rect.top - moved);
 }
 
 export type HeldLine = readonly { readonly element: Element; readonly top: number }[];
@@ -60,12 +87,35 @@ function measuredLine(element: HTMLElement, line: readonly Element[]): HeldLine 
     .map((on) => ({ element: on, top: on.getBoundingClientRect().top - edge }));
 }
 
+function blockAcross(under: Element, y: number): Element | null {
+  let block = under;
+  for (;;) {
+    if ([...block.childNodes].some((node) => node instanceof Text && node.data.trim() !== "")) {
+      return block;
+    }
+    const drawn = [...block.children]
+      .map((child) => ({ box: child.getBoundingClientRect(), child }))
+      .filter(({ box }) => box.height > 0);
+    const across = drawn.find(({ box }) => box.top <= y && y < box.bottom);
+    if (across === undefined) return drawn.some(({ box }) => box.bottom <= y) ? null : block;
+    block = across.child;
+  }
+}
+
 export const THE_TOP = "top";
 
 export function lineAt(element: HTMLElement): HeldLine | typeof THE_TOP | null {
   if (element.scrollTop <= 0) return THE_TOP;
   const rect = element.getBoundingClientRect();
-  return probeDown(rect, rect.height / 2, rect.height * 0.75, (at) => lineThrough(element, at));
+  let between: HeldLine | null = null;
+  const line = probeDown(element, rect, rect.height / 2, rect.height * 0.75, (at, y) => {
+    if (lineThrough(element, at) === null) return null;
+    const block = blockAcross(at, y);
+    if (block !== null) return lineThrough(element, block);
+    between ??= lineThrough(element, at);
+    return null;
+  });
+  return line ?? between;
 }
 
 function offsetOf(element: HTMLElement, kept: HeldLine[number]): number {

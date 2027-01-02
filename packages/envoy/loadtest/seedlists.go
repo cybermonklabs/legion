@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"path/filepath"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,21 +27,21 @@ func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (lists
 }
 
 func runSeedLists(args []string) error {
-	fs := flag.NewFlagSet("seed-lists", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+")")
+	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+"; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *tokensOut == "" {
-		*tokensOut = filepath.Join(loadtestRoot(), tokensFileName)
-	}
 	ep, err := ef.resolve()
 	if err != nil {
+		return err
+	}
+	if *tokensOut, err = personalTokenPath(ep, ef.allowForeign, *tokensOut, "-tokens-out"); err != nil {
 		return err
 	}
 	if ep.pg == "" {

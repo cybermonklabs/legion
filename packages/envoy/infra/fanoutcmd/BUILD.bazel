@@ -1,33 +1,78 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "fanoutcmd",
     srcs = [
-        "check_read.go",
-        "check_read_report.go",
         "command.go",
-        "kubeapi.go",
+        "decide.go",
+        "hub.go",
+        "record.go",
+        "sign.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
     visibility = ["//visibility:public"],
     deps = [
-        "@org_golang_google_api//container/v1:container",
-        "@org_golang_google_api//googleapi",
-        "@org_golang_google_api//option",
-        "@org_golang_x_oauth2//:oauth2",
-        "@org_golang_x_oauth2//google",
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/signkey",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//util/retry",
     ],
 )
 
 go_test(
     name = "fanoutcmd_test",
-    size = "small",  # keep
+    size = "small",
+    timeout = "short",
     srcs = [
-        "check_read_report_test.go",
-        "check_read_test.go",
+        "decide_test.go",
+        "rig_live_test.go",
+        "sign_live_test.go",
+        "sign_test.go",
     ],
-    data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":fanoutcmd"],
-    deps = ["@org_golang_x_oauth2//:oauth2"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/signkey",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_client_go//kubernetes/scheme",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "fanoutcmd_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "fanoutcmd_test",
+    deadline = 60,
+    tag = "natslive",
 )

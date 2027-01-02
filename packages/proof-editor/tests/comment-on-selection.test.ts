@@ -85,6 +85,19 @@ test("commentOnSelection does nothing with no selection, nor while the document 
   expect(actions).toMatchObject([{ kind: "comment", quote: "quick brown" }]);
 });
 
+test("returning from a quote comment focuses its occurrence in the comment-only editor", async () => {
+  await withMarksEditor(
+    "One word, word again.",
+    ({ handle, view }) => {
+      handle.focusComment({ occurrence: 1, quote: "word" });
+      expect(view.dom.ownerDocument.activeElement).toBe(view.dom);
+      expect(view.state.selection.from).toBe(11);
+      expect(view.state.selection.empty).toBe(true);
+    },
+    { access: "comment" }
+  );
+});
+
 function selectionBar(view: EditorView) {
   const bar = view.dom.parentElement?.querySelector<HTMLElement>(".dispatch-action-bar");
   if (bar === null || bar === undefined) throw new Error("the editor has no selection bar");
@@ -157,7 +170,7 @@ test("the selection bar records the words' surroundings, capped, and shorter at 
         },
       ]);
       const written = actions[0];
-      if (written === undefined || written.kind !== "comment") {
+      if (written === undefined || written.kind !== "comment" || written.placement === "apart") {
         throw new Error("the bar reported no comment action");
       }
       expect(written.placement?.prefix).toHaveLength(QUOTE_CONTEXT_CHARS);
@@ -205,7 +218,11 @@ test("the selection bar records how many readings of the words the block held", 
       select(view, at, at + quote.length);
       expect(handle.commentOnSelection()).toBe(true);
       expect(
-        once.map((action) => (action.kind === "comment" ? action.placement?.readings : null))
+        once.map((action) =>
+          action.kind === "comment" && action.placement !== "apart"
+            ? action.placement?.readings
+            : null
+        )
       ).toEqual([1]);
     },
     { onMarkAction: (action) => void once.push(action) }

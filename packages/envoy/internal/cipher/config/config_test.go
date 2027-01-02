@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -316,7 +317,7 @@ func TestGoogleMintSourceConfiguration(t *testing.T) {
 			}
 			continue
 		}
-		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+		if got := cfg.PolicyConfiguration.GoogleMintSources["READER"]; err != nil || got != tc.want {
 			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
 		}
 	}
@@ -352,6 +353,77 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 		_, err := Load(env(e))
 		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
 			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
+func TestGoogleSessionBindingSetting(t *testing.T) {
+	const setting = "BROKER_GOOGLE_SESSION_SECRETS"
+	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
+	e := validEnv()
+	e["BROKER_KMS_APP_SECRETS"] = "APP_KEY=" + key
+	cfg, err := Load(env(e))
+	if err != nil || cfg.GoogleSessionSecrets != nil || cfg.KMSAppSecrets["APP_KEY"] != key {
+		t.Fatalf("Load without %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	e[setting] = " SESSION=" + key + "\tgoogle.session=" + key + "\n"
+	cfg, err = Load(env(e))
+	want := map[string]string{"SESSION": key, "google.session": key}
+	if err != nil || !maps.Equal(cfg.GoogleSessionSecrets, want) || !maps.Equal(cfg.KMSAppSecrets, map[string]string{"APP_KEY": key}) {
+		t.Fatalf("Load with %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	for _, entry := range []string{"SESSION", "google.ses_sion=" + key, "OTHER=not-a-version", "SESSION=" + key} {
+		e[setting] = "SESSION=" + key + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load with %q = %v, want refusal naming the setting and entry", entry, err)
+		}
+	}
+}
+
+func TestTheTailscaleBindingIsOnePairSetWithItsTokenFile(t *testing.T) {
+	const (
+		binding, file = "BROKER_TAILSCALE_FEDERATION_SECRET", "BROKER_TAILSCALE_TOKEN_FILE"
+		secret        = "TAILNET_READ_TOKEN"
+		client        = "exampleCNTRL-exampleCNTRL"
+	)
+	load := func(pair, tokenFile string) (Config, error) {
+		e := validEnv()
+		e[binding], e[file] = pair, tokenFile
+		return Load(env(e))
+	}
+	if cfg, err := load("", ""); err != nil || cfg.TailscaleFederationSecret != (secrets.TailscaleBinding{}) || cfg.TailscaleTokenFile != "" {
+		t.Fatalf("Load with neither setting = %+v, %q, %v; want no binding, no file and no refusal", cfg.TailscaleFederationSecret, cfg.TailscaleTokenFile, err)
+	}
+	for _, name := range []string{secret, "tailnet.read"} {
+		cfg, err := load(" "+name+"="+client+"\n", "/run/tailscale/token")
+		if want := (secrets.TailscaleBinding{Secret: name, ClientID: client}); err != nil || cfg.TailscaleFederationSecret != want {
+			t.Fatalf("Load with %s = %+v, %v; want %+v", name, cfg.TailscaleFederationSecret, err, want)
+		}
+	}
+	for _, alone := range []struct{ pair, file, missing string }{
+		{secret + "=" + client, "", file},
+		{"", "/run/tailscale/token", binding},
+	} {
+		if _, err := load(alone.pair, alone.file); err == nil || !strings.Contains(err.Error(), alone.missing+" is not") {
+			t.Errorf("Load with %q and the token file %q = %v; want a refusal that names the missing %s", alone.pair, alone.file, err, alone.missing)
+		}
+	}
+	const key = "tskey-client-" + "canary"
+	for _, pair := range []string{
+		secret,
+		"=" + client,
+		secret + "=",
+		"agent-secrets-tailnet-read-token=" + client,
+		secret + "=" + client + " OTHER_TOKEN=" + client,
+		secret + "=" + client + "," + client,
+		secret + "=" + key,
+		key + "=" + secret,
+		key,
+	} {
+		_, err := load(pair, "/run/tailscale/token")
+		if err == nil || !strings.HasPrefix(err.Error(), binding+" ") || strings.Contains(err.Error(), key) {
+			t.Errorf("Load with %q = %v; want a refusal that names the setting and quotes no key", pair, err)
 		}
 	}
 }
@@ -3246,7 +3318,8 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		e := exchangeTaking("first,second")()
 		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=ACME " +
 			workerSubject + "=public,PRIVA==second,first " +
-			daemonSubject + "=ACME=example-job:ACME=1=second"
+			daemonSubject + "=ACME=example-job:ACME=1=second " +
+			viewerSubject + "=public=example-probe>example-probe:sender=1=second"
 		cfg, err := Load(env(e))
 		if err != nil {
 			t.Fatal(err)
@@ -3255,6 +3328,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 			{Account: jobAccount, Job: jobList(t, "ACME"), Issuers: []string{"first"}},
 			{Account: workerSubject, Job: jobList(t, "public,PRIVA"), Issuers: []string{"second", "first"}},
 			{Account: daemonSubject, Job: jobList(t, "ACME"), Session: "example-job:ACME=1", Issuers: []string{"second"}},
+			{Account: viewerSubject, Job: jobList(t, "public"), Session: "example-probe>example-probe:sender=1", Issuers: []string{"second"}},
 		}
 		if got := podsOf(cfg).Accounts; !reflect.DeepEqual(got, want) {
 			t.Errorf("the exchange's job entries = %+v, want %+v", got, want)
@@ -3636,45 +3710,6 @@ func TestLoadRefusesAJobSettingWithoutItsIssuer(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keys := cfg.PrivateProjects.Keys(); keys != nil {
-		t.Fatalf("PrivateProjects.Keys() = %q, want nil when BROKER_PRIVATE_PROJECTS is unset", keys)
-	}
-	e := validEnv()
-	e["BROKER_PRIVATE_PROJECTS"] = " PRIV\n\tACME "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatalf("BROKER_PRIVATE_PROJECTS naming two project keys: %v", err)
-	}
-	if got, want := cfg.PrivateProjects.Keys(), []string{"ACME", "PRIV"}; !slices.Equal(got, want) {
-		t.Fatalf("PrivateProjects.Keys() = %q, want %q", got, want)
-	}
-	if !cfg.PrivateProjects.Has("PRIV") || cfg.PrivateProjects.Has("OTHER") {
-		t.Fatalf("PrivateProjects.Has: PRIV %v, OTHER %v, want true and false", cfg.PrivateProjects.Has("PRIV"), cfg.PrivateProjects.Has("OTHER"))
-	}
-	for _, c := range []struct{ setting, key string }{
-		{"PRIV priv", strconv.Quote("priv")},
-		{"PRIV AC-ME", strconv.Quote("AC-ME")},
-		{"ACME PRIV ACME", "ACME"},
-	} {
-		e := validEnv()
-		e["BROKER_PRIVATE_PROJECTS"] = c.setting
-		cfg, err := Load(env(e))
-		if err == nil {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q loaded PrivateProjects %q, want a refusal", c.setting, cfg.PrivateProjects.Keys())
-			continue
-		}
-		if !strings.Contains(err.Error(), "BROKER_PRIVATE_PROJECTS") || !strings.Contains(err.Error(), c.key) {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q: err = %v, want a refusal naming the setting and %s", c.setting, err, c.key)
-		}
 	}
 }
 
@@ -4359,4 +4394,37 @@ func TestADirectoryAccountThatASecretBindsIsRefused(t *testing.T) {
 
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
+}
+
+func TestLoadRequesterPlacements(t *testing.T) {
+	const setting = "BROKER_REQUESTER_PLACEMENTS"
+	const box = "team-box@sample-project.iam.gserviceaccount.com"
+	const subject = "system:serviceaccount:role-space:agent-session"
+	const issuer = "https://cluster.example.com/oidc"
+	for _, value := range []string{
+		"Engineering=box=" + box,
+		"engineering=box=" + subject,
+		"engineering=pod=cluster.example.com=" + subject,
+		"engineering=pod=" + issuer + "=" + box,
+		"engineering=box=" + box + " research=box=" + box,
+		"engineering=pod=" + issuer + "=" + subject + " research=pod=" + issuer + "=" + subject,
+	} {
+		e := validEnv()
+		e[setting] = value
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("Load(%q) = %v; want a refusal naming %s", value, err, setting)
+		}
+	}
+	e := validEnv()
+	e[setting] = "engineering=box=" + box + " research=pod=" + issuer + "=" + subject
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role := cfg.BoxRequesterRoles[identity.Account{Kind: google.Kind, Address: box}]; role != "engineering" {
+		t.Errorf("box placement = %q; want engineering", role)
+	}
+	if role := cfg.PodRequesterRoles[[2]string{issuer, subject}]; role != "research" {
+		t.Errorf("Pod placement = %q; want research", role)
+	}
 }

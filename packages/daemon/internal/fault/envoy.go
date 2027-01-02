@@ -83,6 +83,7 @@ const (
 	EnvoyHolderUnresponsive = "holder_unresponsive"
 	EnvoyPublishDeniedCode  = "publish_denied"
 	EnvoyMessageRefusedCode = "message_refused"
+	EnvoyMessageEndedCode   = "message_ended"
 	envoyHolderCapability   = "holder_capability"
 )
 
@@ -101,7 +102,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 		result.Holder, result.EventID = input.sendFailure.Holder, input.sendFailure.EventID
 	case envoyHolderCapability:
 		result.Holder = input.capability.Holder
-	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
+	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode, EnvoyMessageEndedCode:
 		result.Message = input.apiError.Error
 	}
 	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row ruleRow[envoyPublishInput]) bool { return row.op == op }) &&
@@ -137,7 +138,7 @@ func parseEnvoyPublishInput(status int, body []byte) envoyPublishInput {
 		if !envoyCapabilityRefused(input) {
 			input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 		}
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusGone, http.StatusRequestEntityTooLarge:
 		input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 	}
 	return input
@@ -167,7 +168,7 @@ type EnvoyMessageRefused struct {
 }
 
 func (e EnvoyMessageRefused) Error() string {
-	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
+	return fmt.Sprintf("the message itself is refused (%d: %s)", e.Status, e.Message)
 }
 
 func EnvoyStatePublishFailure(err error) Error {
@@ -194,6 +195,9 @@ var envoyPublishRefusals = []rule[envoyPublishInput]{
 	}},
 	{input: "400 or 413 listener message refused", class: Permanent, code: EnvoyMessageRefusedCode, matches: func(in envoyPublishInput) bool {
 		return (in.status == http.StatusBadRequest || in.status == http.StatusRequestEntityTooLarge) && in.apiError != nil && in.apiError.Error != ""
+	}},
+	{input: "410 message ended unread", class: Gone, code: EnvoyMessageEndedCode, matches: func(in envoyPublishInput) bool {
+		return in.status == http.StatusGone && in.apiError != nil && in.apiError.Error != ""
 	}},
 }
 

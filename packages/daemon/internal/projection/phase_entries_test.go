@@ -356,7 +356,7 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 			return err
 		}
 		runs = append(runs, selected.open...)
-		selected.entries, err = records.EntryRuns(ctx, tx, keys)
+		selected.entries, err = records.ProjectionEntryRuns(ctx, tx, keys)
 		return err
 	}); err != nil {
 		t.Fatalf("start the runs %+v: %v", started, err)
@@ -672,7 +672,7 @@ func TestATasksAgentWaitFindsThePlanIdentityNotTheClaim(t *testing.T) {
 		{Task: "unrelated", Place: place, Agent: "other", RunsAsAgent: "k"},
 		{Task: "working", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Agent: "k", RunsAsAgent: "implementer"},
 	}}
-	view := taskView(&issue, &task, act, nil, nil, nil, nil, "")
+	view := taskView(&issue, &task, act, nil, nil, "")
 	if view.WaitsFor == nil || *view.WaitsFor != (api.AgentStepView{Agent: "k", Task: "working", Position: 2}) {
 		t.Fatalf("waitsFor = %+v, want plan agent k working task working at step 2, not the unrelated claim k", view.WaitsFor)
 	}

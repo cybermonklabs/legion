@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "proxy",
@@ -26,6 +26,7 @@ go_library(
         "intermediate.go",
         "leftover.go",
         "legion_full_suite_status.go",
+        "plain.go",
         "proxy.go",
         "proxy_caller.go",
         "record.go",
@@ -39,6 +40,8 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
+        "//packages/envoy/githubrate",
         "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
@@ -52,6 +55,7 @@ go_library(
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/tunnelconn",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
@@ -75,7 +79,10 @@ go_test(
         "azure_echo_test.go",
         "azure_test.go",
         "ca_test.go",
+        "carried_body_test.go",
+        "carried_check_test.go",
         "carried_read_test.go",
+        "carried_request_evidence_test.go",
         "carry_hold_test.go",
         "chain_test.go",
         "clock_test.go",
@@ -84,11 +91,13 @@ go_test(
         "embedded_test.go",
         "enrollment_test.go",
         "field_cut_test.go",
+        "first_call_mint_test.go",
         "github_account_test.go",
         "github_call_line_test.go",
         "github_conditional_test.go",
         "github_events_test.go",
         "github_graphql_cost_test.go",
+        "github_no_credential_line_test.go",
         "github_owner_test.go",
         "github_repository_id_test.go",
         "github_route_test.go",
@@ -102,9 +111,11 @@ go_test(
         "intermediate_test.go",
         "kinds_test.go",
         "log_masking_test.go",
+        "loss_open_calls_test.go",
         "member_kind_test.go",
         "meter_repeat_test.go",
         "minted_installations_test.go",
+        "no_placeholder_call_test.go",
         "prefix_alone_test.go",
         "private_upstream_test.go",
         "profile_test.go",
@@ -113,7 +124,9 @@ go_test(
         "rig_test.go",
         "roster_unavailable_test.go",
         "scope_token_test.go",
+        "service_end_open_calls_test.go",
         "slack_test.go",
+        "slow_reading_test.go",
         "trailer_test.go",
         "upgrade_test.go",
         "value_cache_test.go",
@@ -122,6 +135,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [],  # keep
     embed = [":proxy"],
+    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"},  # keep
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
@@ -129,11 +143,14 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthstore",
@@ -151,6 +168,7 @@ go_test(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
@@ -163,6 +181,7 @@ go_test(
         "//packages/envoy/internal/testgrpc",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -178,4 +197,14 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "proxy_h2_test",
+    of = "proxy_test",
+    args = [],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "h2"},
+    shards = 3,
 )

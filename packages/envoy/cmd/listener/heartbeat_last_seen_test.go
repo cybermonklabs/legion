@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -5,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -35,7 +40,7 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)
 	fake, timers := clocktest.New(start), clocktest.New(start)
 	var sessions atomic.Pointer[session.SessionRegistry]
-	touches := session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+	touches := session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 		if registry := sessions.Load(); registry != nil {
 			return knownTouchSessions(registry, "test-machine").Sessions()
 		}
@@ -79,9 +84,11 @@ func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	t.Helper()
 	delivery := c.a.deps.consumers
 	c.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		Known:          c.a.known,
-		KnownWrites:    c.a.deps.checkCounters.KnownSessionReapWrites,
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil) },
+		Known:       c.a.known,
+		KnownWrites: c.a.deps.checkCounters.KnownSessionReapWrites,
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := c.a.harness.sessions.Get(s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the session reaper left the entry of %s: %v", s.id, err)
@@ -202,8 +209,8 @@ func lastSeenRowReaped(t *testing.T) {
 	requireLastSeen(t, c.a, s, last, "while the session is gone and its entry stands")
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
-	c.clock.Advance(max(session.LastSeenMemory, c.a.harness.sessions.TTL()) + time.Millisecond)
-	if remembered := c.a.harness.sessions.LastSeen(s.id); remembered != 0 {
+	c.clock.Set(last.Add(c.a.harness.sessions.LastSeenWindow() + time.Millisecond))
+	if remembered := c.a.harness.sessions.LastSeenEntry(t.Context(), s.id).UpdatedAt; remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
 	}
 	requireLastSeen(t, c.a, s, last, "after the reap, on the first listener once its memory of the heartbeat lapsed")
@@ -220,7 +227,7 @@ func lastSeenRowCleanStop(t *testing.T) {
 	if !c.a.deps.consumers.deletes.wait(testwait.Context(t)) {
 		t.Fatalf("the consumer delete after the clean stop of %s did not end", s.id)
 	}
-	if remembered := c.a.harness.sessions.LastSeen(s.id); remembered != last.UnixMilli() {
+	if remembered := c.a.harness.sessions.LastSeenEntry(t.Context(), s.id).UpdatedAt; remembered != last.UnixMilli() {
 		t.Fatalf("after the stop the listener remembers the heartbeat of %s at %d, want its last heartbeat %d", s.id, remembered, last.UnixMilli())
 	}
 	requireLastSeen(t, c.a, s, stopped, "after a clean stop later than the last heartbeat")
@@ -283,5 +290,76 @@ func lastSeenRowLaterKept(t *testing.T) {
 	}
 	if record.LastSeen != changed.UnixMilli() {
 		t.Errorf("after the sweep's touch the known-session record of %s names last_seen %d, want %d, the later of its own and the session's last heartbeat %d", s.id, record.LastSeen, changed.UnixMilli(), heartbeat.UnixMilli())
+	}
+}
+
+// Each heartbeat that the unchanged path writes (registerUnchanged, session.PutAt) records the
+// session's last-seen time, as a full registration's write does: after three of them the record
+// in the last-seen bucket holds the server time of the newest registration write, not the time of
+// the registration that took the full path. A write that waited out its 2 s bound on a loaded box
+// (the registry's WARN names the deadline) is UNKNOWN, not a missing write.
+func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
+	t.Parallel()
+	logs := &cmdtest.LockedBuffer{}
+	c := newClockedCase(t, testnats.URL(t), session.WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	boundSpent := func() bool {
+		got := logs.String()
+		return strings.Contains(got, "session last-seen not recorded") && strings.Contains(got, context.DeadlineExceeded.Error())
+	}
+	seen, sessionRows := openLastSeenBucket(t, testnats.URL(t))
+	c.a.harness.sessions.SetLastSeenBucket(seen)
+	s := newCauseSession(t, "last_seen_unchanged", "notifications.team.last-seen")
+	written := func() int64 {
+		t.Helper()
+		entry, err := sessionRows.Get(s.id)
+		if err != nil {
+			t.Fatalf("read the registration of %s: %v", s.id, err)
+		}
+		return entry.Created().UnixMilli()
+	}
+	recorded := func() int64 {
+		t.Helper()
+		entry, err := seen.Get(bus.LastSeenKey(s.id))
+		if err != nil {
+			if boundSpent() {
+				t.Fatalf("UNKNOWN: the last-seen record of %s is missing (%v) after a write that waited out its 2 s bound:\n%s", s.id, err, logs.String())
+			}
+			t.Fatalf("read the last-seen record of %s: %v", s.id, err)
+		}
+		var record struct {
+			At int64 `json:"at"`
+		}
+		if err := json.Unmarshal(entry.Value(), &record); err != nil {
+			t.Fatalf("decode the last-seen record of %s: %v: %s", s.id, err, entry.Value())
+		}
+		return record.At
+	}
+	c.keep(t, s)
+	before := recorded()
+	c.heartbeats(t, s, 3, contracts.SessionHeartbeat, "three unchanged heartbeats")
+	last := written()
+	if last <= before {
+		t.Fatalf("UNKNOWN: the heartbeats' newest write at %d is not after the record %d they found, so a record that did not move reads as one that did", last, before)
+	}
+	if at := recorded(); at != last {
+		if boundSpent() {
+			t.Fatalf("UNKNOWN: the last-seen record of %s holds %d, not the newest registration write at %d, after a write that waited out its 2 s bound:\n%s", s.id, at, last, logs.String())
+		}
+		t.Fatalf("after three unchanged heartbeats the last-seen record of %s holds %d, %s behind the newest registration write at %d (the record before them held %d)",
+			s.id, at, time.Duration(last-at)*time.Millisecond, last, before)
+	}
+}
+
+func TestTheFirstRegistrationPastTheRefreshAgeWritesTheRow(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.refresh-age"
+	c := newClockedCase(t, testnats.URL(t))
+	s := newCauseSession(t, "refresh_age", topic)
+	c.keep(t, s)
+	before := c.requireRowHolds(t, s, topic, "after the first registration")
+	c.clock.Advance(store.InterestRefreshAge + time.Millisecond)
+	c.register(t, s, "the first registration past the row's InterestRefreshAge", wantFullPath)
+	if after := c.requireRowHolds(t, s, topic, "after that registration"); after == before {
+		t.Errorf("the first registration past InterestRefreshAge left the row of %s at revision %d, want it written: the registry forgets a removal that got no answer at that age", s.id, after)
 	}
 }

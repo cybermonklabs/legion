@@ -15,9 +15,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/eventstore",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry",
     ],
 )
 
@@ -32,9 +32,10 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
-    package_test_files = False,  # keep
+    shards = 1,  # keep
     deps = [
         ":eventstore",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testnats",
@@ -62,6 +63,5 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    package_test_files = False,
     tag = "clickhouselive",
 )

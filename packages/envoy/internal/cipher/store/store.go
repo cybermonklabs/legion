@@ -37,6 +37,7 @@ type Store struct {
 	mu     sync.Mutex
 	closed bool
 	listen *pgxpool.Pool
+	aside  *pgxpool.Pool
 }
 
 type TokenMinter func(ctx context.Context, endpoint, user string) (string, error)
@@ -59,24 +60,38 @@ func WithTokenMinter(mint TokenMinter) Option {
 const DSNSetting = "BROKER_DATABASE_URL"
 
 func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, error) {
-	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+	st, err := New(ctx, DSNSetting, databaseURL, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Pool.Ping(ctx); err != nil {
+		st.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	return st, nil
+}
+
+// New is Open without the first connection, so it answers a Store while the database is away. setting
+// names the setting that holds databaseURL in each error.
+func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Store, error) {
+	if err := pgdsn.Refusal(setting, databaseURL); err != nil {
 		return nil, err
 	}
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
+	// The statement that reads each token of a large introspection is priced far above what it costs, and
+	// PostgreSQL would compile it again at each call, for longer than it runs.
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "jit", "off")
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	for _, opt := range opts {
 		opt(config)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	return &Store{Pool: pool}, nil
 }
@@ -86,10 +101,8 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-const listenerPoolSize = 1
-
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
-	pool, err := s.listenerPool()
+	pool, err := s.besidePool(&s.listen)
 	if err != nil {
 		return nil, err
 	}
@@ -102,24 +115,28 @@ func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
 
 var ErrClosed = errors.New("store is closed")
 
-func (s *Store) listenerPool() (*pgxpool.Pool, error) {
+// Aside is a pool of one connection beside Pool, for what has to reach the database also while requests hold
+// each connection of Pool. Close closes it too.
+func (s *Store) Aside() (*pgxpool.Pool, error) { return s.besidePool(&s.aside) }
+
+func (s *Store) besidePool(kept **pgxpool.Pool) (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrClosed
 	}
-	if s.listen != nil {
-		return s.listen, nil
+	if *kept != nil {
+		return *kept, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = listenerPoolSize
+	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
-		return nil, fmt.Errorf("open the listener connection pool: %w", err)
+		return nil, fmt.Errorf("open a connection beside the pool: %w", err)
 	}
-	s.listen = opened
+	*kept = opened
 	return opened, nil
 }
 
@@ -130,30 +147,44 @@ func (s *Store) Close() {
 		return
 	}
 	s.closed = true
-	listen := s.listen
-	s.listen = nil
+	beside := []*pgxpool.Pool{s.listen, s.aside}
+	s.listen, s.aside = nil, nil
 	s.mu.Unlock()
-	if listen != nil {
-		listen.Close()
+	for _, pool := range beside {
+		if pool != nil {
+			pool.Close()
+		}
 	}
 	s.Pool.Close()
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrateWith(ctx, migrationFiles, earlierTexts)
+	return s.MigrateSet(ctx, ownMigrations)
 }
+
+// MigrationSet is a list of migrations and the table in which a database records the ones that it ran.
+type MigrationSet struct {
+	Files   fs.FS // the migrations are in its directory "migrations"
+	Table   string
+	Earlier pgmigrate.EarlierTexts
+}
+
+var ownMigrations = MigrationSet{Files: migrationFiles, Table: versionTable, Earlier: earlierTexts}
 
 var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
 	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201",
 }}
 
-func MigrationsDigest() (string, error) {
+func MigrationsDigest() (string, error) { return ownMigrations.Digest() }
+
+// Digest is one value over the text of each migration of the set and over what a database records of it.
+func (set MigrationSet) Digest() (string, error) {
 	h := sha256.New()
-	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(set.Files, "migrations", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		data, err := migrationFiles.ReadFile(path)
+		data, err := fs.ReadFile(set.Files, path)
 		if err != nil {
 			return err
 		}
@@ -164,7 +195,7 @@ func MigrationsDigest() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest the embedded migrations: %w", err)
 	}
-	migrations, err := loadMigrationSet(migrationFiles, earlierTexts)
+	migrations, err := set.load()
 	if err != nil {
 		return "", fmt.Errorf("load the embedded migrations: %w", err)
 	}
@@ -207,22 +238,23 @@ func (s *Store) lockMixedMigrations(ctx context.Context, conn *pgx.Conn) error {
 }
 
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
-	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{})
+	return s.MigrateSet(ctx, MigrationSet{Files: fsys, Table: versionTable})
 }
 
-func loadMigrationSet(fsys fs.FS, texts pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+func (set MigrationSet) load() ([]pgmigrate.Migration, error) {
+	migrations, err := pgmigrate.LoadBuilt(set.Files, "migrations")
 	if err != nil {
 		return nil, err
 	}
-	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(migrations, set.Earlier); err != nil {
 		return nil, err
 	}
 	return migrations, nil
 }
 
-func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
-	migrations, err := loadMigrationSet(fsys, texts)
+// MigrateSet applies the migrations of set that set.Table does not record.
+func (s *Store) MigrateSet(ctx context.Context, set MigrationSet) (err error) {
+	migrations, err := set.load()
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
@@ -252,28 +284,28 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 		}()
 	}
 	run := s.locking.ForRun()
-	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	if err := run.RetryVersionTableLockTimeouts(ctx, set.Table, func(ctx context.Context) error {
 		return inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
-			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
+			return pgmigrate.EnsureIdentityColumns(ctx, tx, set.Table, nil)
 		})
 	}); err != nil {
 		return err
 	}
 	for pos := 0; ; {
-		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
+		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", set.Table); err != nil {
 			return err
 		}
 		var fixes []pgmigrate.Fix
 		err = inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
-				return fmt.Errorf("create broker_schema_migrations: %w", err)
+			if _, err := tx.Exec(ctx, `create table if not exists `+pgx.Identifier{set.Table}.Sanitize()+` (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
+				return fmt.Errorf("create %s: %w", set.Table, err)
 			}
-			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil); err != nil {
+			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, set.Table, nil); err != nil {
 				return err
 			}
-			recorded, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
+			recorded, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, set.Table, migrations)
 			if err != nil {
-				return pgmigrate.Labelled(versionTable, err)
+				return pgmigrate.Labelled(set.Table, err)
 			}
 			fixes = reconciled
 			applied := make(map[int]bool, len(recorded))
@@ -292,7 +324,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				if err := run.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 					return err
 				}
-				if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+				if err := pgmigrate.Record(ctx, tx, set.Table, migration); err != nil {
 					return err
 				}
 				pos++
@@ -303,7 +335,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 		if err != nil {
 			return err
 		}
-		pgmigrate.LogFixes(versionTable, fixes)
+		pgmigrate.LogFixes(set.Table, fixes)
 		if pos == len(migrations) {
 			break
 		}
@@ -314,18 +346,18 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			}
 			var fixes []pgmigrate.Fix
 			err := inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
-				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, set.Table, migrations, migration)
 				if err != nil {
-					return pgmigrate.Labelled(versionTable, err)
+					return pgmigrate.Labelled(set.Table, err)
 				}
 				fixes = reconciled
 				if applied {
 					return nil
 				}
-				return pgmigrate.Record(ctx, tx, versionTable, migration)
+				return pgmigrate.Record(ctx, tx, set.Table, migration)
 			})
 			if err == nil {
-				pgmigrate.LogFixes(versionTable, fixes)
+				pgmigrate.LogFixes(set.Table, fixes)
 			}
 			return err
 		}); err != nil {
@@ -349,7 +381,12 @@ func inMigrationLockTx(ctx context.Context, conn *pgxpool.Conn, locking pgmigrat
 }
 
 func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	return s.CheckSetVersions(ctx, ownMigrations)
+}
+
+// CheckSetVersions reads what set.Table records against the migrations of set, and writes nothing.
+func (s *Store) CheckSetVersions(ctx context.Context, set MigrationSet) (*pgmigrate.VersionCheck, error) {
+	migrations, err := pgmigrate.Load(set.Files, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -358,7 +395,7 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Release()
-	return pgmigrate.CheckVersions(ctx, conn.Conn(), migrations, versionTable)
+	return pgmigrate.CheckVersions(ctx, conn.Conn(), migrations, set.Table)
 }
 
 func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn) {

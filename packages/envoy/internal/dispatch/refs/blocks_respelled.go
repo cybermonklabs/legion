@@ -3,21 +3,49 @@ package refs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type respellCandidate struct {
-	block              model.ArtifactBlock
+	block              pmdoc.BlockOffset
 	body, sum, excerpt string
 	storedAt           int
 }
 
-func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate) []respellCandidate {
+// KeptVersions answers the version of each block of ids that the next indexing of markdown, a
+// rendering this build made with these blocks, leaves at its version because only its spelling
+// differs (BlockIndexing.KeepRespelled).
+func KeptVersions(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]int, error) {
+	_, respellable, err := storedBlocks(ctx, q, artifactID)
+	if err != nil || len(respellable) == 0 {
+		return nil, err
+	}
+	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
+	var candidates []respellCandidate
+	for position, block := range blocks {
+		storedAt, other := respellable[block.ID]
+		if !other || !slices.Contains(ids, block.ID) || !nodes.node(position) {
+			continue
+		}
+		candidates = append(candidates, respellCandidate{block: block, body: markdown[block.From:block.To], storedAt: storedAt})
+	}
+	kept, err := respelledBlocks(ctx, q, versions.HeadForm, artifactID, aloneCandidates(blocks, candidates))
+	if err != nil {
+		return nil, err
+	}
+	versionOf := make(map[string]int, len(kept))
+	for _, candidate := range kept {
+		versionOf[candidate.block.ID] = candidate.storedAt
+	}
+	return versionOf, nil
+}
+
+func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {
 	kept := candidates[:0]
 	untypedEnd, next := -1, 0
 	for _, candidate := range candidates {
@@ -43,10 +71,14 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
-		select t.block_id, t.text
+		select c.id, t.text
 		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
-		where t.text is not null
+		cross join lateral (
+			select t.present, t.text from document_block_history t
+			where t.artifact_id = $1::uuid and t.block_id = c.id and t.version = c.version
+			limit 1
+		) t
+		where t.present
 	`, artifactID, ids, recordedAt)
 	if err != nil {
 		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)

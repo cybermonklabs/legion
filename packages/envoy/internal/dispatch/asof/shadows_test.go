@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -14,16 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var shadowedTables = []string{
-	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"check_result_supersessions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"ask_followers", "comment_deliveries", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
+var emptyAtEveryCut = map[string]bool{
+	"artifact_version_counts": true,
+	"pull_request_heads":      true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"workflow_tuples": true, "workflow_nodes": true,
+	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
+}
+
+var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
 
 type column struct{ name, kind, collation string }
 
@@ -59,7 +72,7 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	for _, table := range shadowed {
 		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
 			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table+" where "+cmp.Or(readAtACut[table], "true")).Scan(&stored); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
 			if stored == 0 {
@@ -246,6 +259,37 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
+	const earlier = "00000000-0000-4000-8000-00000000a101"
+	const later = "00000000-0000-4000-8000-00000000a102"
+	w.exec(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, created_at) values
+		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
+		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
+		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at, earlier_context, later_context)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4,
+		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
+		earlier, later, w.encode(alice), made.Add(2*time.Minute))
+
+	w.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', $2)`, strings.Repeat("c", 40), made)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
+	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+	w.exec(`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'ASOF-1', 'default/work')`)
+	const run = "00000000-0000-4000-8000-0000000000b1"
+	w.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
+	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
+	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'asof-plan', 'plan', 'project', 'live',
+			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,
+		made, w.encode(alice))
+	w.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'asof-plan', 'part_of', 'issue', 'ASOF-1', $1, $2, 0)`, made, w.encode(alice))
+
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
@@ -255,7 +299,9 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
 	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0)`, askID, made, w.encode(ask.Author))
+		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0),
+			('priority', 'asof-priority', 'title', 'value', 'Ship', $2, $3, 0),
+			('issue', 'ASOF-1', 'advances', 'priority', 'asof-priority', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
 	replyID := "00000000-0000-4000-8000-0000000000c1"
 	turn := "human"
@@ -271,19 +317,110 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "comment.delivery", sessionActor("s-2"), model.CommentDeliveryEventPayload{
 		CommentID: replyID, AskID: &askID, Target: "session:s-3", Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent",
 	}, reply.CreatedAt.Add(time.Second))
+}
 
-	messageID := "00000000-0000-4000-8000-0000000000d1"
-	target := "session:s-3"
-	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "Look at the spec.", Target: &target,
-		CreatedAt: made.Add(2 * time.Minute), Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, 'ASOF-1', $2, $3, $4, $5)`,
-		messageID, w.encode(alice), message.Body, target, message.CreatedAt)
-	w.event(issueOwned(key), "message.created", alice, messagePayload(message), message.CreatedAt)
-	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by, created_at)
-		values ($1, 1, 'btw', 's-3', 'envelope-2', 'sent', $2, $3)`, messageID, w.encode(alice), message.CreatedAt)
-	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
-		MessageID: messageID, Attempt: 1, Delivery: "btw", SessionID: "s-3", Target: target, State: "sent",
-	}, message.CreatedAt.Add(time.Second))
+func TestEachAttemptHasTheStateOfItsOwnNewestReceiptAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	key := "ASOF-1"
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 1, "Deliveries", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000c1"
+		messageID = "00000000-0000-4000-8000-0000000000d1"
+		directID  = "00000000-0000-4000-8000-0000000000d2"
+	)
+	comment := newComment(commentID, key, alice, "@session:s-1 @session:s-2", made)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
+		commentID, key, w.encode(alice), comment.Body, made)
+	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
+	target := "session:s-1"
+	for id, issueKey := range map[string]*string{messageID: &key, directID: nil} {
+		message := model.Message{ID: id, IssueKey: issueKey, Author: alice, Body: "Look at this.", Target: &target,
+			CreatedAt: made, Deliveries: []model.MessageDelivery{}}
+		w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3, $4, $5, $6)`,
+			id, issueKey, w.encode(alice), message.Body, target, made)
+		w.event(owner{issue: issueKey}, "message.created", alice, messagePayload(message), made)
+	}
+
+	type attempt struct {
+		post, target string
+		number       int
+	}
+	type state struct{ state, failure string }
+	var attempts []attempt
+	for _, number := range []int{1, 2} {
+		attempts = append(attempts, attempt{commentID, "session:s-1", number}, attempt{commentID, "session:s-2", number},
+			attempt{messageID, "session:s-1", number}, attempt{directID, "session:s-1", number})
+	}
+	at := func(one attempt, round string, wrote string) state {
+		return state{wrote, fmt.Sprintf("%s of %s, attempt %d of %s", round, one.target, one.number, one.post)}
+	}
+	receive := func(one attempt, got state, when time.Time) {
+		session := strings.TrimPrefix(one.target, "session:")
+		if one.post == commentID {
+			w.event(issueOwned(key), "comment.delivery", alice, model.CommentDeliveryEventPayload{CommentID: one.post,
+				Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: &session, State: got.state, Error: got.failure}, when)
+			return
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		w.event(to, "message.delivery", alice, model.MessageDeliveryEventPayload{MessageID: one.post,
+			Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: session, State: got.state, Error: got.failure}, when)
+	}
+	want := map[attempt]state{}
+	for _, one := range attempts {
+		last := at(one, "the receipt after the cut", "sent")
+		if one.post == commentID {
+			w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, $3, 'btw', $4, $5, $6, $7)`, one.post, one.target, one.number, strings.TrimPrefix(one.target, "session:"), last.state, last.failure, made)
+		} else {
+			w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, 'btw', 's-1', $3, $4, $5)`, one.post, one.number, last.state, last.failure, made)
+		}
+		receive(one, at(one, "the first receipt", "queued"), made.Add(time.Second))
+	}
+	for _, one := range attempts {
+		want[one] = at(one, "the second receipt", "failed")
+		receive(one, want[one], made.Add(2*time.Second))
+	}
+	for _, one := range attempts {
+		if one.post == commentID {
+			continue
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		session := strings.TrimPrefix(one.target, "session:")
+		w.event(to, "message.accepted", alice, model.MessageAcceptedEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, AcceptedAs: "user_turn", Target: one.target}, made.Add(2300*time.Millisecond))
+		w.event(to, "message.withdrawn", alice, model.MessageWithdrawnEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, Target: one.target, TurnID: "turn-1"}, made.Add(2600*time.Millisecond))
+	}
+	for _, one := range attempts {
+		receive(one, at(one, "the receipt after the cut", "sent"), made.Add(4*time.Second))
+	}
+
+	got := map[attempt]state{}
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T08:00:03Z"),
+		`select comment_id::text as post, target, attempt, state, error from comment_deliveries`)
+	for _, row := range scanAll(t, rows, err) {
+		failure, _ := row["error"].(string)
+		got[attempt{row["post"].(string), row["target"].(string), int(row["attempt"].(int32))}] = state{row["state"].(string), failure}
+	}
+	for _, one := range attempts {
+		if got[one] != want[one] {
+			t.Errorf("attempt %d of %s to %s at the cut: %q, want %q", one.number, one.post, one.target, got[one], want[one])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the cut holds %d attempts, want %d", len(got), len(want))
+	}
 }
 
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
@@ -423,9 +560,8 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		if _, ok := comments[postedLater]; ok {
 			t.Errorf("a comment created after the cut is in the shadow at the cut")
 		}
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
-		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
+		check(t, comments, messageEdited, "a moved message edited before and after the cut", post{body: "second", editedAt: &edited})
+		check(t, comments, messageDeleted, "a moved message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
 		var second, third int
 		if err := w.database.Pool.QueryRow(atCut(t, cut), `
@@ -446,8 +582,7 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, comments, deletedLater, "a comment deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 		check(t, comments, longEditedLater, "a long comment edited after the history began", post{body: long})
 		check(t, comments, longEditedEarly, "a long comment edited before the history began", post{body: ""})
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited twice after the cut", post{body: "first"})
+		check(t, comments, messageEdited, "a moved message edited twice after the cut", post{body: "first"})
 	})
 
 	t.Run("the present read is unchanged", func(t *testing.T) {
@@ -482,8 +617,8 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		commentID, key, w.encode(alice), made.Add(time.Millisecond), second)
 	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
 	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "draft", CreatedAt: made, Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, created_at, edited_at) values ($1, $2, $3, 'final', $4, $5)`,
-		messageID, key, w.encode(alice), made, second)
+	w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, 'draft', $4)`,
+		messageID, key, w.encode(alice), made)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
 	for _, edit := range []struct {
@@ -503,6 +638,7 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
 	}
 
 	for _, row := range []struct {
@@ -513,13 +649,13 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		{name: "after both edits", cut: "2026-11-10T12:00:00Z", want: "final"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, post := range []struct{ table, id string }{{"comments", commentID}, {"messages", messageID}} {
+			for _, post := range []struct{ what, id string }{{"the comment", commentID}, {"the moved message", messageID}} {
 				var body string
-				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from "+post.table+" where id = $1", post.id).Scan(&body); err != nil {
-					t.Fatalf("read the %s row at %s: %v", post.table, row.cut, err)
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from comments where id = $1", post.id).Scan(&body); err != nil {
+					t.Fatalf("read %s at %s: %v", post.what, row.cut, err)
 				}
 				if body != row.want {
-					t.Errorf("%s at %s: body %q, want %q", post.table, row.cut, body, row.want)
+					t.Errorf("%s at %s: body %q, want %q", post.what, row.cut, body, row.want)
 				}
 			}
 		})
@@ -586,12 +722,14 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	history, err := prioritystore.History(atCut(t, "2026-11-10T11:00:00Z"), w.database.Pool, prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-	if err != nil {
-		t.Fatalf("read the log at the cut: %v", err)
-	}
-	if len(history) != 1 || history[0].ToID != "ship" || !history[0].Asserted {
-		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
+	for _, table := range []string{"priority_tuples", "graph_tuples"} {
+		rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+			select to_id, asserted from `+table+` where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+			prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+		history := scanAll(t, rows, err)
+		if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
+			t.Errorf("the log of %s at the cut is %+v, want the one tuple asserting ship", table, history)
+		}
 	}
 }
 
@@ -1046,6 +1184,91 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A create dates the first version with the start of its transaction, and the document's own row with
+// a later reading of the clock (docs.QueueNewArtifact). The row's time alone would leave the document
+// out at the very time that its first version names.
+func TestADocumentIsReadFromTheTimeOfItsFirstVersion(t *testing.T) {
+	w := newWorld(t)
+	w.project("ASFV", "carol", when(t, "2026-11-10T08:00:00Z"))
+	first := when(t, "2026-11-10T09:00:00.5Z")
+	created := first.Add(94 * time.Millisecond)
+	for _, document := range []struct {
+		slug     string
+		versions int
+		from     time.Time
+	}{
+		{"written-with-its-first-version", 2, first},
+		{"without-a-version", 0, created},
+	} {
+		t.Run(document.slug, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				values ('ASFV', $1, $1, 'doc', $2, $3) returning id::text`, document.slug, w.encode(alice), created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			for number := range document.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`,
+					id, number+1, first.Add(time.Duration(number)*time.Hour))
+			}
+			for _, row := range []struct {
+				cut  time.Time
+				want int
+			}{{document.from.Add(-time.Microsecond), 0}, {document.from, 1}, {created, 1}} {
+				var found int
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut.Format(time.RFC3339Nano)),
+					`select count(*) from artifacts where id = $1`, id).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				if found != row.want {
+					t.Errorf("the read at %s finds the document %d times, want %d", row.cut.Format(time.RFC3339Nano), found, row.want)
+				}
+			}
+		})
+	}
+}
+
+// Each past read of documents passes over every document made since. Looking up the first version of
+// each of them costs a read of a year ago one lookup for every document of that year.
+func TestAPastReadLooksUpNoFirstVersionOfADocumentMadeLongAfterIt(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	cut := when(t, "2026-11-10T09:00:00Z")
+	w.project("ASLV", "carol", cut.Add(-time.Hour))
+	const soon, late = 3, 200
+	for _, made := range []struct {
+		name  string
+		count int
+		after time.Duration
+	}{{"soon", soon, 59 * time.Minute}, {"late", late, 61 * time.Minute}} {
+		w.exec(`
+			with made as (
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				select 'ASLV', $1 || '-' || n, $1 || '-' || n, 'doc', $2::jsonb, $3::timestamptz from generate_series(1, $4::int) n
+				returning id, created_at)
+			insert into artifact_versions (artifact_id, number, markdown, created_at)
+			select id, 1, 'A text.', created_at from made`, made.name, w.encode(alice), cut.Add(made.after), made.count)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, `vacuum analyze artifacts, artifact_versions`); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := asof.Bind(`select count(*) from artifacts where project_key = $1`, mustCut(t, cut.Format(time.RFC3339Nano)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, "ASLV")
+	var versions []explaintest.Node
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "artifact_versions" {
+			versions = append(versions, node)
+		}
+	}
+	if read := explaintest.RowsHandled(versions); read != soon {
+		t.Errorf("the read looks up %v first versions, want %d: those of the documents made within the hour after it, and none of the %d made later:\n%s",
+			read, soon, late, text)
 	}
 }
 

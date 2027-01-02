@@ -1,12 +1,8 @@
 [
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_203",
+    "target": "//packages/dispatch:e2e_full_shard_2151",
     "tests": [
-      {
-        "id": "e2e/table-controls-interactions.e2e.ts › the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit › chromium › ",
-        "assertion": "Inbox at 390x664: the row marked last was cut by"
-      },
       {
         "id": "e2e/table-controls-interactions.e2e.ts › the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit › webkit › ",
         "assertion": "Inbox at 390x664: the row marked last was cut by"
@@ -15,7 +11,7 @@
   },
   {
     "runner": "playwright",
-    "target": "//packages/dispatch:e2e_full_shard_204",
+    "target": "//packages/dispatch:e2e_full_shard_2147",
     "tests": [
       {
         "id": "e2e/table-controls-interactions.e2e.ts › the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit › chromium › ",
@@ -24,6 +20,16 @@
       {
         "id": "e2e/table-controls-interactions.e2e.ts › the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit › webkit › ",
         "assertion": "the focus is on LI, the box scrolled"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_2149",
+    "tests": [
+      {
+        "id": "e2e/table-controls-interactions.e2e.ts › the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit › chromium › ",
+        "assertion": "Inbox at 390x664: the row marked last was cut by"
       }
     ]
   }

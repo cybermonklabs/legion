@@ -17,15 +17,19 @@ on:
       nats_digest:
         type: string
         default: ''
+      postgres_digest:
+        type: string
+        default: ''
 
 permissions: {}
 
 jobs:
   publish:
+    if: inputs.nats_digest != '' || inputs.infra_version != '' || inputs.provider_identity != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: release-production
+      group: release-publish-infra
       cancel-in-progress: false
       queue: max
     environment:
@@ -73,13 +77,15 @@ jobs:
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
             "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
+          if [ -n "$held" ]; then
+            echo 'held=true' >> "$GITHUB_OUTPUT"
+          fi
+          # A prior release may have attested the digest before this source tag exists.
           if grep -qx 'signed=true' <<< "$held" ||
             gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
               --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
               --source-ref refs/heads/main --deny-self-hosted-runners; then
-            printf 'held=true\nsigned=true\n' >> "$GITHUB_OUTPUT"
-          elif [ -n "$held" ]; then
-            echo 'held=true' >> "$GITHUB_OUTPUT"
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
@@ -90,7 +96,17 @@ jobs:
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
         run: |
           ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
-          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "docker://$ref"
+          staging=$(mktemp -d "$RUNNER_TEMP/nats-hub-oci.XXXXXXXX")
+          trap 'rm -rf -- "$staging"' EXIT
+          layout="oci:$staging/layout"
+          skopeo copy --all --preserve-digests --dest-oci-accept-uncompressed-layers --digestfile "$staging/digest" \
+            "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "$layout"
+          archived=$(cat "$staging/digest")
+          if [ "$archived" != "$NATS_DIGEST" ]; then
+            printf '::error::NATS archive has digest %s; expected %s.\n' "$archived" "$NATS_DIGEST" >&2
+            exit 1
+          fi
+          skopeo copy --all --preserve-digests "$layout" "docker://$ref"
           stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
           if [ "$stored" != "$NATS_DIGEST" ]; then
             printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$NATS_DIGEST" >&2
@@ -129,8 +145,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.infra_version != ''
         with:
-          name: envoy-infra-assets
-          path: infra-assets
+          pattern: envoy-infra-assets-*
+          path: infra-artifacts
+      - name: Require exactly both archives of every envoy-infra target
+        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        run: |
+          listed=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" infra-targets)
+          mapfile -t targets <<< "$listed"
+          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gather-assets infra-artifacts infra-assets envoy-infra-assets- \
+            "pulumi-resource-envoy-infra-v$VERSION-{}.tar.gz" "envoy-infra-{}.tar.gz" -- "${targets[@]}"; then
+            echo "::error::The build's artifacts are not exactly both archives of every target, so envoy-infra $VERSION is not published." >&2
+            exit 1
+          fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
@@ -151,9 +177,7 @@ jobs:
           {
             printf '## Before you apply\n\n'
             printf 'Run `pulumi preview`: it shows whether the apply replaces the instance of the AWS event store. '
-            printf 'A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again. '
-            printf 'See [how a replacement goes](https://github.com/%s/blob/%s/packages/envoy/infra/docs/aws-event-store.md#replacing-the-instance-and-removing-the-store).\n\n' \
-              "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf 'A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again.\n\n'
             printf 'The notes of the `legion-envoy-v` releases say what else changes for an operator. [This search](https://github.com/%s/releases?q=legion-envoy) lists the newest ones among those of other packages.\n\n' \
               "$GITHUB_REPOSITORY"
             if [ "$HAS_NOTES" = true ]; then
@@ -183,3 +207,90 @@ jobs:
         run: |
           printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*
+
+  # The fixture is pushed under its commit's tag and attested by digest, so it holds no queue.
+  publish_postgres:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.postgres_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      POSTGRES_IMAGE: ghcr.io/cybermonklabs/legion/ci
+      POSTGRES_DIGEST: ${{ inputs.postgres_digest }}
+    steps:
+      - name: Check the PostgreSQL caller and digest
+        run: |
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          [[ $POSTGRES_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check the existing PostgreSQL fixture
+        if: inputs.postgres_digest != ''
+        id: postgres
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
+            "$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA" release-envoy-infra.yaml "$POSTGRES_DIGEST" --allow-unsigned)
+          if [ -n "$held" ]; then
+            echo 'held=true' >> "$GITHUB_OUTPUT"
+          fi
+          # A prior release may already have attested these bytes, even when this tag is absent.
+          if grep -qx 'signed=true' <<< "$held" ||
+            gh attestation verify "oci://$POSTGRES_IMAGE@$POSTGRES_DIGEST" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+              --source-ref refs/heads/main --deny-self-hosted-runners; then
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.held != 'true'
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/postgres-fixture-oci
+      - name: Push the PostgreSQL fixture image
+        if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.held != 'true'
+        run: |
+          archive="oci-archive:$RUNNER_TEMP/postgres-fixture-oci/postgres-fixture.oci.tar"
+          manifest="$RUNNER_TEMP/postgres-fixture-manifest.json"
+          skopeo inspect --raw "$archive" > "$manifest"
+          archived=$(sha256sum < "$manifest")
+          if [ "sha256:${archived%% *}" != "$POSTGRES_DIGEST" ]; then
+            echo "::error::Archive holds sha256:${archived%% *}, expected $POSTGRES_DIGEST"
+            exit 1
+          fi
+          skopeo copy --all --preserve-digests "$archive" "docker://$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA"
+          for ref in "$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA" "$POSTGRES_IMAGE@$POSTGRES_DIGEST"; do
+            skopeo inspect --raw "docker://$ref" > "$manifest"
+            stored=$(sha256sum < "$manifest")
+            if [ "sha256:${stored%% *}" != "$POSTGRES_DIGEST" ]; then
+              echo "::error::$ref holds sha256:${stored%% *}, expected $POSTGRES_DIGEST"
+              exit 1
+            fi
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: postgres_attest
+        if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.signed != 'true'
+        with:
+          subject-name: ${{ env.POSTGRES_IMAGE }}
+          subject-digest: ${{ inputs.postgres_digest }}
+      - name: Report the published PostgreSQL fixture
+        if: inputs.postgres_digest != ''
+        run: |
+          printf 'PostgreSQL fixture: `%s@%s`\n' "$POSTGRES_IMAGE" "$POSTGRES_DIGEST" >> "$GITHUB_STEP_SUMMARY"

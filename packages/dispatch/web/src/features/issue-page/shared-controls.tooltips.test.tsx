@@ -1,14 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
-import { type RenderResult, waitFor, within } from "@testing-library/react";
+import {
+  type Actor,
+  type Artifact,
+  type ArtifactReview,
+  type Ask,
+  MAX_ISSUE_ADVANCES,
+  type Subscriber,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
+import { Button, Chip, IconButton } from "@legion/design/ui";
+import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
@@ -140,7 +147,7 @@ function githubAnswer(body: unknown): Response {
 interface Stubs {
   readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
@@ -172,7 +179,7 @@ beforeEach(() => {
   stubs = {
     defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
-    getArtifact: spyOn(api, "getArtifact"),
+    getArtifact: spyOn(api, "getArtifactWithVersions"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
@@ -236,7 +243,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -267,6 +274,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -472,7 +480,7 @@ const MOUNTS: readonly Mount[] = [
         <Pill>3</Pill>
         <LabelPill>api</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
   },
@@ -498,6 +506,15 @@ const MOUNTS: readonly Mount[] = [
     ),
   },
   {
+    name: "the design package's Button and IconButton, refused",
+    node: () => (
+      <>
+        <Button refused="Write a reason first.">Send</Button>
+        <IconButton icon="assign" label="Assign" refused="Only the owner assigns." />
+      </>
+    ),
+  },
+  {
     name: "ApprovalChip, each state, and the Request changes dialog",
     node: () => (
       <>
@@ -519,7 +536,7 @@ const MOUNTS: readonly Mount[] = [
       });
       if (requestChanges === undefined) throw new Error("no Request changes");
       await user.click(requestChanges);
-      await within(view.container).findByRole("dialog", { name: "Request changes" });
+      await screen.findByRole("dialog", { name: "Request changes" });
     },
   },
   {
@@ -532,7 +549,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await screen.findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },
@@ -578,7 +595,7 @@ const MOUNTS: readonly Mount[] = [
     outside: documentEditor,
     settle: async (view) => {
       await within(view.container).findByRole("button", {
-        name: "Rebuild from the latest version",
+        name: "Rebuild this document",
       });
     },
   },
@@ -622,7 +639,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {
@@ -717,11 +736,9 @@ const MOUNTS: readonly Mount[] = [
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
         <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
         <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
+        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+          {(name) => <button type="button">{name}</button>}
+        </AgentName>
         <AgentName actor={{ id: "alice", kind: "user" }} />
         <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
       </>
@@ -1077,11 +1094,9 @@ const agentsAtHeartbeat: Mount = {
       <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
       <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
       <AgentName sessionId={GONE_SESSION} storedTitle={undefined} />
-      <AgentName
-        actor={{ id: LIVE_SESSION, kind: "session" }}
-        control={(name) => <button type="button">{name}</button>}
-        kind="control"
-      />
+      <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+        {(name) => <button type="button">{name}</button>}
+      </AgentName>
       <AgentUnresponsiveNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
     </>
   ),
@@ -1188,7 +1203,7 @@ const priorityLineAtCap: Mount = {
 const priorityLineLoading: Mount = {
   name: "IssuePriorityLine, adding while its priorities are still read",
   node: () => {
-    stubs.listPriorities.mockReturnValue(new Promise<Priorities>(() => undefined));
+    stubs.listPriorities.mockReturnValue(new Promise<PrioritiesV2>(() => undefined));
     return (
       <IssuePriorityLine
         disabled={false}
@@ -1379,12 +1394,8 @@ const chips: Mount = {
   name: "Chip, at rest and selected",
   node: () => (
     <>
-      <Chip onClick={() => undefined} selected={false} title="Mine">
-        Mine
-      </Chip>
-      <Chip onClick={() => undefined} selected title="All">
-        All
-      </Chip>
+      <Chip label="Mine" selected={false} title="Mine" />
+      <Chip label="All" selected title="All" />
     </>
   ),
   settle: () => Promise.resolve(),
@@ -1428,8 +1439,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [pinWithTitle, ["Pin CORE-1"]],
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
+    mountNamed("the design package's Button and IconButton, refused"),
+    ["Write a reason first.", "Only the owner assigns."],
+  ],
+  [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
+    ["Approved at version 3; the latest version is 5", "Say what needs to change."],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1592,17 +1607,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     [
       "acme/api",
-      "acme/api",
-      "Inherited or the project's default",
       "acme/web, inherited or the project's default",
-      "",
       "acme/app",
-      "acme/app",
-      "Inherited or the project's default",
       "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, [""]],
+  [repoNothingResolved, []],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [
@@ -1942,8 +1952,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     const [removable, wider] = scope.getAllByRole("listitem");
-    expect(removable?.textContent).not.toContain(STATE_LINES.subscription_wider);
-    expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
+    const widerLine = /cannot be unsubscribed from this one alone\./u;
+    expect(removable?.textContent).not.toMatch(widerLine);
+    expect(wider?.textContent).toMatch(widerLine);
+    expect(scope.getByRole("button", { description: widerLine, name: "Unsubscribe" })).toBeTruthy();
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
 
@@ -1957,7 +1969,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );
@@ -2041,9 +2053,16 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
   });
 
   await readDrawn(stale, "outside", (view) => {
-    expect(chips(view).map((chip) => [chip.textContent, chip.getAttribute("title")])).toEqual([
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
+    const versions = "Approved at version 3; the latest version is 5";
+    expect(
+      chips(view).map((chip) => [
+        chip.textContent,
+        chip.querySelector("[title]")?.getAttribute("title"),
+        chip.getAttribute("aria-description"),
+      ])
+    ).toEqual([
+      ["Approved v3 · changed since", versions, versions],
+      ["Approved v3 · changed since", versions, versions],
     ]);
     expect(within(view.container).queryAllByText(/latest v5/)).toHaveLength(0);
   });
@@ -2060,11 +2079,20 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     ["inline, id", () => <AgentName inline sessionId={nameless} storedTitle={undefined} />],
     ["static, actor", () => <AgentName actor={actor} kind="static" />],
     ["static, id", () => <AgentName kind="static" sessionId={nameless} storedTitle={undefined} />],
-    ["control, actor", () => <AgentName actor={actor} control={control} kind="control" />],
+    [
+      "control, actor",
+      () => (
+        <AgentName actor={actor} kind="control">
+          {control}
+        </AgentName>
+      ),
+    ],
     [
       "control, id",
       () => (
-        <AgentName control={control} kind="control" sessionId={nameless} storedTitle={undefined} />
+        <AgentName kind="control" sessionId={nameless} storedTitle={undefined}>
+          {control}
+        </AgentName>
       ),
     ],
   ];

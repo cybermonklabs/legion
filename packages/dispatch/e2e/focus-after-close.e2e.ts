@@ -4,18 +4,30 @@
  */
 import { inboxThreadRow } from "@legion/contracts";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
-import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 async function expectHandoff(page: Page, target: Locator, label: string) {
   await expect
@@ -29,60 +41,124 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
     .not.toBe("BODY");
 }
 
-for (const editor of ["route", "parent"] as const) {
-  for (const action of ["Save", "Cancel", "Escape"] as const) {
-    const label = `${action} ${editor} editor`;
-    test(`${label} returns focus to its opener`, async ({ page }) => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "Configure routing" });
-      const parent =
-        editor === "parent" && action === "Save"
-          ? await createIssue({ project: "CORE", title: "Parent issue" })
-          : undefined;
-      await page.goto(`/issues/${issue.key}`);
+const ROUTE = "role:legion-controller-core";
+
+const EDITORS = {
+  parent: {
+    box: PROPERTY_LABELS.parent,
+    oldBox: "Parent",
+    oldOpener: "None, set parent issue",
+    oldReturning: "None, set parent issue",
+    oldSave: "Save parent",
+    save: CONTROL_LABELS.save_parent,
+  },
+  route: {
+    box: PROPERTY_LABELS.route,
+    oldBox: "Message route",
+    oldOpener: "Messages default to no route",
+    oldReturning: `Messages default to ${ROUTE}`,
+    oldSave: "Save route",
+    save: CONTROL_LABELS.save_route,
+  },
+} as const;
+
+type Editor = keyof typeof EDITORS;
+
+const PAGES = [
+  {
+    editorOf: async (page: Page, key: string, editor: Editor) => {
+      await page.goto(`/issues/${key}`);
       await openIssueDetails(page);
-      const opener = page.getByRole("button", {
-        name: editor === "route" ? "Messages default to no route" : "None, set parent issue",
-      });
-      const field = page.getByRole("textbox", {
-        exact: true,
-        name: editor === "route" ? "Message route" : "Parent",
-      });
-      await expect(opener, `${label}: opener is visible`).toBeVisible();
-      await opener.press("Enter");
-      await expect(field, `${label}: opening the editor focuses the field`).toBeFocused();
-      if (action === "Save") {
-        const role = "role:legion-controller-core";
-        await field.fill(parent?.key ?? role);
-        const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
-        try {
-          await page.getByRole("button", { exact: true, name: `Save ${editor}` }).press("Enter");
-          await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
-          await expect(field, `${label}: the editor closes before the response`).toBeHidden();
-          const returning =
-            editor === "route"
-              ? page.getByRole("button", { name: `Messages default to ${role}` })
-              : opener;
-          await expectHandoff(page, returning, label);
-        } finally {
-          await held.release();
-        }
-        if (parent !== undefined) {
-          await expect(
-            page.getByRole("link", { name: parent.key }),
-            `${label}: saved parent link`
-          ).toBeVisible();
-        }
-      } else {
-        if (action === "Cancel") {
-          await page.getByRole("button", { exact: true, name: "Cancel" }).press("Enter");
+      const { oldBox, oldOpener, oldReturning, oldSave } = EDITORS[editor];
+      return {
+        box: page.getByRole("textbox", { exact: true, name: oldBox }),
+        cancel: page.getByRole("button", { exact: true, name: "Cancel" }),
+        opener: page.getByRole("button", { name: oldOpener }),
+        returning: page.getByRole("button", { name: oldReturning }),
+        row: page.locator("body"),
+        save: page.getByRole("button", { exact: true, name: oldSave }),
+      };
+    },
+    issuePages: 0,
+    labelOf: (action: string, editor: Editor) => `${action} ${editor} editor`,
+  },
+  {
+    editorOf: async (page: Page, key: string, editor: Editor) => {
+      await withIssuePage(page.context(), "alice");
+      await gotoIssue(page, `/issues/${key}`);
+      await openDetails(page);
+      const row = marginShell(page).locator(`[data-details-row="${editor}"]`);
+      const opener = row.locator('[data-details-opener="control"]');
+      return {
+        box: row.getByRole("textbox", { exact: true, name: EDITORS[editor].box }),
+        cancel: row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
+        opener,
+        returning: opener,
+        row,
+        save: row.getByRole("button", { exact: true, name: EDITORS[editor].save }),
+      };
+    },
+    issuePages: 1,
+    labelOf: (action: string, editor: Editor) =>
+      `${action} in the ${editor} editor of the new issue page`,
+  },
+] as const;
+
+for (const { editorOf, issuePages, labelOf } of PAGES) {
+  for (const editor of ["route", "parent"] as const) {
+    for (const action of ["Save", "Cancel", "Escape"] as const) {
+      const label = labelOf(action, editor);
+      test(`${label} returns focus to its opener`, async ({ page }) => {
+        await createProject({ key: "CORE", name: "Core" });
+        const issue = await createIssue({ project: "CORE", title: "Configure routing" });
+        const parent =
+          editor === "parent" && action === "Save"
+            ? await createIssue({ project: "CORE", title: "Parent issue" })
+            : undefined;
+        const { box, cancel, opener, returning, row, save } = await editorOf(
+          page,
+          issue.key,
+          editor
+        );
+        await expect(opener, `${label}: opener is visible`).toBeVisible();
+        await expect(
+          page.locator("[data-issue-page]"),
+          `${label}: the other issue page is drawn`
+        ).toHaveCount(issuePages);
+        await opener.press("Enter");
+        await expect(box, `${label}: opening the editor focuses the field`).toBeFocused();
+        if (action === "Save") {
+          await box.fill(parent?.key ?? ROUTE);
+          const held = await holdRequests(
+            page,
+            "PATCH",
+            new RegExp(`/api/v1/issues/${issue.key}$`)
+          );
+          try {
+            await save.press("Enter");
+            await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
+            await expect(box, `${label}: the editor closes before the response`).toBeHidden();
+            await expectHandoff(page, returning, label);
+          } finally {
+            await held.release();
+          }
+          if (parent !== undefined) {
+            await expect(
+              row.getByRole("link", { name: parent.key }),
+              `${label}: saved parent link`
+            ).toBeVisible();
+          }
         } else {
-          await page.keyboard.press("Escape");
+          if (action === "Cancel") {
+            await cancel.press("Enter");
+          } else {
+            await page.keyboard.press("Escape");
+          }
+          await expect(box, `${label}: the editor closes`).toBeHidden();
+          await expectHandoff(page, opener, label);
         }
-        await expect(field, `${label}: the editor closes`).toBeHidden();
-        await expectHandoff(page, opener, label);
-      }
-    });
+      });
+    }
   }
 }
 
@@ -108,10 +184,13 @@ async function seedDismissedRows(expected: number) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["list", "reading pane"] as const) {
+  for (const surface of ["list", "reading pane", "card head at the split width"] as const) {
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} in the Inbox ${surface} with ${position}`;
+      const atSplit = surface === "card head at the split width";
+      const where = atSplit ? `card head at ${SPLIT_WIDTH} px` : surface;
+      const label = `${action} in the Inbox ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
+        if (atSplit) await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });
@@ -137,7 +216,8 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             ? page.getByRole("region", { name: "Inbox list" })
             : inboxRow(page, id === first ? second : first);
         await selectRow(page, id);
-        const surfaceRoot = surface === "list" ? inboxList(page) : inboxPane(page);
+        const column = surface === "list" ? inboxList(page) : inboxPane(page);
+        const surfaceRoot = atSplit ? await headControls(page) : column;
         const button = surfaceRoot.locator(`[data-inbox-dismiss="${id}"]`);
         await expect(button, `${label}: row action is visible`).toHaveText(action);
         await page.mouse.move(0, 0);
@@ -161,12 +241,15 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["e key on a focused thread row", "reading view at 1024 px"] as const) {
-    const inReadingView = surface === "reading view at 1024 px";
+  for (const surface of ["e key on a focused thread row", "reading view"] as const) {
+    const inReadingView = surface === "reading view";
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} ${inReadingView ? "in the" : "using the"} ${surface} with ${position}`;
+      const where = inReadingView
+        ? `in the ${surface} at ${PHONE_LAYOUT_WIDTH} px`
+        : `using the ${surface}`;
+      const label = `${action} ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
-        if (inReadingView) await page.setViewportSize({ height: 900, width: 1024 });
+        if (inReadingView) await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });
@@ -197,7 +280,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
         try {
           if (inReadingView) {
-            const button = view.locator(`[data-inbox-dismiss="${id}"]`);
+            const button = (await headControls(page)).locator(`[data-inbox-dismiss="${id}"]`);
             await expect(button, `${label}: reading view action`).toHaveText(action);
             await button.press("Enter");
           } else {
@@ -314,8 +397,8 @@ for (const reader of ["stays on the Inbox list", "leaves for New message"] as co
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const width of [READING_PANE_WIDTH, 1024] as const) {
-    const inReadingPane = width === READING_PANE_WIDTH;
+  for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH] as const) {
+    const inReadingPane = width === SPLIT_WIDTH;
     const surface = inReadingPane ? "reading pane" : "reading view";
     for (const position of ["next row", "previous row", "empty list"] as const) {
       const label = `${action} using the e key in the ${surface} at ${width} px with ${position}`;
@@ -327,11 +410,13 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const count = position === "empty list" ? 1 : 2;
         const firstSubject = "How far back?";
         const secondSubject = "Which mirror?";
-        const first = replyRowId(await seedCommentThread(issue.key, firstSubject, "One hour."));
-        const second =
+        const firstThread = await seedCommentThread(issue.key, firstSubject, "One hour.");
+        const first = replyRowId(firstThread);
+        const secondThread =
           count === 1
-            ? first
-            : replyRowId(await seedCommentThread(issue.key, secondSubject, "The first mirror."));
+            ? firstThread
+            : await seedCommentThread(issue.key, secondSubject, "The first mirror.");
+        const second = replyRowId(secondThread);
         const restore = action === "Move to Inbox";
         if (restore) await seedDismissedRows(count);
         await page.goto(restore ? "/?show=dismissed" : "/");
@@ -346,7 +431,17 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const other = id === first ? second : first;
         const row = inboxRow(page, id);
         const scroller = paneScroller(page);
-        const subject = scroller.locator("[data-inbox-thread-subject]");
+        const expectPaneThread = async (rowId: string, message: string) => {
+          const thread = rowId === first ? firstThread : secondThread;
+          await expect(
+            inboxPane(page).locator(`article[data-inbox-thread-card="${thread}"]`),
+            `${message}: the card is the thread's`
+          ).toBeVisible();
+          await expect(
+            scroller.locator(`[data-inbox-thread-turn="${thread}"]`),
+            `${message}: the root turn reads the subject`
+          ).toContainText(rowId === first ? firstSubject : secondSubject);
+        };
         const view = readingView(page);
 
         if (inReadingPane && index === 1) {
@@ -360,9 +455,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         await expect(row, `${label}: the thread row has focus before Enter`).toBeFocused();
         await page.keyboard.press("Enter");
         if (inReadingPane) {
-          await expect(subject, `${label}: the pane shows the thread`).toHaveText(
-            id === first ? firstSubject : secondSubject
-          );
+          await expectPaneThread(id, `${label}: the pane shows the thread`);
           await page.keyboard.press("l");
         } else {
           await expect(view, `${label}: the view opens the thread`).toHaveAttribute(
@@ -388,9 +481,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             await expectHandoff(page, fallback, label);
           } else {
             if (inReadingPane) {
-              await expect(subject, `${label}: the pane shows the surviving thread`).toHaveText(
-                other === first ? firstSubject : secondSubject
-              );
+              await expectPaneThread(other, `${label}: the pane shows the surviving thread`);
             } else {
               await expect(view, `${label}: the view opens the surviving thread`).toHaveAttribute(
                 "data-inbox-reading-row",

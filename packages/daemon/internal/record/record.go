@@ -31,6 +31,8 @@ type Issue struct {
 	DispatchStatus        string
 	Priority              Priority
 	Resolved              Resolved
+	PrioritySeq           int64
+	RowVersion            int64
 	Repo                  string
 	DefaultBranch         string
 	GitHubRepo            string
@@ -46,7 +48,6 @@ type Issue struct {
 	ReleasedForWaitAt     *time.Time
 	SlotBinding           *SlotBinding `json:"-"`
 	MovedAt               time.Time
-	TreeStalledToldAt     *time.Time
 	ViewOf                string
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time
@@ -54,6 +55,8 @@ type Issue struct {
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
+	TodoMoveSeq           int64
+	ResumedGoalSpec       string `json:"-"`
 	Merge                 Merge
 	CloseWaitSince        *time.Time
 	CloseWait             json.RawMessage
@@ -69,7 +72,8 @@ type Issue struct {
 	JoinedReviewTasks     []string
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
-	MergeReadWaits        bool
+	StoppedBy             string
+	StopSeq               int64
 }
 
 type IssueState string
@@ -87,12 +91,13 @@ type PhaseCopy struct {
 }
 
 type Merge struct {
-	Number   int
-	Head     string
-	SHA      string
-	Base     string
-	Repo     string
-	MergedAt time.Time
+	Number        int
+	Head          string
+	HeadConfirmed bool
+	SHA           string
+	Base          string
+	Repo          string
+	MergedAt      time.Time
 }
 
 func (m Merge) Merged() bool { return m.Number > 0 }
@@ -225,6 +230,33 @@ func NextLingerEnd(issues []Issue, roots map[string]Issue, now time.Time) time.T
 
 func (i Issue) LingersAt(generation uint64) bool {
 	return i.Lingers() && i.Generation == generation
+}
+
+// TaskRootNeedsHistory reports whether a newer status could pass an unseen close of a previously admitted root.
+func (i Issue) TaskRootNeedsHistory(revision int64) bool {
+	began := i.HandoutSeq > 0 || i.CarriesRun() || i.Status == "in_progress" || i.DispatchStatus == "in_progress"
+	return i.HandedOver && i.Parent == nil && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
+		i.LastDispatchSeq > 0 && i.Behind(revision) && began
+}
+
+// Closed says that the daemon's own record holds the issue as done.
+func (i Issue) Closed() bool { return i.Phase == phase.Done && i.Status == DoneStatus }
+
+// VerifiedClosedRoot reports whether the root still stands at its verified close.
+func (i Issue) VerifiedClosedRoot() bool {
+	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
+}
+
+// StrandedTodo says the issue is a child left at done with status todo while its tree was not live.
+// TodoClearsHold says a todo at seq, in the issue's own Dispatch event log, is later than the event
+// that holds the issue (StopSeq), so it was made after the stop. A hold whose event is not applied
+// yet (StopSeq 0) clears on no todo.
+func (i Issue) TodoClearsHold(seq int64) bool {
+	return i.StopSeq > 0 && seq > i.StopSeq
+}
+
+func (i Issue) StrandedTodo() bool {
+	return !claim.IsTreeRoot(i.Key, i.Tree) && i.Status == "todo" && i.Phase == phase.Done && i.StoppedBy == ""
 }
 
 func (i Issue) Readmittable() bool {

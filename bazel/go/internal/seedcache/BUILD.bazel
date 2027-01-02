@@ -14,8 +14,12 @@ go_binary(
     embed = [":seedcache_lib"],
     visibility = [
         "//bazel/go:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
+        "//packages/envoy/checks/dead-code:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
         "//tools/models:__subpackages__",
         "//tools/moves:__subpackages__",
     ],

@@ -7,6 +7,7 @@ import {
   brokerTokenClient,
   IDENTITY_VAR,
   machineIdentity,
+  type PathTrade,
   type ReadTrade,
   tokenFileClient,
   usesTokenFile,
@@ -82,9 +83,15 @@ interface ClientKey {
   readonly variables: string;
 }
 
-function keyOf(env: BrokerEnvironment, own: string, read?: ReadTrade | undefined): ClientKey {
+function keyOf(
+  env: BrokerEnvironment,
+  own: string,
+  read?: ReadTrade | undefined,
+  path?: PathTrade | undefined
+): ClientKey {
   const values: unknown[] = BROKER_VARIABLES.map((name) => env[name]);
   if (read !== undefined) values.push({ read: true, asOf: read.asOf ?? "" });
+  if (path !== undefined) values.push({ paths: path.paths, replaces: path.replaces });
   return { session: own.trim(), variables: JSON.stringify(values) };
 }
 
@@ -105,9 +112,10 @@ function entryFor(key: ClientKey): Held {
 async function make(
   env: BrokerEnvironment,
   own: string,
-  read: ReadTrade | undefined
+  read: ReadTrade | undefined,
+  path: PathTrade | undefined
 ): Promise<Made> {
-  const made = await brokerTokenClient(env, own, read);
+  const made = await brokerTokenClient(env, own, read, path);
   const signIn = made?.signIn;
   return { client: made?.client, signIn: signIn === undefined ? "" : signInName(signIn) };
 }
@@ -115,9 +123,10 @@ async function make(
 async function clientFor(
   env: BrokerEnvironment,
   own: string,
-  read: ReadTrade | undefined
+  read: ReadTrade | undefined,
+  path?: PathTrade | undefined
 ): Promise<{ readonly entry: Held; readonly made: Made }> {
-  const key = keyOf(env, own, read);
+  const key = keyOf(env, own, read, path);
   const entry = entryFor(key);
   if (entry.refused.size > 0) {
     const record = await chooseSignIn(env);
@@ -131,7 +140,7 @@ async function clientFor(
   }
   let making = entry.making;
   if (making === undefined) {
-    const started = make(env, key.session, read);
+    const started = make(env, key.session, read, path);
     making = started;
     entry.making = started;
     started.then(
@@ -180,6 +189,7 @@ interface TradeOptions {
   readonly signal?: AbortSignal | undefined;
   readonly waitForReady?: boolean | undefined;
   readonly read?: ReadTrade | undefined;
+  readonly path?: PathTrade | undefined;
 }
 
 async function tokenFor(
@@ -200,7 +210,7 @@ async function tokenFor(
 async function tokenForSession(
   env: BrokerEnvironment,
   own: string,
-  { signal, waitForReady = false, read }: TradeOptions
+  { signal, waitForReady = false, read, path }: TradeOptions
 ): Promise<TradedToken> {
   if (usesTokenFile(env)) {
     signal?.throwIfAborted();
@@ -213,14 +223,14 @@ async function tokenForSession(
     };
   }
   try {
-    const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
+    const { entry, made } = await untilAborted(clientFor(env, own, read, path), signal);
     const { client } = made;
     if (client === undefined) {
       throw new LoggableError(
         "AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY no longer name a broker and an identity to trade"
       );
     }
-    const { session, variables } = keyOf(env, own, read);
+    const { session, variables } = keyOf(env, own, read, path);
     const token = await tokenFor(client, entry, made.signIn, signal, waitForReady);
     return {
       token,
@@ -236,14 +246,19 @@ async function tokenForSession(
 
 export function brokerTokenFor(
   env: BrokerEnvironment,
-  session: BrokerSessionName | undefined
+  session: BrokerSessionName | undefined,
+  path?: PathTrade | undefined
 ): (signal?: AbortSignal, waitForReady?: boolean) => Promise<TradedToken> {
   return (signal, waitForReady) =>
-    tokenForSession(env, sessionName(session), { signal, waitForReady });
+    tokenForSession(env, sessionName(session), { signal, waitForReady, path });
 }
 
-export function heldTokenFor(env: BrokerEnvironment, own: string): TradedToken | undefined {
-  const key = keyOf(env, own);
+export function heldTokenFor(
+  env: BrokerEnvironment,
+  own: string,
+  path?: PathTrade | undefined
+): TradedToken | undefined {
+  const key = keyOf(env, own, undefined, path);
   const made = CLIENTS.get(key.session)?.get(key.variables)?.made;
   const client = made?.client;
   const token = client?.inHand();
@@ -261,15 +276,42 @@ function dropHeld(key: ClientKey, token: string | undefined): void {
   CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.drop(token);
 }
 
-export function dropTradedToken(env: BrokerEnvironment, traded: TradedToken): void {
+export function dropTradedToken(
+  env: BrokerEnvironment,
+  traded: Pick<TradedToken, "session" | "token">,
+  path?: PathTrade | undefined
+): void {
   if (usesTokenFile(env)) return;
-  dropHeld(keyOf(env, traded.session), traded.token.accessToken);
+  dropHeld(keyOf(env, traded.session, undefined, path), traded.token.accessToken);
+}
+
+export interface PathTokens {
+  trade(signal?: AbortSignal, waitForReady?: boolean): Promise<TradedToken>;
+  held(session: string): TradedToken | undefined;
+  drop(traded: Pick<TradedToken, "session" | "token">): void;
+  admitted(): void;
+  whyNone(): unknown;
+}
+
+export function pathTokens(env: BrokerEnvironment, own: string, path: PathTrade): PathTokens {
+  const client = (): BrokerTokenClient | undefined => {
+    const { session, variables } = keyOf(env, own, undefined, path);
+    return CLIENTS.get(session)?.get(variables)?.made?.client;
+  };
+  return {
+    trade: (signal, waitForReady) => tokenForSession(env, own, { signal, waitForReady, path }),
+    held: (session) => heldTokenFor(env, session, path),
+    drop: (traded) => dropTradedToken(env, traded, path),
+    admitted: () => client()?.admitted(),
+    whyNone: () => client()?.whyNone(),
+  };
 }
 
 export function brokerCredential(
   env: BrokerEnvironment,
   session?: BrokerSessionName | undefined,
-  read?: ReadTrade | undefined
+  read?: ReadTrade | undefined,
+  path?: PathTrade | undefined
 ): RequestCredential {
   let presented = "";
   const presentedAs = new WeakMap<
@@ -279,14 +321,18 @@ export function brokerCredential(
   const own = (acting: string | undefined): string => (acting ?? "").trim() || sessionName(session);
   return {
     scheme: "DPoP",
-    ...(usesTokenFile(env) ? { allowAnonymousFallback: false as const } : {}),
+    ...(usesTokenFile(env)
+      ? { allowAnonymousFallback: false as const }
+      : read?.asOf === undefined
+        ? { mayReadPastTime: false as const }
+        : {}),
     async headers(
       method: string,
       url: string,
       acting?: string,
       signal?: AbortSignal
     ): Promise<Readonly<Record<string, string>>> {
-      const traded = await tokenForSession(env, own(acting), { signal, read });
+      const traded = await tokenForSession(env, own(acting), { signal, read, path });
       const { token, key, identity } = traded;
       presented = token.accessToken;
       const headers = {
@@ -295,7 +341,7 @@ export function brokerCredential(
       };
       presentedAs.set(headers, {
         identity,
-        key: keyOf(env, traded.session, read),
+        key: keyOf(env, traded.session, read, path),
         token: token.accessToken,
       });
       return headers;
@@ -304,12 +350,15 @@ export function brokerCredential(
     stale(acting?: string, headers?: Readonly<Record<string, string>>): void {
       if (usesTokenFile(env)) return;
       const told = headers === undefined ? undefined : presentedAs.get(headers);
-      dropHeld(told?.key ?? keyOf(env, own(acting), read), told?.token);
+      dropHeld(told?.key ?? keyOf(env, own(acting), read, path), told?.token);
     },
     async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
       if (usesTokenFile(env)) return undefined;
       const traded = await (async () => {
-        const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
+        const { entry, made } = await untilAborted(
+          clientFor(env, own(undefined), read, path),
+          signal
+        );
         const { client, signIn } = made;
         if (client === undefined || signIn === "") return undefined;
         const { scope } = await tokenFor(client, entry, signIn, signal);

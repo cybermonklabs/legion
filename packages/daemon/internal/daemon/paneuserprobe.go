@@ -105,12 +105,12 @@ func (l *launchProbe) beforeLaunch(ctx context.Context) error {
 }
 
 func (l *launchProbe) warning() string {
-	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
+	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry: " + l.why.Error()
 }
 
 const defaultPaneProbeBound = 30 * time.Second
 
-const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployment.md gives in \"The `runtime.tmux` block\" — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
+const paneUserSudoRule = "give the daemon's own user the sudo rule — NOPASSWD and SETENV on `legion worker-shim` and `legion pane-host` as that user, and nothing else"
 
 type paneUserProbe struct {
 	host     paneuser.Switch
@@ -159,11 +159,11 @@ func (p paneUserProbe) selfTest(ctx context.Context) error {
 	if err != nil && !paneuser.Unanswered(err) {
 		switch {
 		case errors.Is(err, paneuser.ErrNoAnswer):
-			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion pane-host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
 		case errors.Is(err, paneuser.ErrSecondAnswer):
-			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered more than one line, want one: %s", p.account.Name, paneUserSudoRule)
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion pane-host` answered more than one line, want one: %s", p.account.Name, paneUserSudoRule)
 		default:
-			return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion pane-host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
 		}
 	}
 	if answer.whole {
@@ -173,12 +173,12 @@ func (p paneUserProbe) selfTest(ctx context.Context) error {
 	}
 	if err != nil {
 		if answer.whole {
-			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user answered with no fault and then ended before it finished: %w", p.account.Name, err)}
+			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion pane-host` as that user answered with no fault and then ended before it finished: %w", p.account.Name, err)}
 		}
-		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user ended before it answered: %w", p.account.Name, err)}
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion pane-host` as that user ended before it answered: %w", p.account.Name, err)}
 	}
 	if read != nil {
-		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user answered with no fault and finished, and this daemon could not read /proc/%d/stat, the entry of that helper's own pid, while the helper ran: %w. A pane can make that read fail by ending the helper before it; so can a host that hides the pane user's processes from the daemon with no `hidepid` option, such as a Linux security module that refuses the read. Supervision reads /proc/<pid>/stat of every pane it watches: on such a host it would read a pane whose entry the daemon cannot see as gone and relaunch its claim over a running agent, and would fail every check of a pane whose read is refused",
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion pane-host` as that user answered with no fault and finished, and this daemon could not read /proc/%d/stat, the entry of that helper's own pid, while the helper ran: %w. A pane can make that read fail by ending the helper before it; so can a host that hides the pane user's processes from the daemon with no `hidepid` option, such as a Linux security module that refuses the read. Supervision reads /proc/<pid>/stat of every pane it watches: on such a host it would read a pane whose entry the daemon cannot see as gone and relaunch its claim over a running agent, and would fail every check of a pane whose read is refused",
 			p.account.Name, answer.PID, read)}
 	}
 	return nil
@@ -200,11 +200,11 @@ func (l *selfTestLine) UnmarshalJSON(line []byte) error {
 func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error {
 	switch {
 	case answer.UID == 0:
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host` ran as root (uid 0): the sudo rule must name that user and no other, so that a pane reads no more of this host than it does; %s", p.account.Name, paneUserSudoRule)
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion pane-host` ran as root (uid 0): the sudo rule must name that user and no other, so that a pane reads no more of this host than it does; %s", p.account.Name, paneUserSudoRule)
 	case answer.UID == os.Getuid():
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host` ran as this daemon's own user (uid %d): a pane under it reads every key the daemon reads, which is what a user of the panes' own is for; %s", p.account.Name, answer.UID, paneUserSudoRule)
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion pane-host` ran as this daemon's own user (uid %d): a pane under it reads every key the daemon reads, which is what a user of the panes' own is for; %s", p.account.Name, answer.UID, paneUserSudoRule)
 	case answer.UID != p.account.UID:
-		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and `legion worker-shim host` ran as uid %d: %s", p.account.Name, p.account.UID, answer.UID, paneUserSudoRule)
+		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and `legion pane-host` ran as uid %d: %s", p.account.Name, p.account.UID, answer.UID, paneUserSudoRule)
 	}
 	return p.refuseDroppedNames(answer.Names)
 }
@@ -280,7 +280,7 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 	if len(dropped) == 0 {
 		return nil
 	}
-	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them (docs/deployment.md, \"Running panes as their own user\", names what else drops a name)",
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them",
 		p.account.Name, strings.Join(dropped, ", "), strings.Join(dropped, " "))
 }
 
@@ -341,12 +341,12 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	}
 	if err != nil {
 		if len(answers) == len(paths) {
-			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user answered for every file with no fault and then ended before it finished: %w", p.account.Name, err)}
+			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion pane-host` as that user answered for every file with no fault and then ended before it finished: %w", p.account.Name, err)}
 		}
-		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user ended before it answered which of this daemon's files that user reads: %w", p.account.Name, err)}
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion pane-host` as that user ended before it answered which of this daemon's files that user reads: %w", p.account.Name, err)}
 	}
 	if len(answers) != len(paths) {
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host can-read` answered for %d of the %d files it was asked about: %s", p.account.Name, len(answers), len(paths), paneUserSudoRule)
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion pane-host can-read` answered for %d of the %d files it was asked about: %s", p.account.Name, len(answers), len(paths), paneUserSudoRule)
 	}
 	return nil
 }

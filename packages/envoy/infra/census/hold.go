@@ -13,15 +13,16 @@ import (
 )
 
 type holdObservation struct {
-	present, held bool
-	generation    int64
+	present    bool
+	generation int64
+	phase      string
 }
 
 func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
 	refuse := func(code ReasonCode, message string) (holdObservation, *Reason) {
 		return holdObservation{}, &Reason{Code: code, Message: message}
 	}
-	token, err := deps.mint(ctx, req.Credential, req.Kubeconfig, deps.http)
+	token, err := mint(ctx, req.Credential, req.Kubeconfig, deps.http)
 	if err != nil {
 		return refuse(ReasonTokenMint, err.Error())
 	}
@@ -53,6 +54,9 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		absent, err := natsholdwire.DecodeNoRow(raw)
 		if err != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
 			return refuse(ReasonHoldUnreadable, "broker no_row does not explicitly disable hold reads")
+		}
+		if req.HoldID != "" {
+			return refuse(ReasonHoldInactive, "the caller's hold does not stand: the broker has no hold row")
 		}
 		return holdObservation{}, nil
 	}
@@ -86,25 +90,21 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 	if answer.Row.Phase != "released" && answer.Row.Phase != "prepare" && answer.Row.Phase != "held" {
 		return refuse(ReasonHoldUnreadable, "broker stored hold phase is invalid")
 	}
-	phase, at := answer.Row.Phase, updated
 	if effective {
-		at, err = utc(answer.Effective.At)
-		if err != nil || at.After(now) || at.Before(updated) {
-			return refuse(ReasonHoldUnreadable, "broker effective hold instant is outside its database transaction")
-		}
-		phase = answer.Effective.Phase
-		ordinary := phase == answer.Row.Phase && answer.Effective.Reason == "" && at.Equal(updated)
-		bound := (answer.Row.Phase == "prepare" || answer.Row.Phase == "held") && phase == "released" && answer.Effective.Reason == "bound"
-		if !ordinary && !bound {
+		at, err := utc(answer.Effective.At)
+		if err != nil || !at.Equal(updated) || answer.Effective.Phase != answer.Row.Phase || answer.Effective.Reason != "" {
 			return refuse(ReasonHoldUnreadable, "broker effective hold metadata is inconsistent with the stored row")
 		}
 	}
-	if phase == "released" {
-		if now.Sub(at) < time.Minute {
+	if answer.Row.Phase == "released" {
+		if req.HoldID != "" {
+			return refuse(ReasonHoldInactive, "the caller's hold does not stand: the broker's hold row is released")
+		}
+		if now.Sub(updated) < time.Minute {
 			return refuse(ReasonHoldRecentRelease, "broker hold was released less than one database minute before its read")
 		}
 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {
 		return refuse(ReasonHoldActive, "broker hold is active for another caller")
 	}
-	return holdObservation{present: true, held: phase != "released", generation: answer.Gen}, nil
+	return holdObservation{present: true, generation: answer.Gen, phase: answer.Row.Phase}, nil
 }

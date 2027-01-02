@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -137,8 +139,8 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 		})
 		fake.Advance(rig.deps.consumers.registrationCallBudgetOr())
 		recorder := testwait.Receive(t, "the registration's answer", answered)
-		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), string(refusedConsumerError)) {
-			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusedConsumerError)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), refusal.ConsumerError.String()) {
+			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusal.ConsumerError)
 		}
 		rig.requireOneLogLine(t, "WARN", consumerLockLine, sessionID, map[string]any{"error": context.DeadlineExceeded.Error()})
 		for _, line := range []string{consumerCallFailedLine, budgetEndedLine, lockNotFreeLine} {
@@ -159,6 +161,56 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 			t.Fatalf("the registration logged %q though the lock was free: %v", consumerLockLine, lines)
 		}
 	})
+}
+
+//nolint:paralleltest // every consumer read of the process shares the count of open repeats.
+func TestARegistrationThatWaitsBehindAnUnansweredConsumerReadIsAccepted(t *testing.T) {
+	const sessionID = "ses_waits_behind_a_read"
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	name, _ := bus.SessionConsumerName(sessionID)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
+	fake := clocktest.New(time.Now())
+	rig := newSessionConsumerRigWithConnections(t, client, url, relay.URL(), nil, []bus.ConnectOption{bus.WithClock(fake)})
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+
+	relay.Arm(2)
+	start := fake.Now()
+	written := make(chan error, 1)
+	go func() {
+		written <- rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.harness.registry, rig.harness.sessions, sessionID, filterAfterUnansweredRegistration)
+	}()
+	testwait.Until(t, "the filter write's consumer read", func() (int, bool) { sent := relay.Sent(); return sent, sent == 1 })
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+			strings.NewReader(consumerRegistration(sessionID, "epoch-1", "notifications.team.waitsforthelock"))))
+		answered <- recorder
+	}()
+	testwait.Until(t, "the registration to wait for the session's lock", func() (int, bool) {
+		users := lockUsers(&rig.deps.consumers.locks, sessionID)
+		return users, users >= 2
+	})
+	for i, after := range []time.Duration{2 * time.Second, 3 * time.Second} {
+		fake.AwaitArmedAt(t, "the read's next repeat", start.Add(after))
+		fake.Set(start.Add(after))
+		testwait.Until(t, "the repeat to be sent", func() (int, bool) { sent := relay.Sent(); return sent, sent >= i+2 })
+	}
+	if err := testwait.Receive(t, "the filter write whose read stayed unanswered twice", written); err != nil {
+		t.Errorf("the filter write = %v, want it made", err)
+	}
+	if recorder := testwait.Receive(t, "the answer of the registration that waited for the lock", answered); recorder.Code != http.StatusOK {
+		t.Errorf("the registration = %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	if lines := rig.logLines(t, consumerLockLine, sessionID); len(lines) != 0 {
+		t.Errorf("the listener logged %v, want no registration refused at the lock", lines)
+	}
 }
 
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite(t *testing.T) {

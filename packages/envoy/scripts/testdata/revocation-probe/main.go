@@ -10,7 +10,8 @@
 // starts are the module's test stand-ins for the cluster's and the sign-in's OIDC issuer
 // (internal/oidc/oidctest) and for the GitHub App and the airlock's upstream
 // (internal/cipher/proxyrules/proxyrulestest), and the probe's own Dispatch for the hold gate
-// (stack.go), all served in this process.
+// (stack.go), all served in this process. Loss mode alone runs the real Dispatch and the real listener
+// (loss.go), each a process of its own.
 //
 // One run is a handshake with the script. The probe starts its stand-ins and writes, into --dir,
 // broker-<role>.env (the settings each broker role takes from the stand-ins, one NAME=value a
@@ -57,8 +58,8 @@ var buildCommit string
 // one row of its check fail; the rows of a run without one must all pass. receipt-validity,
 // undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
 // patches the script applies), shared-bucket, watch-16s, json-jws, edge-gate-verify,
-// edge-trust-hint and bucket-moves-back builds of the broker and baseline the baseline broker in
-// the candidate's place, all the script's; the other three are this process's.
+// edge-trust-hint, bucket-moves-back and ends-without-index builds of the broker and baseline the
+// baseline broker in the candidate's place, all the script's; the other three are this process's.
 const (
 	controlNone             = ""
 	controlReceiptValidity  = "receipt-validity"
@@ -74,6 +75,7 @@ const (
 	controlEdgeGateVerify   = "edge-gate-verify"
 	controlEdgeTrustHint    = "edge-trust-hint"
 	controlBucketMovesBack  = "bucket-moves-back"
+	controlEndsWithoutIndex = "ends-without-index"
 )
 
 // options is what the command line says.
@@ -89,9 +91,15 @@ type options struct {
 	baselineHold  string
 	stackWait     time.Duration
 	watchInterval time.Duration
+	scalarCycle   time.Duration
 	databaseURL   string
 	adminURL      string
 	databaseName  string
+
+	tokens, endedRows              int
+	dispatchBinary, listenerBinary string
+	lossBinary                     string
+	dispatchURL                    string
 }
 
 func main() {
@@ -100,7 +108,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: revocation-probe tokens|airlock|tenfold|production|production-proof --dir <dir> --summary <file> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: revocation-probe tokens|airlock|tenfold|loss|production|production-proof --dir <dir> --summary <file> [flags]")
 		return 2
 	}
 	o := options{mode: args[0]}
@@ -115,20 +123,38 @@ func run(args []string) int {
 	fs.StringVar(&o.baselineHold, "baseline-holder", "", "the scalar holder built from the baseline's source")
 	fs.DurationVar(&o.stackWait, "stack-wait", 10*time.Minute, "how long to wait for brokers.json")
 	fs.DurationVar(&o.watchInterval, "watch-interval", 0, "airlock: the candidate broker's watch interval, which the WebSocket rows phase each revocation on")
+	fs.DurationVar(&o.scalarCycle, "scalar-cycle", defaultScalarCycle, "tenfold: how long after a token's last validation its next one is scheduled, 8s or 6s (REVOCATION_CHECK_SCALAR_SECONDS)")
+	fs.IntVar(&o.tokens, "tokens", 0, "loss: how many tokens the load has, tenfold's when 0 (REVOCATION_CHECK_TOKENS)")
+	fs.IntVar(&o.endedRows, "ended-rows", 0, "tenfold: how many ended pods and accounts are stored before the load, at most 200000 (REVOCATION_CHECK_ENDED_ROWS)")
+	fs.StringVar(&o.dispatchBinary, "dispatch-binary", "", "loss: the Dispatch server built from this checkout")
+	fs.StringVar(&o.listenerBinary, "listener-binary", "", "loss: the listener built from this checkout")
+	fs.StringVar(&o.lossBinary, "loss-binary", "", "loss: the program built from this checkout that takes access away")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if o.mode == "loss" {
+		o.scalarCycle = lossScalarCycle
 	}
 	// The database settings come through the environment alone: a URL can hold a password, and a
 	// process's arguments are in the process list for anyone on the machine to read.
 	o.databaseURL = os.Getenv("REVOCATION_PROBE_DATABASE_URL")
 	o.adminURL = os.Getenv("REVOCATION_PROBE_ADMIN_DATABASE_URL")
 	o.databaseName = os.Getenv("REVOCATION_PROBE_DATABASE")
+	o.dispatchURL = os.Getenv("REVOCATION_PROBE_DISPATCH_DATABASE_URL")
 	if o.dir == "" || o.summary == "" {
 		fmt.Fprintln(os.Stderr, "revocation-probe: --dir and --summary are required")
 		return 2
 	}
 	if o.mode == "airlock" && o.watchInterval <= 0 {
 		fmt.Fprintln(os.Stderr, "revocation-probe: airlock mode requires --watch-interval, the broker's watch interval")
+		return 2
+	}
+	if !slices.Contains(checkCycles, o.scalarCycle) {
+		fmt.Fprintf(os.Stderr, "revocation-probe: --scalar-cycle %s is neither 8s nor 6s\n", o.scalarCycle)
+		return 2
+	}
+	if o.endedRows < 0 || o.endedRows > mostEndedRows {
+		fmt.Fprintf(os.Stderr, "revocation-probe: --ended-rows %d is not from 0 to %d\n", o.endedRows, mostEndedRows)
 		return 2
 	}
 	if o.mode == "production" {
@@ -139,7 +165,7 @@ func run(args []string) int {
 	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
 		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s,
-		controlJSONJWS, controlEdgeGateVerify, controlEdgeTrustHint, controlBucketMovesBack}
+		controlJSONJWS, controlEdgeGateVerify, controlEdgeTrustHint, controlBucketMovesBack, controlEndsWithoutIndex}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2
@@ -153,12 +179,14 @@ func run(args []string) int {
 		expected, mode = airlockRows, runAirlock
 	case "tenfold":
 		expected, mode = tenfoldRows(), runTenfold
+	case "loss":
+		expected, mode = append(tenfoldRows(), lossRows()...), runTenfold
 	case "production":
 		expected, mode = productionRows(), runProduction
 	case "production-proof":
 		expected, mode = []string{"production-proof.client", "production-proof.monitoring-read"}, runAirlock
 	default:
-		fmt.Fprintf(os.Stderr, "revocation-probe: unknown mode %q; the modes are tokens, airlock, tenfold, production and production-proof\n", o.mode)
+		fmt.Fprintf(os.Stderr, "revocation-probe: unknown mode %q; the modes are tokens, airlock, tenfold, loss, production and production-proof\n", o.mode)
 		return 2
 	}
 	rep, err := newReport(o.mode, o.control, o.summary)
@@ -169,9 +197,12 @@ func run(args []string) int {
 	defer rep.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	defer runCleanups()
+	defer func() { _ = runCleanups() }()
 	if err := guarded(func() error { return mode(ctx, rep, o) }); err != nil {
 		rep.add(o.mode+".setup", false, "the mode's stand-ins, brokers and credentials are in place", "the run stopped: "+err.Error(), nil)
+	}
+	if err := runCleanups(); err != nil {
+		rep.add(o.mode+".cleanup", false, "the mode's stand-ins end well", err.Error(), nil)
 	}
 	rep.missing(expected)
 	if !rep.passed() {
@@ -281,11 +312,13 @@ func (r *report) close() { _ = r.file.Close() }
 // fatalError is a stand-in's Fatalf, which guarded turns into the run's error.
 type fatalError struct{ message string }
 
-// standTB is the part of testing.TB the module's stand-ins call (oidctest.TB): Fatalf ends the
+// standTB is the part of testing.TB the module's stand-ins call (oidctest.TB, lossdispatchtest.TB): Fatalf ends the
 // mode through guarded, and Cleanup runs at the process's end.
 type standTB struct{}
 
 func (standTB) Helper() {}
+
+func (standTB) Context() context.Context { return context.Background() }
 
 func (standTB) Fatalf(format string, args ...any) {
 	panic(fatalError{message: fmt.Sprintf(format, args...)})
@@ -302,14 +335,16 @@ var (
 	cleanups   []func()
 )
 
-// runCleanups runs every Cleanup in the reverse of the order they were registered.
-func runCleanups() {
+// runCleanups runs every Cleanup in the reverse of the order they were registered, and answers what failed.
+func runCleanups() error {
 	cleanupsMu.Lock()
 	defer cleanupsMu.Unlock()
+	var failed error
 	for i := len(cleanups) - 1; i >= 0; i-- {
-		cleanups[i]()
+		failed = errors.Join(failed, guarded(func() error { cleanups[i](); return nil }))
 	}
 	cleanups = nil
+	return failed
 }
 
 // --- The handshake with the script --------------------------------------------------------------

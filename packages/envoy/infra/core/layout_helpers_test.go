@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,18 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/sjawhar/envoy/natslayout/verify"
 )
 
-// The helpers both the render's tests and the layout's live tests take.
-
-// layoutSteps are the steps a render declares an account layout for.
 var layoutSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment}
 
-// declaredStep is step's declaration with in.
 func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
 	t.Helper()
 	l, err := natslayout.Declared(step, in)
@@ -29,7 +25,6 @@ func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) nats
 	return l
 }
 
-// productionInputs are the declaration's inputs a hub's render takes for its edge machines.
 func productionInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
 	in, err := natslayout.TopologyInputs(edgeMachines)
@@ -37,16 +32,10 @@ func productionInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	return in
 }
 
-// grantSnapshot is a read-only snapshot of every applied hub stack's static users and deployed
-// services, as the tester takes it (TestTheBarrierDenyHoldsOnASnapshot): each stack by its index.
 type grantSnapshot struct {
 	Stacks []snapshotStack `json:"stacks"`
 }
 
-// snapshotStack is one applied hub stack: its component type; why it could not be read, "" for a
-// stack read whole; its hub's users as gcp:NatsUser inputs, its own listener and session user; its
-// deployed auth.conf verbatim; and the callout's services as BROKER_NATS_SERVICES lists them, its
-// entries' account parts dropped, nil with no auth_callout.
 type snapshotStack struct {
 	Type        string            `json:"type"`
 	Unread      string            `json:"unread"`
@@ -57,8 +46,6 @@ type snapshotStack struct {
 	Callout     *snapshotServices `json:"callout"`
 }
 
-// snapshotUser is one gcp:NatsUser input: its name and key, and the one builder input it names,
-// or its explicit permissions, which mark a hand-written user.
 type snapshotUser struct {
 	Name              string `json:"name"`
 	NKey              string `json:"nkey"`
@@ -74,15 +61,11 @@ type snapshotUser struct {
 	} `json:"permissions,omitempty"`
 }
 
-// snapshotServices are the callout's services, each <kind>/<machine id or ->/<scope>, and whether
-// ClickHouse's reader is admitted.
 type snapshotServices struct {
 	Services   []string `json:"services"`
 	ClickHouse bool     `json:"clickhouse"`
 }
 
-// kindOf is u's core.UserKind and the machine id its builder takes: the builder input it names,
-// KindPermissions for explicit permissions, false for a user that names neither.
 func (u snapshotUser) kindOf() (core.UserKind, string, bool) {
 	for _, input := range []struct {
 		name, id string
@@ -103,10 +86,6 @@ func (u snapshotUser) kindOf() (core.UserKind, string, bool) {
 	return "", "", false
 }
 
-// snapshotInput is one input of a stack the harness renders: a user, the stack's listener or its
-// session user, under the label the harness's server names it by, with its deployed nkey, the kind
-// and machine id its builder takes ("" for a user that names no kind), and its explicit
-// permissions, nil for a builder-key user.
 type snapshotInput struct {
 	label, nkey, machineID string
 	kind                   core.UserKind
@@ -114,7 +93,6 @@ type snapshotInput struct {
 	explicit               *core.Permissions
 }
 
-// inputs are stack's users, then its listener and its session user.
 func (stack snapshotStack) inputs() []snapshotInput {
 	var inputs []snapshotInput
 	for i, u := range stack.Users {
@@ -134,9 +112,6 @@ func (stack snapshotStack) inputs() []snapshotInput {
 	return inputs
 }
 
-// grant is the grant this tree renders for in, which judgeSnapshotStack starts its server
-// with: its explicit permissions, else its kind's builder's (core.KindGrant); false for a kind with
-// no builder.
 func (in snapshotInput) grant() (core.Permissions, bool) {
 	if in.explicit != nil {
 		return *in.explicit, true
@@ -144,28 +119,16 @@ func (in snapshotInput) grant() (core.Permissions, bool) {
 	return core.KindGrant(in.kind, in.machineID, in.webhook)
 }
 
-// snapshotFault is what a snapshotFinding found.
 type snapshotFault string
 
 const (
-	// snapshotUnread is a stack left unread.
-	snapshotUnread snapshotFault = "unread"
-	// snapshotUnparsed is a stack whose auth.conf does not parse.
-	snapshotUnparsed snapshotFault = "unparsed"
-	// snapshotUnknownNKey is an auth.conf entry whose nkey no input of the stack names.
-	snapshotUnknownNKey snapshotFault = "unknown-nkey"
-	// snapshotAdmitsRequired is an auth.conf entry that admits a subject every static user is
-	// refused.
-	snapshotAdmitsRequired snapshotFault = "admits-required"
-	// snapshotAdmitsRoleLeaseKey is an auth.conf entry that admits a role-lease key.
+	snapshotUnread             snapshotFault = "unread"
+	snapshotUnparsed           snapshotFault = "unparsed"
+	snapshotUnknownNKey        snapshotFault = "unknown-nkey"
+	snapshotAdmitsRequired     snapshotFault = "admits-required"
 	snapshotAdmitsRoleLeaseKey snapshotFault = "admits-role-lease-key"
 )
 
-// snapshotFinding is one finding of compareSnapshotStack: the stack's index and what it found;
-// for an auth.conf entry, the entry's index and, for an entry that admits a subject, each subject
-// it admits; for an unread stack, its type and why; for an auth.conf that does not parse, the
-// parse error as Reason. It names an identity by stack and index alone, never by name, and String
-// is the line TestTheBarrierDenyHoldsOnASnapshot prints.
 type snapshotFinding struct {
 	Stack        int
 	Fault        snapshotFault
@@ -188,16 +151,6 @@ func (f snapshotFinding) String() string {
 	return fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits the role-lease key %s", f.Stack, f.Entry, strings.Join(f.Subjects, ", "))
 }
 
-// compareSnapshotStack is the static comparison of the stack at index: each refusal of it, and each
-// report, naming identities by stack and index alone, never by name. A stack left unread is
-// refused. Each auth.conf entry with an nkey must be rendered from an input of the stack: a user,
-// the callout's service user among them, its listener or its session user. No entry may admit one
-// of the four subjects every static user is refused (core.AdmittedRequiredDenySubjects, whose whole
-// answer it judges). An entry is judged as deployed, but a builder-key user's, the listener's and
-// the session user's, which are judged as this tree renders them (snapshotInput.grant), since their
-// deployed entries come from the builders of the release the stack pins. Each deployed entry that
-// admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects' rule) is reported, by
-// stack, user index and key, and refused not.
 func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []snapshotFinding) {
 	if stack.Unread != "" {
 		return []snapshotFinding{{Stack: index, Fault: snapshotUnread, Type: stack.Type, Reason: stack.Unread}}, nil
@@ -218,7 +171,7 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
 	}
 	for k, u := range users {
-		if u.NKey != "" && !known[u.NKey] {
+		if !known[u.NKey] {
 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
 		}
 		publish := u.Publish
@@ -235,107 +188,38 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 	return refusals, reports
 }
 
-// stepEdgeMachine is the edge listener's machine id of defaultRenderInput, whose inbox prefix a
-// step's delivery exports name.
-const stepEdgeMachine = "example-edge"
-
-// The context source's crossing rows as a fixture, in the shape topology.ContextSourceCrossing's
-// rows take: an epoch consumer's info and reset under the envoyctx alias, both flow-control forms
-// under their own names, and one source subject.
-var (
-	contextInfoRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextResetRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextFlowFirstRow  = natslayout.ContextService{Subject: "$JS.FC.KV_envoy_context_records.>", Local: "$JS.FC.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextFlowSecondRow = natslayout.ContextService{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", Local: "$JS.FC.*.*.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextStreamRow     = natslayout.ContextStream{Subject: "envoyctx.deliver.>"}
-)
-
-// contextInputs are the containment cut's inputs with the fixture context-source rows and the edge
-// listener's machine id.
-func contextInputs() natslayout.Inputs {
-	return natslayout.Inputs{
-		EdgeMachines:          []string{stepEdgeMachine},
-		ContextSourceServices: []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow},
-		ContextSourceStreams:  []natslayout.ContextStream{contextStreamRow},
-	}
-}
-
-// The fixture of catch-up's storage: a fixture subject of the catch-up requests stream; the filter
-// of catch-up's retirement durable; the notification stream's catch-up families, the pair of
-// catch-up's records it carries and its dead letters, which no stream of this module captures;
-// catch-up's buckets, each by its stream; and its two durables, each with the stream it reads.
 const (
-	catchupRequestsFixture = "layout.catchup.requests.>"
-	catchupRetirements     = "notifications.envoy.retire.*"
+	stepEdgeMachine    = "example-edge"
+	outcomesStream     = "KV_envoy_role_outcomes"
+	outcomesInfo       = "$JS.API.CONSUMER.INFO.KV_envoy_role_outcomes.outcomes-1"
+	outcomesReset      = "$JS.API.CONSUMER.RESET.KV_envoy_role_outcomes.outcomes-1"
+	outcomesFlowFirst  = "$JS.FC.KV_envoy_role_outcomes.>"
+	outcomesFlowSecond = "$JS.FC.*.*.KV_envoy_role_outcomes.>"
 )
 
-var (
-	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*"}
-	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + native.PositionsBucket, "KV_" + topology.SenderBudgetBucket}
-	catchupDurables = []struct{ name, stream string }{
-		{topology.CatchupRequestsDurable, topology.CatchupRequestsStream},
-		{topology.CatchupRetirementsDurable, bus.Stream},
-	}
-)
-
-// catchupStoreStreams are the streams of catch-up's stores but the control store, which only the
-// tests that name it reach.
-func catchupStoreStreams() []string {
-	return append([]string{native.MailboxStream, bus.Stream, topology.CatchupRequestsStream}, catchupBuckets...)
+func edgeInputs() natslayout.Inputs {
+	return natslayout.Inputs{EdgeMachines: []string{stepEdgeMachine}}
 }
 
-// catchupInputs are a hub's production inputs for edgeMachines with catch-up's storage calls as a
-// fixture: the stored publishes of the notification stream's catch-up families and of a request,
-// an info of each store of catchupStoreStreams, a put and a direct get of each bucket, and an info,
-// a pull and the acknowledgements of each durable; with the requests stream's fixture subject and
-// the catch-up families as the subjects the notification stream adds.
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
-	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	in := productionInputs(t, edgeMachines)
-	for _, family := range catchupFamilies {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: family, Target: bus.Stream, Response: single})
-	}
-	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: topology.CatchupRequestsStream, Response: single})
-	for _, stream := range catchupStoreStreams() {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
-		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-				natslayout.CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
-				natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
-			)
-		}
-	}
-	for _, d := range catchupDurables {
-		consumer := d.stream + "." + d.name
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.name, Response: single},
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.name, Response: streamed},
-			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.name, Response: single},
-		)
-	}
-	in.CatchupStreamSubjects = map[string][]string{
-		topology.CatchupRequestsStream: {catchupRequestsFixture},
-		bus.Stream:                     slices.Clone(catchupFamilies),
+	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
+			Call: family, Target: bus.Stream, Response: natslayout.ResponseSingleton,
+		})
+		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], family)
 	}
 	return in
 }
 
-// catchupStream is the stream a catch-up storage row's target is on: the store itself, or a
-// durable's stream.
-func catchupStream(target string) string {
-	if i := slices.IndexFunc(catchupDurables, func(d struct{ name, stream string }) bool { return d.name == target }); i >= 0 {
-		return catchupDurables[i].stream
-	}
-	return target
+var catchupPublishes = map[string]string{
+	"notifications.envoy.list.ses_a":          "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.deadletter.ses_a.c1": "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.notice.P1.ses_a":     "ENVOY_NOTIFICATIONS",
+	"$KV.envoy_presence.ses_a.a1":             "KV_envoy_presence",
+	"$KV.envoy_presence._read_service":        "KV_envoy_presence",
+	"$KV.envoy_session_records.session.ses_a": "KV_envoy_session_records",
 }
 
 func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {
@@ -345,12 +229,47 @@ func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.
 	return &l.Accounts[i]
 }
 
-// layoutStreamImport adds to's stream import of subject from from, put where local says, with
-// from's export of it to to.
 func layoutStreamImport(t *testing.T, l *natslayout.Layout, to, from, subject string, local natslayout.Local) {
 	t.Helper()
 	exporter := layoutAccount(t, l, from)
 	exporter.StreamExports = append(exporter.StreamExports, natslayout.StreamExport{Subject: subject, To: []string{to}})
 	importer := layoutAccount(t, l, to)
 	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
+}
+
+func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject string) {
+	t.Helper()
+	exporter := layoutAccount(t, l, from)
+	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
+		exporter.ServiceExports[i].To = append(exporter.ServiceExports[i].To, to)
+	} else {
+		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
+	}
+	importer := layoutAccount(t, l, to)
+	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from})
+}
+
+func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {
+	return core.DeliveryInputsOf(verify.InputFor(l, nil))
+}
+
+func requireDeliveryFault(t *testing.T, err error, rule verify.Rule, clause, account, subject string) {
+	t.Helper()
+	require.Error(t, err, "the render's check passed")
+	var joined interface{ Unwrap() []error }
+	require.True(t, errors.As(err, &joined), "the render's check returned %T, which joins no refusals: %v", err, err)
+	var faults []core.DeliveryFault
+	for _, member := range joined.Unwrap() {
+		var fault core.DeliveryFault
+		if errors.As(member, &fault) {
+			faults = append(faults, fault)
+		}
+	}
+	i := slices.IndexFunc(faults, func(f core.DeliveryFault) bool {
+		return f.Clause == clause && f.Refusal.Rule == rule && f.Refusal.Account == account && f.Refusal.Subject == subject
+	})
+	require.GreaterOrEqual(t, i, 0, "no %s refusal of clause %s on %s in %s among %+v", rule, clause, subject, account, faults)
+	var refusal verify.Refusal
+	require.True(t, errors.As(faults[i], &refusal), "%v unwraps to no verify.Refusal", faults[i])
+	require.Equal(t, faults[i].Refusal, refusal)
 }

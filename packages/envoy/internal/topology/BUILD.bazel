@@ -1,4 +1,13 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+})}
 
 # gazelle:build_tags odatrace
 
@@ -10,7 +19,7 @@ _DRIFT_CASES = [
 
 _SECOND_PART_CASES = [
     "TestAConsumerUpdateDoesNotRecreateALostDurable",
-    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
+    "TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade",
     "TestApplyUnderTheTopologyGrantAloneSucceeds",
     "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
     "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
@@ -24,15 +33,23 @@ go_library(
         "apply.go",
         "check.go",
         "create.go",
+        "denials.go",
         "filestore.go",
+        "identity.go",
+        "lanes.go",
+        "leftovers.go",
+        "readers.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -40,9 +57,17 @@ go_test(
     name = "topology_test",
     size = "small",  # keep
     srcs = [
+        "byte_cap_test.go",
         "create_test.go",
+        "denials_test.go",
         "export_test.go",
+        "identity_test.go",
         "isolation_test.go",
+        "lanes_test.go",
+        "leftovers_test.go",
+        "presence_row_test.go",
+        "readers_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",
@@ -55,100 +80,89 @@ go_test(
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = _CALLOUTD_ENV,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
@@ -177,4 +191,29 @@ go_test_part(
         _PARALLEL,
     ],
     shared = True,
+)
+
+# keep
+go_control_run_test(
+    name = "control_fanout_store_without_identity",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV,
+    filter = "TestFanoutsRowStoreAloneCarriesAnIdentity",
+    library = "//packages/envoy/topology",
+    message = "apply gave the store of fan-out's rows no identity",
+    patch = "faults/fanout-store-without-identity.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test_shard_1",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/topology/faults/"],
+    runs = [":control_fanout_store_without_identity"],
 )

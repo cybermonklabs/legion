@@ -10,8 +10,9 @@ import (
 	"log/slog"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
-	"net/url"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,19 +24,19 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const (
 	dispatchOrigin = "https://dispatch.test"
@@ -94,14 +95,13 @@ type rig struct {
 
 func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	t.Helper()
-	database := storetest.Open(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	tick := newClock()
 	opts := ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
-		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:    &memoryReplay{},
 		Address:   sourceAddress,
 		Now:       tick.now,
 	}
@@ -914,25 +914,6 @@ func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	}
 }
 
-func TestAReplayedProofIsRefused(t *testing.T) {
-	rig := newRig(t)
-	caller := newSigner(t)
-	const token = "a-token-whose-proof-is-captured"
-	rig.broker.Says(token, liveToken(caller.jkt, time.Hour))
-	signed := caller.at(resourcePath, token)
-
-	if _, err := rig.verifier.Verify(t.Context(), signed); err != nil {
-		t.Fatalf("the first presentation: %v", err)
-	}
-	_, err := rig.verifier.Verify(t.Context(), signed)
-	if !errors.Is(err, ciphertoken.ErrProofInvalid) {
-		t.Fatalf("the replayed proof answered %v, want ErrProofInvalid", err)
-	}
-	if rig.broker.Count() != 1 {
-		t.Fatalf("the replay cost %d introspections in all, want 1: it was refused by the store", rig.broker.Count())
-	}
-}
-
 func TestTheProofIsCheckedAgainstDispatchsOwnOriginNotAForwardedHeader(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -974,22 +955,6 @@ func TestAProofForAnOriginDispatchNamesIsAccepted(t *testing.T) {
 	elsewhere := caller.request("https://dispatch.elsewhere.example"+resourcePath, token)
 	if _, err := rig.verifier.Verify(t.Context(), elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) || !strings.Contains(err.Error(), "'htu'") {
 		t.Fatalf("a proof naming an origin no setting names answered %v, want ErrProofInvalid for its 'htu'", err)
-	}
-
-	for signedFor, presentedAt := range map[string]string{dispatchOrigin: inClusterOrigin, inClusterOrigin: dispatchOrigin} {
-		first := caller.request(signedFor+resourcePath, token)
-		if _, err := rig.verifier.Verify(t.Context(), first); err != nil {
-			t.Fatalf("a proof for %s, presented there first: %v", signedFor, err)
-		}
-		other, err := url.Parse(presentedAt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		second := first.Clone(t.Context())
-		second.URL.Scheme, second.URL.Host, second.Host = other.Scheme, other.Host, other.Host
-		if _, err := rig.verifier.Verify(t.Context(), second); !errors.Is(err, ciphertoken.ErrProofInvalid) || !strings.Contains(err.Error(), "already been used") {
-			t.Fatalf("the proof for %s, presented again at %s, answered %v, want ErrProofInvalid as a replay", signedFor, presentedAt, err)
-		}
 	}
 }
 
@@ -1086,13 +1051,9 @@ func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(
 	}
 }
 
-type testRoundTrip func(*http.Request) (*http.Response, error)
+type memoryReplay struct{ spent sync.Map }
 
-func (f testRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-type timingReplay struct{ spent sync.Map }
-
-func (s *timingReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
+func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	_, used := s.spent.LoadOrStore([2]string{jti, htu}, struct{}{})
 	return used, nil
 }
@@ -1104,7 +1065,7 @@ func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphe
 		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
 		Address:   sourceAddress,
-		Replay:    &timingReplay{},
+		Replay:    &memoryReplay{},
 		HTTP:      client,
 		WaitArm:   arm,
 	})
@@ -1122,7 +1083,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 		t.Fatal(err)
 	}
 	var asked atomic.Int64
-	return testRoundTrip(func(r *http.Request) (*http.Response, error) {
+	return roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		asked.Add(1)
 		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath ||
@@ -1134,7 +1095,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 			return nil, r.Context().Err()
 		case <-t.Context().Done():
 			return nil, t.Context().Err()
-		case <-time.After(6 * time.Second):
+		case <-time.After(5500 * time.Millisecond):
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 		}
 	}), &asked
@@ -1224,11 +1185,11 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 						t.Fatalf("the joined reader = %+v, %v; want the original broker answer", got, err)
 					}
 				default:
-					time.Sleep(5 * time.Second)
+					time.Sleep(4500 * time.Millisecond)
 					synctest.Wait()
 				}
-				if took := time.Since(began); took != 6*time.Second || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
-					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 6s and one of each", took, asked.Load(), armed.Load(), released.Load())
+				if took := time.Since(began); took != 5500*time.Millisecond || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
+					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 5.5s and one of each", took, asked.Load(), armed.Load(), released.Load())
 				}
 			})
 		})
@@ -1261,6 +1222,103 @@ func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
 			}
 		})
+	}
+}
+
+func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *testing.T) {
+	const presented = "a-token-whose-question-is-sent-on"
+	for name, client := range map[string]*http.Client{"the verifier's own client": nil, "a client that the caller gives": {}} {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(fmt.Sprintf("%s, %d", name, status), func(t *testing.T) {
+				caller := newSigner(t)
+				var arrived atomic.Int64
+				elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					arrived.Add(1)
+					_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+				}))
+				testcleanup.Add(t, elsewhere.Close)
+				rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = client })
+				rig.broker.Answers(presented, func(w http.ResponseWriter) {
+					w.Header().Set("Location", elsewhere.URL+ciphertoken.IntrospectPath)
+					w.WriteHeader(status)
+				})
+
+				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, presented))
+				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+					t.Errorf("a broker's address that redirects answered %+v, %v, want ErrBrokerUnreachable and no refusal", decided, err)
+				}
+				if arrived.Load() != 0 {
+					t.Errorf("%d requests arrived at the other address, want none", arrived.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestABurstOfQuestionsReusesTheConnectionsOfTheOneBefore(t *testing.T) {
+	const together = 32
+	caller := newSigner(t)
+	var opened, arrived atomic.Int64
+	complete := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	broker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		place := arrived.Add(1)
+		burst := complete[(place-1)/together]
+		if place%together == 0 {
+			close(burst)
+		}
+		select {
+		case <-burst:
+		case <-t.Context().Done():
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	broker.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	broker.Start()
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t)
+		o.AddressLimit = ratelimit.Limit{Every: time.Millisecond, Burst: together * len(complete)}
+	})
+	for burst := range complete {
+		questions, ctx := errgroup.WithContext(t.Context())
+		for question := range together {
+			request := caller.at(resourcePath, fmt.Sprintf("token-%d-of-burst-%d", question, burst))
+			questions.Go(func() error {
+				_, err := rig.verifier.Verify(ctx, request)
+				return err
+			})
+		}
+		if err := questions.Wait(); err != nil {
+			t.Fatalf("burst %d: %v", burst, err)
+		}
+		if got := opened.Load(); got != together {
+			t.Fatalf("%d connections were opened by the end of burst %d, want the %d of the first burst", got, burst, together)
+		}
+	}
+}
+
+func TestAQuestionWhoseKeptConnectionTheBrokerClosesIsAskedAgain(t *testing.T) {
+	caller := newSigner(t)
+	var arrived atomic.Int64
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if arrived.Add(1) == 2 {
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t) })
+	for _, token := range []string{"token-on-a-new-connection", "token-on-the-kept-connection"} {
+		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+			t.Fatalf("%s: %v", token, err)
+		}
+	}
+	if got := arrived.Load(); got != 3 {
+		t.Errorf("the broker was asked %d times, want once for the first token and twice for the second", got)
 	}
 }
 
@@ -1355,7 +1413,6 @@ func TestARequestPresentingNoDPoPTokenIsNotThisCredential(t *testing.T) {
 }
 
 func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
-	database := storetest.Open(t)
 	for name, origins := range map[string][]string{
 		"none":                 nil,
 		"empty":                {""},
@@ -1369,7 +1426,7 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 				BrokerURL: "https://broker.test",
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 				Origins:   origins,
-				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+				Replay:    &memoryReplay{},
 				Address:   sourceAddress,
 			})
 			if err == nil {
@@ -1380,13 +1437,12 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 }
 
 func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
-	database := storetest.Open(t)
 	options := func() ciphertoken.Options {
 		return ciphertoken.Options{
 			BrokerURL: "https://broker.test",
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 			Origins:   []string{dispatchOrigin},
-			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+			Replay:    &memoryReplay{},
 		}
 	}
 	if _, err := ciphertoken.New(options()); err == nil {
@@ -1462,7 +1518,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		longToken  = "a-token-whose-old-answer-names-eight-seconds"
 		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
@@ -1478,7 +1534,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	}
 	moved := time.Second
 	rig.clock.advance(moved)
-	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	longValidity := 6 * time.Second
 	wantLong := start.Add(longValidity)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
 		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)

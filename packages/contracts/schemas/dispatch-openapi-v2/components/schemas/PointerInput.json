@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "action": {
+      "enum": [
+        "append",
+        "retract",
+        "retarget"
+      ],
+      "type": "string"
+    },
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "from": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "has_kind",
+        "triggered_by",
+        "constrained_by",
+        "prevented_by"
+      ],
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "action",
+    "to"
+  ],
+  "type": "object"
+}

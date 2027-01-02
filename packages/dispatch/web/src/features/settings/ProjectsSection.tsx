@@ -1,27 +1,20 @@
+import type { CreateProjectInput, Project } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
-import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
+import { Button, Field, Input } from "@legion/design/ui";
+import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
-
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
-import {
-  projectDefaultAssigneesQuery,
-  projectsQuery,
-  usersQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  CreateProjectInput,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectDefaultRepository,
-} from "../../api/types";
+import type { ProjectDefaultAssignee } from "../../api/read-shapes";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { MultiSelect } from "../../components/MultiSelect";
+import { listFieldLabel } from "../../components/list-field-look";
+import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -33,27 +26,17 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import {
   borderDefault,
   dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  NOT_OWNER_NAME,
-  settingsFieldLabel,
-  settingsListText,
-  settingsListTrigger,
-  settingsMonoInput,
-  settingsSubmitButton,
-} from "./classes";
+import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -77,10 +60,7 @@ export function ProjectsSection(): ReactNode {
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
-  const [wantUsers, setWantUsers] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wantUsers });
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
-  const logins = (users.data ?? []).map((user) => user.login);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
   const submitProject = (event: FormEvent<HTMLFormElement>) => {
@@ -94,6 +74,12 @@ export function ProjectsSection(): ReactNode {
       })
     );
   };
+  const createFailure = writeFailure(
+    createProject,
+    "the new project",
+    "made",
+    apiErrorMessage(createProject.error, "Couldn't create the project.")
+  );
 
   return (
     <section aria-labelledby="projects-heading">
@@ -108,8 +94,9 @@ export function ProjectsSection(): ReactNode {
       {projects.isError ? (
         <div className="mt-6">
           <QueryError
+            error={projects.error}
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
+            onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
           />
         </div>
@@ -130,15 +117,12 @@ export function ProjectsSection(): ReactNode {
               ) : (
                 projects.data.map((candidate) => (
                   <TableRow key={candidate.key}>
-                    <TableCell mono tone="primary">
-                      {candidate.key}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{candidate.key}</code>
                     </TableCell>
                     <TableCell tone="secondary">{candidate.name}</TableCell>
                     <TableCell>
                       <DefaultAssigneeCell
-                        logins={logins}
-                        onReach={() => setWantUsers(true)}
-                        people={users.status}
                         project={candidate.key}
                         readFailed={defaults.isError}
                         stored={defaultAssignees.get(candidate.key)}
@@ -169,8 +153,9 @@ export function ProjectsSection(): ReactNode {
           {defaults.isError ? (
             <div className="mt-4">
               <QueryError
+                error={defaults.error}
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
+                onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
               />
             </div>
@@ -178,15 +163,13 @@ export function ProjectsSection(): ReactNode {
 
           {}
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
-            <label className={settingsFieldLabel} htmlFor="project-key">
-              Key
-              <input
+            <Field label="Key">
+              <Input
                 {...heldField(createProject.isPending)}
-                className={settingsMonoInput}
-                id="project-key"
+                mono
                 onChange={(event) => {
                   createProject.forgetUnanswered();
                   setProjectKey(event.target.value.trim().toUpperCase());
@@ -196,13 +179,10 @@ export function ProjectsSection(): ReactNode {
                 title={projectKey === "" ? undefined : projectKey}
                 value={projectKey}
               />
-            </label>
-            <label className={settingsFieldLabel} htmlFor="project-name">
-              Name
-              <input
+            </Field>
+            <Field label="Name">
+              <Input
                 {...heldField(createProject.isPending)}
-                className={`rounded-md px-3 py-2 text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
-                id="project-name"
                 maxLength={PROJECT_NAME_MAX}
                 onChange={(event) => setProjectName(event.target.value)}
                 placeholder="Core"
@@ -210,32 +190,22 @@ export function ProjectsSection(): ReactNode {
                 title={projectName === "" ? undefined : projectName}
                 value={projectName}
               />
-            </label>
-            <div className={settingsFieldLabel}>
+            </Field>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}
               <PersonSelect
-                className={`w-full min-w-0 ${settingsListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
-                onReach={() => setWantUsers(true)}
-                options={assigneeOptions(
-                  newProjectAssignee === "" ? undefined : newProjectAssignee,
-                  logins
-                )}
-                people={users.status}
+                sizing="fill"
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
-            <button
-              aria-disabled={createProject.isPending || undefined}
-              className={settingsSubmitButton}
-              type="submit"
-            >
+            <Button pending={createProject.isPending} type="submit" variant="primary">
               New project
-            </button>
+            </Button>
           </form>
           {createProject.unanswered === undefined ? null : (
             <div className="mt-4">
@@ -245,11 +215,12 @@ export function ProjectsSection(): ReactNode {
           {createProject.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(createProject, "the new project", "made") ??
-                  apiErrorMessage(createProject.error, "Couldn't create the project.")
+                message={createFailure.message}
+                onRetry={
+                  createFailure.retryable
+                    ? () => projectSubmitGuard.retryLast(createProject)
+                    : undefined
                 }
-                onRetry={() => projectSubmitGuard.retryLast(createProject)}
                 retrying={createProject.isPending}
               />
             </div>
@@ -260,24 +231,11 @@ export function ProjectsSection(): ReactNode {
   );
 }
 
-function assigneeOptions(
-  selected: string | undefined,
-  logins: readonly string[]
-): readonly string[] {
-  return selected === undefined || logins.includes(selected) ? logins : [selected, ...logins];
-}
-
 function DefaultAssigneeCell({
-  logins,
-  onReach,
-  people,
   project,
   readFailed,
   stored,
 }: {
-  logins: readonly string[];
-  onReach: () => void;
-  people: QueryStatus;
   project: string;
   readFailed: boolean;
   stored: string | undefined;
@@ -288,10 +246,7 @@ function DefaultAssigneeCell({
     <>
       <DefaultAssigneeSelect
         assignee={write.shown?.value ?? stored}
-        logins={logins}
         onPick={write.submit}
-        onReach={onReach}
-        people={people}
         project={project}
         unread={unread}
       />
@@ -308,8 +263,8 @@ type SettingPick<TValue> = { value: TValue };
 
 type SettingSuperseded = { superseded: true };
 
-type SettingSave<TAnswer, TValue> = Mutation<
-  TAnswer | SettingSuperseded | null,
+type SettingSave<TValue> = Mutation<
+  ProjectV2 | SettingSuperseded | null,
   Error,
   KeyedPress<SettingPick<TValue>>
 >;
@@ -322,7 +277,7 @@ interface ProjectSettingWrite<TValue> {
   submit: (value: TValue) => void;
 }
 
-function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
+function useProjectSettingWrite<TValue, TRows>({
   label,
   project,
   queryKey,
@@ -334,24 +289,24 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   label: (value: TValue) => string;
   project: string;
   queryKey: QueryKey;
-  save: (value: TValue, bounds: WriteBounds) => Promise<TAnswer>;
+  save: (value: TValue, bounds: WriteBounds) => Promise<ProjectV2>;
   setting: string;
-  store: (rows: TRows | undefined, saved: TAnswer) => TRows | undefined;
+  store: (rows: TRows | undefined, saved: ProjectV2) => TRows | undefined;
   what: string;
 }): ProjectSettingWrite<TValue> {
-  const method = "PUT";
+  const method = "PATCH";
   const queryClient = useQueryClient();
   const mutationKey = [`project-${setting}`, project];
-  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
+  const mutation = useKeyedWrite<ProjectV2 | SettingSuperseded, SettingPick<TValue>>({
     mutationKey,
     scope: { id: `project-${setting}:${project}` },
     gcTime: Number.POSITIVE_INFINITY,
     inline: true,
     label: (pick) => label(pick.value),
     method,
-    write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
+    write: async (pick, bounds): Promise<ProjectV2 | SettingSuperseded> => {
       const waiting = findMutations(queryClient, { exact: true, mutationKey, status: "pending" });
-      const last = waiting.at(-1) as SettingSave<TAnswer, TValue> | undefined;
+      const last = waiting.at(-1) as SettingSave<TValue> | undefined;
       if (last?.state.variables?.variables !== pick) {
         return { superseded: true };
       }
@@ -379,7 +334,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   const saves = useKeyedMutationState({
     filters: { exact: true, mutationKey },
     select: (save) => {
-      const { state } = save as SettingSave<TAnswer, TValue>;
+      const { state } = save as SettingSave<TValue>;
       return { error: state.error, pick: state.variables?.variables, status: state.status };
     },
   });
@@ -392,12 +347,11 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     refusal:
       error === null
         ? null
-        : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
-          : apiErrorMessage(error, `Couldn't update ${what}.`),
+        : (stoppedNote({ error, method }, what, "saved") ??
+          apiErrorMessage(error, `Couldn't update ${what}.`)),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
-        | SettingSave<TAnswer, TValue>
+        | SettingSave<TValue>
         | undefined;
       const press = newestSave?.state.status === "error" ? newestSave.state.variables : undefined;
       if (press === undefined) {
@@ -413,18 +367,19 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
 }
 
 function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
-  return useProjectSettingWrite<ProjectDefaultAssignee, string, ProjectDefaultAssignee[]>({
+  return useProjectSettingWrite<string, ProjectDefaultAssignee[]>({
     label: (assignee) => `${project}'s default assignee ${assignee}`,
     project,
     queryKey: projectDefaultAssigneesQuery().queryKey,
-    save: (assignee, bounds) => api.putProjectDefaultAssignee(project, { assignee }, bounds),
+    save: (assignee, bounds) => api.patchProject(project, { default_assignee: assignee }, bounds),
     setting: "default-assignee",
     store: (rows, saved) => {
-      if (rows === undefined) {
+      const { default_assignee: assignee, key } = saved;
+      if (rows === undefined || assignee === undefined) {
         return rows;
       }
-      const others = rows.filter((row) => row.project !== saved.project);
-      return [...others, saved];
+      const others = rows.filter((row) => row.project !== key);
+      return [...others, { assignee, project: key }];
     },
     what: "the default assignee",
   });
@@ -432,62 +387,46 @@ function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
 
 function DefaultAssigneeSelect({
   assignee,
-  logins,
   onPick,
-  onReach,
-  people,
   project,
   unread,
 }: {
   assignee: string | undefined;
-  logins: readonly string[];
   onPick: (assignee: string) => void;
-  onReach: () => void;
-  people: QueryStatus;
   project: string;
   unread: string | null;
 }): ReactNode {
   return (
     <PersonSelect
-      className={settingsListTrigger}
       disabled={unread !== null}
       label={`Default assignee of ${project}`}
       onPick={onPick}
-      onReach={onReach}
-      options={unread === null ? assigneeOptions(assignee, logins) : [unread]}
-      people={people}
       value={unread ?? assignee}
     />
   );
 }
 
 function PersonSelect({
-  className,
   disabled,
   label,
   onPick,
-  onReach,
-  options,
-  people,
+  sizing = "content",
   value,
 }: {
-  className: string;
   disabled: boolean;
   label: string;
   onPick: (login: string) => void;
-  onReach: () => void;
-  options: readonly string[];
-  people: QueryStatus;
+  sizing?: "content" | "fill";
   value: string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [wanted, setWanted] = useState(false);
+  const onReach = () => setWanted(true);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only start the people list's read when a reader reaches for the list's trigger, which is the button inside, so the wrapper needs no role of its own.
     <span onFocus={onReach} onPointerEnter={onReach} onTouchStart={onReach}>
-      <MultiSelect
+      <PeoplePicker
         disabled={disabled}
-        emptyMessage={people === "pending" ? "Loading people…" : "Nobody matches that."}
-        error={people === "error" ? "Could not load the people list." : null}
         label={label}
         mode="single"
         onOpenChange={setOpen}
@@ -495,11 +434,10 @@ function PersonSelect({
           if (picked !== value) onPick(picked);
         }}
         open={open}
-        options={options}
-        searchLabel="Search people"
-        triggerClassName={className}
-        triggerTextClassName={settingsListText}
+        rows={(logins) => peopleWith(value, logins)}
+        triggerSizing={sizing}
         value={value}
+        wanted={wanted}
       />
     </span>
   );
@@ -516,6 +454,7 @@ function DefaultRepositoryCell({
   const repo = write.shown === undefined ? stored : write.shown.value;
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
+  const refusalId = useId();
   const submit = (value: string | null) => {
     setDraft(null);
     setRefused(false);
@@ -537,41 +476,51 @@ function DefaultRepositoryCell({
   };
   return (
     <>
-      <form className="flex flex-wrap items-center gap-x-3 gap-y-2" onSubmit={save}>
-        <input
-          aria-invalid={refused || undefined}
-          aria-label={`Default repository of ${project}`}
-          autoComplete="off"
-          className={`w-48 min-w-0 ${settingsMonoInput}`}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setRefused(false);
-          }}
-          placeholder="None"
-          spellCheck={false}
-          title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
-          value={draft ?? repo ?? ""}
-        />
-        <button
+      <form
+        className="flex flex-wrap items-center gap-3 any-pointer-coarse:gap-y-4 md:any-pointer-coarse:gap-y-6"
+        onSubmit={save}
+      >
+        <div className="w-48 min-w-0">
+          <Field
+            describedBy={refused ? refusalId : undefined}
+            invalid={refused}
+            label={`Default repository of ${project}`}
+            labelHidden
+          >
+            <Input
+              autoComplete="off"
+              mono
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setRefused(false);
+              }}
+              placeholder="None"
+              spellCheck={false}
+              title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
+              value={draft ?? repo ?? ""}
+            />
+          </Field>
+        </div>
+        <Button
           aria-label={`Save the default repository of ${project}`}
-          className={`font-medium ${linkText} ${linkHoverText}`}
           type="submit"
+          variant="link"
         >
           Save
-        </button>
+        </Button>
         {repo === null ? null : (
-          <button
+          <Button
             aria-label={`Clear the default repository of ${project}`}
-            className={`font-medium ${dangerText} ${dangerHoverText}`}
-            {...heldPress(write.pending, () => submit(null))}
-            type="button"
+            onClick={heldPress(write.pending, () => submit(null)).onClick}
+            pending={write.pending}
+            variant="link-danger"
           >
             Clear
-          </button>
+          </Button>
         )}
       </form>
       {refused ? (
-        <p className={`mt-2 text-sm ${dangerText}`} role="alert">
+        <p className={`mt-2 text-sm ${dangerText}`} id={refusalId} role="alert">
           {NOT_OWNER_NAME}
         </p>
       ) : null}
@@ -585,22 +534,24 @@ function DefaultRepositoryCell({
 }
 
 function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string | null> {
-  return useProjectSettingWrite<ProjectDefaultRepository, string | null, Project[]>({
+  return useProjectSettingWrite<string | null, Project[]>({
     label: (repo) =>
       repo === null
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
     project,
     queryKey: projectsQuery().queryKey,
-    save: (repo, bounds) => api.putProjectDefaultRepository(project, { repo }, bounds),
+    save: (repo, bounds) => api.patchProject(project, { default_repository: repo }, bounds),
     setting: "default-repository",
     store: (rows, saved) =>
-      rows?.map((row) => (row.key === saved.project ? withDefaultRepo(row, saved.repo) : row)),
+      rows?.map((row) =>
+        row.key === saved.key ? withDefaultRepo(row, saved.default_repository) : row
+      ),
     what: "the default repository",
   });
 }
 
-function withDefaultRepo(project: Project, repo: string | null): Project {
+function withDefaultRepo(project: Project, repo: string | undefined): Project {
   const { default_repo: _previous, ...rest } = project;
-  return repo === null ? rest : { ...rest, default_repo: repo };
+  return repo === undefined ? rest : { ...rest, default_repo: repo };
 }

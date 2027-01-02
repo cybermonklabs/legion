@@ -10,9 +10,25 @@
 -- workspace read finds no commit on a working copy or a local bookmark that no branch or tag on
 -- origin holds and no working-copy change (internal/daemon's outbox, checkIssueWorkspace). Every
 -- row the table still holds is work that no pod restored, or a confirmation that never arrived.
--- An operator copies out the rows worth keeping before this release runs (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md,
--- "Rolling back the release that keeps no saved workspace", says how); the drop deletes the rest
+-- An operator copies out the rows worth keeping before this release runs; the drop deletes the rest
 -- with the table.
+--
+-- Before the upgrade, drain the releases in flight, and copy out every saved bundle worth keeping:
+-- a release that the earlier daemon marked and whose save ran, but whose teardown had not run,
+-- would take its pod after the upgrade with its bundle dropped. These steps come before the upgrade
+-- to this release and are no step of a rollback. With the earlier daemon still running, wait until
+-- select issue from issue_releases prints no row, then stop it. For each row of select issue,
+-- release_id, size_bytes from workspace_bundles, write the bundle out with
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -XAt -c "select encode(bundle, 'base64') from workspace_bundles where issue = '<KEY>'" | base64 -d > <dir>/<KEY>.bundle
+-- with <dir> the directory that command writes it to, check it with git bundle list-heads
+-- <dir>/<KEY>.bundle, and fetch it with git's object check into a clone of the repository fetched
+-- from GitHub first, with git 2.46 or later:
+--   git -c fetch.fsckObjects=true fetch <dir>/<KEY>.bundle 'refs/legion-bundle/*:refs/remotes/bundle-<KEY>/*'
+-- The row's head is the working copy's commit and bookmarks maps each bookmark to its commit. Then
+-- tell the roles of each such issue, through Dispatch, where their copied work is: a role the
+-- earlier daemon released wakes on this release with no bundle restored, and its wake task and its
+-- plugin's notice say only that an idle release made by a release before this one lost the work it
+-- had not pushed.
 --
 -- What this adds: idle_release_declines, one row per issue whose release, or whose left pod's
 -- close, the workspace check declined (store.Store.DeclineIssueRelease, DeclineLeftPodClose). The
@@ -44,8 +60,94 @@
 -- version row, so a roll forward runs this file again. Every daemon that shares the database moves
 -- together, on the way up and on the way back, since these tables hold every project's rows.
 -- internal/store's TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace runs these.
--- The grouped transaction and partial-crossing rules are in
--- docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+--
+-- A rollback to the release before takes the steps below.
+--
+-- A workspace check
+-- that a left pod's close queued (an issue_bundle row whose payload names closeRoles), and one that
+-- a launcher reads (whose payload names launcher or close), is no row the release before can read,
+-- and nor is that close's suspend or issue_suspend, whose payload names turnStart, or the teardown
+-- (issue_release) or the suspension (issue_suspend) that a launcher's clean read lets through,
+-- whose payload names podUid, the pod that read found clean, so let the outbox run dry of them
+-- first:
+--   select count(*) from outbox where kind = 'issue_bundle' or payload ? 'turnStart' or payload ? 'podUid'
+-- prints 0. An update round of a later release can also have kept a pod for its disk (R7 of #5285).
+-- It records the keep as an idle release's decline (idle_release_declines), which this release's
+-- way back drops. The earlier release then holds no pod for that decline, and its next update round
+-- replaces the pod whatever its disk holds. First list the kept pods with select issue, pod_uid,
+-- reason, commits, changed from idle_release_declines. Have a role of each issue push its work, or
+-- tell its architect through Dispatch that the rollback will take it. Only this release's daemon
+-- runs those outbox rows, and a role pushes only while it runs, so both steps end before the
+-- daemons stop.
+--
+-- With every daemon stopped, before the ways back, read that drain count
+-- again: a daemon of this release can queue such a row between the read above and its stop, and no
+-- way back below removes it. Where it prints more than 0, start this release's daemon again, let
+-- the outbox run dry, stop every daemon, and read it again. Each restart in that loop can queue
+-- rows again, so no way back runs before the loop ends.
+--
+-- With every daemon stopped, before the ways back: the release before
+-- does not decode the notice kinds workspace-kept and workspace-taken, which a later release added
+-- with no migration of their own, so delete the unsent ones before the ways back, the copies queued
+-- for the controller among them:
+--   delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('workspace-kept', 'workspace-taken')
+-- Read the rows of pod_replacements and tell each architect, as the header of
+-- 20261125023100_pod_replacements.up.sql says. On a rollback to a release that holds this migration
+-- but not 20261125023041 (the release that keeps no saved workspace, #4869, but whose launcher
+-- makes no read; #5285 adds that read with 20261125023041 and 20261125023100), take the two steps
+-- for the launcher's check rows and the workspace-kept notices, and run no way back of these
+-- migrations (this one, 20261125023041, 20261125023100 and 20261129151407).
+--
+-- the ways back of these four migrations run in the grouped transaction
+-- below. This header is the one place where that transaction and its full-crossing and
+-- partial-crossing rules are written: the headers of 20261125023041_idle_release_declines_told_pod,
+-- 20261125023100_pod_replacements and 20261129151407_pod_replacement_pause_hold name it here.
+--
+-- The selected ways back run in one transaction. For a rollback past all four migrations, take the
+-- blocks from their own headers in this order:
+-- 1. 20261129151407_pod_replacement_pause_hold.up.sql
+-- 2. 20261125023100_pod_replacements.up.sql
+-- 3. 20261125023041_idle_release_declines_told_pod.up.sql
+-- 4. 20261123050533_idle_release_keeps_no_workspace.up.sql
+-- Use only recorded migrations absent from the target release.
+-- Apply each block's inner condition
+-- before including it. Complete any prerequisite ways back before this group, as their headers
+-- require. Keep every daemon of the database stopped, before the earlier image is pinned. Put the
+-- selected blocks in a temporary SQL file, <group.sql>. Put BEGIN; before the first selected block.
+-- Put COMMIT; after the last selected block. Do not commit between them. Run
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -f <group.sql>
+-- once. If a statement fails, that invocation exits without committing the transaction. Correct the
+-- failure. Rerun the whole transaction rather than its remaining suffix. Do not run a grouped block
+-- again at its separate position.
+--
+-- A full crossing drops pod_replacements.pause_hold_id, pod_replacements and
+-- idle_release_declines.told_pod. It recreates workspace_bundles, empty, and drops
+-- idle_release_declines and issue_releases.turn_start. The four ways back delete their own version
+-- rows, so the next upgrade reapplies all four forward migrations.
+--
+-- A partial crossing runs no unselected block:
+-- If the target holds 20261125023100 but not 20261129151407, run none of this group. The target
+-- names each column it writes and reads no pause_hold_id. Leave that column and its version row in
+-- place.
+-- If the target holds 20261125023041 but not 20261125023100, run only the selected pause-hold and
+-- pod-replacements blocks, together. Leave the told-pod and workspace-recreation blocks out. Their
+-- tables, columns and version rows stay as they are.
+-- The rollback described above, to a target that holds this migration but not 20261125023041, also
+-- runs none of this group. Key that exception to the migrations the target holds, read from the
+-- target itself, not to a contract number: the contract 217 merge, #4273 at 8aec7bfa3f87, holds
+-- none of these four migrations, so a rollback to it crosses all four and runs the whole group.
+-- The merge that adds this one is #4869 at 5d64e1b7ee. The inner comments in the ways back of
+-- 20261125023041, 20261125023100 and 20261129151407 name contract 217 for that same target. This
+-- rule supersedes that label in all three, and each of those headers says so above its way back.
+--
+-- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
+-- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
+-- its migration's header and runs
+-- before the grouped transaction above drops
+-- idle_release_declines.
+--
+-- A bundle the earlier daemon saves after the rollback
+-- is dropped by that roll forward, so copy it out first as above, once a later upgrade comes.
 --
 -- create table public.workspace_bundles (issue text primary key, bundle bytea not null, size_bytes bigint not null, at timestamptz not null, head text not null, tips jsonb not null default '[]'::jsonb, bookmarks jsonb not null default '{}'::jsonb, release_id bigint not null check (release_id > 0), attempt_pod_uid text, attempt_at timestamptz, source_pod_uid text not null check (source_pod_uid <> ''), attempt_outcome text, constraint workspace_bundles_attempt_whole check ((attempt_pod_uid is null) = (attempt_at is null)), constraint workspace_bundles_attempt_outcome check (case when attempt_pod_uid is null then attempt_outcome is null else attempt_outcome in ('sent', 'refused_older') end));
 -- drop table public.idle_release_declines;

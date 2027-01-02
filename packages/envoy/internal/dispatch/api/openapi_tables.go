@@ -6,13 +6,30 @@
 package api
 
 import (
-	"maps"
 	"reflect"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -25,64 +42,87 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
-	reflect.TypeOf(issueSummary{}):                    "IssueReferenceSummary",
-	reflect.TypeOf(openAskOwner{}):                    "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
-	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.RankBand{}):    "BandEntries",
+	reflect.TypeOf(issues.RankHolder{}):  "Holder",
+	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
+	reflect.TypeOf(issues.RankUnread{}):  "Unread",
 
-	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
-	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
-	reflect.TypeOf(agentResponse{}):            "Agent",
-	reflect.TypeOf(userAskSnooze{}):            "AskSnooze",
-	reflect.TypeOf(claimAnswer{}):              "ClaimedIssue",
-	reflect.TypeOf(commentInput{}):             "CreateCommentInput",
-	reflect.TypeOf(createAgentTokenResponse{}): "CreatedAgentToken",
-	reflect.TypeOf(documentSummary{}):          "DocumentReferenceSummary",
-	reflect.TypeOf(inboxAsk{}):                 "InboxRow",
-	reflect.TypeOf(issueDetail{}):              "IssueDetails",
-	reflect.TypeOf(rankInput{}):                "IssueRankInput",
-	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",
-	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
-	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
-	reflect.TypeOf(carryCheckResultInput{}):    "CarryCheckResultInput",
-	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
-	reflect.TypeOf(definitionRead{}):           "Definition",
-	reflect.TypeOf(reviewer.Definition{}):      "DefinitionMeaning",
+	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
+	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
+	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
+	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                      "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):                   "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                       "InvocationStep",
+	reflect.TypeOf(apilegion.IssueWorkflowRead{}):            "IssueWorkflowSnapshot",
+	reflect.TypeOf(apilegion.ProjectPlansRead{}):             "ProjectPlans",
+	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
+	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
+	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
-	reflect.TypeOf(shapedAsk{}):                             "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):                         "AskOptionWithTrees",
+	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
+	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
+	reflect.TypeOf(core.AgentResponse{}):                 "Agent",
+	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
+	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
+	reflect.TypeOf(apiaccess.CreateAgentTokenResponse{}): "CreatedAgentToken",
+	reflect.TypeOf(documents.DocumentSummary{}):          "DocumentReferenceSummary",
+	reflect.TypeOf(apiinbox.InboxAsk{}):                  "InboxRow",
+	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
+	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
+	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
+	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
+	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
+	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
+	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
+	reflect.TypeOf(graphkit.DefinitionRead{}):            "Definition",
+	reflect.TypeOf(reviewer.Definition{}):                "DefinitionMeaning",
+
+	reflect.TypeOf(displaymodel.ShapedAsk{}):                "AskWithTrees",
+	reflect.TypeOf(displaymodel.AskOptionRead{}):            "AskOptionWithTrees",
 	reflect.TypeOf(displaymodel.AskAnswerWithTree{}):        "AskAnswerWithTrees",
 	reflect.TypeOf(displaymodel.AskResolutionWithTree{}):    "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):                           "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):                   "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):                         "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):                         "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):                        "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):                          "ArtifactWithTrees",
+	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
+	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
+	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.MentionRead{}):              "CommentMentionRead",
+	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
+	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
+	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
+	reflect.TypeOf(documentkit.ArtifactRead{}):              "ArtifactWithTrees",
 	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):                      "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):                         "GraphEdgeWithTrees",
-	reflect.TypeOf(askRewriteRead{}):                        "TextRewriteWithTrees",
-	reflect.TypeOf(rewriteWordingRead{}):                    "TextWordingWithTrees",
-	reflect.TypeOf(architectureTreeRead{}):                  "ArchitectureTree",
-	reflect.TypeOf(graphReferencesRead{}):                   "GraphReferences",
-	reflect.TypeOf(handoffRead{}):                           "Handoff",
-	reflect.TypeOf(issueReferencesRead{}):                   "IssueReferences",
-	reflect.TypeOf(referenceLinkRead{}):                     "ReferenceLink",
-	reflect.TypeOf(proposedExcerptRead{}):                   "GraphExcerpt",
+	reflect.TypeOf(graphkit.GraphExcerptRead{}):             "GraphExcerptWithTrees",
+	reflect.TypeOf(graph.GraphEdgeRead{}):                   "GraphEdgeWithTrees",
+	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
+	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
+	reflect.TypeOf(legionkit.PlanRecordRead{}):              "PlanRecordWithTrees",
+	reflect.TypeOf(legionkit.PlanTaskRead{}):                "PlanTaskWithTrees",
+	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
+	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
+	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
+	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
+	reflect.TypeOf(graph.GraphReferencesRead{}):             "GraphReferences",
+	reflect.TypeOf(documentkit.HandoffRead{}):               "Handoff",
+	reflect.TypeOf(nodes.IssueReferencesRead{}):             "IssueReferences",
+	reflect.TypeOf(nodes.ReferenceLinkRead{}):               "ReferenceLink",
+	reflect.TypeOf(apiissues.ProposedExcerptRead{}):         "GraphExcerpt",
 
-	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
-	reflect.TypeOf(myReviewRead{}):           "MyReviewRow",
-	reflect.TypeOf(myReviewsRead{}):          "MyReviewsResponse",
+	reflect.TypeOf(documents.ArtifactReferencesRead{}):  "ArtifactReferences",
+	reflect.TypeOf(documents.MyReviewRead{}):            "MyReviewRow",
+	reflect.TypeOf(documents.MyReviewsRead{}):           "MyReviewsResponse",
+	reflect.TypeOf(core.Page[documents.MyReviewRead]{}): "PageOfMyReviewRow",
 
 	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
 	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(collaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(collaboratorAgent{}):  "IssueCollaboratorAgent",
-	reflect.TypeOf(collaboratorLegion{}): "IssueCollaboratorLegion",
+	reflect.TypeOf(nodes.CollaboratorPerson{}): "IssueCollaboratorPerson",
+	reflect.TypeOf(nodes.CollaboratorAgent{}):  "IssueCollaboratorAgent",
+	reflect.TypeOf(nodes.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",
@@ -90,39 +130,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
-	reflect.TypeOf(wire.PendingResponse{}):   "CredentialPendingResponse",
-	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
-	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
+	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
+	reflect.TypeOf(cipherwire.PendingEntry{}):      "CredentialPendingRow",
+	reflect.TypeOf(cipherwire.RecordSessionResp{}): "CredentialSession",
 
 	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
 	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
 
-	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
-	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",
-	reflect.TypeOf(measures.DeployFlagCounts{}):          "DeliveryDeployFlagCounts",
-	reflect.TypeOf(measures.DeployJobTiming{}):           "DeliveryDeployJobTiming",
-	reflect.TypeOf(measures.FailingJob{}):                "DeliveryFailingJob",
-	reflect.TypeOf(measures.FlagCounts{}):                "DeliveryFlagCounts",
-	reflect.TypeOf(measures.JobTiming{}):                 "DeliveryJobTiming",
-	reflect.TypeOf(measures.Status{}):                    "DeliveryKpiStatus",
-	reflect.TypeOf(measures.LeadTimeCell{}):              "DeliveryLeadTimeCell",
-	reflect.TypeOf(measures.LeadTimeDay{}):               "DeliveryLeadTimeDay",
-	reflect.TypeOf(measures.LeadTimeTiming{}):            "DeliveryLeadTimeTiming",
-	reflect.TypeOf(delivery.DeliveryPRView{}):            "DeliveryPR",
-	reflect.TypeOf(delivery.DeliveryRunView{}):           "DeliveryRun",
-	reflect.TypeOf(delivery.DeliveryRunJobView{}):        "DeliveryRunJob",
-	reflect.TypeOf(delivery.DeliveryRunProductionView{}): "DeliveryRunProduction",
-	reflect.TypeOf(measures.Result{}):                    "DeliveryMeasures",
-	reflect.TypeOf(delivery.SessionGroup{}):              "DeliverySessionGroup",
-	reflect.TypeOf(measures.Spread{}):                    "DeliverySpread",
-	reflect.TypeOf(measures.Targets{}):                   "DeliveryTargets",
-	reflect.TypeOf(measures.Timing{}):                    "DeliveryTiming",
-	reflect.TypeOf(measures.Cell{}):                      "DeliveryTimingCell",
-	reflect.TypeOf(measures.Day{}):                       "DeliveryTimingDay",
-	reflect.TypeOf(delivery.UnownedIssue{}):              "DeliveryUnownedIssue",
-	reflect.TypeOf(delivery.DeliveryWaitingPRView{}):     "DeliveryWaitingPR",
-	reflect.TypeOf(itemblocks.Carried{}):                 "CarriedBlock",
+	reflect.TypeOf(itemblocks.Carried{}): "CarriedBlock",
 
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
@@ -139,50 +155,61 @@ type rawFieldKeyOf struct {
 }
 
 type rawField struct {
-	GoType   any
-	Fragment map[string]any
-	Nullable bool
+	GoType    any
+	Fragment  map[string]any
+	Nullable  bool
+	MapValues bool
+}
+
+var openAPIPluginReceiptToAccept = map[string]any{
+	"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
+	"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
 }
 
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
-	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
-	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
-		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
-		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
-	}},
-	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(answerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(askMarkV2Input{}), "snoozed_until"}:           rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "assignee"}:              rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "assignee"}:              rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "components"}:            rawField{GoType: issueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "components"}:            rawField{GoType: issueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "parent"}:                rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "priority"}:              rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "priority"}:              rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "due_date"}:              rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "due_date"}:              rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(createIssueInput{}), "blocked_by"}:            rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(updateIssueInput{}), "blocked_by"}:            rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(createIssueInput{}), "needs"}:                 rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(updateIssueInput{}), "needs"}:                 rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(projectControllerInput{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
-	{reflect.TypeOf(projectControllerInput{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
-	{reflect.TypeOf(jsonArtifactUpload{}), "primary"}:             uploadPrimaryField,
-	{reflect.TypeOf(jsonAgentArtifactUpload{}), "primary"}:        uploadPrimaryField,
-	{reflect.TypeOf(createBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
-		"type": "string",
-		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
-			"key is the Idempotency-Key header and never a body member",
-	}},
-	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
-	{reflect.TypeOf(patchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(patchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(referenceRead{}), "body"}: rawField{Fragment: map[string]any{
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}:                  rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}:      rawField{Fragment: openAPIPluginReceiptToAccept},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "envoy_stored_at"}:             rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: openAPIPluginReceiptToAccept},
+
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:       rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:       rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(askroutes.DeclineAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                      rawField{Fragment: openAPIIssueKey, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "priority"}:                rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                    rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "repo"}:                    rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:      rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}:  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "due_date"}:                rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "blocked_by"}:              rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                  rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(issuekit.CreateIssueInput{}), "needs"}:                   rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                       rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
+	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
+	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
+	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},
 		"description": "the JSON body the single read named by read answers, as its own route " +
@@ -192,11 +219,11 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 
 type itemUnion struct {
 	Key  string
-	Arms map[string]any
+	Arms map[string]reflect.Type
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
 }
 
 var (
@@ -221,11 +248,10 @@ var (
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
 		"description": "an issue priority, P0 to P3. " +
-			"Numeric levels do not order delivery rank. " +
-			"The admission line, the merge window and the next issue follow board rank. " +
-			"The following P0 effects remain until a later change retires them: " +
-			"starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-			"and a holder's resolved level determines which cap counts it.",
+			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+			"and P0 work uses the high model-gateway class. " +
+			"A holder's resolved priority decides which cap counts it and which gateway class it gets.",
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",
@@ -251,53 +277,3 @@ var (
 			"an artifact is made the issue's spec at issue creation and never by an upload",
 	}}
 )
-
-var openAPIMultipartSchema = map[string]any{
-	"type":       "object",
-	"properties": openAPIMultipartProperties,
-	"required":   []any{"file"},
-}
-
-var openAPIMultipartProperties = map[string]any{
-	"file": map[string]any{
-		"type": "string", "format": "binary",
-		"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-	},
-	"name": map[string]any{
-		"type":        "string",
-		"description": "the artifact's name, trimmed",
-	},
-	"summary": map[string]any{
-		"type":        "string",
-		"description": "what this version changed, trimmed",
-	},
-	"actor": map[string]any{
-		"type":        "string",
-		"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-	},
-	"precondition": map[string]any{
-		"type": "string",
-		"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-			"`precondition` field",
-	},
-	contracts.DispatchUploadSourceField: map[string]any{
-		"type": "string",
-		"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-			"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-	},
-}
-
-func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
-	if !writesContent {
-		return openAPIMultipartSchema
-	}
-	properties := maps.Clone(openAPIMultipartProperties)
-	properties["delete_count"] = map[string]any{
-		"type": "integer", "minimum": 0,
-		"description": "the document's count of deletes the file was made at, as the JSON body's " +
-			"`delete_count` field",
-	}
-	schema := maps.Clone(openAPIMultipartSchema)
-	schema["properties"] = properties
-	return schema
-}

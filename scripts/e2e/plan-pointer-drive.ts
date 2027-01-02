@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   readdirSync,
   readFileSync,
@@ -352,9 +353,9 @@ async function compose(runDir: string, daemonModule: string, issue: string): Pro
     { issue, project: projectKey.toLowerCase(), role: "implementer" },
     { daemonModule, ghPath: process.env.LEGION_GH_PATH, systemPrompt: true }
   );
-  const argument = pane.systemPromptArgument ?? "";
-  if (argument === "") fail(`the pane composed from ${daemonModule} carries no system prompt`);
-  writeFileSync(path.join(runDir, "arg.txt"), argument);
+  const promptPath = pane.systemPromptPath;
+  if (!promptPath) fail(`the pane composed from ${daemonModule} carries no system prompt`);
+  copyFileSync(promptPath, path.join(runDir, "prompt.txt"));
 }
 
 function transcripts(runDir: string): string[] {

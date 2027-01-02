@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -53,7 +55,7 @@ func readHeartbeatCounterSamples(met *metrics.Registry) (map[string]int64, error
 		case "RecordWrites":
 			labels = []string{`{term="clean_stop"}`, `{term="unsubscribe"}`, `{term="interest_admin_delete"}`, `{term="role_claim"}`, `{term="edge_prune"}`}
 		case "EdgeSessionWrites":
-			labels = []string{`{kind="renewal"}`, `{kind="gap_mark_set"}`, `{kind="gap_mark_clear"}`}
+			labels = []string{`{kind="renewal"}`, `{kind="gap_mark_set"}`, `{kind="gap_mark_clear"}`, `{kind="elsewhere_mark"}`}
 		}
 		for _, label := range labels {
 			value, err := readTermCounter(text, name, label)

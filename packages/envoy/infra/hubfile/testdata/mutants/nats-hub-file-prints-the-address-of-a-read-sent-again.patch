@@ -1,0 +1,15 @@
+# nats-hub-file-prints-the-address-of-a-read-sent-again: the address is taken from an error of the request itself, and not from one that client-go has wrapped, so a read that was sent again prints it.
+# package: ./infra/internal/kubeclient/
+# must fail: TestAReadThatWasSentAgainDoesNotPrintTheAddress
+--- a/packages/envoy/infra/internal/kubeclient/client.go
++++ b/packages/envoy/infra/internal/kubeclient/client.go
+@@ -43,8 +43,7 @@
+ 	if err == nil || errors.As(err, new(apierrors.APIStatus)) {
+ 		return err
+ 	}
+-	var request *url.Error
+-	if errors.As(err, &request) {
++	if request, plain := err.(*url.Error); plain {
+ 		err = request.Err
+ 	}
+ 	return unanswered{err}

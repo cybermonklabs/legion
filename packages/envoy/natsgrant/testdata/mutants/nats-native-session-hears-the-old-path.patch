@@ -1,0 +1,14 @@
+# nats-native-session-hears-the-old-path: a native session hears the deliver subject of the old path.
+# package: ./natsgrant/
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -25,7 +25,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	view := viewers(sessionID)
++	view := session(sessionID, viewers(sessionID))
+ 	grant.Publish = slices.Concat(grant.Publish, reads.Publish, view.Publish)
+ 	grant.Subscribe = slices.Concat(grant.Subscribe, reads.Subscribe, view.Subscribe)
+ 	return built(grant), nil

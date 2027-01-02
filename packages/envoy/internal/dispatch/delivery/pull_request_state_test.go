@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -352,6 +352,33 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
+func TestAnIssueThatTwoEventsOfOneSecondDisputeIsSettledByAReadOfGitHub(t *testing.T) {
+	t.Parallel()
+	intake := newStateIntake(t)
+	const number = 6476
+	const at = "2026-11-23T21:10:00Z"
+	first, last := seedHeadIssue(t, intake.ctx, intake.pool, number), seedHeadIssue(t, intake.ctx, intake.pool, number+1)
+	want := func(step, issue string, read bool) {
+		t.Helper()
+		row := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
+		if creditedTo(row.IssueKey) != issue || (row.CheckedAt != nil) != read {
+			t.Errorf("after %s #%d is credited to %q, read %t; want %q, read %t", step, number, creditedTo(row.IssueKey), row.CheckedAt != nil, issue, read)
+		}
+	}
+	intake.deliver(number, pullRequestStateEvent(last, "edited", "open", number, at))
+	want("the last edit of the second", last, true)
+	intake.deliver(number, pullRequestStateEvent(last, "labeled", "open", number, at))
+	want("another event of that second with the same title", last, true)
+	intake.deliver(number, pullRequestStateEvent(first, "edited", "open", number, at))
+	want("the first edit of the second, which arrives late", first, false)
+	for _, reads := range []int32{1, 0} {
+		if got := intake.reconcileAnswering(last, "open", at); got != reads {
+			t.Errorf("a pass read #%d %d times, want %d", number, got, reads)
+		}
+		want("the pass", last, true)
+	}
+}
+
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -362,7 +389,10 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
 	}
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
-	intake.deliver(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized := envelopePayload(t, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized["pull_repository_id"], finalized["pull_request_id"] = "31", strconv.Itoa(merged)
+	intake.deliverPayload(merged, finalized)
+	requirePullProviderIDs(t, intake.ctx, intake.pool, "acme/widgets", merged, 31, merged)
 	second := time.Date(2026, 11, 23, 21, 20, 0, 0, time.UTC)
 	readAt := time.Now()
 	for _, pull := range []int{number, merged} {
@@ -449,10 +479,13 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) {
 	t.Parallel()
 	connected := false
-	stop, err := startIntakes(t.Context(), tuningFor(t), func(string) (*bus.Client, error) {
-		connected = true
-		return nil, errors.New("an intake connected with no GitHub App client")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(t.Context(), tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) {
+			connected = true
+			return nil, errors.New("an intake connected with no GitHub App client")
+		},
+		Attributor: NewAttributor(),
+	})
 	if err != nil || connected {
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}

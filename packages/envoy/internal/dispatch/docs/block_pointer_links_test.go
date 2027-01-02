@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -13,9 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,40 +67,6 @@ func updatePointerTargets(t *testing.T, database *store.Store, typeName, attrNam
 		typeName+"/"+attrName, encoded); err != nil {
 		t.Fatalf("seed the %s/%s attribute node: %v", typeName, attrName, err)
 	}
-}
-
-func writeIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
-	t.Helper()
-	ctx := context.Background()
-	var id string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, slug).Scan(&id); err != nil {
-		t.Fatalf("create document %s: %v", slug, err)
-	}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		written, err := service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
-		if err != nil {
-			return err
-		}
-		tx, _ := txFromContext(ctx)
-		if _, err := tx.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, id, written.Markdown); err != nil {
-			return err
-		}
-		_, write, err := service.IndexDocumentReferences(ctx, id, 1, written.Markdown)
-		if err != nil {
-			return err
-		}
-		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
-	}); err != nil {
-		t.Fatalf("write document %s: %v", slug, err)
-	}
-	return id
 }
 
 func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) {
@@ -254,6 +225,45 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	requireLinksTo(t, database, "the attribute gone", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 }
 
+//nolint:paralleltest // it installs pmdoc's process-wide block schema from the store.
+func TestASaveKeepsTheLinksOfAFieldThatANewerBlockSchemaAdds(t *testing.T) {
+	const field = "covers"
+	if _, declared := graphstore.DeclaredLink(field); declared {
+		t.Fatalf("graphstore declares %q, so this test needs the name of a field that no build has", field)
+	}
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	database, service := blockIndexService(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		with added as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select kind, 'requirement/' || $1, supertag, visibility, state,
+			       attributes || jsonb_build_object('name', $1::text, 'store_name', $1::text, 'position', (
+			           select count(*) from graph_nodes where kind = 'attribute' and id like 'requirement/%')), made_at, made_by, source_event
+			from graph_nodes where kind = 'attribute' and id = 'check/serves'
+			returning id
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+		select from_kind, added.id, kind, to_kind, 'requirement', at, who, source_event, legacy_source_seq, asserted
+		from graph_tuples, added where kind = 'attribute_of' and from_id = 'check/serves'`, field); err != nil {
+		t.Fatalf("add %q to the store's block schema: %v", field, err)
+	}
+	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+		t.Fatalf("install the store's block schema: %v", err)
+	}
+	if !slices.Contains(pmdoc.LinkKinds(), field) {
+		t.Fatalf("the installed block schema's link fields are %q, want %q among them", pmdoc.LinkKinds(), field)
+	}
+
+	writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nA requirement.\n:::\n")
+	covering := writeIndexedDocument(t, database, service, "covering",
+		":::requirement{#r2 covers=\"dispatch://CORE-1/artifact/target#b-r1\"}\nA wider requirement.\n:::\n")
+	requireLinksTo(t, database, "a save that uses the field", "CORE-1/target#r1", "covers CORE-1/covering#r2")
+
+	editIndexedDocument(t, service, covering, model.EditOp{Op: "delete", Block: "r2"})
+	requireLinksTo(t, database, "a save without the block", "CORE-1/target#r1")
+}
+
 func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName string, asserted bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -263,7 +273,7 @@ func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName st
 	}
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
-		FromKind: "attribute", FromID: typeName + "/" + attrName, Kind: "attribute_of", ToKind: "supertag", ToID: typeName,
+		FromKind: "attribute", FromID: typeName + "/" + attrName, Kind: graphseedtest.Link("attribute_of"), ToKind: "supertag", ToID: typeName,
 		At: time.Now(), Who: model.Actor{Kind: "system", ID: "block-schema-seed"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
 	}}); err != nil {
 		t.Fatalf("state the attribute_of of %s/%s %t: %v", typeName, attrName, asserted, err)

@@ -1,0 +1,2 @@
+v2 problem v2 ROLE_HOLDERS_CHANGED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#role_holders_changed","title":"Conflict","status":409,"detail":"m","code":"ROLE_HOLDERS_CHANGED","error":"m"}
+v2 v2 ROLE_HOLDERS_CHANGED 409, v1 none	409	application/json	{}	{"code":"ROLE_HOLDERS_CHANGED","error":"m"}

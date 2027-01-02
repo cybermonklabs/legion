@@ -68,18 +68,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
-	t.Helper()
-	rig, tester2 := twoTestingTasks(t)
-	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
-		t.Fatalf("the check after the first read in verifying = %+v, want it open at its first look", check)
-	}
-	return rig, tester2
-}
-
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)
@@ -91,6 +79,16 @@ func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	}
 }
 
+func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
+	t.Helper()
+	rig, tester2 := twoTestingTasks(t)
+	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
+		t.Fatalf("the check after the stored merge opens its check = %+v, want it open at its first look", check)
+	}
+	return rig, tester2
+}
+
 func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)
@@ -100,19 +98,19 @@ func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.
 	lookStartsOn(t, rig, waitRoot, tester2)
 }
 
-func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {
+func TestOnlyTheFailureOfTheClaimTheLooksRunOnClosesTheCheck(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)
 	own := failedClaim(waitRoot, claim.RoleTester)
 	rig.fact(own)
-	if check := rig.check(waitRoot); !check.LookOpen || check.FailedLooks != 0 {
-		t.Fatalf("the check after the failure of the tester's own claim = %+v, want look 1 open and no failed look", check)
+	if check := rig.check(waitRoot); !check.Open() || !check.LookOpen {
+		t.Fatalf("the check after the failure of the tester's own claim = %+v, want it open at look 1", check)
 	}
 	numbered := failedClaim(waitRoot, claim.RoleTester)
 	numbered.Claim = tester2
 	rig.fact(numbered)
-	if check := rig.check(waitRoot); check.LookOpen || check.FailedLooks != 1 {
-		t.Fatalf("the check after the failure of %s = %+v, want look 1 ended, one failed look", tester2, check)
+	if check := rig.check(waitRoot); check.LookOpen || check.Open() || check.Outcome != record.CheckNotRun || check.FailedLooks != 0 {
+		t.Fatalf("the check after the failure of %s = %+v, want it closed as not run, with no failed look counted", tester2, check)
 	}
 }
 
@@ -135,20 +133,22 @@ func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	}
 }
 
-func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
+// A leave other than done keeps the issue's open check and spares the claim its looks run on. A done
+// leave closes the check instead (closeCheckOfARunThatLeft).
+func TestALeaveOtherThanDoneSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := twoTestingTasksUnder(t)
-	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
+	takeMergeAndOpenCheck(t, rig, waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V",
+		StatusChanged: true})
 	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Task != "a" {
-		t.Fatalf("the check after the child's close = %+v, want it open on task a", check)
+		t.Fatalf("the check after the child's backlog = %+v, want it open on task a", check)
 	}
 	lookStartsOn(t, rig, waitChild, tester2)
 	for _, op := range []string{"issue_close", "end_session"} {
 		for _, row := range superviseRowsOf(t, rig.pool, waitChild, op) {
 			if got, err := row.ClaimOf("legion", waitChild); err == nil && got == tester2 {
-				t.Fatalf("the child's close queued a %s of %s, the claim the check's looks run on", op, tester2)
+				t.Fatalf("the child's backlog queued a %s of %s, the claim the check's looks run on", op, tester2)
 			}
 		}
 	}

@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+exports_files(
+    ["golangci.go"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
 go_library(
     name = "tools",
     srcs = [
@@ -75,6 +80,36 @@ _LINT_CASES = [
     "TestTscRunDiscoversOnlyProgramsMissingFromThatSidesPlanDiscovery",
 ]
 
+# The cases left to tools_test run as two parts split by file, so that each takes about half of
+# their time on a loaded machine: those of exec_test.go, markdownlint_test.go and
+# shellcheck_test.go run in tools_exec_test, and tools_test runs the rest.
+_EXEC_CASES = [
+    "TestCaptureTailMatchesLastLines",
+    "TestCaptureTailPreservesTheWritePosition",
+    "TestCommandAddsItsEnvironment",
+    "TestCommandGivesTheChildRegularFiles",
+    "TestCommandPastItsContextIsTheContextsError",
+    "TestCommandPastItsContextKeepsStandardOutput",
+    "TestCommandPastItsContextNamesItselfAndWhatItWrote",
+    "TestCommandReturnsItsOutputsAndExitStatus",
+    "TestCommandThatCannotStartIsAnError",
+    "TestCommandWhoseContextEndedBeforeItStartedSaysSo",
+    "TestIntegrationCommandKeepsAllOfBunsOutputAtExit",
+    "TestLastLinesKeepsTheTail",
+    "TestMarkdownlintCopiesOnlyTheLintedFiles",
+    "TestMarkdownlintExit2IsUnreadable",
+    "TestMarkdownlintMalformedOutputIsUnreadable",
+    "TestMarkdownlintParsesJSON",
+    "TestShellCheckEachParseReadsEachFilesStatus",
+    "TestShellCheckExit3IsUnreadable",
+    "TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit",
+    "TestShellCheckLoopRunsOneProcessPerFile",
+    "TestShellCheckOutputThatDoesNotParseIsUnreadable",
+    "TestShellCheckParsesJSON1",
+    "TestShellCheckVersionIsItsVersionLine",
+    "TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin",
+]
+
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
@@ -87,6 +122,7 @@ go_test(
         "env_test.go",
         "exec_linux_test.go",
         "exec_test.go",
+        "golangci_test.go",
         "knip_test.go",
         "markdownlint_test.go",
         "ryl_test.go",
@@ -99,7 +135,7 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")|(" + anchored(_JS_CASES + _LINT_CASES) + ")"],  # keep
+    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")|(" + anchored(_JS_CASES + _LINT_CASES + _EXEC_CASES) + ")"],  # keep
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
@@ -115,11 +151,13 @@ go_test(
         "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
+        "go",
         "node",
         "shellcheck",
         "sqruff",
@@ -179,6 +217,18 @@ go_test_part(
     tools = [
         "shellcheck",
         "sqruff",
+        "tar",
+    ],
+)
+
+go_test_part(
+    name = "tools_exec_test",
+    of = "tools_test",
+    args = ["-test.run=" + anchored(_EXEC_CASES)],
+    shared = True,
+    tools = [
+        "bun",
+        "shellcheck",
         "tar",
     ],
 )

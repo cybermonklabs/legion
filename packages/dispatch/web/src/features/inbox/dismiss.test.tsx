@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "@legion/contracts";
 import {
   QueryClient,
   QueryClientProvider,
@@ -6,32 +7,31 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { lateEndings } from "../../__tests__/late-endings";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
 } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -40,6 +40,7 @@ import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -54,6 +55,8 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+inPhoneLayoutByDefault();
+
 const SEEN = { version: replyRow("c1").version };
 
 const restores: { mockRestore: () => void }[] = [];
@@ -62,6 +65,10 @@ afterEach(() => {
   cleanup();
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
+
+async function pressBar(user: UserEvent, name: string): Promise<void> {
+  await user.click((await selectionActions(user, name)).getByRole("button", { name }));
+}
 
 function seeded(
   rows: readonly MyReplyRow[],
@@ -392,10 +399,13 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("below 1280 px a dismiss refused from the reading view's head is said where the reader is", async () => {
+test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -412,7 +422,7 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-test("below 1280 px a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
+test("below the split width a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
@@ -444,7 +454,7 @@ test("below 1280 px a keyboard Dismiss in the reading view gives the focus to th
   }
 });
 
-test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
+test("below the split width a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -473,7 +483,7 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   }
 });
 
-test("below 1280 px `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+test("below the split width `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
@@ -540,7 +550,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -668,7 +678,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -948,12 +958,12 @@ test.each([
 test.each([
   {
     hasNext: true,
-    title: "below 1280 px `e` in the reading view keeps the focus in the view it moves to",
+    title: "below the split width `e` in the reading view keeps the focus in the view it moves to",
   },
   {
     hasNext: false,
     title:
-      "below 1280 px `e` in the reading view of the last thread keeps the focus off the page body",
+      "below the split width `e` in the reading view of the last thread keeps the focus off the page body",
   },
 ])("$title", async ({ hasNext }) => {
   const user = userEvent.setup();
@@ -1002,7 +1012,7 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
+  const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(
     (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
   );
   await user.click(asksMark as HTMLElement);
@@ -1054,7 +1064,7 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
@@ -1084,10 +1094,10 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -1129,9 +1139,9 @@ async function moveAllToInbox(
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
   await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
   const typed = byType.mock.calls[0];
   return typed === undefined
@@ -1216,9 +1226,9 @@ test("Select all in Done under Threads sends all three server types", async () =
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -1252,9 +1262,9 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
@@ -1270,7 +1280,7 @@ const testWindow = window as unknown as {
 };
 
 test.each([
-  ["a card, below the reading column's width", undefined],
+  ["a short row, in the phone layout", undefined],
   ["a short row, beside the reading column", 1440],
 ] as const)(
   "a thread row drawn as %s reads a deleted root as deleted and marks an edited one",
@@ -1314,93 +1324,157 @@ test.each([
       expect(standing.textContent).not.toContain("edited");
       expect(standing.querySelector("[data-post-deleted]")).toBeNull();
     } finally {
+      cleanup();
       testWindow.happyDOM.setViewport({ width: was });
     }
   }
 );
 
-test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([replyRow("c1"), replyRow("c9")]);
-  renderInbox(client);
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the dismissal of 1 thread", "made", {
-        anew: "Dismissing it again sends a new write.",
-      })
+test.each(lateEndings)(
+  "a dismissal %s says it may have been made, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    client.clear();
+    const client = seeded([replyRow("c1"), replyRow("c9")]);
+    renderInbox(client);
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(threadsRead([replyRow("c9")]));
+      await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the dismissal of 1 thread", "made", {
+          anew: "Dismissing it again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
   }
-});
+);
 
-test("a move back to the Inbox the reader stopped says it may have been made", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [
-      threadsRead([
-        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
-        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
-      ]),
-    ],
+test.each(lateEndings)(
+  "a move back to the Inbox %s says it may have been made",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+    );
+    const client = seeded([]);
+    client.setQueryData(dismissedThreadsQuery().queryKey, {
+      pageParams: [undefined],
+      pages: [
+        threadsRead([
+          replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+          replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+        ]),
+      ],
+    });
+    renderInbox(client, "/?show=done");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(
+        threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })])
+      );
+      await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
+          anew: "Moving it back again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);
+
+test.each(lateEndings)(
+  "a bulk snooze %s says it may have been saved, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    const snoozes = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
+    );
+    restores.push(snoozes);
+    const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
+    const client = seeded([], [ask]);
+    renderInbox(client);
+    try {
+      await screen.findByText("Which approach?");
+      const user = userEvent.setup();
+      const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
+      await user.click(asksMark as HTMLElement);
+      await screen.findByText("1 selected");
+      jest.useFakeTimers();
+      const picker = screen.getByLabelText("Snooze selected asks");
+      await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
+      await end(client, snoozes);
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toBe(
+          stoppedWriteNote("the snooze of 1 of 1", "saved", {
+            anew: "It stays marked, and the next pick snoozes it as a new write.",
+            stopped,
+          })
+        )
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);
+
+test("a bulk snooze whose asks may each have been saved counts the answers it does not name", async () => {
+  const lost = new Set<string>();
+  const snoozes = answerAskSnoozes().mockImplementation((id, body, bounds) => {
+    const path = `/api/v2/me/marks/ask/${id}`;
+    bounds.sent?.({ body, method: "PATCH", path });
+    const again = lost.has(id);
+    lost.add(id);
+    return Promise.reject(
+      again
+        ? refusedNamingNoKey(403, "FORBIDDEN", `no access to ${id}`)
+        : new NetworkError(path, new TypeError("Failed to fetch"))
+    );
   });
-  renderInbox(client, "/?show=done");
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
-        anew: "Moving it back again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    client.clear();
-  }
-});
-
-test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
-  const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
-  );
   restores.push(snoozes);
-  const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
-  const client = seeded([], [ask]);
+  const asks = [
+    issueAsk({ id: "ask-1", question: "Which approach?" }),
+    issueAsk({ id: "ask-2", question: "Which name?" }),
+  ];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue(asks));
+  const client = seeded([], asks);
   renderInbox(client);
   try {
-    await screen.findByText("Which approach?");
+    await screen.findByText("Which name?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
-    await user.click(asksMark as HTMLElement);
-    await screen.findByText("1 selected");
+    for (const mark of document.querySelectorAll<HTMLElement>(
+      '[data-inbox-row] [role="checkbox"]'
+    )) {
+      await user.click(mark);
+    }
+    await screen.findByText("2 selected");
     jest.useFakeTimers();
     const picker = screen.getByLabelText("Snooze selected asks");
     await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
-    await stopTheLateWrite(client);
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe(
-        stoppedWriteNote("the snooze of 1 of 1", "saved", {
-          anew: "It stays marked, and the next pick snoozes it as a new write.",
-        })
-      )
+    await tick(5_000);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed the snooze of 2 of 2: it may have been saved. " +
+        'Dispatch\'s last answer: "no access to ask-1". Dispatch gave 1 other answer too. ' +
+        "They stay marked, and the next pick snoozes them as a new write."
     );
   } finally {
     realClock();

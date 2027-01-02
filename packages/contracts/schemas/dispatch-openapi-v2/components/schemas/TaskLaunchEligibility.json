@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "eligible": {
+      "type": "boolean"
+    },
+    "task_text": {
+      "$ref": "#/components/schemas/SavedTaskText",
+      "description": "When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."
+    }
+  },
+  "required": [
+    "eligible"
+  ],
+  "type": "object"
+}

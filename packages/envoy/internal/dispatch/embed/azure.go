@@ -1,21 +1,18 @@
 package embed
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The route and api-version AzureClient posts to, held here alone because INFRA-399's live probe
@@ -41,11 +38,8 @@ const (
 	// azureRequestTimeout bounds one Embed call, sign-in included, for every caller: a live
 	// search's query embedding and the embedding queue's background calls alike. The queue also
 	// ends each of its own calls at the same 60 s through the call's context (embedqueue's
-	// callBound), whatever the place, and renews its claim on the rows a call carries first when
-	// the call could otherwise outlive it, so a hung background call never outlives that claim.
+	// callBound), whatever the place.
 	azureRequestTimeout = 60 * time.Second
-	// azureErrorBodyLimit bounds how much of a failed response is read for its error code.
-	azureErrorBodyLimit = 64 << 10
 	// azureResponseBodyLimit bounds how much of a successful response Embed decodes. The largest
 	// answer is azureMaxBatchTexts vectors of Dimension floats: 96 x 1536 floats at up to about 25
 	// JSON bytes each is under 4 MB, so 16 MiB is generous for any answer Azure means, and a body
@@ -53,77 +47,61 @@ const (
 	azureResponseBodyLimit = 16 << 20
 )
 
-// TokenSource hands AzureClient a bearer token for each call. EntraTokenSource is the one
-// Dispatch uses; it caches, so calling Token once per Embed costs nothing between exchanges.
-type TokenSource interface {
-	Token(ctx context.Context) (string, error)
-}
+var errAzureCallPanicked = errors.New("embed: azure call panicked")
 
-// AzureConfig configures an AzureClient. Exactly one of APIKey and Tokens is set.
+// AzureConfig configures an AzureClient. Endpoint, APIKey, Tokens and HTTPClient are the
+// azurefoundry.Config of its Poster.
 type AzureConfig struct {
-	// Endpoint is the absolute base URL the route is appended to.
 	Endpoint string
 	// Deployment is the Azure deployment's name, sent as the request's model.
 	Deployment string
 	// TokensPerMinute is the deployment's quota; background work gets two thirds of it.
 	TokensPerMinute int
-	// APIKey is the key form of credential, sent as the api-key header.
-	APIKey string
-	// Tokens is the keyless form of credential, each token sent as a bearer.
-	Tokens TokenSource
-	// HTTPClient replaces http.DefaultClient; a test injects one. It is never mutated: the
-	// client this one calls on is a copy of it that refuses redirects (redirects.Refused).
-	HTTPClient *http.Client
+	APIKey          string
+	Tokens          azurefoundry.TokenSource
+	HTTPClient      *http.Client
+	// Clock is what the client times each call on, for the CallLog that lists it and its host's
+	// idle time (endpointActivity); nil is clock.Real().
+	Clock CallClock
 }
 
 // AzureClient calls Cohere Embed v4 deployed on Azure AI Foundry, over plain net/http: one POST
 // per batch does not need the Azure SDK.
 type AzureClient struct {
-	// endpoint is the configured endpoint, and url the route the client posts to; a transport
-	// failure is printed through redact.CauseAt over both.
-	endpoint   string
-	url        string
-	identity   string
-	deployment string
-	limits     Limits
-	apiKey     string
-	tokens     TokenSource
-	http       *http.Client
+	poster         *azurefoundry.Poster
+	identity       string
+	deployment     string
+	callDeployment string
+	limits         Limits
+	activity       *endpointActivity
 }
 
-// NewAzure checks cfg's shape and returns an AzureClient; it makes no call, so a model service
-// that is down at boot never refuses boot. It does not require https: the boot settings refuse a
-// plain-http endpoint, and a test points this client at a local http server.
+// NewAzure checks cfg's shape, as azurefoundry.New does, and returns an AzureClient; it makes no call.
 func NewAzure(cfg AzureConfig) (*AzureClient, error) {
-	endpoint, err := url.Parse(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("embed: azure endpoint: %w", err)
-	}
-	if !endpoint.IsAbs() || endpoint.Host == "" {
-		return nil, errors.New("embed: azure endpoint must be an absolute URL with a host")
-	}
-	if endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return nil, errors.New("embed: azure endpoint must carry no query or fragment: the route is appended to it")
-	}
 	if cfg.Deployment == "" {
 		return nil, errors.New("embed: azure needs a deployment name")
 	}
 	if cfg.TokensPerMinute <= 0 {
 		return nil, errors.New("embed: azure needs a positive tokens-per-minute quota")
 	}
-	if (cfg.APIKey == "") == (cfg.Tokens == nil) {
-		return nil, errors.New("embed: azure needs exactly one credential: an API key or a token source")
+	poster, err := azurefoundry.New(azurefoundry.Config{
+		Name:        "embed: azure embeddings",
+		Endpoint:    cfg.Endpoint,
+		Route:       azureEmbeddingsRoute,
+		Query:       url.Values{"api-version": {azureAPIVersion}},
+		APIKey:      cfg.APIKey,
+		Tokens:      cfg.Tokens,
+		HTTPClient:  cfg.HTTPClient,
+		AnswerLimit: azureResponseBodyLimit,
+	})
+	if err != nil {
+		return nil, err
 	}
-	client := redirects.Refused(cmp.Or(cfg.HTTPClient, http.DefaultClient))
-	target := *endpoint
-	target.Path = strings.TrimRight(endpoint.Path, "/") + azureEmbeddingsRoute
-	target.RawPath = ""
-	target.RawQuery = url.Values{"api-version": {azureAPIVersion}}.Encode()
 	return &AzureClient{
-		endpoint:   cfg.Endpoint,
-		url:        target.String(),
-		identity:   azureIdentityPrefix + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
-		deployment: cfg.Deployment,
+		poster:         poster,
+		identity:       azureIdentityPrefix + poster.Host() + "/" + cfg.Deployment,
+		deployment:     cfg.Deployment,
+		callDeployment: callDeploymentOf(cfg.Deployment),
 		limits: Limits{
 			MaxBatchTexts: azureMaxBatchTexts,
 			MaxBatchBytes: azureMaxBatchBytes,
@@ -134,10 +112,25 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 			// 429, which the queue treats as a throttle and retries. That is accepted.
 			BackgroundTokensPerMinute: max(cfg.TokensPerMinute*2/3, 1),
 		},
-		apiKey: cfg.APIKey,
-		tokens: cfg.Tokens,
-		http:   client,
+		activity: &endpointActivity{clock: cmp.Or[CallClock](cfg.Clock, clock.Real())},
 	}, nil
+}
+
+// ForDeployment is c calling deployment in place of its own: the same endpoint, credential, HTTP
+// client and clock, and the same record of the host's calls, so a call of either counts in the
+// other's idle time. Its identity names deployment, and its Limits are c's. Search sends a query's
+// second call through one (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT).
+func (c *AzureClient) ForDeployment(deployment string) *AzureClient {
+	other := *c
+	other.deployment = deployment
+	other.callDeployment = callDeploymentOf(deployment)
+	other.identity = azureIdentityPrefix + c.poster.Host() + "/" + deployment
+	return &other
+}
+
+func callDeploymentOf(deployment string) string {
+	cut, _ := text.HeadBytes(text.StorableReplacement(deployment), CallDeploymentMax)
+	return cut
 }
 
 // Identity is "azure:<endpoint host>/<deployment>": the place belongs in the identity, so a
@@ -163,12 +156,6 @@ type azureEmbedResponse struct {
 	} `json:"data"`
 }
 
-type azureErrorResponse struct {
-	Error struct {
-		Code string `json:"code"`
-	} `json:"error"`
-}
-
 // azureInputType maps this package's InputType (Bedrock's names) to Azure's.
 func azureInputType(inputType InputType) (string, error) {
 	switch inputType {
@@ -188,16 +175,23 @@ func azureInputType(inputType InputType) (string, error) {
 // time while ctx was live (timedOut: azureRequestTimeout, or the HTTP client's own timeout, its
 // sign-in included). A failed status names the HTTP status and Azure's error code, and no failure
 // names the texts or the credential.
+//
+// Each call it posts counts in its host's record (endpointActivity), and is listed in the CallLog
+// ctx carries, if any, with the routing headers of Azure's answer; a call that failed to sign in
+// posted nothing, and is neither.
 func (c *AzureClient) Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
-	vectors, err := c.embed(ctx, texts, inputType)
+	payload, err := c.embedRequest(texts, inputType)
+	if err != nil || payload == nil {
+		return nil, err
+	}
+	vectors, err := c.send(ctx, payload, len(texts))
 	if timedOut(ctx, err) {
 		return nil, &outageError{err: err}
 	}
 	return vectors, err
 }
 
-// embed is Embed but for marking a call that ran out of time.
-func (c *AzureClient) embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
+func (c *AzureClient) embedRequest(texts []string, inputType InputType) (*azureEmbedRequest, error) {
 	bounded, err := boundBatch(texts, azureMaxBatchTexts)
 	if err != nil || bounded == nil {
 		return nil, err
@@ -206,77 +200,78 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(azureEmbedRequest{
+	return &azureEmbedRequest{
 		Model:          c.deployment,
 		Input:          bounded,
 		InputType:      azureType,
 		Dimensions:     Dimension,
 		EncodingFormat: "float",
-	})
-	if err != nil {
-		return nil, fmt.Errorf("embed: encode request: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, azureRequestTimeout)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("embed: azure build request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	if c.tokens != nil {
-		token, err := c.tokens.Token(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("embed: azure sign-in: %w", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-	} else {
-		request.Header.Set("api-key", c.apiKey)
-	}
-	response, err := c.http.Do(request)
-	if err != nil {
-		// net/http's error quotes the request URL with only a password masked. CauseAt prints the
-		// failure without that quote: its own text when the endpoint is a clean http(s) URL and the
-		// URL net/http names is this client's own (a refused dial's address, a TLS failure's x509
-		// cause), and its class alone otherwise, a redirect's target or an endpoint holding a
-		// credential among them (boot refuses one).
-		return nil, fmt.Errorf("embed: azure embeddings: %w", redact.CauseAt(err, c.endpoint, c.url))
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, azureStatusError(response)
-	}
-	// One byte past the cap is read, so a body that fills the cap exactly is told apart from one
-	// that runs past it, which is refused rather than decoded as far as the cap allows.
-	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
-	var decoded azureEmbedResponse
-	decodeErr := json.NewDecoder(limited).Decode(&decoded)
-	if limited.N == 0 {
-		return nil, fmt.Errorf("embed: azure response exceeds %d bytes", azureResponseBodyLimit)
-	}
-	if decodeErr != nil {
-		return nil, fmt.Errorf("embed: azure decode response: %w", decodeErr)
-	}
-	return placeAzureVectors(decoded, len(texts))
+	}, nil
 }
 
-// azureStatusError describes a non-2xx answer by its status and Azure's error code, and marks a
-// throttle (azureThrottled) for IsThrottled and any other outage status (httpoutage.Is: a 408, or a
-// 5xx but the 503) for IsOutage: Azure failing to answer now, which unlike a throttle may be one
-// text Azure fails on every time, so it stays a failure embedqueue bisects and confirms with its
-// canary.
-func azureStatusError(response *http.Response) error {
-	var decoded azureErrorResponse
-	body, _ := io.ReadAll(io.LimitReader(response.Body, azureErrorBodyLimit))
-	_ = json.Unmarshal(body, &decoded)
-	err := fmt.Errorf("embed: azure embeddings: HTTP %s", response.Status)
-	if decoded.Error.Code != "" {
-		err = fmt.Errorf("embed: azure embeddings: HTTP %s, error code %q", response.Status, decoded.Error.Code)
+func (c *AzureClient) send(ctx context.Context, payload *azureEmbedRequest, n int) (vectors [][]float32, err error) {
+	bounded, cancel := context.WithTimeout(ctx, azureRequestTimeout)
+	defer cancel()
+	request, err := c.poster.Request(bounded, payload)
+	if err != nil {
+		return nil, err
 	}
+	call := c.begin(ctx)
+	var header http.Header
+	err = errAzureCallPanicked
+	defer func() { call.end(ctx, err, header) }()
+	var decoded azureEmbedResponse
+	header, failed := c.poster.Do(request, &decoded)
+	if failed != nil {
+		return nil, azureMarked(failed)
+	}
+	return placeAzureVectors(decoded, n)
+}
+
+type azureCall struct {
+	client  *AzureClient
+	log     *CallLog
+	at      int
+	started time.Time
+}
+
+func (c *AzureClient) begin(ctx context.Context) azureCall {
+	log := callLogOf(ctx)
+	started, at := c.activity.begin(log, c.callDeployment)
+	if slot := callSlotOf(ctx); slot != nil && log != nil {
+		slot.at = at
+	}
+	return azureCall{client: c, log: log, at: at, started: started}
+}
+
+func (call azureCall) end(ctx context.Context, err error, header http.Header) {
+	ended := call.client.activity.end()
+	if call.log != nil {
+		headers, others := callHeadersOf(header)
+		call.log.end(call.at, ended.Sub(call.started), callOutcome(ctx, err), headers, others)
+	}
+}
+
+func callOutcome(ctx context.Context, err error) string {
 	switch {
-	case azureThrottled(response.StatusCode):
+	case err == nil:
+		return CallOK
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || timedOut(ctx, err):
+		return CallTimedOut
+	case ctx.Err() != nil:
+		return CallCanceled
+	}
+	return CallFailed
+}
+
+func azureMarked(err error) error {
+	var failed *azurefoundry.Error
+	switch {
+	case !errors.As(err, &failed) || failed.Kind != azurefoundry.KindHTTP:
+		return err
+	case azureThrottled(failed.Status):
 		return &throttleError{err: err}
-	case httpoutage.Is(response.StatusCode):
+	case httpoutage.Is(failed.Status):
 		return &outageError{err: err}
 	}
 	return err

@@ -7,12 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -22,9 +26,12 @@ const (
 	DefaultEntraScope     = "https://cognitiveservices.azure.com/.default"
 	entraAssertionType    = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 	entraRefreshMargin    = 5 * time.Minute
+	entraUseMargin        = 30 * time.Second
 	entraExchangeTimeout  = 30 * time.Second
 	entraResponseLimit    = 64 << 10
 )
+
+const entraRefreshFailedLine = "dispatch: the refresh of the model service's Entra token failed; the token it was to replace is still used"
 
 type EntraConfig struct {
 	TenantID   string
@@ -35,6 +42,8 @@ type EntraConfig struct {
 	HTTPClient *http.Client
 }
 
+// EntraTokenSource signs in to Entra with a workload's federated token and keeps the access token
+// until it expires.
 type EntraTokenSource struct {
 	tokenURL  string
 	clientID  string
@@ -43,9 +52,11 @@ type EntraTokenSource struct {
 	http      *http.Client
 	now       func() time.Time
 
-	slot    chan struct{}
+	mu      sync.Mutex
 	token   string
 	expires time.Time
+
+	exchanges singleflight.Group
 }
 
 func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
@@ -68,26 +79,52 @@ func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
 		scope:     cfg.Scope,
 		http:      client,
 		now:       time.Now,
-		slot:      make(chan struct{}, 1),
 	}, nil
 }
 
+// Token answers the token it holds while that token has over 30 s left, and in the token's last five
+// minutes starts a refresh beside that answer. With less left it waits for an exchange, or until ctx
+// ends. One exchange runs at a time, for every caller. It runs under a bound of its own (30 s) and
+// not under ctx, so a caller that leaves does not end it, and the next caller gets its token.
 func (s *EntraTokenSource) Token(ctx context.Context) (string, error) {
+	token, left := s.held()
+	if left > entraRefreshMargin {
+		return token, nil
+	}
+	exchanged := s.startExchange(ctx)
+	if left > entraUseMargin {
+		return token, nil
+	}
 	select {
-	case s.slot <- struct{}{}:
+	case result := <-exchanged:
+		return result.Val.(string), result.Err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	defer func() { <-s.slot }()
-	if s.token != "" && s.now().Before(s.expires.Add(-entraRefreshMargin)) {
-		return s.token, nil
-	}
-	token, lifetime, err := s.exchange(ctx)
-	if err != nil {
-		return "", err
-	}
-	s.token, s.expires = token, s.now().Add(lifetime)
-	return token, nil
+}
+
+func (s *EntraTokenSource) held() (string, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.token, s.expires.Sub(s.now())
+}
+
+func (s *EntraTokenSource) startExchange(ctx context.Context) <-chan singleflight.Result {
+	asked := s.now()
+	return s.exchanges.DoChan("", func() (any, error) {
+		if token, left := s.held(); left > entraRefreshMargin {
+			return token, nil
+		}
+		token, lifetime, err := s.exchange(context.WithoutCancel(ctx))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err == nil {
+			s.token, s.expires = token, asked.Add(lifetime)
+		} else if s.expires.Sub(asked) > entraUseMargin {
+			slog.Warn(entraRefreshFailedLine, "error", err)
+		}
+		return token, err
+	})
 }
 
 type entraTokenResponse struct {

@@ -2,13 +2,21 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "agentstreamtest",
-    srcs = ["agentstreamtest.go"],
+    testonly = True,
+    srcs = [
+        "agentstreamtest.go",
+        "sets.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

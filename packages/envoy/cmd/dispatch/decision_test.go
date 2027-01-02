@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,39 +22,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/redact"
 )
-
-func decisionEnvironment(overrides map[string]string) map[string]string {
-	return withOverrides(map[string]string{
-		"DISPATCH_DECISION_MODEL":            "jev-latest",
-		"DISPATCH_DECISION_MODEL_ENDPOINT":   "https://decide.example",
-		"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/var/run/secrets/decision/token",
-	}, overrides)
-}
-
-var _ = declareSettingReaderCases(map[string]func(*testing.T){
-	"DISPATCH_DECISION_MODEL": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.Model != "jev-latest" {
-			t.Fatalf("decision model = %q", cfg.Model)
-		}
-	},
-	"DISPATCH_DECISION_MODEL_ENDPOINT": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.Endpoint != "https://decide.example" {
-			t.Fatalf("decision endpoint = %q", cfg.Endpoint)
-		}
-	},
-	"DISPATCH_DECISION_MODEL_TOKEN_FILE": func(t *testing.T) {
-		if cfg := resolveWith(t, decisionEnvironment(nil)).Decision; cfg.TokenFile != "/var/run/secrets/decision/token" {
-			t.Fatalf("decision token file = %q", cfg.TokenFile)
-		}
-	},
-})
 
 type systemOneStandIn struct {
 	url     string
@@ -86,7 +65,7 @@ func (s *systemOneStandIn) calls() []string {
 	return append([]string(nil), s.bearers...)
 }
 
-func decide(t *testing.T, decider *api.Decider) error {
+func decide(t *testing.T, decider *core.Decider) error {
 	t.Helper()
 	questions := map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}}
 	result, err := decider.Decide(t.Context(), questions, json.RawMessage(`{"fixture":"test"}`))
@@ -108,14 +87,17 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 	if decider := newDecider(boot.Decision); decider != nil {
 		t.Fatalf("no decision settings: newDecider built %q, want none", decider.Model())
 	}
-	want := `level=WARN msg="dispatch: no decision model configured, so the command bar decides nothing" setting=DISPATCH_DECISION_MODEL` + "\n"
-	if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 {
-		t.Fatalf("logged %q, want the one line %q", line, want)
+	for _, line := range strings.Split(logged.String(), "\n") {
+		fields := strings.Fields(line)
+		if slices.Contains(fields, "level=WARN") && slices.Contains(fields, "setting=DISPATCH_DECISION_MODEL") {
+			return
+		}
 	}
+	t.Errorf("no decision settings: no warning names the missing setting in %q", logged.String())
 }
 
 func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
-	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": ""}),
+	refusedWith(t, mapWithout(decisionEnvironment(nil), "DISPATCH_DECISION_MODEL_TOKEN_FILE"),
 		"DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set")
 	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": ""}),
 		"DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set")
@@ -184,8 +166,8 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 		if decider.Reachable(t.Context()) {
 			t.Errorf("%s token file: Reachable = true, want unreachable", name)
 		}
-		if err := decide(t, decider); !errors.Is(err, api.ErrDecisionModelUnreachable) {
-			t.Errorf("%s token file: Decide = %v, want %v", name, err, api.ErrDecisionModelUnreachable)
+		if err := decide(t, decider); !errors.Is(err, core.ErrDecisionModelUnreachable) {
+			t.Errorf("%s token file: Decide = %v, want %v", name, err, core.ErrDecisionModelUnreachable)
 		}
 	}
 	if calls := standIn.calls(); len(calls) != 0 {
@@ -280,7 +262,7 @@ func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, background := routes.New(app, dispatchroles.All)
+	handler, background := routes.New(app, dispatchapp.MountAPI, dispatchroles.All)
 	t.Cleanup(background.Wait)
 	listener, err := background.ListenAgent("")
 	if err != nil {

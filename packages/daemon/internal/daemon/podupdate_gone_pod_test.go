@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -63,8 +64,10 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	if sent := promptsOf(conn, held); len(sent) == 0 {
 		t.Fatalf("the implementer was sent %+v once its round ended, want the task the round held back", conn.Prompts())
 	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Errorf("the issue was written %q; the one member of the round had answered before its pod went", messages)
+	// The round asked no role to push, so the issue is told that the member, which registered in the
+	// pod that went, may have lost what it had not pushed.
+	if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], string(implementer)) {
+		t.Errorf("the issue was written %q, want one notice naming the implementer of the round over the pod that went", messages)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -80,6 +83,83 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 		t.Errorf("the next sweep recorded in a round %v and waiting on the open-round limit %v, want %s in its round and %s waiting for its own over the pod in its place",
 			rounds.InRound, rounds.WaitingOnMaxOpenRounds, waiting, podUpdateIssue)
 	}
+}
+
+// waitsForThePod ends the role's process and refuses its next start with a wait for the round of the pod, until let is called.
+func (r *podUpdateRig) waitsForThePod(role claim.Role) (let func()) {
+	r.t.Helper()
+	token := r.tokens[role]
+	var goes atomic.Bool
+	r.rt.OnResume = func(context.Context) error {
+		resumes := r.rt.CallsOf("Resume")
+		if spec := resumes[len(resumes)-1].Spec; spec.Claim == token && !goes.Load() {
+			return awaitingRound(token, podUpdatePod, spec.Generation)
+		}
+		return nil
+	}
+	r.diesRefused(role)
+	return func() { goes.Store(true) }
+}
+
+// TestTheEndOfARoundWhosePodWasReplacedFromOutsideNamesTheMemberThatWaitsForIt has one member of the round wait for the pod
+// that went, while the other is back in the new pod. Both ran in the pod that went and can have lost work there.
+func TestTheEndOfARoundWhosePodWasReplacedFromOutsideNamesTheMemberThatWaitsForIt(t *testing.T) {
+	t.Parallel()
+	const waiting, back = claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(waiting), readyWorker(back))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(waiting, podUpdateRound)
+	rig.awaitRound(back, podUpdateRound)
+	let := rig.waitsForThePod(waiting)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdateReplacementPod)
+	rig.displacedInto(back, podUpdateReplacementPod)
+	rig.drifts()
+	if w, b := rig.claimOf(waiting).UpdateRound, rig.claimOf(back).UpdateRound; w != podUpdateRound || b != podUpdateRound {
+		t.Fatalf("premise: the waiting member is in round %q and the one in the new pod in %q, want both in %s", w, b, podUpdateRound)
+	}
+	rig.intoPod(waiting, podUpdateReplacementPod)
+	let()
+
+	for _, role := range []claim.Role{waiting, back} {
+		rig.awaitSwept(role, "its round over the pod that went to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
+	rig.awaitClaim(waiting, "its start in the new pod", func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
+	rig.settleAll()
+	messages := rig.messages()
+	if len(messages) != 1 || !strings.Contains(messages[0], string(rig.tokens[waiting])) || !strings.Contains(messages[0], string(rig.tokens[back])) {
+		t.Fatalf("the issue was written %q, want one message that names both members of the round, %s and %s", messages, rig.tokens[waiting], rig.tokens[back])
+	}
+}
+
+// TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord has the launch of a worker outside the round replace
+// the pod that the round's only member waits for. The record of that replacement is finished with the round.
+func TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord(t *testing.T) {
+	t.Parallel()
+	const waiting, launching = claim.RoleImplementer, claim.RoleTester
+	member := readyWorker(waiting)
+	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, true
+	rig := newPodUpdateRig(t, member, queuedRole(launching))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	let := rig.waitsForThePod(waiting)
+	rig.intoRoundPod(launching)
+	rig.handle(launching, rig.lookStart(launching))
+	pod := podOf(rig.claimOf(launching).Locator)
+	if records, round := rig.replacementRecords(), rig.claimOf(launching).UpdateRound; pod == "" || pod == podUpdatePod || records != 1 || round != "" {
+		t.Fatalf("premise: the launch came up in pod %q in round %q and left %d records of a replacement, want a new pod, no round and one record", pod, round, records)
+	}
+	rig.registerInto(launching, pod)
+	rig.intoPod(waiting, pod)
+	let()
+
+	rig.awaitSwept(waiting, "its round over the replaced pod to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.tick()
+	rig.tick()
+	rig.settleAll()
+	if records := rig.replacementRecords(); records != 0 {
+		t.Fatalf("%d records of the launch's replacement stand after its round ended, want none", records)
+	}
+	wantRoundPodEnd(t, rig, "atLaunch")
 }
 
 func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
@@ -151,7 +231,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
+func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -171,19 +251,37 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 		t.Fatalf("the implementer's claim records round %q after the five sweeps, want %s: its machine is relaunching and has not taken the end",
 			round, podUpdateRound)
 	}
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times over five sweeps, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 
 	release()
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
 		t.Errorf("the implementer is in round %q once its machine took what was posted to it, want none", c.UpdateRound)
 	}
+}
+
+// wantRoundGone checks the end of a round whose pod went. The round asks no role to push, so each
+// worker of the round in the pod is told lost, whatever it answered; with none, nothing is written.
+func (r *podUpdateRig) wantRoundGone(line, round, pod string, _ ...claim.Role) map[string]any {
+	r.t.Helper()
+	ended := r.wantGoneRoundLog(line, round, pod)
+	if len(lineNames(ended, "inPod")) > 0 {
+		ended, _ = r.wantReportedPodDeparture(line, round, pod)
+		return ended
+	}
+	if messages := r.messages(); len(messages) != 0 {
+		r.t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
+	}
+	return ended
+}
+
+func (r *podUpdateRig) wantGoneRoundLog(line, round, pod string) map[string]any {
+	r.t.Helper()
+	ended := loggedLines(r.t, r.logs.String(), line)
+	if len(ended) != 1 || ended[0]["round"] != round || ended[0]["pod"] != pod {
+		r.t.Fatalf("round ends = %+v, want one for %s of pod %s", ended, round, pod)
+	}
+	return ended[0]
 }
 
 func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
@@ -269,6 +367,13 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	}
 	r.conns.Register(token, fake.NewConn())
 	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	// The issue's implementer reports a running subagent, so a round over its pod stays open: the
+	// round asks no role anything, and only such a hold keeps it.
+	if known, err := r.st.PutClaimActivity(r.ctx, token, 1, claim.SessionActivity{
+		At: r.clock.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+	}); err != nil || !known {
+		r.t.Fatalf("report the running subagent of %s's implementer: known %v, %v", key, known, err)
+	}
 	r.podAwaited = true
 	return token
 }
@@ -312,8 +417,6 @@ var podUpdateEndLines = []string{
 	podUpdateReplacedLine,
 	podWentOverLine,
 	podNotThereOverLine,
-	podWentLostLine,
-	podWentNoWorkerLine,
 }
 
 func (r *podUpdateRig) endsLogged(round string) int {

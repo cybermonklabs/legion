@@ -1,23 +1,15 @@
-import { ROUTES } from "../web/src/route-data";
+import { ROUTES, type RoutePath, routePage } from "../web/src/route-data";
 
 export interface WalkRoute {
   readonly path: string;
   readonly page: string;
 }
 
-export const walkRoutes = ROUTES.flatMap((route) => {
-  let page: string = route.component;
-  if ("redirectTo" in route) {
-    const destination = ROUTES.find((entry) =>
-      entry.paths.some((pattern) => pattern === route.redirectTo.split("?")[0])
-    );
-    if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
-    page = destination.component;
-  }
-  return route.paths.map((path) => ({ page, path }));
-}) satisfies readonly WalkRoute[];
+export const walkRoutes = ROUTES.flatMap((route) =>
+  route.paths.map((path) => ({ page: routePage(route), path }))
+) satisfies readonly WalkRoute[];
 
-export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
+export type WalkRoutePath = RoutePath;
 
 export const lazyPieces = {
   "answer-card":
@@ -28,12 +20,23 @@ export const lazyPieces = {
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
-  compose:
-    "New Message's form (features/inbox/ComposeDialogBody.tsx), which the Inbox fetches at the " +
-    "reader's first act on it and the dialog that New message opens shows " +
-    "(features/inbox/ComposeDialog.tsx)",
+  "conversation-tree":
+    "the conversation tree and its rows, which the URL switch ?conversation=tree draws on the " +
+    "issue's Conversation tab (features/conversation-tree/ConversationTreeTab.tsx, " +
+    "features/conversation-tree/TreeRow.tsx, features/issue/IssuePage.tsx)",
+  "conversation-tree-views":
+    "the views of the conversation tree, which ?conversation=tree draws on the Spec, " +
+    "Verification and Decisions views of an issue whose tree holds a requirement, and on its " +
+    "Plan view once a step of the plan serves one " +
+    "(features/conversation-tree/TreeViewTab.tsx, features/issue/IssuePage.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
+  "delivery-list":
+    "the historical Delivery page's List view and its two seeded PR rows (features/delivery/PRList.tsx), " +
+    "selected only when the page dist emits a DeliveryPage entry",
+  "delivery-timeline":
+    "the historical Delivery timeline's heading and chart canvas, including ECharts " +
+    "(features/delivery/Timeline.tsx), selected only when the page dist emits a DeliveryPage entry",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
@@ -44,6 +47,12 @@ export const lazyPieces = {
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
+  "issue-query-table":
+    "the live issue table, which a standalone issue query draws inside a document " +
+    "(features/doc/document-paragraphs.tsx, features/project/IssueQueryTable.tsx)",
+  "issue-threads":
+    "the issue's Threads tab, which the URL switch ?threads=1 turns on " +
+    "(features/issue-threads/ThreadsTab.tsx, features/issue/IssuePage.tsx)",
   "markdown-worker":
     "the Markdown parse worker (features/refs/markdown-parse.worker.ts), which a body longer " +
     "than markdownWorkerThreshold is parsed in rather than on the page's own thread " +

@@ -33,7 +33,9 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
     in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
     whole. The text is passed in a --query_file, so no command line limits how long it is (a query
     of thousands of labels); flags go on the command line before it. Startup flags go before
-    `query`, for callers that need a batch invocation rather than a persistent Bazel server."""
+    `query`, for callers that need a batch invocation rather than a persistent Bazel server. Where
+    an exception stops the read (a signal handler's SystemExit, a reader that stops early), the
+    query gets SIGTERM before the wait: a signal that reached only the caller does not reach it."""
     bazel = os.environ.get("BAZEL", "bazel")
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(text + "\n")
@@ -51,6 +53,9 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
                     stripped = line.strip()
                     if stripped:
                         yield stripped
+            except BaseException:
+                process.terminate()
+                raise
             finally:
                 process.stdout.close()
                 rc = process.wait()
@@ -271,6 +276,22 @@ def values(attribute):
     return tuple(attribute.get("stringListValue", ()))
 
 
+# What a flattened query prints for the gotags that bazel/go/defs.bzl's _module_gotags gives a test
+# with no tags of its own, in a package whose tests compile with testhooks: a select() of testhooks
+# beside each .bazelrc configuration's tag, printed as the values of every branch, testhooks once for
+# each branch. No list written out names testhooks twice (_module_gotags adds it only where it is missing).
+BUILT_GOTAGS_SELECT_MARK = "testhooks"
+
+
+def built_gotags(gotags):
+    """A go_test's gotags, as a flattened query prints them, read as the build outside a --config
+    run compiles them: the default branch, testhooks alone, for the select() of
+    BUILT_GOTAGS_SELECT_MARK; else the list as written. A run under a configuration adds that
+    configuration's tag, as rules_go then compiles the select()'s branch of it."""
+    gotags = tuple(gotags)
+    return (BUILT_GOTAGS_SELECT_MARK,) if gotags.count(BUILT_GOTAGS_SELECT_MARK) > 1 else gotags
+
+
 Rule = namedtuple("Rule", "kind attrs line")
 
 
@@ -304,7 +325,7 @@ class RuleGraph:
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
-                  "test", "service", "services", "race", "binaries", "gotags", "gc_goopts", "x_defs", "importpath",
+                  "test", "service", "services", "race", "gotags", "gc_goopts", "x_defs", "importpath",
                   "embedsrcs", "shard_count", "embed")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
