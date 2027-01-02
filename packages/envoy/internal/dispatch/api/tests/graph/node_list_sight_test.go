@@ -195,6 +195,19 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 	if _, own := read("alice", hidden); own.Items[0].State != graphstore.StateLive || own.Items[0].CreatedAt == nil {
 		t.Errorf("alice reads her own node as %+v, want it live", own.Items[0])
 	}
+
+	lensesOn := func(reader, address string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+url.Values{"on": {address}}.Encode(), nil, reader)
+	}
+	apitest.WantStatus(t, "alice asks for the lenses on her own node", lensesOn("alice", hidden), http.StatusOK)
+	ofHidden, ofMissing := lensesOn("bob", hidden), lensesOn("bob", missing)
+	apitest.RequireRefused(t, ofMissing, http.StatusNotFound, "NODE_NOT_FOUND", "the lenses on a node that is not there")
+	if want := strings.ReplaceAll(ofMissing.Body.String(), idOf(missing), idOf(hidden)); ofHidden.Code != ofMissing.Code || ofHidden.Body.String() != want {
+		t.Errorf("bob asks for the lenses on a node kept for alice: %d %s, want the answer of one that is not there: %d %s",
+			ofHidden.Code, ofHidden.Body.String(), ofMissing.Code, want)
+	}
+	apitest.RequireRefused(t, lensesOn("alice", "dispatch://person/alice"), http.StatusNotFound, "NODE_NOT_FOUND", "the lenses on a kind that none stands on")
 }
 
 func TestALimitedMemberAsksForNodesByAnIssueAlone(t *testing.T) {

@@ -1,7 +1,7 @@
 // Package nodes holds the handler of GET /api/v2/nodes, the list of the graph's nodes
 // (packages/envoy/dispatchops/nodes declares it). It stands above the packages graph and issues, since a
 // node of the list can be of either.
-package nodes
+package nodelist
 
 import (
 	"context"
