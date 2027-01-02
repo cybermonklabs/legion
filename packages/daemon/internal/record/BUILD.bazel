@@ -462,3 +462,9 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["held.go"],
+    visibility = ["//packages/envoy/internal/dispatch/api/core:__pkg__"],
+)
