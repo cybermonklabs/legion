@@ -2436,16 +2436,16 @@ func TestTheFirstRefusedAppCallHoldsItsProcessAtOnceFromMemory(t *testing.T) {
 				confirm()
 			case "admitted by the check before the trip":
 				confirm()
-				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 					holds.lapse()
-					return nil
+					return func(bool) {}, nil, nil
 				})
 			case "slot freed by its bound":
 				const deadline = 500 * time.Millisecond
 				options = append(options, githubapp.WithRequestTimeout(deadline))
-				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 					time.Sleep(deadline + githubapp.LimitRecordTimeout + time.Second)
-					return nil
+					return func(bool) {}, nil, nil
 				})
 			}
 			first := newAppClient(t, server.URL, slowRecords{Store: limits, fail: true}, holds.read, options...)
