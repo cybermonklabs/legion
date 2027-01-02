@@ -1032,7 +1032,7 @@ func passingService(t *testing.T, database *store.Store) (*Service, *loadsThen, 
 	deps := testServiceDeps(traced)
 	deps.Persistence, deps.Settle, deps.Logger = loads, time.Hour, logger
 	service := newSeamService(t, deps)
-	service.blockIndexBound = 1
+	service.blockIndexBound, service.codec = 1, statements.codec()
 	return service, loads, statements, logs
 }
 
@@ -1057,7 +1057,7 @@ func renderWorkUnderTheLock(statements *ownerLockTracer) uint64 {
 	defer statements.mu.Unlock()
 	var work uint64
 	for _, hold := range statements.done {
-		work += hold.renderedWork
+		work += hold.work
 	}
 	return work
 }
