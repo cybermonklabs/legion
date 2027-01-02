@@ -1356,7 +1356,7 @@ func (w *window) addPeerUnread(f *facts, q question) (string, []string) {
 	f.addRead(fact, cause, p.Number, peer)
 	beside := w.alsoUnread(q.q, fact)
 	for _, also := range beside {
-		f.add(also, "", p.Number)
+		f.addRead(also, "", p.Number, peer)
 	}
 	return fact, beside
 }
