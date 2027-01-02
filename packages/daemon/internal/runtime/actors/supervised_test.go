@@ -91,6 +91,9 @@ func TestTheSupervisorStartsTheRoleOfAColdStartedActorAgainInItsSession(t *testi
 	from := len(g.commands[s.token])
 	g.mu.Unlock()
 	crashAt(t, g, actor)
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
 	calls := len(g.callLog())
 	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
 		t.Fatal(err)
@@ -222,7 +225,7 @@ func (s *supervised) nextStart(from int) shimwire.LauncherStart {
 			}
 		}
 		return shimwire.LauncherStart{}, false
-	})
+	}, testwait.Span(time.Minute))
 }
 
 // resumesItsSession fails the test unless the start resumes the session that the agent registered.
