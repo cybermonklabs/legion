@@ -1,5 +1,6 @@
 import type { GraphEdge } from "@legion/contracts";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow } from "@legion/contracts/whole-list";
+import type { Result } from "../../web/src/api/paths";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,
@@ -100,9 +101,7 @@ export class Preview {
         (await this.request(
           "GET",
           `/api/v2/projects?limit=${limit}&offset=${offset}`
-        )) as ListPage<{
-          readonly key: string;
-        }>,
+        )) as Result<"/api/v2/projects", "get">,
       ({ key }) => key,
       "the preview's list of projects kept changing while it was read"
     );

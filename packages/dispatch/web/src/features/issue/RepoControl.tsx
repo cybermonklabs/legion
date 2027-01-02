@@ -1,3 +1,4 @@
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
@@ -49,6 +50,12 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
 };
 
 const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
+
+function defaultRepositoryOf(
+  project: string
+): (projects: readonly ProjectV2[]) => string | undefined {
+  return (projects) => projects.find(({ key }) => key === project)?.default_repository;
+}
 
 export function repoControlName(issueKey: string): string {
   return `Repository of ${issueKey}`;
@@ -129,7 +136,7 @@ function RepositoryList({
   const projects = useQuery({
     ...projectsQuery(),
     enabled: wanted || resolvedRepo === null,
-    select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repository,
+    select: defaultRepositoryOf(project),
   });
   const defaultRepo = projects.data;
   const [open, setOpen] = useState(false);
@@ -256,8 +263,7 @@ function RepositoryBox({
   const defaultRepo = useQuery({
     ...projectsQuery(),
     ...projectsFreshness,
-    select: (projects) =>
-      projects.find((candidate) => candidate.key === project)?.default_repository,
+    select: defaultRepositoryOf(project),
   }).data;
   const descriptionId = useId();
   const suggestionsId = useId();

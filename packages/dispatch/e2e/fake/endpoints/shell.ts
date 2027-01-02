@@ -29,10 +29,12 @@ export const shellEndpoints: readonly Endpoint[] = [
   getEndpoint(
     "/api/v2/projects",
     (world, ask) => {
-      if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
-        throw new UnmodelledQuery("expected limit=200 and offset=0");
+      const given = singleQuery(ask, "offset") ?? "";
+      if (singleQuery(ask, "limit") !== "200" || !/^\d+$/u.test(given)) {
+        throw new UnmodelledQuery("expected limit=200 and offset as a whole number");
       }
-      const items = world.projects.map(
+      const offset = Number(given);
+      const items = world.projects.slice(offset, offset + 200).map(
         ({ key, name }): ProjectV2 => ({
           created_at: world.at,
           gated_steps: [],
@@ -42,7 +44,7 @@ export const shellEndpoints: readonly Endpoint[] = [
           proven_sessions: false,
         })
       );
-      return { items, limit: 200, offset: 0, total: items.length };
+      return { items, limit: 200, offset, total: world.projects.length };
     },
     ["limit", "offset"]
   ),
