@@ -33,7 +33,6 @@ var (
 		"the trigger to take out, one of repositoryFactsTriggers, so that TestBothBuildsShareTheFactsOfARepository must fail")
 )
 
-// repositoryFactsTriggers names the table of each trigger that brings the earlier build's writes to the place that stays.
 var repositoryFactsTriggers = map[string]string{
 	"github_repository_decision_from_old": "github_repository_visibility",
 	"github_repository_decision_to_old":   "github_repository_generations",
@@ -108,9 +107,6 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	t.Logf("%d rounds, the slowest answer after %v", facts.rounds, facts.slowest)
 }
 
-// repositoryFacts is the state of the test. named holds each repository that got an answer with its id since the
-// migration. A refusal that the earlier build stored before it can stand without an id. The first answer after such a
-// refusal counts as one about another repository, so the build that gets it ends the evidence and asks GitHub again.
 type repositoryFacts struct {
 	database *store.Store
 	github   *repositoryFactsGitHub
@@ -163,7 +159,6 @@ func (f *repositoryFacts) takeOut(t *testing.T, trigger string) {
 	}
 }
 
-// during writes to every repository at once, round after round, until act ends. Each repository has at least one round.
 func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchProcess, act func()) {
 	t.Helper()
 	ctx, ended := testwait.Context(t), make(chan struct{})
@@ -276,8 +271,6 @@ func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repos
 	return nil
 }
 
-// requireStored compares the place that stays with what GitHub said last. A refusal names no repository, so the row keeps
-// the id of the answer before it. The id that the evidence is confirmed for is never another one than the decision's.
 func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
 	t.Helper()
 	for repository, id := range repositoryFactsIDs {
@@ -301,8 +294,6 @@ func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
 	}
 }
 
-// repositoryFactsGitHub lets the App read a repository or not, and counts the questions about each. It answers a request
-// that it does not know with 404 and records it, since an earlier build can read more than this one does.
 type repositoryFactsGitHub struct {
 	mu       sync.Mutex
 	readable map[string]bool
