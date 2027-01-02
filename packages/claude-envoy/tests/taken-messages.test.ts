@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { appendFile, mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { CompletionPayload } from "@legion/envoy-client/host/records"
 import {
   renderSessionAnswers,
   sessionAnswersAfterTakes,
@@ -13,7 +14,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
-import { createClaudeRecordRuntime, type RecordedOutcome } from "../src/claude-record-delivery"
+import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { readRecordedTakes } from "../src/recorded-takes"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
@@ -23,18 +24,18 @@ import {
   recordTakenMessage,
   takenMessagesDirectory,
 } from "../src/taken-messages"
-import {
-  pruneStaleSessionTurns,
-  readUserTurnState,
-  userTurnState,
-  userTurnStateFile,
-} from "../src/user-turn-state"
+import { pruneStaleSessionTurns, userTurnStateFile } from "../src/user-turn-state"
 import { recordedTakes } from "./recorded-takes"
 
 restoreEnvironment(["DISPATCH_STATE_DIR"])
 
 const scratch = temporaryDirectories("taken-messages", { root: memoryRoot() })
 const SESSION = "session-1"
+
+async function writeTurns(file: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: ["handled#1"] }))
+}
 
 function dispatchStateIn(directory: string): { readonly DISPATCH_STATE_DIR: string } {
   const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
@@ -93,10 +94,8 @@ test("takes use private, immutable files and encode both ids without path traver
   ).rejects.toThrow()
 })
 
-test("two processes writing different ids overlap an old turns JSON rewrite without losing any take", async () => {
+test("two processes that write different ids at once lose no take", async () => {
   const directory = scratch()
-  const stateFile = userTurnStateFile(directory, SESSION)
-  const legacy = userTurnState(stateFile, await readUserTurnState(stateFile))
   const gate = join(directory, "go")
   const children = ["one", "two"].map((messageId) =>
     Bun.spawn(
@@ -110,13 +109,8 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
   )
   try {
     await writeFile(gate, "")
-    await legacy.handle("handled-only#1")
-    await legacy.delivered("legacy-row", "legacy")
     expect(await Promise.all(children.map((child) => child.exited))).toEqual([0, 0])
     expect(await recordedTakes(directory, SESSION)).toEqual(new Set(["one", "two"]))
-    expect((await readUserTurnState(stateFile)).rows).toEqual([
-      { row: "legacy-row", message_id: "legacy" },
-    ])
     const taken = await recordedTakes(directory, SESSION)
     const source = ["one", "two"].map((id) => message(id, new Date().toISOString()))
     expect(sessionAnswersAfterTakes(read(source, Date.now()), taken).snapshot.items).toEqual(source)
@@ -133,7 +127,7 @@ test("old takes remain valid for fresh and cached cut lists until the entire ses
   const dispatchState = sessionDirectory(env, SESSION)
   await mkdir(dispatchState, { recursive: true })
   const stateFile = userTurnStateFile(directory, SESSION)
-  await userTurnState(stateFile, await readUserTurnState(stateFile)).handle("handled#1")
+  await writeTurns(stateFile)
   await recordTakenMessage(directory, { sessionId: SESSION, messageId: "taken" })
   const markers = takenMessagesDirectory(directory, SESSION)
   const marker = join(markers, "taken.taken")
@@ -195,7 +189,7 @@ for (const fresh of [
     const env = dispatchStateIn(directory)
     const dispatchState = sessionDirectory(env, SESSION)
     const turns = userTurnStateFile(directory, SESSION)
-    await userTurnState(turns, await readUserTurnState(turns)).handle("handled#1")
+    await writeTurns(turns)
     await recordTakenMessage(directory, { sessionId: SESSION, messageId: "taken" })
     const markers = takenMessagesDirectory(directory, SESSION)
     const marker = join(markers, "taken.taken")
@@ -263,7 +257,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
     confirmedAt: 100,
     ...(commandOutcome === undefined ? {} : { commandOutcome }),
   })
-  const imported = (kind: "take" | "command"): RecordedOutcome => ({
+  const imported = (kind: "take" | "command"): CompletionPayload["outcome"] => ({
     kind: "legacy-unknown",
     shown: "unknown",
     evidence: { kind, source: "turns", fingerprint: "retained" },
@@ -281,7 +275,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
     )
     const effect = await runtime.find(person("shown"))
     if (effect === undefined) throw new Error("the shown message's row was not found")
-    const outcomes: Readonly<Record<string, RecordedOutcome>> = {
+    const outcomes: Readonly<Record<string, CompletionPayload["outcome"]>> = {
       shown: { kind: "conversation", shown: true, effect },
       "side-question": {
         kind: "answered-side-question",

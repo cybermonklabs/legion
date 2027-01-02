@@ -291,7 +291,6 @@ _RECORD_TESTS = [
     "tests/claude-cleared-cards.test.ts",
     "tests/claude-left-command.test.ts",
     "tests/claude-record-delivery.test.ts",
-    "tests/claude-record-positions.test.ts",
     "tests/claude-record-scope.test.ts",
     "tests/claude-record-session.test.ts",
     "tests/claude-record-stop.test.ts",
@@ -453,7 +452,6 @@ _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
-        "tests/legacy-stop-read.test.ts",
         "tests/router-reply-session.test.ts",
     ],
     exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS,

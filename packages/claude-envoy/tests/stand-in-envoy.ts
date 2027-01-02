@@ -19,16 +19,11 @@ export class StandInEnvoy {
   stream: ChannelConnection = NO_CONNECTION
   servers: NatsServers = NATIVE_SERVERS
   dial: ReturnType<typeof nativeDial> | undefined
-  #path: "native" | "legacy"
+  #path: "native" | "legacy" = "native"
   #held: NatsToken | undefined
   #tokens = 0
 
-  constructor(
-    path: "native" | "legacy" = "native",
-    readonly desk?: RoleDesk,
-  ) {
-    this.#path = path
-  }
+  constructor(readonly desk?: RoleDesk) {}
 
   readonly nativePath: NativePath = {
     openSessionMail: (options) => {

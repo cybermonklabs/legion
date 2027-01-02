@@ -87,7 +87,6 @@ export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
-  readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
   readonly stop: () => void
 }
@@ -475,7 +474,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
     },
     updateAnswered: () => reminder.apply({ kind: "update-answered" }),
-    news: (deliveryKey) => reminder.news(deliveryKey),
     waitDeclared: (id) => reminder.waitDeclared(id),
     stop() {
       closed = true

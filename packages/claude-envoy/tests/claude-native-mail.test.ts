@@ -6,9 +6,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   agentStreamFramesSubject,
   legacyAgentSubject,
-  uncapturedTopicWarning,
 } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
@@ -16,6 +14,7 @@ import { envoySettings } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { systemClock } from "@legion/envoy-client/native/clock"
+import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
@@ -32,9 +31,8 @@ import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
-import { noInterest, recordingClient, settled } from "./channel-session-harness"
+import { recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
-import { FakeNatsServer } from "./fake-nats-server"
 import {
   agentMail,
   type NativeRun,
@@ -82,12 +80,6 @@ function serviceDesk(): RoleDesk {
   return { clock, service: new CaseService(clock) }
 }
 
-async function relayOpens({ relays }: StandInEnvoy): Promise<void> {
-  await until("the relay to open", () =>
-    relays.some(({ subscriptions }) => subscriptions.has(deliverSubject(SESSION))),
-  )
-}
-
 async function ended(machine: Machine, message: string): Promise<void> {
   await until("the records to have the message's end", async () =>
     (await machine.completions()).some(({ identity }) => identity.person?.id === message),
@@ -101,60 +93,10 @@ async function endsOf(machine: Machine): Promise<Readonly<Record<string, string>
   return Object.fromEntries(ends)
 }
 
-interface CardPath {
-  readonly path: string
-  readonly start: (
-    machine: Machine,
-    options?: Pick<
-      NonNullable<Parameters<typeof startNative>[0]>,
-      "claudeVersion" | "command" | "lateRowMs"
-    >,
-  ) => Promise<NativeRun>
-  readonly give: (
-    run: NativeRun,
-    raw: string,
-    time?: number,
-    seq?: number,
-  ) => () => Promise<unknown>
-  readonly shown: string
-  readonly givenBack: string
-}
-
-const CARD_PATHS: readonly CardPath[] = [
-  {
-    path: "the relay",
-    async start(machine, options = {}) {
-      const run = await startSession({ ...options, envoy: new StandInEnvoy("legacy"), machine })
-      await relayOpens(run.envoy)
-      return run
-    },
-    give({ envoy }, raw, time = 1, seq = 1) {
-      const reply = `_INBOX.time-${time}`
-      const subject = legacyAgentSubject(SESSION)
-      envoy.relay.emitRelay(SESSION, { subject, seq, raw, reply, delivered: time })
-      return () => envoy.relay.settled(reply)
-    },
-    shown: "done",
-    givenBack: "nak",
-  },
-  {
-    path: "the native path",
-    start: (machine, options = {}) => startNative({ ...options, machine }),
-    give({ envoy }, raw, _time = 1, seq = 1) {
-      const word = envoy.library.give(`m-${seq}`, raw)
-      return () => word
-    },
-    shown: "handled",
-    givenBack: "not-now",
-  },
+const MAIL = [
+  { what: "a card", mail: () => agentMail("card-1"), words: wordsOf("card-1") },
+  { what: "a person's message", mail: () => personMail(), words: WORDS },
 ]
-
-const MAIL_ON_PATHS = CARD_PATHS.flatMap((on) =>
-  [
-    { what: "a card", mail: () => agentMail("card-1"), words: wordsOf("card-1") },
-    { what: "a person's message", mail: () => personMail(), words: WORDS },
-  ].map((mail) => ({ ...mail, on, path: on.path })),
-)
 
 async function showsOnceAsARepeat(machine: Machine, words: string): Promise<void> {
   const texts = (await machine.texts()).filter((text) => text.includes(words))
@@ -254,40 +196,12 @@ const wishesOf = ({ options, changes }: StandInEnvoy["library"]) => [
   ...changes,
 ]
 
-async function servesOnRelay(
-  { envoy, machine }: NativeRun,
-  card: { readonly name: string; readonly seq: number },
-): Promise<void> {
-  await until("the relay to open", () =>
-    envoy.relays.some(({ subscriptions }) => subscriptions.has(deliverSubject(SESSION))),
-  )
-  const reply = `_INBOX.${card.seq}`
-  envoy.relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: card.seq,
-    raw: agentMail(card.name),
-    reply,
-  })
-  expect(await envoy.relay.settled(reply)).toBe("done")
-  expect(await machine.shown(wordsOf(card.name))).toBe(1)
-}
-
-async function cardsUntilTold(run: NativeRun, topic: string): Promise<number> {
-  let seq = 0
-  do {
-    seq += 1
-    await servesOnRelay(run, { name: `card-${seq}`, seq })
-  } while (seq < LATER_CARDS && (await run.machine.shown(topic)) === 0)
-  return seq
-}
-
-async function serversOf(native: string, relay = "nats://relay.example.com"): Promise<PathServers> {
+async function serversOf(native: string): Promise<NatsServers> {
   const home = directories()
   const tokenFile = join(home, "machine-token")
   await writeFile(tokenFile, fixtureSecret("machine"))
   const env = {
     HOME: home,
-    ENVOY_NATS_URL: relay,
     ENVOY_NATIVE_NATS_URL: native,
     NATS_AUTH: "broker",
     AGENT_SECRETS_URL: "https://secrets.example.com",
@@ -296,33 +210,10 @@ async function serversOf(native: string, relay = "nats://relay.example.com"): Pr
   }
   const config = await readEnvoyConfig(join(home, "envoy.json"), env, { cwd: home })
   const settings = await envoySettings(env, config, { session: SESSION })
-  const servers = settings.enabled ? pathServers(settings.inbound) : undefined
-  if (servers === undefined) throw new Error("the session trades no broker token")
-  return servers
-}
-
-async function onServers(
-  native: string,
-  run: (run: NativeRun, relay: FakeNatsServer) => Promise<void>,
-): Promise<void> {
-  const relay = new FakeNatsServer({ nonce: crypto.randomUUID() })
-  const envoy = new StandInEnvoy()
-  envoy.servers = await serversOf(native, relay.url)
-  envoy.dial = nativeDial({
-    name: "claude-native",
-    listenerUrl: "http://127.0.0.1:9",
-    signal: new AbortController().signal,
-    stopping: () => false,
-    warn: () => undefined,
-    useStream: () => undefined,
-  })
-  try {
-    const started = await startNative({ envoy })
-    await run(started, relay)
-    await started.process.kill()
-  } finally {
-    relay.stopNow()
+  if (!settings.enabled || !("servers" in settings.inbound)) {
+    throw new Error("the session trades no broker token")
   }
+  return settings.inbound.servers
 }
 
 function unsubscribeRequests({ dispatch }: Machine) {
@@ -388,36 +279,21 @@ async function refusesWhatItWasAsked({ envoy: { library } }: NativeRun): Promise
   })
 }
 
-const relayServes = (relay: FakeNatsServer): Promise<unknown> =>
-  until("the relay to open on its own server", () =>
-    relay.subscribed.includes(deliverSubject(SESSION)),
-  )
-
-test("each path dials only the servers of its own setting", async () => {
-  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
-  try {
-    await onServers(native.url, async ({ envoy }, relay) => {
-      await until("the native path's dial", () => native.connects.length > 0)
-      expect(relay.connects).toEqual([])
-      const dials = native.connects.length
-      await envoy.moveToRelay()
-      await relayServes(relay)
-      expect(native.connects).toHaveLength(dials)
-    })
-  } finally {
-    native.stopNow()
-  }
-})
-
-test("the native path dials each wss server of its setting, and the relay none of them", async () => {
+test("a session dials each wss server of its setting", async () => {
   const native = wssServers()
+  const envoy = new StandInEnvoy()
+  envoy.servers = await serversOf(native.setting)
+  envoy.dial = nativeDial({
+    name: "claude-native",
+    listenerUrl: "http://127.0.0.1:9",
+    signal: new AbortController().signal,
+    stopping: () => false,
+    warn: () => undefined,
+    useStream: () => undefined,
+  })
   try {
-    await onServers(native.setting, async ({ envoy }, relay) => {
-      await until("a dial of each native server", native.areDialled)
-      expect(relay.connects).toEqual([])
-      await envoy.moveToRelay()
-      await relayServes(relay)
-    })
+    await startNative({ envoy })
+    await until("a dial of each native server", native.areDialled)
   } finally {
     native.stop()
   }
@@ -432,21 +308,16 @@ test("a card of the native path shows once, and its repeat shows nothing", async
   expect(await machine.shown(wordsOf("card-1"))).toBe(1)
 })
 
-test("envoy_inbox answers one list of the mail of both paths, the newest first, with a repeat named once", async () => {
-  const run = await startSession({ envoy: new StandInEnvoy("legacy") })
+test("envoy_inbox answers the newest mail first, with a repeat named once", async () => {
+  const run = await startNative()
   const { envoy } = run
-  await servesOnRelay(run, { name: "card-relay", seq: 1 })
-  await envoy.moveToNative()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  expect(await envoy.library.give("m-1", agentMail("card-native"))).toBe("handled")
-  for (const [id, name] of [
-    ["m-1", "card-native"],
-    ["m-2", "card-relay"],
-  ] as const)
-    expect(await envoy.library.give(id, agentMail(name))).toBe("handled-before")
+  for (const word of ["handled", "handled-before"] as const) {
+    expect(await envoy.library.give("m-1", agentMail("card-first"))).toBe(word)
+    expect(await envoy.library.give("m-2", agentMail("card-second"))).toBe(word)
+  }
   expect(await tool(run, "envoy_inbox", {})).toMatchObject([
-    { event_id: "card-native", from: "sender", summary: wordsOf("card-native") },
-    { event_id: "card-relay", from: "sender", summary: wordsOf("card-relay") },
+    { event_id: "card-second", from: "sender", summary: wordsOf("card-second") },
+    { event_id: "card-first", from: "sender", summary: wordsOf("card-first") },
   ])
 })
 
@@ -522,82 +393,74 @@ test("a person's message that is given again on purpose shows again", async () =
   expect(await machine.shown()).toBe(2)
 })
 
-test.each(CARD_PATHS)(
-  "on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = agentMail("card-1")
-    const killed = await on.start(machine)
-    killed.process.harness("took it and lost its row")
-    on.give(killed, raw)
-    await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
-    await killed.process.kill()
-    expect(await machine.texts()).toEqual([])
+test("a card that a killed process handed over and lost shows once more, and says that it may be a repeat", async () => {
+  const machine = await new Machine().create()
+  const raw = agentMail("card-1")
+  const killed = await startNative({ machine })
+  killed.process.harness("took it and lost its row")
+  void killed.envoy.library.give("m-1", raw)
+  await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
+  await killed.process.kill()
+  expect(await machine.texts()).toEqual([])
 
-    const next = await on.start(machine)
-    expect(await on.give(next, raw)()).toBe(on.shown)
-    const [text, ...others] = await machine.texts()
-    expect(text).toContain(wordsOf("card-1"))
-    expect(text).toContain(MAY_BE_A_REPEAT)
-    expect(others).toEqual([])
-  },
-)
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", raw)).toBe("handled")
+  const [text, ...others] = await machine.texts()
+  expect(text).toContain(wordsOf("card-1"))
+  expect(text).toContain(MAY_BE_A_REPEAT)
+  expect(others).toEqual([])
+})
 
-test.each(CARD_PATHS)(
-  "on $path, a card whose mod went away before a request carried it shows once more, and says that it may be a repeat",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = agentMail("card-1")
-    const run = await on.start(machine)
-    const { process } = run
-    process.harness("took it and lost its row")
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.writtenFor.length > 0)
-    expect(await process.entered()).toBe("written")
-    process.changeMod()
-    expect(await first()).toBe(on.givenBack)
-    expect(await machine.texts()).toEqual([])
+test("a card whose mod went away before a request carried it shows once more, and says that it may be a repeat", async () => {
+  const machine = await new Machine().create()
+  const raw = agentMail("card-1")
+  const run = await startNative({ machine })
+  const { process } = run
+  process.harness("took it and lost its row")
+  const first = run.envoy.library.give("m-1", raw)
+  await until("Claude Code to get it", () => process.writtenFor.length > 0)
+  expect(await process.entered()).toBe("written")
+  process.changeMod()
+  expect(await first).toBe("not-now")
+  expect(await machine.texts()).toEqual([])
 
-    process.harness("writes its row")
-    process.startTurn()
-    expect(await on.give(run, raw, 2)()).toBe(on.shown)
-    const [text, ...others] = await machine.texts()
-    expect(text).toContain(wordsOf("card-1"))
-    expect(text).toContain(MAY_BE_A_REPEAT)
-    expect(others).toEqual([])
-  },
-)
+  process.harness("writes its row")
+  process.startTurn()
+  expect(await run.envoy.library.give("m-1", raw)).toBe("handled")
+  const [text, ...others] = await machine.texts()
+  expect(text).toContain(wordsOf("card-1"))
+  expect(text).toContain(MAY_BE_A_REPEAT)
+  expect(others).toEqual([])
+})
 
 test.each(
-  MAIL_ON_PATHS.flatMap((mail) => [
+  MAIL.flatMap((mail) => [
     { ...mail, when: "in a running turn" },
     { ...mail, when: "in an idle session" },
   ]),
 )(
-  "on $path, $what that Claude Code takes only after the time limit shows once, $when, and holds back no later card",
-  async ({ on, mail, words, when }) => {
+  "$what that Claude Code takes only after the time limit shows once, $when, and holds back no later card",
+  async ({ mail, words, when }) => {
     const machine = await new Machine().create()
     const raw = mail()
     machine.dispatch.stores(raw)
-    const run = await on.start(machine)
+    const run = await startNative({ machine })
     const { process } = run
     if (when === "in an idle session") await process.endTurn()
     process.harness("answers its write late")
     let isAnswered = false
-    const first = on
-      .give(run, raw)()
+    const first = run.envoy.library
+      .give("m-1", raw)
       .then((word) => {
         isAnswered = true
         return word
       })
     await until("Claude Code to get it", process.holds)
     process.harness("writes its row")
-    const later = on.give(run, agentMail("card-later"), 2, 2)()
-    const copies = [3, 4, 5].map(async (time) => {
+    const later = run.envoy.library.give("m-2", agentMail("card-later"))
+    const copies = [3, 4, 5].map(async () => {
       process.reachOpenLimits()
-      await on
-        .give(run, raw, time)()
-        .catch(() => undefined)
+      await run.envoy.library.give("m-1", raw).catch(() => undefined)
     })
     await until("the later card", async () => (await machine.shown(wordsOf("card-later"))) === 1)
     process.reachOpenLimits()
@@ -606,7 +469,7 @@ test.each(
     process.answersLate()
     await until("its line", async () => (await machine.shown(words)) === 1)
     if (when === "in an idle session") process.startTurn()
-    expect(await Promise.all([first, later])).toEqual([on.shown, on.shown])
+    expect(await Promise.all([first, later])).toEqual(["handled", "handled"])
     await Promise.all(copies)
     const texts = await machine.texts()
     expect(texts).toHaveLength(2)
@@ -615,161 +478,123 @@ test.each(
   },
 )
 
-test.each(CARD_PATHS)(
-  "on $path, a card whose line comes after the time limit and after its turn wakes the agent",
-  async (on) => {
-    const machine = await new Machine().create()
-    const run = await on.start(machine)
-    const { process } = run
-    process.harness("answers its write late")
-    const word = on.give(run, agentMail("card-1"))()
-    await until("Claude Code to get it", process.holds)
-    process.reachLimit()
-    await process.endTurn()
-    process.harness("writes its row")
-    process.answersLate()
-    await until("a prompt that points at the card", () => process.prompts.length > 0)
-    process.startTurn()
-    expect(await word).toBe(on.shown)
-    expect(await machine.shown(wordsOf("card-1"))).toBe(1)
-  },
-)
+test("a card whose line comes after the time limit and after its turn wakes the agent", async () => {
+  const machine = await new Machine().create()
+  const run = await startNative({ machine })
+  const { process } = run
+  process.harness("answers its write late")
+  const word = run.envoy.library.give("m-1", agentMail("card-1"))
+  await until("Claude Code to get it", process.holds)
+  process.reachLimit()
+  await process.endTurn()
+  process.harness("writes its row")
+  process.answersLate()
+  await until("a prompt that points at the card", () => process.prompts.length > 0)
+  process.startTurn()
+  expect(await word).toBe("handled")
+  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+})
 
-test.each(MAIL_ON_PATHS)(
-  "on $path, $what that Claude Code took in an idle session, and whose line never came, shows once more as what may be a repeat",
-  async ({ on, mail, words }) => {
+test.each(MAIL)(
+  "$what that Claude Code took in an idle session, and whose line never came, shows once more as what may be a repeat",
+  async ({ mail, words }) => {
     const machine = await new Machine().create()
     const raw = mail()
     machine.dispatch.stores(raw)
-    const run = await on.start(machine, { lateRowMs: 50 })
+    const run = await startNative({ machine, lateRowMs: 50 })
     const { process } = run
     await process.endTurn()
-    const first = on.give(run, raw)
+    const first = run.envoy.library.give("m-1", raw)
     await until("Claude Code to get it", () => process.prompts.length > 0)
     expect(await process.entered()).toBe("a prompt that waits")
     process.passModTime()
-    expect(await first()).toBe(on.givenBack)
+    expect(await first).toBe("not-now")
     expect(await machine.texts()).toEqual([])
 
     process.startTurn()
-    expect(await on.give(run, raw, 2)()).toBe(on.shown)
+    expect(await run.envoy.library.give("m-1", raw)).toBe("handled")
     await showsOnceAsARepeat(machine, words)
   },
 )
 
-test.each(CARD_PATHS)(
-  "on $path, a person's message that entered a running turn, and whose line never came, shows once more as what may be a repeat",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const run = await on.start(machine, { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
-    const { process } = run
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.prompts.length > 0)
-    expect(await process.entered()).toBe("written")
-    process.passModTime()
-    expect(await first()).toBe(on.givenBack)
-    expect(await machine.texts()).toEqual([])
+test("a person's message that entered a running turn, and whose line never came, shows once more as what may be a repeat", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const run = await startNative({ machine, claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
+  const { process } = run
+  const first = run.envoy.library.give("m-1", raw)
+  await until("Claude Code to get it", () => process.prompts.length > 0)
+  expect(await process.entered()).toBe("written")
+  process.passModTime()
+  expect(await first).toBe("not-now")
+  expect(await machine.texts()).toEqual([])
 
-    process.savePrompts()
-    expect(await on.give(run, raw, 2)()).toBe(on.shown)
-    await showsOnceAsARepeat(machine, WORDS)
-  },
-)
+  process.savePrompts()
+  expect(await run.envoy.library.give("m-1", raw)).toBe("handled")
+  await showsOnceAsARepeat(machine, WORDS)
+})
 
-test.each(MAIL_ON_PATHS)(
-  "on $path, $what that an Escape left out, and whose next write failed with no word on its line, shows once more as what may be a repeat",
-  async ({ on, mail, words }) => {
+test.each(MAIL)(
+  "$what that an Escape left out, and whose next write failed with no word on its line, shows once more as what may be a repeat",
+  async ({ mail, words }) => {
     const machine = await new Machine().create()
     const raw = mail()
     machine.dispatch.stores(raw)
-    const run = await on.start(machine)
+    const run = await startNative({ machine })
     const { process } = run
     process.harness("left its row out")
-    const first = on.give(run, raw)
+    const first = run.envoy.library.give("m-1", raw)
     await until("Claude Code to have the row", process.holds)
     await process.escapeAsAStepBegins()
     process.harness("fails its write")
     process.startTurn()
     await process.endTurn()
-    expect(await first()).toBe(on.givenBack)
+    expect(await first).toBe("not-now")
     expect(await machine.texts()).toEqual([])
 
     process.harness("writes its row")
     process.startTurn()
-    expect(await on.give(run, raw, 2)()).toBe(on.shown)
+    expect(await run.envoy.library.give("m-1", raw)).toBe("handled")
     await showsOnceAsARepeat(machine, words)
   },
 )
 
-test.each(CARD_PATHS)(
-  "on $path, a person's message that a Stop ended before its line came does not come back",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const run = await on.start(machine, { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
-    const { process } = run
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.prompts.length > 0)
-    expect(await process.entered()).toBe("written")
-    expect(await process.stop()).toEqual([])
-    process.passModTime()
-    await first()
-    await ended(machine, MESSAGE)
-    expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
+test("a person's message that a Stop ended before its line came does not come back", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const run = await startNative({ machine, claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
+  const { process } = run
+  const first = run.envoy.library.give("m-1", raw)
+  await until("Claude Code to get it", () => process.prompts.length > 0)
+  expect(await process.entered()).toBe("written")
+  expect(await process.stop()).toEqual([])
+  process.passModTime()
+  await first
+  await ended(machine, MESSAGE)
+  expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
 
-    process.startTurn()
-    await on.give(run, raw, 2)()
-    expect(await machine.texts()).toEqual([])
-    expect(process.prompts).toHaveLength(1)
-  },
-)
+  process.startTurn()
+  await run.envoy.library.give("m-1", raw)
+  expect(await machine.texts()).toEqual([])
+  expect(process.prompts).toHaveLength(1)
+})
 
-test.each(CARD_PATHS.filter(({ path }) => path === "the relay"))(
-  "on $path, a Stop that takes back what may be a repeat tells the person that the outcome is not known",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const run = await on.start(machine, { lateRowMs: 50 })
-    const { process } = run
-    await process.endTurn()
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.prompts.length > 0)
-    expect(await process.entered()).toBe("a prompt that waits")
-    process.passModTime()
-    expect(await first()).toBe(on.givenBack)
-
-    process.startTurn()
-    process.harness("has not written it")
-    const repeat = on.give(run, raw, 2)
-    await until("the repeat to wait for its write", process.holds)
-    expect(await process.stop()).toEqual([])
-    await repeat()
-    await ended(machine, MESSAGE)
-    expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
-    expect(await machine.texts()).toEqual([])
-  },
-)
-
-test.each(CARD_PATHS)(
-  "on $path, a command that Claude Code did not answer in time runs once, and its person hears that the outcome is not known",
-  async (on) => {
-    const machine = await new Machine().create()
-    const run = await on.start(machine, {
-      command: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
-    })
-    const raw = personMail({ body: "/cost" })
-    machine.dispatch.stores(raw)
-    await on.give(run, raw)()
-    await ended(machine, MESSAGE)
-    await on.give(run, raw, 2)()
-    expect(run.process.ran).toHaveLength(1)
-    expect(answersOf(machine)).toEqual([expect.stringContaining("is not known")])
-  },
-)
+test("a command that Claude Code did not answer in time runs once, and its person hears that the outcome is not known", async () => {
+  const machine = await new Machine().create()
+  const run = await startNative({
+      machine,
+    command: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
+  })
+  const raw = personMail({ body: "/cost" })
+  machine.dispatch.stores(raw)
+  await run.envoy.library.give("m-1", raw)
+  await ended(machine, MESSAGE)
+  await run.envoy.library.give("m-1", raw)
+  expect(run.process.ran).toHaveLength(1)
+  expect(answersOf(machine)).toEqual([expect.stringContaining("is not known")])
+})
 
 test("a card that Claude Code gave back before a /clear shows in the new session with no word of a repeat", async () => {
   const { envoy, machine, process } = await startNative()
@@ -873,135 +698,6 @@ test("a session without a path keeps a follow, and the native path gets it once 
 })
 
 test.each([
-  { how: "in one program", isStopped: false },
-  { how: "with a stop at both moves", isStopped: true },
-])("one list of topics goes from the native path to the relay and back, $how", async (row) => {
-  const machine = await new Machine().create()
-  const registered: (readonly string[])[] = []
-  const client = recordingClient([], {
-    async subscribe({ sessionID, topics }) {
-      registered.push(topics)
-      return { ...noInterest(sessionID), topics: [...topics] }
-    },
-  })
-  const move = async (from: NativeRun, path: "native" | "legacy"): Promise<NativeRun> => {
-    if (row.isStopped) {
-      await from.process.kill()
-      return await startSession({ envoy: new StandInEnvoy(path), machine, client })
-    }
-    await (path === "native" ? from.envoy.moveToNative() : from.envoy.moveToRelay())
-    return from
-  }
-  const native = await startNative({ machine, client })
-  await tool(native, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] }, client)
-  expect(native.envoy.library.changes.map(({ topic, kind }) => [topic, kind])).toEqual([
-    [ISSUE_MESSAGE_TOPIC, "follow"],
-  ])
-  expect(registered).toEqual([])
-
-  const onRelay = await move(native, "legacy")
-  await until("the listener to hold the topic", () =>
-    registered.some((topics) => topics.includes(ISSUE_MESSAGE_TOPIC)),
-  )
-  await servesOnRelay(onRelay, { name: "card-relay", seq: 1 })
-  await tool(onRelay, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] }, client)
-  await tool(onRelay, "envoy_subscribe", { topics: [TEAM_TOPIC] }, client)
-
-  const before = onRelay.envoy.libraries.length
-  const back = await move(onRelay, "native")
-  await until(
-    "the native path to open again",
-    () => back.envoy.libraries.length > (back === onRelay ? before : 0),
-  )
-  const { options } = back.envoy.library
-  expect(options.start.changes).toEqual([])
-  expect(await options.host.wholeList()).toMatchObject([{ topic: TEAM_TOPIC, kind: "follow" }])
-  expect(await tool(back, "envoy_list", {}, client)).toMatchObject({
-    topics: expect.not.arrayContaining([ISSUE_MESSAGE_TOPIC]),
-  })
-  expect(await back.envoy.library.give("m-1", agentMail("card-relay"))).toBe("handled-before")
-  expect(await machine.shown(wordsOf("card-relay"))).toBe(1)
-})
-
-test.each([
-  { how: "in one program", isStopped: false },
-  { how: "with a stop", isStopped: true },
-])(
-  "a follow made before the list came goes to the relay, a taken back one not, $how",
-  async (row) => {
-    const registered: (readonly string[])[] = []
-    let listed = [TEAM_TOPIC]
-    const client = recordingClient([], {
-      async subscribe({ sessionID, topics }) {
-        registered.push(topics)
-        return { ...noInterest(sessionID), topics: [...topics] }
-      },
-      getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: listed }),
-    })
-    const native = await startUnlisted({ client })
-    const { machine } = native
-    const startOnRelay = () => startSession({ envoy: new StandInEnvoy("legacy"), machine, client })
-    await tool(native, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] }, client)
-    await tool(native, "envoy_unsubscribe", { topics: [TEAM_TOPIC] }, client)
-    if (row.isStopped) await native.process.kill()
-    else await native.envoy.moveToRelay()
-    const onRelay = row.isStopped ? await startOnRelay() : native
-    await until("the session to register on the relay", () => registered.length > 0)
-    expect(registered[0]).toContain(ISSUE_MESSAGE_TOPIC)
-    await servesOnRelay(onRelay, { name: "card-relay", seq: 1 })
-
-    await onRelay.process.kill()
-    listed = []
-    const earlier = registered.length
-    await startOnRelay()
-    await until("the listener that lost the list to be asked", () => registered.length > earlier)
-    expect(registered[earlier]).toContain(ISSUE_MESSAGE_TOPIC)
-    expect(registered.flat()).not.toContain(TEAM_TOPIC)
-  },
-)
-
-test("a removal by Dispatch from before a follow that was made before the list came leaves the topic after a restart on the relay", async () => {
-  const first = await startUnlisted()
-  const askedAt = Date.now() - 60_000
-  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  await first.process.kill()
-  const envoy = new StandInEnvoy("legacy")
-  const { process } = await startSession({ envoy, machine: first.machine })
-  await relayOpens(envoy)
-  envoy.relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: 1,
-    reply: "_INBOX.removal",
-    storedAt: new Date(askedAt).toISOString(),
-    raw: removalNotice([ISSUE_MESSAGE_TOPIC], askedAt),
-  })
-  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
-  expect(process.session.topics()).toContain(ISSUE_MESSAGE_TOPIC)
-})
-
-test("a removal by Dispatch from before the follow leaves the topic after a restart on the relay with a clock that is behind", async () => {
-  onTestFinished(() => setSystemTime())
-  const followedAt = Date.now()
-  const first = await startSession({ envoy: new StandInEnvoy("legacy") })
-  await relayOpens(first.envoy)
-  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-  await first.process.kill()
-  setSystemTime(new Date(followedAt - 30 * 60_000))
-  const envoy = new StandInEnvoy("legacy")
-  const { process } = await startSession({ envoy, machine: first.machine })
-  await relayOpens(envoy)
-  envoy.relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: 1,
-    reply: "_INBOX.removal",
-    raw: removalNotice([ISSUE_TOPIC], followedAt - 10 * 60_000),
-  })
-  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
-  expect(process.session.topics()).toContain(ISSUE_TOPIC)
-})
-
-test.each([
   { when: "in one program", isRestarted: false },
   { when: "after a restart", isRestarted: true },
 ])("Envoy hears of a follow that was taken back before the list came, $when", async (row) => {
@@ -1082,139 +778,6 @@ test("a topic that one process leaves again and again is not put back by a regis
 })
 
 test.each([
-  { what: "a follow on the relay stays, and Envoy hears of it", ends: undefined },
-  { what: "a topic of Envoy's list that Envoy takes off ends in both", ends: TEAM_TOPIC },
-  { what: "a topic of the relay that Envoy takes off ends in both", ends: OTHER_TEAM_TOPIC },
-])("beside a process on the new path, $what", async ({ ends }) => {
-  const first = await startNative()
-  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { library } = first.envoy
-  const listOf = (write: string, ...topics: readonly string[]) => ({
-    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
-  })
-  await library.save({ ...listOf("a", TEAM_TOPIC), answered: library.changes.map(({ id }) => id) })
-  const envoy = new StandInEnvoy("legacy")
-  const second = await startSession({ envoy, machine: first.machine })
-  await until("the relay of the second process", () => envoy.relays.length > 0)
-  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  const isLeft = (topic: string) => topic !== ends
-  await library.save({
-    ...listOf("b", ...[TEAM_TOPIC, ISSUE_MESSAGE_TOPIC].filter(isLeft)),
-    takenOff: ends === undefined ? [] : [{ topic: ends, reason: "not_allowed" }],
-  })
-  for (const run of [first, second]) {
-    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const listed = JSON.stringify(await tool(run, "envoy_list", {}))
-    expect([TEAM_TOPIC, OTHER_TEAM_TOPIC].filter((topic) => listed.includes(topic))).toEqual(
-      [TEAM_TOPIC, OTHER_TEAM_TOPIC].filter(isLeft),
-    )
-  }
-  const asked = library.changes.map(({ topic }) => topic)
-  if (ends === undefined) expect(asked).toContain(OTHER_TEAM_TOPIC)
-  const told = await first.machine.shown("This session does not follow ")
-  expect(told).toBe(ends === undefined ? 0 : 1)
-})
-
-test("a topic that a process on the new path leaves, and that one on the relay is asked for once the listener has answered for it, stays in both, and Envoy is asked for it", async () => {
-  const first = await startNative()
-  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { library } = first.envoy
-  const answers = async (write: string, ...topics: readonly string[]) =>
-    await library.save({
-      ...listWritten(write, ...topics),
-      answered: library.changes.map(({ id }) => id),
-    })
-  await answers("a", TEAM_TOPIC)
-  const listener = { registered: 0, answers: Promise.resolve() }
-  const envoy = new StandInEnvoy("legacy")
-  const second = await startSession({
-    envoy,
-    machine: first.machine,
-    client: {
-      async subscribe({ sessionID }) {
-        listener.registered += 1
-        await listener.answers
-        return noInterest(sessionID)
-      },
-    },
-  })
-  await relayOpens(envoy)
-  const held = Promise.withResolvers<void>()
-  listener.answers = held.promise
-  const before = listener.registered
-  const registering = tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  await until("the registration with the topic", () => listener.registered > before)
-  await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
-  expect(await first.machine.openChanges()).toMatchObject([{ topic: TEAM_TOPIC, kind: "unfollow" }])
-  held.resolve()
-  await registering
-  await until("the listener's answer", async () => (await first.machine.openChanges()).length === 0)
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await answers("b")
-  for (const run of [first, second])
-    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  expect({
-    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
-    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
-  }).toEqual({
-    asked: [`follow ${TEAM_TOPIC}`, `unfollow ${TEAM_TOPIC}`, `follow ${TEAM_TOPIC}`],
-    listed: [true, true],
-  })
-})
-
-test.each([
-  { how: "stays in both, and Envoy is asked for it", reason: "changed_elsewhere", stays: true },
-  {
-    how: "stays in both, and Envoy is asked for it, where the process on the new path starts again before",
-    reason: "changed_elsewhere",
-    stays: true,
-    startsAgain: true,
-  },
-  { how: "ends in both", reason: "person", stays: false },
-])(
-  "a topic that a process on the relay leaves and is asked for again, and that Envoy then takes off as $reason, $how",
-  async ({ reason, stays, startsAgain = false }) => {
-    const first = await startNative()
-    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-    const { library } = first.envoy
-    await library.save({
-      ...firstList(TEAM_TOPIC),
-      answered: library.changes.map(({ id }) => id),
-    })
-    const envoy = new StandInEnvoy("legacy")
-    const second = await startSession({ envoy, machine: first.machine })
-    await relayOpens(envoy)
-    await tool(second, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
-    await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-    if (startsAgain) await first.process.kill()
-    const native = startsAgain ? await startNative({ machine: first.machine }) : first
-    if (startsAgain)
-      await until("the new start to ask Envoy", () =>
-        asksOf(native).includes(`follow ${TEAM_TOPIC}`),
-      )
-    await native.envoy.library.save({
-      ...listWritten("b"),
-      takenOff: [{ topic: TEAM_TOPIC, reason }],
-    })
-    for (const run of [native, second])
-      await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const asked = [...new Set([first, native])].flatMap(asksOf)
-    expect({
-      asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
-      listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
-      told: [
-        await first.machine.shown("This session no longer follows "),
-        await first.machine.shown("This session does not follow "),
-      ],
-    }).toEqual({
-      asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
-      listed: [stays, stays],
-      told: [0, stays ? 0 : 1],
-    })
-  },
-)
-
-test.each([
   { where: "after a restart", isRestarted: true },
   { where: "in this one", isRestarted: false },
 ])(
@@ -1250,50 +813,6 @@ test("an unsubscribe ends a topic that another process of the session follows, o
   expect(asksOf(second)).toContain(`unfollow ${TEAM_TOPIC}`)
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   expect(await isListedBy(first, TEAM_TOPIC)).toBe(false)
-})
-
-test("a removal by Dispatch from before another process followed the topic again leaves it, where this process had followed it first and is on the relay by now", async () => {
-  const first = await startNative()
-  const second = await startNative({ machine: first.machine })
-  const { session } = second.process
-  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  await tool(first, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  const isLeft = !session.topics().includes(ISSUE_MESSAGE_TOPIC)
-  const askedAt = Date.now()
-  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await second.envoy.moveToRelay()
-  await relayOpens(second.envoy)
-  const by = { kind: "user", id: "alice" }
-  const payload = { session_id: SESSION, by, topics: [ISSUE_MESSAGE_TOPIC] }
-  const { relay } = second.envoy
-  relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: 1,
-    reply: "_INBOX.removal",
-    storedAt: new Date(askedAt).toISOString(),
-    raw: JSON.stringify({
-      event_id: "removal",
-      source: "dispatch",
-      topic: legacyAgentSubject(SESSION),
-      issued_at: 1,
-      payload: JSON.stringify({
-        issue_key: "CORE-1",
-        type: "subscription.removed",
-        actor: by,
-        payload,
-      }),
-    }),
-  })
-  await relay.settled("_INBOX.removal")
-  const told = await second.machine.texts()
-  expect({
-    isLeft,
-    isUnknownMail: told.some((text) => text.includes("unrecognised")),
-    isFollowed: session.topics().includes(ISSUE_MESSAGE_TOPIC),
-  }).toEqual({ isLeft: true, isUnknownMail: false, isFollowed: true })
 })
 
 describe("a topic that one process is asked for while another one signs in", () => {
@@ -1421,22 +940,6 @@ describe("what a session was asked for while it signed in", () => {
   })
 })
 
-test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it", async () => {
-  const first = await startNative({ machine: await unlistedMachine() })
-  const relay = new StandInEnvoy("legacy")
-  const second = await startSession({ envoy: relay, machine: first.machine })
-  await relayOpens(relay)
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
-  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  const isListed = await isListedBy(second, TEAM_TOPIC)
-  await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  expect({ isListed, asked: asksOf(first) }).toEqual({
-    isListed: true,
-    asked: expect.arrayContaining([`follow ${TEAM_TOPIC}`]),
-  })
-})
-
 test("a topic in two spellings ends as one, and neither comes back after a restart", async () => {
   const full = "notifications.dispatch.issue.CORE.CORE-1.message"
   const first = await startNative()
@@ -1466,48 +969,6 @@ test("a follow keeps its id when the session registers again before its list com
     { id: asked?.id, topic: ISSUE_MESSAGE_TOPIC },
     { topic: TEAM_TOPIC },
   ])
-})
-
-test.each([
-  { what: "that no stream carries", topic: TEAM_TOPIC, isEarly: false, isRegistered: true },
-  { what: "of another inbox", topic: OTHER_INBOX, isEarly: true, isRegistered: false },
-])("a follow without a list, of a topic $what, is told once on the relay", async (row) => {
-  const registered: (readonly string[])[] = []
-  const client = recordingClient([], {
-    async subscribe({ sessionID, topics }) {
-      registered.push(topics)
-      const warnings = topics
-        .filter((topic) => topic === TEAM_TOPIC)
-        .map((topic) => uncapturedTopicWarning(topic, sessionID))
-      return { ...noInterest(sessionID), topics: [...topics], warnings }
-    },
-  })
-  const machine = await unlistedMachine()
-  const envoy = new StandInEnvoy()
-  envoy.modes = { kind: "pending" }
-  const native = await startSession({ envoy, machine, client })
-  if (row.isEarly) await native.process.session.follow([row.topic])
-  envoy.modes = { kind: "known", takes: ["aside", "steer"] }
-  native.process.session.capabilitiesChanged()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  if (!row.isEarly) await tool(native, "envoy_subscribe", { topics: [row.topic] }, client)
-  await until("Envoy to be asked for the topic", () =>
-    wishesOf(envoy.library).some(({ topic }) => topic === row.topic),
-  )
-  expect(await envoy.library.options.host.wholeList()).toBe("not-known")
-  await native.process.kill()
-
-  const onRelay = await startSession({ envoy: new StandInEnvoy("legacy"), machine, client })
-  await until("the session to register on the relay", () => registered.length > 0)
-  const seq = await cardsUntilTold(onRelay, row.topic)
-  expect(await machine.shown(row.topic)).toBe(1)
-  await onRelay.process.kill()
-  const before = registered.length
-  const again = await startSession({ envoy: new StandInEnvoy("legacy"), machine, client })
-  await until("the session to register again", () => registered.length > before)
-  await servesOnRelay(again, { name: "card-last", seq: seq + 1 })
-  expect(await machine.shown(row.topic)).toBe(1)
-  expect(registered.flat().includes(row.topic)).toBe(row.isRegistered)
 })
 
 test("the live view's orders come over the native path, and a stop is carried out without a reply", async () => {
@@ -1670,65 +1131,21 @@ test("a person's unsubscribe that Dispatch lists at a start is carried out on th
   expect(asksOf(run)).toEqual([`unfollow ${ISSUE_MESSAGE_TOPIC}`])
 })
 
-test("a person's unsubscribe that Envoy has not answered as the session moves to the relay ends at the listener", async () => {
-  const machine = await new Machine().create()
-  const { reports } = unsubscribeRequests(machine)
-  const calls: string[] = []
-  const run = await followingOnNative(machine, recordingClient(calls))
-  expect(await run.envoy.library.give("m-1", removalNotice())).toBe("handled")
-  await run.envoy.moveToRelay()
-  await until("the report", () => reports.length > 0)
-  expect(reports).toEqual([REMOVAL])
-  const atListener = calls.filter((call) => call.startsWith(`unsubscribe ${SESSION} `))
-  expect(atListener.join("\n")).toContain(ISSUE_MESSAGE_TOPIC)
-})
+test("a person's unsubscribe from before a follow leaves the topic where Envoy has refused its other spelling since", async () => {
+  const run = await startNative()
+  await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  const topics = issueTopicsOf(run)
+  const answered = run.envoy.library.changes.splice(0).map(({ id }) => id)
+  await run.envoy.library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
+  await tool(run, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+  expect(issueTopicsOf(run)).toHaveLength(2 * topics.length)
+  await refusesWhatItWasAsked(run)
+  await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  expect(issueTopicsOf(run)).toEqual(topics)
 
-test.each(CARD_PATHS)(
-  "a person's unsubscribe from before a follow leaves the topic where Envoy has refused its other spelling since, on $path",
-  async ({ path, give, shown }) => {
-    const run = await startNative()
-    await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-    const topics = issueTopicsOf(run)
-    const answered = run.envoy.library.changes.splice(0).map(({ id }) => id)
-    await run.envoy.library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
-    await tool(run, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
-    expect(issueTopicsOf(run)).toHaveLength(2 * topics.length)
-    await refusesWhatItWasAsked(run)
-    await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-    expect(issueTopicsOf(run)).toEqual(topics)
-
-    if (path === "the relay") {
-      await run.envoy.moveToRelay()
-      await relayOpens(run.envoy)
-    }
-    expect(await give(run, removalNotice([ISSUE_TOPIC], Date.now() - 60_000))()).toBe(shown)
-    expect(issueTopicsOf(run)).toEqual(topics)
-  },
-)
-
-test("a person's unsubscribe from before a follow on the relay leaves the topic where Envoy has refused its other spelling to another process since", async () => {
-  const first = await startNative()
-  const second = await startSession({ envoy: new StandInEnvoy("legacy"), machine: first.machine })
-  await relayOpens(second.envoy)
-  await tool(second, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-  const topics = issueTopicsOf(second)
-  await tool(first, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  expect(issueTopicsOf(second)).toHaveLength(2 * topics.length)
-  await refusesWhatItWasAsked(first)
-  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  expect(issueTopicsOf(second)).toEqual(topics)
-
-  const reply = "_INBOX.removal"
-  const raw = removalNotice([ISSUE_TOPIC], Date.now() - 60_000)
-  second.envoy.relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: 1,
-    raw,
-    reply,
-  })
-  expect(await second.envoy.relay.settled(reply)).toBe("done")
-  expect(issueTopicsOf(second)).toEqual(topics)
+  const notice = removalNotice([ISSUE_TOPIC], Date.now() - 60_000)
+  expect(await run.envoy.library.give("m-1", notice)).toBe("handled")
+  expect(issueTopicsOf(run)).toEqual(topics)
 })
 
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
@@ -1877,168 +1294,21 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
   })
 })
 
-test("a message that the relay has open when the path moves goes back, and runs on the native path", async () => {
-  const machine = await new Machine().create()
-  const raw = personMail()
-  machine.dispatch.stores(raw)
-  machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
-  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(envoy)
-  const { relay } = envoy
-  const subject = legacyAgentSubject(SESSION)
-  relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
-  await until("Dispatch to be asked", () => machine.dispatch.accepts.length > 0)
-  await envoy.moveToNative()
-  expect(await relay.settled("_INBOX.1")).toBe("nak")
-
-  machine.dispatch.refusesTakes = undefined
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  expect(await envoy.library.give("m-1", raw)).toBe("handled")
-  expect(await machine.shown()).toBe(1)
-  expect(machine.dispatch.replies).toEqual([])
-})
-
-test("a card that Claude Code is still writing when the path moves from the relay is written once", async () => {
-  const machine = await new Machine().create()
-  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(envoy)
-  const raw = agentMail("card-1")
-  const subject = legacyAgentSubject(SESSION)
-  process.harness("answers its write late")
-  envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
-  await until("Claude Code to get it", process.holds)
-  await envoy.moveToNative()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-
-  const word = envoy.library.give("m-1", raw)
-  await until("the native path to ask for its line too", () => process.writtenFor.length === 2)
-  process.harness("writes its row")
-  process.answersLate()
-  expect(await word).toBe("handled")
-  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
-})
-
-test("a side question that waits on the relay when the path moves is refused to no person, and is answered on the native path", async () => {
-  const machine = await new Machine().create()
-  const [taken, question] = [personMail(), personMail({ id: QUESTION, mode: "btw" })]
-  await machine.begun(taken)
-  machine.dispatch.storesAccepted(taken)
-  machine.dispatch.stores(question)
-  const asking = Promise.withResolvers<void>()
-  machine.dispatch.readsWaitFor = asking.promise
-  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(envoy)
-  const { relay } = envoy
-  const subject = legacyAgentSubject(SESSION)
-  relay.emitRelay(SESSION, { subject, seq: 1, raw: taken, reply: "_INBOX.1" })
-  await until("Dispatch to be asked", () => machine.dispatch.reads.length > 0)
-  relay.emitRelay(SESSION, { subject, seq: 2, raw: question, reply: "_INBOX.2" })
-  await settled()
-  await envoy.moveToNative()
-  expect(await relay.settled("_INBOX.2")).toBe("nak")
-  expect(machine.dispatch.replies).toEqual([])
-
-  const sending = Promise.withResolvers<void>()
-  machine.dispatch.repliesWaitFor = sending.promise
-  asking.resolve()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  expect(await envoy.library.give("m-2", question)).toBe("handled")
-  expect(answersOf(machine)).toEqual([])
-  sending.resolve()
-  await ended(machine, QUESTION)
-  expect(answersOf(machine)).toEqual([expect.stringContaining(sideAnswer(WORDS))])
-})
-
-async function sendOnRelay(envoy: StandInEnvoy, seq: number, raw: string): Promise<void> {
-  await relayOpens(envoy)
-  const subject = legacyAgentSubject(SESSION)
-  envoy.relay.emitRelay(SESSION, { subject, seq, raw, reply: `_INBOX.${seq}` })
-}
-
-async function begunOn(path: "legacy" | "native", mail: Parameters<typeof personMail>[0]) {
+async function askedAside() {
   const machine = await new Machine().create()
   const answering = Promise.withResolvers<void>()
   machine.answersWaitFor = answering.promise
-  const run = await startSession({ envoy: new StandInEnvoy(path), machine })
-  const { envoy } = run
-  const raw = personMail(mail)
-  machine.dispatch.stores(raw)
-  if (path === "legacy") await sendOnRelay(envoy, 1, raw)
-  else {
-    await until("the native path to open", () => envoy.libraries.length > 0)
-    void envoy.library.give("m-1", raw)
-  }
-  const begun = (): readonly string[] => [...machine.asked, ...run.process.ran]
-  await until("the work to begin", () => begun().length > 0)
-  machine.answersWaitFor = undefined
-  return { ...run, answer: answering.resolve, begun, raw }
-}
-
-const BEGUN = [
-  { what: "a side question", mail: { mode: "btw" }, begun: WORDS, answer: sideAnswer(WORDS) },
-  { what: "a command", mail: { body: "/cost" }, begun: "cost", answer: "it ran" },
-] as const
-
-test.each([
-  ...BEGUN.map((row) => ({ ...row, path: "legacy", from: "the relay" }) as const),
-  ...BEGUN.map((row) => ({ ...row, path: "native", from: "the native path" }) as const),
-])("$what that $from has begun when the path moves is answered once", async (row) => {
-  const run = await begunOn(row.path, row.mail)
-  const { envoy, machine, raw } = run
-  let word: Promise<unknown>
-  if (row.path === "legacy") {
-    await envoy.moveToNative()
-    await until("the native path to open", () => envoy.libraries.length > 0)
-    word = envoy.library.give("m-1", raw)
-    expect(await envoy.library.give("m-2", agentMail("card-behind"))).toBe("handled")
-  } else {
-    await envoy.moveToRelay()
-    await sendOnRelay(envoy, 1, raw)
-    await sendOnRelay(envoy, 2, agentMail("card-behind"))
-    word = envoy.relay.settled("_INBOX.1")
-    expect(await envoy.relay.settled("_INBOX.2")).toBe("done")
-  }
-  run.answer()
-  expect(await word).toBe(row.path === "legacy" ? "handled" : "done")
-  await ended(machine, MESSAGE)
-  expect({
-    begun: run.begun(),
-    answers: answersOf(machine),
-    shown: await machine.shown(row.begun),
-  }).toEqual({ begun: [row.begun], answers: [expect.stringContaining(row.answer)], shown: 0 })
-})
-
-test("a side question whose hand-over is still being saved when the path moves is asked and answered once", async () => {
-  const machine = await new Machine().create()
-  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(envoy)
+  const run = await startNative({ machine })
   const raw = personMail({ mode: "btw" })
   machine.dispatch.stores(raw)
-  const save = process.holdHandOverSave()
-  const { relay } = envoy
-  relay.emitRelay(SESSION, {
-    subject: legacyAgentSubject(SESSION),
-    seq: 1,
-    raw,
-    reply: "_INBOX.1",
-  })
-  await save.reached
-  await envoy.moveToNative()
-  await until("the relay to close", () => relay.unsubscribed.includes(deliverSubject(SESSION)))
-  expect(machine.asked).toEqual([])
-  save.letIn()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  expect(await envoy.library.give("m-1", raw)).toMatch(/^handled/)
-  await ended(machine, MESSAGE)
-  expect({
-    asked: machine.asked,
-    answers: answersOf(machine),
-    shown: await machine.shown(),
-  }).toEqual({ asked: [WORDS], answers: [expect.stringContaining(sideAnswer(WORDS))], shown: 0 })
-})
+  void run.envoy.library.give("m-1", raw)
+  await until("the question to be asked", () => machine.asked.length > 0)
+  machine.answersWaitFor = undefined
+  return { ...run, answer: answering.resolve, raw }
+}
 
-test("a side question that a killed program's relay had asked is one card on the native path, and is not asked again", async () => {
-  const { machine, process, raw } = await begunOn("legacy", { mode: "btw" })
+test("a side question that a killed program had asked is one card, and is not asked again", async () => {
+  const { machine, process, raw } = await askedAside()
   await process.kill()
 
   machine.dispatch = new RecordedDispatch(machine.dispatch)
@@ -2051,8 +1321,8 @@ test("a side question that a killed program's relay had asked is one card on the
   }).toEqual({ asked: [WORDS], answers: [], shown: 1 })
 })
 
-test("an answer that a killed program's relay had saved is sent by the native path, and nothing is asked again", async () => {
-  const run = await begunOn("legacy", { mode: "btw" })
+test("an answer that a killed program had saved is sent by the next one, and nothing is asked again", async () => {
+  const run = await askedAside()
   const { machine, process } = run
   machine.dispatch.repliesWaitFor = new Promise(() => undefined)
   run.answer()
@@ -2085,7 +1355,7 @@ async function withOpenCards(count: number) {
   return { ...run, answered }
 }
 
-test("of sixteen cards that wait for a request, the native path answers the eight oldest once they are saved, so that a person's message finds room", async () => {
+test("of sixteen cards that wait for a request, the session answers the eight oldest once they are saved, so that a person's message finds room", async () => {
   const { answered, machine, process } = await withOpenCards(WAITING_CARDS.length)
   await until("eight answers", () => answered.length === 8)
   expect(answered).toEqual(WAITING_CARDS.slice(0, 8).map((card) => [card, "handled"]))
@@ -2100,42 +1370,19 @@ test("of sixteen cards that wait for a request, the native path answers the eigh
   for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
 })
 
-test("after a move back to the relay, a copy that waits for the native path's end counts among the eight open cards", async () => {
-  const { envoy, machine, process } = await withOpenCards(8)
-  await envoy.moveToRelay()
-  await relayOpens(envoy)
-  const answers = WAITING_CARDS.map((card, index) => {
-    const reply = `_INBOX.${card}`
-    const subject = legacyAgentSubject(SESSION)
-    envoy.relay.emitRelay(SESSION, { subject, seq: index + 1, raw: agentMail(card), reply })
-    return envoy.relay.settled(reply)
-  })
-  expect(await Promise.all(answers.slice(0, 8))).toEqual(Array(8).fill("done"))
-
-  process.harness("writes its row")
-  expect(await Promise.all(answers)).toEqual(Array(16).fill("done"))
-  for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
-})
-
-test("a saved card that another session handled shows on the relay after a restart, once, and says so", async () => {
+test("a saved card that another session handled shows after a restart, once, and says so", async () => {
   const machine = await new Machine().create()
   const killed = await startNative({ machine })
   killed.process.holdLine("quiet-")
   const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
-    killed.envoy.library.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
+    void killed.envoy.library.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
   )
   expect(await given[4]).toBe("handled")
   await killed.process.kill()
   expect(await machine.texts()).toEqual([])
 
-  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  const line = process.holdLine("quiet-")
-  await relayOpens(envoy)
-  await line.reached
-  const copy = { subject: legacyAgentSubject(SESSION), seq: 1, raw: agentMail("quiet-4") }
-  envoy.relay.emitRelay(SESSION, { ...copy, reply: "_INBOX.copy" })
-  line.letIn()
-  expect(await envoy.relay.settled("_INBOX.copy")).toBe("done")
+  const { envoy } = await startNative({ machine })
+  expect(await envoy.library.give("quiet-4", agentMail("quiet-4"))).toMatch(/^handled/)
   expect(await machine.completions()).toHaveLength(1)
   expect(await machine.owed()).toEqual([])
   const texts = await machine.texts()
@@ -2143,53 +1390,38 @@ test("a saved card that another session handled shows on the relay after a resta
   expect(texts[0]).toContain(wordsOf("quiet-4"))
 })
 
-test.each(["the native path", "the relay"])(
-  "a saved card that another session handled shows once in the session after a /clear, on %s",
-  async (path) => {
-    const { envoy, machine, process } = await startNative()
-    const old = envoy.library
-    const line = process.holdLine("quiet-")
-    const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
-      old.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
-    )
-    expect(await given[4]).toBe("handled")
-    if (path === "the relay") {
-      await envoy.moveToRelay()
-      await relayOpens(envoy)
-    }
-    await process.change(ELSEWHERE, "clear")
-    line.letIn()
+test("a saved card that another session handled shows once in the session after a /clear", async () => {
+  const { envoy, machine, process } = await startNative()
+  const old = envoy.library
+  const line = process.holdLine("quiet-")
+  const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
+    old.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
+  )
+  expect(await given[4]).toBe("handled")
+  await process.change(ELSEWHERE, "clear")
+  line.letIn()
 
-    const saved = async (session: string): Promise<readonly string[]> =>
-      (await machine.texts(session)).filter((text) => text.includes(wordsOf("quiet-4")))
-    await until("the saved card's line", async () => (await saved(ELSEWHERE)).length > 0)
-    await until("the saved card's record", async () =>
-      (await machine.completions(ELSEWHERE)).some(({ identity }) => identity.eventId === "quiet-4"),
-    )
-    const [text, ...more] = await saved(ELSEWHERE)
-    expect(text).toContain("Another session has handled this message")
-    expect(text).toContain(`to: you (${SESSION})`)
-    expect(more).toEqual([])
-    expect(await saved(SESSION)).toEqual([])
-  },
-)
+  const saved = async (session: string): Promise<readonly string[]> =>
+    (await machine.texts(session)).filter((text) => text.includes(wordsOf("quiet-4")))
+  await until("the saved card's line", async () => (await saved(ELSEWHERE)).length > 0)
+  await until("the saved card's record", async () =>
+    (await machine.completions(ELSEWHERE)).some(({ identity }) => identity.eventId === "quiet-4"),
+  )
+  const [text, ...more] = await saved(ELSEWHERE)
+  expect(text).toContain("Another session has handled this message")
+  expect(text).toContain(`to: you (${SESSION})`)
+  expect(more).toEqual([])
+  expect(await saved(SESSION)).toEqual([])
+})
 
-test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
+test("the cards that a killed program saved as a debt show first at the next start", async () => {
   const machine = await new Machine().create()
   const cards = Array.from({ length: 10 }, (_, index) => `card-${index}`)
-  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(envoy)
+  const { envoy, process } = await startNative({ machine })
   process.harness("took it and lost its row")
-  for (const [index, card] of cards.entries()) {
-    envoy.relay.emitRelay(SESSION, {
-      subject: legacyAgentSubject(SESSION),
-      seq: index + 1,
-      raw: agentMail(card),
-      reply: `_INBOX.${card}`,
-    })
-  }
+  const words = cards.map((card, index) => envoy.library.give(`m-${index + 1}`, agentMail(card)))
   const owed = cards.slice(0, 2)
-  for (const card of owed) expect(await envoy.relay.settled(`_INBOX.${card}`)).toBe("done")
+  expect(await Promise.all(words.slice(0, 2))).toEqual(["handled", "handled"])
   await process.kill()
   const shown = async (): Promise<readonly string[]> => {
     const texts = await machine.texts()
@@ -2219,8 +1451,8 @@ test("two events that come together are two cards, and Envoy hears of each", asy
     commit: "abc1234",
   } as const
   const words = [
-    envoy.library.give("m-1", event("the-build")),
-    envoy.library.give("m-2", event("the-reference"), { ciWithoutText }),
+    void envoy.library.give("m-1", event("the-build")),
+    void envoy.library.give("m-2", event("the-reference"), { ciWithoutText }),
   ]
   expect(await Promise.all(words)).toEqual(["handled", "handled"])
   expect(await machine.shown(wordsOf("the-build"))).toBe(1)
@@ -2320,18 +1552,16 @@ test.each([
   },
 )
 
-test.each(
-  CARD_PATHS.flatMap((on) => (["before", "after"] as const).map((when) => ({ ...on, on, when }))),
-)(
-  "on $path, a person's message whose line is still being saved as a Stop comes, and is saved $when the Stop's answer, is not known to be read",
-  async ({ on, when }) => {
+test.each(["before", "after"] as const)(
+  "a person's message whose line is still being saved as a Stop comes, and is saved %s the Stop's answer, is not known to be read",
+  async (when) => {
     const machine = await new Machine().create()
     const raw = personMail()
     machine.dispatch.stores(raw)
-    const run = await on.start(machine)
+    const run = await startNative({ machine })
     const { process } = run
     process.harness("left its row out")
-    const word = on.give(run, raw)
+    const word = run.envoy.library.give("m-1", raw)
     await until("Claude Code to have the row", process.holds)
     expect(await process.entered()).toBe("written")
     await process.endTurn("aborted")
@@ -2347,7 +1577,7 @@ test.each(
     if (when === "before") line.letIn()
     expect(await stopping).toEqual([])
     line.letIn()
-    expect(await word()).toBe(on.shown)
+    expect(await word).toBe("handled")
     await until("the message's line", async () => (await machine.shown()) === 1)
 
     process.startTurn()
@@ -2363,81 +1593,28 @@ test.each(
   },
 )
 
-test.each([
-  {
-    state: "wrote behind a busy reply",
-    harness: "wrote it behind a busy reply",
-    end: "withdrawn",
-    named: [MESSAGE],
-    told: [],
-  },
-  {
-    state: "wrote as a step began",
-    harness: "wrote it as a step began",
-    end: "stop-not-known",
-    named: [],
-    told: [{ body: { attempt: 1, error: CLAUDE_STOP_NOT_KNOWN } }],
-  },
-] as const)(
-  "after a move back to the relay, a Stop ends a person's message that Claude Code $state",
-  async (row) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const { envoy, process } = await startNative({ machine })
-    process.harness(row.harness)
-    void envoy.library.give("m-1", raw)
-    await until("the message's row", async () => (await machine.shown()) === 1)
-    await envoy.moveToRelay()
-    await relayOpens(envoy)
-    const reply = "_INBOX.m-1"
-    envoy.relay.emitRelay(SESSION, { subject: legacyAgentSubject(SESSION), seq: 1, raw, reply })
-    await settled()
-    expect(await process.stop()).toEqual([...row.named])
-    expect(await envoy.relay.settled(reply)).toBe("done")
-    expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: row.end })
-    const told = () => process.dispatch.replies.filter(({ path }) => path.includes(MESSAGE))
-    await until("the person to be told", () => told().length === row.told.length)
-    expect(told()).toMatchObject([...row.told])
-    process.harness("writes its row")
-    process.startTurn()
-    await settled()
-    expect(await machine.shown()).toBe(1)
-  },
-)
-
-test.each(["the relay", "the native path"] as const)(
-  "a message that waits on the native path is not named by a Stop once its Retry was answered on %s, and its person is told",
-  async (path) => {
-    const machine = await new Machine().create()
-    const [first, retry] = [personMail(), personMail({ attempt: 2, mode: "btw" })]
-    machine.dispatch.stores(first)
-    const { envoy, process } = await startNative({ machine })
-    process.harness("wrote it behind a busy reply")
-    void envoy.library.give("m-1", first)
-    await until("the message's row", async () => (await machine.shown()) === 1)
-    machine.dispatch.stores(retry)
-    if (path === "the native path") void envoy.library.give("m-2", retry)
-    else {
-      await envoy.moveToRelay()
-      await relayOpens(envoy)
-      const subject = legacyAgentSubject(SESSION)
-      envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw: first, reply: "_INBOX.m-1" })
-      envoy.relay.emitRelay(SESSION, { subject, seq: 2, raw: retry, reply: "_INBOX.m-2" })
-    }
-    const told = () =>
-      process.dispatch.replies.flatMap((reply) =>
-        reply.path.includes(MESSAGE) ? [reply.body] : [],
-      )
-    await until("the answer to the Retry", () => told().length === 1)
-    expect(await process.stop()).toEqual([])
-    await until("the person to be told of the first attempt", () => told().length === 2)
-    expect(told()).toMatchObject([
-      { attempt: 2, body: sideAnswer(WORDS) },
-      { attempt: 1, error: STOP_WITHDREW },
-    ])
-  },
-)
+test("a message that waits is not named by a Stop once its Retry was answered, and its person is told", async () => {
+  const machine = await new Machine().create()
+  const [first, retry] = [personMail(), personMail({ attempt: 2, mode: "btw" })]
+  machine.dispatch.stores(first)
+  const { envoy, process } = await startNative({ machine })
+  process.harness("wrote it behind a busy reply")
+  void envoy.library.give("m-1", first)
+  await until("the message's row", async () => (await machine.shown()) === 1)
+  machine.dispatch.stores(retry)
+  void envoy.library.give("m-2", retry)
+  const told = () =>
+    process.dispatch.replies.flatMap((reply) =>
+      reply.path.includes(MESSAGE) ? [reply.body] : [],
+    )
+  await until("the answer to the Retry", () => told().length === 1)
+  expect(await process.stop()).toEqual([])
+  await until("the person to be told of the first attempt", () => told().length === 2)
+  expect(told()).toMatchObject([
+    { attempt: 2, body: sideAnswer(WORDS) },
+    { attempt: 1, error: STOP_WITHDREW },
+  ])
+})
 
 test("a Stop whose note Claude Code refuses ends each message that the mod gave up, and a later request reads the one that stays", async () => {
   const machine = await new Machine().create()
@@ -2734,7 +1911,7 @@ test("a person hears at a later heartbeat of a withdrawal that is saved after th
   machine.dispatch.stores(raw)
   const desk = serviceDesk()
   const { clock } = desk
-  const envoy = new StandInEnvoy("native", desk)
+  const envoy = new StandInEnvoy(desk)
   const { process } = await startNative({ machine, envoy, heartbeatMs: 25 })
   await clock.runUntil(clock.now() + 10_000)
   process.harness("has not written it")
@@ -2775,7 +1952,7 @@ test.each([
   const machine = await new Machine().create()
   const desk = serviceDesk()
   const { clock } = desk
-  const start = () => startNative({ machine, envoy: new StandInEnvoy("native", desk) })
+  const start = () => startNative({ machine, envoy: new StandInEnvoy(desk) })
   const lines = async (): Promise<number> => (await machine.texts()).length
   const reaches = (what: string, count: number): Promise<unknown> =>
     until(what, async () => {

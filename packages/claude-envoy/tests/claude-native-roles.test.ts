@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
-import { legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
-import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
 import {
   leftSessionFile,
   noteClearedSession,
@@ -51,7 +50,7 @@ async function startWithRoles(client = recordingClient([])): Promise<RoleRun> {
   const startedAt = Date.now()
   const clock = new Timeline(startedAt, 12)
   const service = new WatchedService(clock)
-  const envoy = new StandInEnvoy("native", { service, clock })
+  const envoy = new StandInEnvoy({ service, clock })
   const machine = await new Machine().create()
   for (const session of [LATER, LAST]) await writeFile(machine.transcript(session), "")
   const run = await startSession({ envoy, machine, client })
@@ -406,7 +405,7 @@ test.each([
     service.mail("unread")
     const starting = claudeProcess(machine, {
       ...start,
-      native: envoy.options,
+      envoy,
       client: recordingClient([]),
       heartbeatMs: 100,
       reads: ELSEWHERE,
@@ -447,7 +446,7 @@ test("a session whose note of the one before cannot be read gets its mail all th
   const note = leftSessionFile(machine.stateDirectory, ELSEWHERE)
   await mkdir(note, { recursive: true })
   const starting = claudeProcess(machine, {
-    native: envoy.options,
+    envoy,
     client: recordingClient([]),
     heartbeatMs: 100,
     startsAs: ELSEWHERE,
@@ -473,7 +472,7 @@ test("after a /clear whose process died, the role stays where another terminal h
   const claims = (): number => service.asked.filter(({ verb }) => verb === "claim").length
   const claimed = claims()
   const starting = claudeProcess(machine, {
-    native: envoy.options,
+    envoy,
     client: recordingClient([]),
     heartbeatMs: 25,
     handoffPid: process.ppid,
@@ -484,7 +483,7 @@ test("after a /clear whose process died, the role stays where another terminal h
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts(ELSEWHERE)).filter((text) => text.includes("reviewer"))
   await reach("the new session to ask for the role", () => claims() > claimed)
-  setSystemTime(Date.now() + 2 * ROLE_CLAIM_WAIT_MS)
+  setSystemTime(Date.now() + 2 * SESSION_LIVE_WINDOW_MS)
   await reach("the agent to hear of it", async () => (await told()).length > 0)
   const toldAt = run.pastMs()
   await reach("a further minute to pass", () => run.pastMs() - toldAt >= 60_000, 1_000)

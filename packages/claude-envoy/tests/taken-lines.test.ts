@@ -1,21 +1,21 @@
 import { afterEach, expect, test } from "bun:test"
-import { appendFile, mkdir, utimes, writeFile } from "node:fs/promises"
+import { mkdir, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { StopUnreadError } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import {
   type ClaudeRecordRuntime,
-  createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
-import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
-import { openDelivery } from "./channel-session-harness"
+import { noMod } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("taken-lines-")
@@ -27,7 +27,6 @@ const HOUR = 3_600_000
 const TAKEN_AT = Date.parse("2026-12-24T00:00:00Z")
 const UPGRADED_AT = TAKEN_AT + HOUR
 const WORDS = "Look at the tests."
-const CORRECTED = "Look at the new tests."
 const runtimes = new Set<ClaudeRecordRuntime>()
 afterEach(async () => {
   await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
@@ -62,7 +61,7 @@ async function upgraded(transcript: string) {
     now: () => UPGRADED_AT,
   })
   if (opened.kind !== "found") throw new Error(JSON.stringify(opened))
-  return { records, transcriptPath }
+  return { records }
 }
 
 interface Copy {
@@ -74,26 +73,17 @@ interface Copy {
 
 const COPIES: readonly Copy[] = [{}, { attempt: 2 }, { attempt: 2, mode: "aside" }]
 
-async function comesAgain(
-  { records, transcriptPath }: Awaited<ReturnType<typeof upgraded>>,
+async function mayBeARepeat(
+  { records }: Awaited<ReturnType<typeof upgraded>>,
   { attempt = 1, mode = "steer", body = WORDS, at = UPGRADED_AT + HOUR }: Copy,
   refusal?: Error,
-) {
-  const shown: string[] = []
-  const told: (string | undefined)[] = []
-  const runtime = createClaudeRecordRuntime({
-    binding,
-    records,
-    now: () => at,
-    storeRetryMs: 1,
-    rowPollMs: 1,
-  })
+): Promise<boolean> {
+  const runtime = createClaudeRecordRuntime({ binding, records, now: () => at, storeRetryMs: 1 })
   runtimes.add(runtime)
   const deliveries = [{ attempt, session_id: sessionId, state: "sent" }]
-  const thread = { message: { id: messageId, body: CORRECTED, deliveries }, replies: [] }
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => runtime,
+  const thread = { message: { id: messageId, body, deliveries }, replies: [] }
+  const { mayHaveSeen } = claudeMailHarness(noMod())({
+    runtime,
     dispatch: async () =>
       ({
         getMessageThread: async () => {
@@ -101,27 +91,20 @@ async function comesAgain(
           return thread
         },
       }) as unknown as DispatchClient,
-    notifier: {
-      async notification({ content }) {
-        shown.push(content)
-        await appendFile(transcriptPath, line(content, at))
-        runtime.rowsChanged()
-      },
-    },
-    router: () => undefined,
-    reply: async (_, { error }) => {
-      told.push(error)
-    },
-    stderr: () => undefined,
+    notifier: { notification: async () => undefined },
+    turns: () => undefined,
+    stopEnds: () => undefined,
+    reply: async () => undefined,
+    listed: () => undefined,
+    warn: () => undefined,
   })
   const eventId = `send-${attempt}-${mode}`
   const raw = personSendFrame({ session: sessionId, eventId, messageId, body, attempt, mode })
-  await delivery.enqueue({ subject, raw }, openDelivery)
-  return { shown: shown.length, told }
+  return await mayHaveSeen(
+    frameIdentity(sessionId, renderInbound(raw, sessionId, subject), "mail:1"),
+  )
 }
 
-const TOLD = { shown: 0, told: [SHOWN_BEFORE_UPDATE_REFUSAL] }
-const SHOWS = { shown: 1, told: [] }
 const BEFORE = line("Fix the build.", TAKEN_AT - 8_000)
 const AFTER = line("Go on.", TAKEN_AT + 60_000)
 const MID_TURN = `<system-reminder>
@@ -133,43 +116,42 @@ This is how Claude Code surfaces messages the user sends mid-turn.
 const WORDLESS = { type: "attachment", message: undefined, attachment: { type: "queued_command" } }
 
 test.each([
-  ["no line came", SHOWS, ""],
-  ["a prompt had begun the turn 8 seconds before", SHOWS, BEFORE],
-  ["a prompt was typed after it", SHOWS, AFTER],
-  ["prompts stand on both sides", SHOWS, BEFORE + AFTER],
-  ["an input from an hour before holds its words", SHOWS, line(WORDS, TAKEN_AT - HOUR)],
-  ["an input after the upgrade holds its words", SHOWS, line(WORDS, UPGRADED_AT + 1)],
-  ["an input without words came long before", SHOWS, line("", TAKEN_AT - HOUR, WORDLESS)],
-  ["an input holds its words", TOLD, BEFORE + line(WORDS, TAKEN_AT + 1)],
-  ["an input just before it holds its words", TOLD, line(WORDS, TAKEN_AT - 1_000)],
-  ["a running turn took its words", TOLD, line(MID_TURN, TAKEN_AT + 1)],
-  ["an input holds its words among others", SHOWS, line(`Then: ${WORDS} Soon.`, TAKEN_AT + 1)],
-  ["an input holds its line", TOLD, line(`First this.\n${WORDS}\nThen that.`, TAKEN_AT + 1)],
-  ["an input holds Dispatch's present words", TOLD, line(CORRECTED, TAKEN_AT + 1)],
-  ["an input came without its words", TOLD, line("", TAKEN_AT + 1, WORDLESS)],
-  ["a line cannot be parsed", TOLD, `{"type":\n${BEFORE}`],
-  ["the last line is torn", TOLD, `${BEFORE}{"type":"user"`],
+  ["no line came", false, ""],
+  ["a prompt had begun the turn 8 seconds before", false, BEFORE],
+  ["a prompt was typed after it", false, AFTER],
+  ["prompts stand on both sides", false, BEFORE + AFTER],
+  ["an input from an hour before holds its words", false, line(WORDS, TAKEN_AT - HOUR)],
+  ["an input after the upgrade holds its words", false, line(WORDS, UPGRADED_AT + 1)],
+  ["an input without words came long before", false, line("", TAKEN_AT - HOUR, WORDLESS)],
+  ["an input holds its words", true, BEFORE + line(WORDS, TAKEN_AT + 1)],
+  ["an input just before it holds its words", true, line(WORDS, TAKEN_AT - 1_000)],
+  ["a running turn took its words", true, line(MID_TURN, TAKEN_AT + 1)],
+  ["an input holds its words among others", false, line(`Then: ${WORDS} Soon.`, TAKEN_AT + 1)],
+  ["an input holds its line", true, line(`First this.\n${WORDS}\nThen that.`, TAKEN_AT + 1)],
+  ["an input came without its words", true, line("", TAKEN_AT + 1, WORDLESS)],
+  ["a line cannot be parsed", true, `{"type":\n${BEFORE}`],
+  ["the last line is torn", true, `${BEFORE}{"type":"user"`],
 ] as const)(
-  "where an earlier release marked a message as taken and %s, a copy ends as %j",
-  async (_, fate, transcript) => {
+  "where an earlier release marked a message as taken and %s, a copy of it may be a repeat: %p",
+  async (_, expected, transcript) => {
     for (const copy of COPIES) {
-      expect(await comesAgain(await upgraded(transcript), copy)).toEqual(fate)
+      expect(await mayBeARepeat(await upgraded(transcript), copy)).toBe(expected)
     }
   },
 )
 
-test("a short prompt with the message's own words keeps its copy hidden and tells the person", async () => {
+test("a copy of a marked message may be a repeat of a short prompt with its own words", async () => {
   const transcript = line("Continue.", TAKEN_AT + 1)
-  expect(await comesAgain(await upgraded(transcript), { body: "Continue." })).toEqual(TOLD)
+  expect(await mayBeARepeat(await upgraded(transcript), { body: "Continue." })).toBe(true)
 })
 
 test.each([
-  ["a longer line holds its one word", "deploy", "Do not deploy yet", SHOWS],
-  ["its two lines stand together", "Run it.\nTag it.", "First:\nRun it.\nTag it.\nBye.", TOLD],
-  ["its two lines stand apart", "Run it.\nTag it.", "Run it.\nWait.\nTag it.", SHOWS],
-] as const)("where %s, a copy of a marked message ends as told", async (_, body, typed, fate) => {
+  ["a longer line holds its one word", "deploy", "Do not deploy yet", false],
+  ["its two lines stand together", "Run it.\nTag it.", "First:\nRun it.\nTag it.\nBye.", true],
+  ["its two lines stand apart", "Run it.\nTag it.", "Run it.\nWait.\nTag it.", false],
+] as const)("where %s, %j may be a repeat of the line %j: %p", async (_, body, typed, expected) => {
   const transcript = line(typed, TAKEN_AT + 1)
-  expect(await comesAgain(await upgraded(transcript), { body })).toEqual(fate)
+  expect(await mayBeARepeat(await upgraded(transcript), { body })).toBe(expected)
 })
 
 test("a marked message with a picture is known by its words", async () => {
@@ -178,21 +160,20 @@ test("a marked message with a picture is known by its words", async () => {
     { type: "text", text: body },
     { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
   ]
-  expect(await comesAgain(await upgraded(line(content, TAKEN_AT + 1)), { body })).toEqual(TOLD)
+  expect(await mayBeARepeat(await upgraded(line(content, TAKEN_AT + 1)), { body })).toBe(true)
 })
 
 test("72 hours after the mark only the marked attempt still asks for its line", async () => {
   const f = await upgraded(line(WORDS, TAKEN_AT + 1))
   const at = TAKEN_AT + 73 * HOUR
-  expect(await comesAgain(f, { at })).toEqual(TOLD)
-  expect(await comesAgain(f, { at, attempt: 2 })).toEqual(SHOWS)
+  expect(await mayBeARepeat(f, { at })).toBe(true)
+  expect(await mayBeARepeat(f, { at, attempt: 2 })).toBe(false)
 })
 
-test("a marked message is told of where Dispatch refuses its present words, and waits where it gives no answer", async () => {
+test("a copy of a marked message may be a repeat where Dispatch refuses its present words, and waits where it gives no answer", async () => {
   const f = await upgraded(BEFORE)
   const silent = new DispatchServiceError("UNAVAILABLE", 503, "no answer")
-  await expect(comesAgain(f, {}, silent)).rejects.toBeInstanceOf(StopUnreadError)
+  await expect(mayBeARepeat(f, {}, silent)).rejects.toBeInstanceOf(StopUnreadError)
   const refused = new DispatchServiceError("FORBIDDEN", 403, "not this session's")
-  expect(await comesAgain(f, {}, refused)).toEqual(TOLD)
-  expect(await comesAgain(f, {})).toEqual({ shown: 0, told: [] })
+  expect(await mayBeARepeat(f, {}, refused)).toBe(true)
 })

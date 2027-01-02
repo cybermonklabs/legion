@@ -38,7 +38,6 @@ import {
   readManagedCodexHandoff,
   readManagedCodexHandoffsOf,
   refuseCodexWait,
-  retainManagedCodexAcceptance,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
 import { codexDelivery, managedHandoffs } from "./codex-delivery-options"
@@ -441,25 +440,6 @@ test("the end of a turn leaves each take of a hook to the delivery, with a note 
   expect(await hookTakeState(inbox, older.entry)).toBe("hook")
   expect(await hookTakeState(inbox, noted.entry)).toBe("hook")
   expect(await role.close()).toBe("")
-})
-
-test("an acceptance that meets a reader keeps the one request that holds the proof", async () => {
-  const home = scratch()
-  const source = sourceIn(home)
-  const proofs = ["the only proof"]
-  const create = () => ({ key: crypto.randomUUID(), proof: proofs.pop() })
-  const messageId = crypto.randomUUID()
-  await readCodexPhaseNews(source, false)
-  {
-    using locks = meetLocks("a reader", undefined)
-    expect(await retainManagedCodexAcceptance(source, messageId, 1, create)).toMatchObject({
-      proof: "the only proof",
-    })
-    expect(locks.opens()).toBe(2)
-  }
-  expect(await retainManagedCodexAcceptance(source, messageId, 1)).toMatchObject({
-    proof: "the only proof",
-  })
 })
 
 test("a card finds the kept handoff of its message once the phase database is free again", async () => {

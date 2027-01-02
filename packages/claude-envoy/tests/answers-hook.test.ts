@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { legacyAgentSubject, type SessionAnswer } from "@legion/contracts"
+import { type SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
   renderSessionAnswers,
@@ -15,7 +15,6 @@ import { createClaudeHostRecords } from "../src/claude-host-records"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
 import { hostFileSteps } from "../src/host-file-records"
-import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -49,9 +48,8 @@ import {
   standinDispatch,
   test,
 } from "./answers-hook-fixture"
-import { openDelivery, shellQuote } from "./channel-session-harness"
+import { shellQuote } from "./channel-session-harness"
 import { writeRollout } from "./codex-record-fixture"
-import { personPostFrame } from "./dispatch-frames"
 
 answersHookFixture()
 
@@ -1077,65 +1075,49 @@ function issueMention(id: string): SessionAnswer {
   }
 }
 
-function mentionCard(pluginData: string, postId: string): () => Promise<void> {
-  const taking = Promise.withResolvers<void>()
-  const writes: Promise<void>[] = []
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: {
-      notification: async () => {
-        await taking.promise
-        return "taken" as const
-      },
-    },
-    taken: (take) => {
-      writes.push(recordTakenMessage(pluginData, take))
-    },
-    reply: async () => undefined,
-    stderr: () => undefined,
+async function mentionCard(configDir: string, postId: string): Promise<() => Promise<void>> {
+  const binding = { sessionId: SESSION, journalId: SESSION }
+  const transcriptPath = join(configDir, `${SESSION}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
   })
-  const shown = delivery.enqueue(
-    {
-      subject: legacyAgentSubject(SESSION),
-      raw: personPostFrame({
-        session: SESSION,
-        eventId: `evt-${postId}`,
-        postId,
-        body: `MENTION-${postId}`,
-        mode: "aside",
-        owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
-      }),
-    },
-    openDelivery,
-  )
-  cleanup.push(async () => {
-    taking.resolve()
-    await shown.catch(() => undefined)
-  })
+  cleanup.push(() => runtime.close())
+  const person = {
+    resource: "comment" as const,
+    id: postId,
+    attempt: 1,
+    mode: "aside" as const,
+    target: `session:${SESSION}`,
+  }
+  const identity = { sessionId: SESSION, source: "dispatch", eventId: `evt-${postId}`, person }
+  await runtime.append([
+    runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
+    runtime.record("hand-over", identity),
+  ])
   return async () => {
-    taking.resolve()
-    await shown
-    await Promise.all(writes)
+    await runtime.complete(identity, { kind: "passed-over", shown: true, reason: "shown" })
   }
 }
 
 // If this test fails because it is brittle, delete it.
 test("a card's take of an issue mention is recorded and read", async () => {
   const dispatch = standinDispatch()
-  const { home, state } = await scratch()
-  const pluginData = join(home, "plugin-data")
+  const { home, state, config } = await scratch()
   const env = {
     HOME: home,
     DISPATCH_STATE_DIR: state,
     DISPATCH_URL: dispatch.base,
     DISPATCH_TOKEN,
-    CLAUDE_PLUGIN_DATA: pluginData,
+    CLAUDE_PLUGIN_DATA: join(home, "plugin-data"),
+    CLAUDE_CONFIG_DIR: config,
   }
   const mention = issueMention("33333333-3333-4333-8333-333333333333")
   const items = [mention, answer("ask-kept", "untouched answer", 1)]
   dispatch.route = { kind: "list", items }
   await answersRead(state, dispatch.base, items)
-  const take = mentionCard(pluginData, mention.id)
+  const take = await mentionCard(config, mention.id)
   const before = await runHook(env, sessionStart("resume", home))
   expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
     "failure",

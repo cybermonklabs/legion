@@ -1535,7 +1535,10 @@ for (const row of commandReplies) {
       expect(end).toEqual({
         kind: "answered-command",
         result: {
-          body: row.reply,
+          body:
+            row.outcome === "not_known"
+              ? row.reply.replace(/^(\S+) was not run/, "The outcome of $1 is not known")
+              : row.reply,
           followUp: true,
           ...(row.outcome === "not_known" ? {} : { command_outcome: row.outcome }),
         },

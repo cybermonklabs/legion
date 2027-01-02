@@ -1175,7 +1175,7 @@ async function besideOlderServerOnNative(
   }
   const clock = new Timeline(Date.now(), 12)
   const service = new WatchedService(clock)
-  const envoy = new StandInEnvoy("native", { service, clock })
+  const envoy = new StandInEnvoy({ service, clock })
   const role = service.role("architect")
   if (isUnnamed) role.hidden.add("ses_old")
   const notices: string[] = []

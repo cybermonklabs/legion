@@ -40,6 +40,7 @@ import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { blockedPaths } from "../tests/blocked-paths"
 import { storedRow } from "../tests/claude-stored-rows"
 import { personSendFrame } from "../tests/dispatch-frames"
+import { writeReplayState } from "../tests/older-replay-state"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { createClaudeRecordRuntime } from "./claude-record-delivery"
@@ -1060,8 +1061,12 @@ test.each([
     if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
 
     const decided = (eventId: string, name: string, at: number) =>
-      decideDelivery(taken.value, frameIdentity(sessionId, rendered(eventId, name), "mail:1"), undefined, at)
-        .kind
+      decideDelivery(
+        taken.value,
+        frameIdentity(sessionId, rendered(eventId, name), "mail:1"),
+        undefined,
+        at,
+      ).kind
     expect({
       again: decided("second-envelope", SAME, SHOWN_AT + 71 * HOUR),
       later: decided("second-envelope", SAME, SHOWN_AT + 73 * HOUR),

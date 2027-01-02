@@ -55,17 +55,14 @@ function holds({ text, isCut }: UnnamedLine, words: string): boolean {
   return isWhole || (isCut === true && sought.startsWith(held))
 }
 
-export async function mayHoldTaken(
+export function mayHoldTaken(
   { unnamed, unread }: TakenLines,
   { takenAt, until }: OpenTake,
   words: string,
-  presentWords: () => Promise<string | undefined>,
-): Promise<boolean> {
+): boolean {
   const from = takenAt - LINE_BEFORE_MARK_MAX_MS
   if (unread.some((at) => at === Infinity || (at >= from && at <= until))) return true
-  const near = unnamed.filter(({ at = takenAt }) => at >= from && at <= until)
-  if (near.length === 0) return false
-  if (near.some((line) => holds(line, words))) return true
-  const present = await presentWords()
-  return present === undefined || near.some((line) => holds(line, present))
+  return unnamed.some(
+    (line) => (line.at ?? takenAt) >= from && (line.at ?? takenAt) <= until && holds(line, words),
+  )
 }

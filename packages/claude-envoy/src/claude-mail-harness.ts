@@ -223,8 +223,8 @@ function createClaudeMailHarness(
       const lines = await runtime.takenLines()
       const { person } = identity
       if (lines === undefined || person === undefined) return true
-      const present = (await attemptShown(host.dispatch, runtime.binding.sessionId, person))?.body
-      return await mayHoldTaken(lines, take, present ?? "", async () => present)
+      const shown = await attemptShown(host.dispatch, runtime.binding.sessionId, person)
+      return mayHoldTaken(lines, take, shown?.body ?? "")
     },
   })
 }

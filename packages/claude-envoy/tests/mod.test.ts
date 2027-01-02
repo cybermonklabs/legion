@@ -9,6 +9,7 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import type {
   CommandRunInput,

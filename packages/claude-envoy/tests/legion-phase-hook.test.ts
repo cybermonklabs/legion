@@ -2,9 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { legacyAgentSubject, roleTopic } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
 import {
   EnvoyApiError,
   type PublishInput,
@@ -19,7 +17,6 @@ import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
-import { startChannelSession } from "../src/envoy-channel-server"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
@@ -27,9 +24,8 @@ import {
   paneReminderLog,
   phaseStallFile,
 } from "../src/legion-phase-hook"
-import { SessionIdentity } from "../src/session-identity"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
-import { FakeNats, sessionOptions, useScratchState, waitFor } from "./channel-session-harness"
+import { useScratchState, waitFor } from "./channel-session-harness"
 
 const scratchState = useScratchState()
 
@@ -96,7 +92,6 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
-    readonly news?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly unreportedTaskBoundMs?: number
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
@@ -141,9 +136,6 @@ async function harness(
       }
       if (pathname === "/legion/v1/claims/activity") {
         return (await options.activity?.(init)) ?? new Response(null, { status: 204 })
-      }
-      if (pathname === "/legion/v1/claims/wait-news" && options.news !== undefined) {
-        return await options.news(init)
       }
       return Response.json({ error: "no stand-in route" }, { status: 404 })
     } finally {
@@ -2271,77 +2263,3 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     await close()
   }
 })
-
-const UPDATE_ASK_KEY = `envoy.role.forward.legion-update-ask:${implementer.claimToken}:42:1760000000000000`
-const PROGRAM_TOPIC = "notifications.team.program.deploys"
-
-for (const { label, source, subject, topic, reportedKey, stopped } of [
-  {
-    label: "a program's message under the claim's own update ask key ends the declared wait",
-    source: "program",
-    subject: PROGRAM_TOPIC,
-    topic: PROGRAM_TOPIC,
-    reportedKey: `envoy.program.${PROGRAM_TOPIC} ${UPDATE_ASK_KEY}`,
-    stopped: { decision: "block" as const, reason: REMINDER },
-  },
-  {
-    label: "the daemon's update ask leaves the declared wait standing",
-    source: "agent",
-    subject: legacyAgentSubject(SESSION),
-    topic: roleTopic(implementer.claimToken),
-    reportedKey: UPDATE_ASK_KEY,
-    stopped: {},
-  },
-]) {
-  test(label, async () => {
-    const wait = { id: "wait-for-ci", waitingOn: "CI", wakeAt: "2099-01-01T00:00:00Z" }
-    let standing = true
-    const reported: (string | undefined)[] = []
-    const { endpoint, close } = await harness({
-      record: recorded("active", 0),
-      claim: implementer,
-      owed: () => Response.json({ owes: true, work: WORK, ...(standing ? { wait } : {}) }),
-      news: (init) => {
-        const { deliveryKey } = LegionWaitNewsRequest.parse(JSON.parse(String(init?.body)))
-        reported.push(deliveryKey)
-        if (deliveryKey === UPDATE_ASK_KEY) return Response.json({ ended: false, updateAsk: true })
-        standing = false
-        return Response.json({ ended: true })
-      },
-    })
-    const nats = new FakeNats()
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
-        connection: nats,
-        deliveryWritten: (key) => void endpoint.news(key),
-      }),
-    )
-    try {
-      await session.follow([PROGRAM_TOPIC])
-      endpoint.waitDeclared(wait.id)
-      nats.emitRelay(SESSION, {
-        subject,
-        seq: 1,
-        reply: "_INBOX.mail",
-        raw: JSON.stringify({
-          event_id: "evt-mail",
-          source,
-          source_event_id: "source-mail",
-          topic,
-          dedupe_key: UPDATE_ASK_KEY,
-          issued_at: 1_760_000_000_000,
-          payload_summary: "The deploy started.",
-          trace_id: "trace-mail",
-        }),
-      })
-      expect(await nats.settled("_INBOX.mail")).toBe("done")
-      expect(
-        await endpoint.handle({ event: "Stop", lastAssistantMessage: "I read the message." }),
-      ).toEqual(stopped)
-      expect(reported).toEqual([reportedKey])
-    } finally {
-      await session.shutdown()
-      await close()
-    }
-  })
-}

@@ -18,7 +18,6 @@ import {
   MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModRowAttribution,
-  type ModRowAttributionAnswer,
   type ModTurnReason,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
@@ -196,8 +195,8 @@ export class Machine {
     return (await this.#view(session))?.completions ?? []
   }
 
-  async owed() {
-    return (await this.#view())?.owed ?? []
+  async owed(session = SESSION) {
+    return (await this.#view(session))?.owed ?? []
   }
 
   async openChanges() {
@@ -864,10 +863,13 @@ export async function claudeProcess(
       }
       return { reached: reached.promise, letIn: letIn.resolve }
     },
-    refuses(what: Opening["refuses"]) {
+    refuses(what: Opening["refuses"]): () => void {
       const opening = openings.at(-1)
       if (opening === undefined) throw new Error("the session has no records open")
       opening.refuses = what
+      return () => {
+        opening.refuses = "nothing"
+      }
     },
     give(raw: string, mail = 1, item: Parameters<StandInEnvoy["library"]["give"]>[2] = {}): string {
       const key = `m-${mail} ${words.size + 1}`

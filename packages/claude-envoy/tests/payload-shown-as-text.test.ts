@@ -1,66 +1,49 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import { until } from "@legion/test-fixtures/wait"
+import { claudeMailHarness } from "../src/claude-mail-harness"
+import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import { FakeNotifier, openDelivery, useScratchState } from "./channel-session-harness"
+import { FakeNotifier, noMod, sessionOptions, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { StandInEnvoy } from "./stand-in-envoy"
 
 isolatePaneEnvironment()
-useScratchState()
+const scratch = useScratchState()
 
-const SESSION = "ses_claude"
-const AGENT = `notifications.agent.${SESSION}`
+const SESSION = "33333333-3333-4333-8333-333333333333"
 
-test("delivers an oversized layout as text and logs the event ID", async () => {
+test("an oversized layout shows as text, and the log names its event once, also when the message repeats", async () => {
   const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`
-  const written: string[] = []
-  const notifier = new FakeNotifier()
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier,
-    reply: async () => {
-      throw new Error("a peer's message takes no Dispatch reply")
-    },
-    stderr: (line) => {
-      written.push(line)
-    },
-  })
   const raw = JSON.stringify({
     event_id: "evt-deep",
     source: "agent",
-    topic: AGENT,
+    topic: `notifications.agent.${SESSION}`,
     payload: nested,
   })
-
-  expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
-  expect(notifier.notifications.map(({ eventId }) => eventId)).toEqual(["evt-deep"])
-  expect(notifier.notifications[0]?.content).toContain(`\n  message: ${JSON.stringify(nested)}`)
-  const warnings = written.filter((line) => line.includes("shown as its text"))
-  expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toContain("evt-deep")
-  expect(warnings[0]).toContain("layout")
-})
-
-test("redelivery does not repeat the fallback warning", async () => {
-  const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`
-  const written: string[] = []
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: new FakeNotifier(),
-    reply: async () => {
-      throw new Error("a peer's message takes no Dispatch reply")
-    },
-    stderr: (line) => {
-      written.push(line)
-    },
+  const warnings: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    if (String(chunk).includes("shown as its text")) warnings.push(String(chunk))
+    return true
   })
-  const raw = JSON.stringify({
-    event_id: "evt-again",
-    source: "agent",
-    topic: AGENT,
-    payload: nested,
-  })
-
-  expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
-  expect(written.filter((line) => line.includes("shown as its text"))).toHaveLength(1)
-  expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
-  expect(written.filter((line) => line.includes("shown as its text"))).toHaveLength(1)
+  const notifier = new FakeNotifier()
+  const envoy = new StandInEnvoy()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratch(), {
+      native: envoy.options(claudeMailHarness(noMod())),
+      notifier,
+    }),
+  )
+  try {
+    await until("the path to Envoy to open", () => envoy.libraries.length > 0)
+    expect(await envoy.library.give("m-1", raw)).toBe("handled")
+    expect(await envoy.library.give("m-2", raw)).toBe("handled-before")
+    expect(notifier.notifications.map(({ eventId }) => eventId)).toEqual(["evt-deep"])
+    expect(notifier.notifications[0]?.content).toContain(`\n  message: ${JSON.stringify(nested)}`)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("evt-deep")
+    expect(warnings[0]).toContain("layout")
+  } finally {
+    await session.shutdown()
+    stderr.mockRestore()
+  }
 })
