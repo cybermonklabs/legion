@@ -739,7 +739,7 @@ func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, af
 		want.State = "denied"
 	case strings.HasSuffix(path, "/dismiss"):
 		want.State = "dismissed"
-	case asked.Method == http.MethodPut:
+	case asked.Method == http.MethodPut, strings.HasPrefix(path, "/api/v2/me/credential-requests/"):
 		var body struct {
 			State string `json:"state"`
 		}
