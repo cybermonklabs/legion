@@ -70,6 +70,16 @@ func IsBaselineText(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == baselineMarker
 }
 
+// ReadBaseline reads the header of the baseline name from its text sql. It answers nil where sql is the text of an
+// ordinary migration.
+func ReadBaseline(name, sql string) (*Baseline, error) {
+	if !IsBaselineText(sql) {
+		return nil, nil
+	}
+	baseline, _, err := readBaseline(name, sql)
+	return baseline, err
+}
+
 func readBaseline(name, sql string) (*Baseline, int, error) {
 	lines := strings.SplitN(sql, "\n", coversFirstLine)
 	line := func(n int) string {
