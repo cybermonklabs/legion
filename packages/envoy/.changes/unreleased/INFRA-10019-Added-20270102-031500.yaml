@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  Migration `20270102055800` gives `person_answers` its row security policies: a request reads the rows of the projects
+  that its caller sees. The migration waits for the table for three seconds at most and rewrites no row. It adds the step
+  `person_answers` to the key fill, which finds nothing to write there, and pauses no fill. No answer changes.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10019
