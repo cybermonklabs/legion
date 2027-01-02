@@ -618,7 +618,7 @@ func (w *workflowRuntime) readReopenedAncestors(ctx context.Context, chain []str
 		if err != nil {
 			return nil, err
 		}
-		if !observed.HasAncestorReopen() {
+		if !observed.HasAncestorReopen() || observed.TaskBound && !observed.UnderParentOfItsProject() {
 			continue
 		}
 		if ancestor != nil {
