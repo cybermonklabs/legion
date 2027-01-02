@@ -4,6 +4,8 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 _SOURCE_LINKS = "@legion_workspace_packages//:sandbox-scan-links.json"
 
+_TYPESCRIPT = "//bazel/bun:typescript"
+
 tree_files(
     name = "scan_inputs",
     srcs = ["//:tree"],
@@ -21,19 +23,27 @@ tool_harness_test(
     size = "small",
     timeout = "short",
     src = "check.test.sh",
-    args = ["$(rlocationpath %s)" % _SOURCE_LINKS],
+    args = [
+        "$(rlocationpath %s)" % _SOURCE_LINKS,
+        "$(rlocationpath %s)" % _TYPESCRIPT,
+    ],
     data = [
         "allow.txt",
         "check.sh",
+        "child-process.ts",
         ":scan_inputs",
         _SOURCE_LINKS,
+        _TYPESCRIPT,
     ],
     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
     tags = [
         "block-network",
         "cpu:4",
     ],
-    tools = ["python"],
+    tools = [
+        "bun",
+        "python",
+    ],
 )
 
 all_files(include_sleep_rule = False)

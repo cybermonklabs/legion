@@ -3,8 +3,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 exec "${LEGION_TEST_PYTHON:-python3}" -IS - "$root" "$@" <<'PY'
 import argparse
+import ast
 from collections import Counter
-from functools import partial
+from functools import lru_cache, partial
 import json
 import multiprocessing
 import os
@@ -20,9 +21,8 @@ SCOPES = ('packages', 'docs', 'deploy', 'scripts', '.github')
 TOOL = r'''(?:"(?:[^"\n]*/)?(?:git|jj)"|'(?:[^'\n]*/)?(?:git|jj)'|`(?:[^`\n]*/)?(?:git|jj)`|(?:\w+\.)?(?:git|jj)(?:Bin(?:ary)?|Executable|Program|Path))'''
 GO = re.compile(r'\bexec\.Command(?P<context>Context)?\s*\(\s*')
 GO_EXECUTABLE = re.compile(r'\s*' + TOOL + r'(?=\s*[,)])')
-TS = re.compile(r'\b(?:Bun\.)?spawn(?:Sync)?\s*\(\s*')
-TS_EXECUTABLE = re.compile(r'\[?\s*' + TOOL + r'(?=\s*[,\])])')
-TS_CMD_PROPERTY = re.compile(r'''\s*(?:cmd|"cmd"|'cmd')\s*:\s*''')
+EXECUTABLE = re.compile(TOOL)
+BUN_EXECUTABLE = re.compile(r'\[?\s*' + TOOL + r'(?=\s*(?:[,\])]|$))')
 TOOL_NAME = re.compile(r'''(git|jj)(?:Bin(?:ary)?|Executable|Program|Path)?["'`]?$''')
 GO_ARGV = re.compile(r'append\s*\(\s*\[\s*\]\s*string\s*\{')
 SUBCOMMAND = re.compile(r'[\w-]+')
@@ -31,14 +31,8 @@ CONFIG_OPTIONS = {'-c', '--config', '--config-env', '--config-file'}
 LITERALS = r'''"(?:[^"\\\r\n]|\\(?:\r\n|.))*"|'(?:[^'\\\r\n]|\\(?:\r\n|.))*'|`(?:[^`\\]|\\.)*`'''
 TOKENS = re.compile(LITERALS + r'|[\[\](){},]', re.DOTALL)
 OPEN_TOKENS = {'(': ')', '[': ']', '{': '}'}
+REPOSITORY_TOKENS = re.compile(LITERALS + r'|[+()\[\]{}]', re.DOTALL)
 JJ_REPOSITORY_OPTIONS = {'-R', '--repository'}
-CHILD_PROCESS_METHODS = {'execFile', 'execFileSync', 'exec', 'execSync'}
-JS_IDENTIFIER = r'[A-Za-z_$][\w$]*'
-JS_REFERENCE = rf'{JS_IDENTIFIER}(?:\s*\.\s*{JS_IDENTIFIER})*'
-JS_DECLARATION = r'(?<![\w$.])(?:const|let|var)\s+'
-JS_NAMESPACE = rf'(?:\*\s+as\s+)?({JS_IDENTIFIER})'
-JS_NAMED_BINDINGS = r'\{[^}]*\}'
-JS_MODULE = r"""(?P<quote>['"])(?:node:)?(?P<module>child_process|util)(?P=quote)"""
 JS_LITERAL = re.compile(LITERALS, re.DOTALL)
 RETIRED_TERMS = (
     'issue_bundle', 'idle_release_declines', 'workspace_no_reader_observations',
@@ -52,67 +46,9 @@ RETIRED_TERMS = (
 RETIRED = re.compile(r'(?<![\w-])(?:' + '|'.join(RETIRED_TERMS) + r'|quietKept\w*)(?![\w-])')
 RETIRED_PREFIXES = tuple(term.encode() for term in (*RETIRED_TERMS, 'quietKept'))
 SCANNER = 'scripts/no-sandbox-git-reads/'
+SOURCE_ROOT = Path(sys.argv[1])
 PLUGIN_PREFIXES = ('packages/pi-', 'packages/claude-envoy/', 'packages/envoy-client/')
 DAEMON_PREFIXES = ('packages/daemon/', 'packages/envoy/cmd/listener/')
-
-
-def js_pattern(pattern):
-    return re.compile(rf'(?P<code>{pattern})|{LITERALS}|//[^\n]*|/\*.*?\*/', re.DOTALL)
-
-
-JS_IMPORT = js_pattern(
-    rf'(?<![\w$.])import\s+(?P<bindings>(?:{JS_IDENTIFIER}\s*,\s*)?'
-    rf'(?:{JS_NAMED_BINDINGS}|{JS_NAMESPACE}))\s+from\s+{JS_MODULE}'
-)
-JS_MODULE_ASSIGNMENT = js_pattern(
-    rf'{JS_DECLARATION}(?P<bindings>{JS_NAMED_BINDINGS}|{JS_IDENTIFIER})\s*=\s*'
-    rf'(?:require|(?:await\s+)?import)\s*\(\s*{JS_MODULE}\s*\)'
-    rf'(?:\s*\.\s*(?P<member>{JS_IDENTIFIER}))?'
-)
-JS_PROMISIFY = js_pattern(
-    rf'{JS_DECLARATION}(?P<binding>{JS_IDENTIFIER})\s*=\s*(?P<wrapper>{JS_REFERENCE})\s*'
-    rf'\(\s*(?P<callee>{JS_REFERENCE})\s*,?\s*\)'
-)
-JS_CALL = js_pattern(
-    rf'(?<![\w$.])(?:(?P<wrapper>{JS_REFERENCE})\s*\(\s*(?P<wrapped>{JS_REFERENCE})\s*,?\s*\)\s*'
-    rf'|(?P<callee>{JS_REFERENCE})\s*)\('
-)
-
-
-def js_matches(pattern, source):
-    return (match for match in pattern.finditer(source) if match['code'])
-
-
-def child_process_bindings(source):
-    modules = {'child_process': {}, 'util': {}}
-    for pattern, separator in ((JS_IMPORT, r'\s+as\s+'), (JS_MODULE_ASSIGNMENT, r'\s*:\s*')):
-        for match in js_matches(pattern, source):
-            module = match['module']
-            bindings = modules[module]
-            members = CHILD_PROCESS_METHODS if module == 'child_process' else {'promisify'}
-            head, brace, names = match['bindings'].partition('{')
-            member = match.groupdict().get('member')
-            for entry in head.split(','):
-                namespace = re.fullmatch(JS_NAMESPACE, entry.strip())
-                if namespace and member is None:
-                    for name in members:
-                        bindings[f'{namespace[1]}.{name}'] = name
-                elif namespace and member in members:
-                    bindings[namespace[1]] = member
-            if not brace:
-                continue
-            for entry in names.removesuffix('}').split(','):
-                member, *alias = re.split(separator, entry.strip(), maxsplit=1)
-                if member in members and (not alias or re.fullmatch(JS_IDENTIFIER, alias[0])):
-                    bindings[alias[0] if alias else member] = member
-    bindings = modules['child_process']
-    if bindings and modules['util']:
-        for match in js_matches(JS_PROMISIFY, source):
-            wrapper = ''.join(match['wrapper'].split())
-            callee = ''.join(match['callee'].split())
-            if wrapper in modules['util'] and callee in bindings:
-                bindings[match['binding']] = bindings[callee]
-    return bindings, modules['util']
 
 
 def git_files(root):
@@ -183,18 +119,6 @@ def git_exec(source, match):
     return None
 
 
-def git_spawn(source, match):
-    start = match.end()
-    if source[start:start + 1] != '{':
-        return TS_EXECUTABLE.match(source, start)
-    for token, depth in delimited_tokens(source, start):
-        if depth == 1 and token[0] in ('{', ','):
-            command = TS_CMD_PROPERTY.match(source, token.end())
-            if command and (executable := TS_EXECUTABLE.match(source, command.end())):
-                return executable
-    return None
-
-
 def command_text(source, match):
     start = source.rfind('(', match.start(), match.end())
     for token, depth in delimited_tokens(source, start):
@@ -231,13 +155,15 @@ def positional_argv(args):
     return list(arguments(args[0], 0)) if args and args[0].startswith('[') else []
 
 
-def launch_key(call, tool, *, go_context=None):
+def go_launch_key(call, tool, go_context):
     args = list(arguments(call, call.index('(')))
-    if go_context is not None:
-        argv = args[2 if go_context else 1:]
-        if argv and (inline := GO_ARGV.match(argv[0])):
-            argv = list(arguments(argv[0], inline.end() - 1))
-        return command_key(tool, argv)
+    argv = args[2 if go_context else 1:]
+    if argv and (inline := GO_ARGV.match(argv[0])):
+        argv = list(arguments(argv[0], inline.end() - 1))
+    return command_key(tool, argv)
+
+
+def bun_launch_key(args):
     command = args[0] if args else ''
     if command.startswith('{'):
         options = command
@@ -245,9 +171,13 @@ def launch_key(call, tool, *, go_context=None):
     elif command.startswith('['):
         options = args[1] if len(args) > 1 else ''
     else:
-        return command_key(tool, positional_argv(args[1:]), positional_options(args[1:]))
-    argv = list(arguments(command, 0))[1:] if command.startswith('[') else []
-    return command_key(tool, argv, options)
+        options = positional_options(args[1:])
+    executable = BUN_EXECUTABLE.match(command)
+    if executable is None:
+        return None
+    tool = TOOL_NAME.search(executable[0])[1]
+    argv = list(arguments(command, 0))[1:] if command.startswith('[') else positional_argv(args[1:])
+    return command_key(tool, argv, options, javascript=True)
 
 
 def shell_words(literal):
@@ -265,41 +195,115 @@ def shell_words(literal):
         return
 
 
-def child_process_launches(source):
-    bindings, promisifiers = child_process_bindings(source)
-    if not bindings:
+def javascript_launch_key(method, args):
+    if method == 'bunSpawn':
+        return bun_launch_key(args)
+    if not args:
+        return None
+    if method in ('exec', 'execSync'):
+        if not JS_LITERAL.fullmatch(args[0]):
+            return None
+        words = shell_words(args[0])
+        executable = next(words, '')
+        argv = [json.dumps(word, ensure_ascii=False) for word in words]
+        options = args[1] if len(args) > 1 else ''
+    else:
+        executable = EXECUTABLE.fullmatch(args[0])
+        if executable is None:
+            return None
+        tool = TOOL_NAME.search(executable[0])[1]
+        return command_key(tool, positional_argv(args[1:]), positional_options(args[1:]), javascript=True)
+    tool = executable.rsplit('/', 1)[-1]
+    return command_key(tool, argv, options, javascript=True) if tool in ('git', 'jj') else None
+
+
+@lru_cache(maxsize=1)
+def javascript_calls(sources):
+    compiler = os.environ.get('LEGION_SCAN_TYPESCRIPT') or SOURCE_ROOT / 'node_modules/typescript/lib/typescript.js'
+    helper = SOURCE_ROOT / SCANNER / 'child-process.ts'
+    result = subprocess.run(['bun', helper, compiler], check=True, stdout=subprocess.PIPE,
+                            text=True, input=json.dumps(sources))
+    return json.loads(result.stdout)
+
+
+def javascript_hits(sources):
+    if not sources:
         return
-    for match in js_matches(JS_CALL, source):
-        callee = match['callee']
-        if callee is None and ''.join(match['wrapper'].split()) in promisifiers:
-            callee = match['wrapped']
-        method = bindings.get(''.join(callee.split())) if callee is not None else None
-        if not method or source[:match.start()].rstrip().endswith('.'):
-            continue
-        args = list(arguments(source, match.end() - 1))
-        if not args or not JS_LITERAL.fullmatch(args[0]):
-            continue
-        if method in ('exec', 'execSync'):
-            words = shell_words(args[0])
-            executable = next(words, '')
-            argv = [json.dumps(word, ensure_ascii=False) for word in words]
-            options = args[1] if len(args) > 1 else ''
+    calls = javascript_calls(tuple(sorted(sources.items())))
+    if calls.keys() != sources.keys():
+        raise ValueError('the TypeScript scanner did not account for every candidate file')
+    for name, launches in calls.items():
+        source = sources[name]
+        seen = set()
+        for start, end, method, args in launches:
+            key = javascript_launch_key(method, args)
+            occurrence = start, end, key
+            if key is not None and occurrence not in seen:
+                seen.add(occurrence)
+                line = source.count('\n', 0, start) + 1
+                yield name, line, key, ' '.join(source[start:end].split())
+
+
+def unparenthesized(value):
+    while value.startswith('(') and any(
+        depth == 0 and token.end() == len(value)
+        for token, depth in delimited_tokens(value, 0)
+    ):
+        value = value[1:-1].strip()
+    return value
+
+
+def dynamic_repository_concatenation(value):
+    start = depth = 0
+    parts = []
+    for token in REPOSITORY_TOKENS.finditer(value):
+        word = token[0]
+        if word in OPEN_TOKENS:
+            depth += 1
+        elif word in OPEN_TOKENS.values():
+            depth -= 1
+        elif word == '+' and depth == 0:
+            parts.append(value[start:token.start()].strip())
+            start = token.end()
+    return bool(parts) and any(
+        not JS_LITERAL.fullmatch(part) for part in (*parts, value[start:].strip())
+    )
+
+
+def repository_value(arg, literal, attached, remaining, javascript):
+    if attached is None:
+        value = next(remaining, '')
+    else:
+        suffix = arg[literal.end():]
+        if not attached and (concat := re.match(r'\s*\+\s*', suffix)):
+            value = suffix[concat.end():]
         else:
-            executable = args[0][1:-1]
-            argv = positional_argv(args[1:])
-            options = positional_options(args[1:])
-        tool = executable.rsplit('/', 1)[-1]
-        if tool in ('git', 'jj'):
-            yield match, command_key(tool, argv, options)
+            quote = literal[0][0]
+            value = f'{quote}{attached}{quote}{suffix}'
+    value = unparenthesized(value)
+    if not JS_LITERAL.fullmatch(value):
+        return '<dynamic>' if dynamic_repository_concatenation(value) else value
+    if javascript and value.startswith('`') and '${' in value:
+        interpolation = re.fullmatch(r'`\$\{\s*([$A-Za-z_][\w$.]*)\s*\}`', value)
+        return interpolation[1] if interpolation else '<dynamic>'
+    if '\\' not in value or (not javascript and value.startswith('`')):
+        return json.dumps(value[1:-1])
+    if not value.startswith('`') and not re.search(r'''\\(?:[^\\'"bfnrtvxu]|x(?![0-7][0-9a-fA-F]))''', value):
+        try:
+            return json.dumps(ast.literal_eval(value))
+        except (SyntaxError, ValueError):
+            pass
+    return value
 
 
-def command_key(tool, argv, options=''):
+def command_key(tool, argv, options='', *, javascript=False):
     cwd = spawn_property(options, 'cwd')
     location = [f'cwd={cwd}'] if cwd else []
 
     subcommand = '<dynamic>'
     remaining = iter(argv)
     for arg in remaining:
+        arg = unparenthesized(arg)
         literal = TOKENS.match(arg)
         if not literal or literal[0][0] not in '"\'`':
             if subcommand == '<dynamic>':
@@ -316,10 +320,14 @@ def command_key(tool, argv, options=''):
             continue
         if word == '--' and subcommand != '<dynamic>':
             break
-        option, equals, _ = word.partition('=')
+        option, equals, attached = word.partition('=')
+        if (tool == 'jj' and not equals and word.startswith('-R')
+                and (len(word) > 2 or arg[literal.end():].lstrip().startswith('+'))):
+            option, equals, attached = '-R', '=', word[2:]
         repository_options = REPOSITORY_OPTIONS if subcommand == '<dynamic>' else JJ_REPOSITORY_OPTIONS
         if option in repository_options:
-            location.append(arg if equals else f'{option}={next(remaining, "")}')
+            value = repository_value(arg, literal, attached if equals else None, remaining, javascript)
+            location.append(f'{option}={value}')
         elif option in CONFIG_OPTIONS and not equals:
             next(remaining, None)
     return ' '.join((tool, subcommand, *location)).replace('\t', r'\t').replace('\n', r'\n').replace('\r', r'\r')
@@ -332,61 +340,55 @@ def inspect_file(name, *, root, source_links):
     except FileNotFoundError:
         if source_links is not None:
             raise
-        return None, []
+        return None, [], None
     matches = []
     if RETIRED.search(name):
         matches.append((name, 0, 'retired path', 'retired path'))
     if b'\0' in data:
-        return None, matches
+        return None, matches, None
     scope = name.partition('/')[0]
     patterns = []
     if any(prefix in data for prefix in RETIRED_PREFIXES):
         patterns.append(RETIRED)
     if name.startswith(DAEMON_PREFIXES) and name.endswith('.go') and b'exec.Command' in data:
         patterns.append(GO)
-    scan_child_process = False
-    if name.startswith(PLUGIN_PREFIXES) and name.endswith(('.ts', '.tsx', '.js', '.mjs', '.cjs')):
-        if b'git' in data or b'jj' in data:
-            if b'spawn' in data:
-                patterns.append(TS)
-            scan_child_process = b'child_process' in data
-    if patterns or scan_child_process:
+    scan_javascript = (
+        name.startswith(PLUGIN_PREFIXES) and name.endswith(('.ts', '.tsx', '.js', '.mjs', '.cjs'))
+        and (b'git' in data or b'jj' in data) and (b'child_process' in data or b'spawn' in data)
+    )
+    if patterns or scan_javascript:
         source = data.decode('utf-8', errors='surrogateescape')
-        child_positions = set()
-        if scan_child_process:
-            for match, key in child_process_launches(source):
-                child_positions.add(match.start())
-                line = source.count('\n', 0, match.start()) + 1
-                witness = command_text(source, match)
-                matches.append((name, line, key, ' '.join(witness.split())))
         for pattern in patterns:
             for match in pattern.finditer(source):
                 if pattern is RETIRED:
                     witness = key = match[0]
                 else:
-                    if pattern is TS and match.start() in child_positions:
-                        continue
-                    executable = git_exec(source, match) if pattern is GO else git_spawn(source, match)
+                    executable = git_exec(source, match)
                     if executable is None:
                         continue
                     witness = command_text(source, match)
                     tool = TOOL_NAME.search(executable[0])[1]
-                    key = launch_key(witness, tool, go_context=bool(match['context']) if pattern is GO else None)
+                    key = go_launch_key(witness, tool, bool(match['context']))
                 line = source.count('\n', 0, match.start()) + 1
                 matches.append((name, line, key, ' '.join(witness.split())))
-    return scope, matches
+    return scope, matches, (name, source) if scan_javascript else None
 
 
 def collect_findings(results):
     examined = Counter()
     seen = []
-    for scope, matches in results:
+    sources = {}
+    for scope, matches, child_source in results:
         if scope:
             examined[scope] += 1
         seen.extend(matches)
+        if child_source is not None:
+            name, source = child_source
+            sources[name] = source
     missing = set(SCOPES) - examined.keys()
     if missing:
         raise ValueError(f'no text files in {", ".join(sorted(missing))}')
+    seen.extend(javascript_hits(sources))
     return examined, sorted(seen)
 
 
@@ -491,9 +493,10 @@ def self_test(from_runfiles, source_root):
          "const marker = /'/;\nexecFileSync(\n  \"git\", [\"status\"], { cwd: fixtureDir });\nconst end = 'x';",
          'git status cwd=fixtureDir'),
         ('direct exec', 'import { exec } from "node:child_process";\n'
+         'function read(exec: (value: string) => void) { exec("git status"); }\n'
          '''exec('git -C "/repo path" status', { cwd: dir });''', 'git status cwd=dir -C="/repo path"'),
         ('direct execSync', 'import { execSync } from "child_process";\n'
-         'execSync(`jj --repository=/repo log&& echo done`);', 'jj log "--repository=/repo"'),
+         'execSync(`jj --repository=/repo log&& echo done`);', 'jj log --repository="/repo"'),
         ('named import alias', 'import { execFile as run } from "node:child_process";\n'
          'run("git", ["status"]);', 'git status'),
         ('destructured require', 'const { execFileSync: run } = require("child_process");\n'
@@ -520,6 +523,30 @@ def self_test(from_runfiles, source_root):
          'await run("jj log");', 'jj log'),
         ('alias with the spawn name', 'import { execFile as spawn } from "node:child_process";\n'
          'spawn("git", ["apply", "-C", "2"]);', 'git apply'),
+        ('Bun import beside Node imports', 'import { spawn } from "bun";\n'
+         'import { execFile } from "node:child_process";\nspawn(["git", "status"]);', 'git status'),
+        ('Node namespace named Bun', 'import * as Bun from "node:child_process";\n'
+         'function format(Bun: Logger) { Bun.spawn("git", ["status"]); }\n'
+         'Bun.spawn("git", ["status"]);', 'git status'),
+        ('Node spawn with a Git executable variable', 'import { spawnSync } from "node:child_process";\n'
+         'const gitBin = "/usr/bin/git";\nspawnSync(gitBin, ["status"]);', 'git status'),
+        ('redeclaration of a process alias', 'var run = require("child_process").exec;\n'
+         'var run;\nrun("git status");', 'git status'),
+        ('multiply initialized process alias', 'var run = require("node:child_process").exec;\n'
+         'run("git --version");\nvar run = () => {};', 'git <dynamic>'),
+        ('process alias with two possible methods', 'var run = require("node:child_process").execFile;\n'
+         'var run = require("node:child_process").exec;\nrun("git status");', 'git status'),
+        ('multiple process methods with the same key', 'var run = require("node:child_process").execSync;\n'
+         'var run = require("node:child_process").exec;\nrun("git status");', 'git status'),
+        ('dynamic Git directory', 'Bun.spawn(["git", "--git-dir=" + left + right, "status"]);',
+         'git status --git-dir=<dynamic>'),
+        ('dynamic Git directory in parentheses', 'Bun.spawn(["git", ("--git-dir=" + left + right), "status"]);',
+         'git status --git-dir=<dynamic>'),
+        ('dynamic Git working directory', 'Bun.spawn(["git", "-C", left + right, "status"]);',
+         'git status -C=<dynamic>'),
+        ('dynamic Git work tree', 'Bun.spawn(["git", "--work-tree=/prefix/" + leaf, "status"]);',
+         'git status --work-tree=<dynamic>'),
+        ('Bun launch within an inline script', 'run(["bun", "-e", `Bun.spawn(["git", "push"]);`]);', 'git push'),
     )
     with tempfile.TemporaryDirectory(prefix='no-sandbox-git-reads-') as scratch:
         root = Path(scratch)
@@ -586,7 +613,7 @@ def self_test(from_runfiles, source_root):
         plugin_source.write_text(plugin_call + '\n')
         for call, key in (
             ('Bun.spawn(["jj", "config", "list", "-R", fixtureDir])', 'jj config -R=fixtureDir'),
-            ('Bun.spawn(["jj", "config", "list", "--repository=fixtureDir"])', 'jj config "--repository=fixtureDir"'),
+            ('Bun.spawn(["jj", "config", "list", "--repository=fixtureDir"])', 'jj config --repository="fixtureDir"'),
             ('spawn("git", ["status"], { cwd: fixtureDir })', 'git status cwd=fixtureDir'),
         ):
             provision_allowed = dict(allowed)
@@ -607,18 +634,39 @@ def self_test(from_runfiles, source_root):
         plugin_source.write_text(plugin_call + '\n')
         child_source = root / 'packages/pi-shared/src/child-process-control.ts'
         child_path = child_source.relative_to(root).as_posix()
-        for name, content, key in child_process_cases:
-            child_source.write_text(content + '\n')
-            if scan(root, allowed, from_runfiles, observed.append) != 1:
-                raise ValueError(f'{name}: the unallowed Node child process launch passed')
-            observed.clear()
-            if scan(root, {**allowed, (child_path, key): (1, name)}, from_runfiles, observed.append):
-                raise ValueError(f'{name}: expected exact key {key!r}:\n' + '\n'.join(observed))
+        child_allowances = {}
+        for index, (name, content, key) in enumerate(child_process_cases):
+            case_path = child_source.with_name(f'child-process-control-{index}.ts')
+            case_path.write_text(content + '\n')
+            child_allowances[case_path.relative_to(root).as_posix(), key] = (1, name)
+        commonjs_source = child_source.with_suffix('.cjs')
+        commonjs_source.write_text(
+            'var run = require("node:child_process").exec;\n'
+            'var run = require("node:child_process").execFile;\nrun("git", ["status"]);\n'
+        )
+        commonjs_path = commonjs_source.relative_to(root).as_posix()
+        for key in ('git <dynamic>', 'git status'):
+            child_allowances[commonjs_path, key] = (1, 'multiply initialized CommonJS process alias')
+        observed.clear()
+        failed = scan(root, allowed, from_runfiles, observed.append)
+        unexpected = {row.split('\t')[1].split(':')[0] for row in observed if row.startswith('unexpected\t')}
+        expected = {path for path, _ in child_allowances}
+        if failed != 1 or unexpected != expected:
+            missing = [name for (path, _), (_, name) in child_allowances.items() if path not in unexpected]
+            raise ValueError(f'wrong unallowed Node child process launches; missing {missing}, extra {sorted(unexpected - expected)}')
+        observed.clear()
+        if scan(root, {**allowed, **child_allowances}, from_runfiles, observed.append):
+            raise ValueError('a Node child process launch used the wrong key:\n' + '\n'.join(observed))
+        for (path, key), (_, name) in child_allowances.items():
             print(f'caught {name}: {key}')
+        for path in expected:
+            (root / path).unlink()
         child_source.write_text('''\
 import { exec } from "node:child_process";
 import * as child from "child_process";
 import { exec as run } from "another-package";
+import { promisify } from "node:util";
+const execAsync = promisify(exec);
 other.exec("git status");
 other . exec("git status");
 other.child.exec("git status");
@@ -626,11 +674,31 @@ run("git status");
 exec("echo git status");
 // child.exec("git status");
 const example = 'exec("git status")';
+function read(exec: (value: string) => void) { exec("git status"); }
+{ const exec = format; exec("git status"); }
+{ const child = other; child.exec("git status"); }
+function relay(execAsync: (value: string) => void) { execAsync("git status"); }
 ''')
         observed.clear()
         if scan(root, allowed, from_runfiles, observed.append):
-            raise ValueError('unrelated exec calls or source examples were reported:\n' + '\n'.join(observed))
-        print('ignored unrelated exec calls and source examples')
+            raise ValueError('shadowed or unrelated exec calls were reported:\n' + '\n'.join(observed))
+        print('ignored shadowed exec bindings and source examples')
+        for tool, separate, attached, key in (
+            ('git', '"--git-dir", "/test repo"', '"--git-dir=/test repo"', 'git status --git-dir="/test repo"'),
+            ('git', '"--git-dir", repoDir', '"--git-dir=" + repoDir', 'git status --git-dir=repoDir'),
+            ('git', '"--git-dir", repoDir', '`--git-dir=${repoDir}`', 'git status --git-dir=repoDir'),
+            ('git', r'"--git-dir", "/a\x37"', '"--git-dir=/a7"', 'git status --git-dir="/a7"'),
+            ('git', '"--work-tree", "/test tree"', '"--work-tree=/test tree"', 'git status --work-tree="/test tree"'),
+            ('jj', '"-R", "/test repo"', '"-R/test repo"', 'jj status -R="/test repo"'),
+            ('jj', '"-R", repoDir', '"-R" + repoDir', 'jj status -R=repoDir'),
+        ):
+            with_repository = {**allowed, (child_path, key): (1, 'use the fixture repository')}
+            for option in (separate, attached):
+                child_source.write_text(f'Bun.spawn(["{tool}", {option}, "status"]);\n')
+                observed.clear()
+                if scan(root, with_repository, from_runfiles, observed.append):
+                    raise ValueError(f'equivalent repository option {option!r} changed the key:\n' + '\n'.join(observed))
+            print(f'allowed both spellings of {key}')
         child_source.unlink()
         for name, files in cases:
             for path, content in files.items():

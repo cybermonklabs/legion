@@ -316,7 +316,7 @@ E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
 SANDBOX_GIT_READS = re.compile(
     r'(?:packages|docs|deploy|scripts|\.github)/.+|BUILD(?:\.bazel)?|MODULE\.bazel(?:\.lock)?|REPO\.bazel|'
-    r'\.bazel(?:rc|version)|bazel/(?:ci_tools\.bzl|tree_files\.bzl|'
+    r'bun\.lock|package\.json|\.bun-version|\.bazel(?:rc|version)|bazel/(?:bun/BUILD\.bazel|ci_tools\.bzl|tree_files\.bzl|'
     r'go/(?:all_files|workspace_packages_repository|workspace_sources)\.bzl|'
     r'sh/(?:BUILD\.bazel|deadline\.bzl|defs\.bzl|harness\.sh)|tools/(?:BUILD\.bazel|defs\.bzl|with-tools\.sh))'
 )
