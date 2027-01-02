@@ -1,5 +1,5 @@
 // Package rolestore holds the records of the role service on NATS. It has the stores that
-// internal/roleservice asks for, all over one connection.
+// internal/roleservice asks for, over one connection to each set of NATS servers.
 package rolestore
 
 import (
@@ -74,6 +74,14 @@ func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
 
 func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 	return streamInfo(ctx, b.conn, b.stream())
+}
+
+func (b *Bucket) time(ctx context.Context) (time.Time, error) {
+	info, err := b.info(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the clock of %s: %w", b.stream(), err)
+	}
+	return info.TimeStamp, nil
 }
 
 // Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had

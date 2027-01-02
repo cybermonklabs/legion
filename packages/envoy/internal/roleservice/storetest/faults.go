@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -38,6 +39,11 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Presence = aroundPresence{stores.Presence, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
+	if ask := stores.LeasesTime; ask != nil {
+		stores.LeasesTime = func(ctx context.Context) (time.Time, error) {
+			return around(ctx, hook, Call{Name: "Leases.Time"}, func() (time.Time, error) { return ask(ctx) })
+		}
+	}
 	return stores
 }
 
@@ -185,14 +191,17 @@ const (
 	LandsLate Fault = "lands after the next read and its answer is lost"
 	// Dies ends the service after the call. No later call of it reaches a store.
 	Dies Fault = "is the last one of the service"
+	// Ends ends a connection of the stores after the call. Every store still works, and the answer of the act goes
+	// to nobody.
+	Ends Fault = "is the last one before a connection ends"
 )
 
 // FaultsOf are the faults that a call can have. A read lands nothing, so each way to lose its answer is one.
 func FaultsOf(call Call) []Fault {
 	if call.Writes() {
-		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies}
+		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies, Ends}
 	}
-	return []Fault{Refused, NothingLanded, Dies}
+	return []Fault{Refused, NothingLanded, Dies, Ends}
 }
 
 var errLost = fmt.Errorf("%w: the answer was lost", rolemailbox.ErrTryAgain)
@@ -208,6 +217,8 @@ type Faults struct {
 	late  func() error
 	lost  bool
 	dead  bool
+	ended bool
+	after []Call
 }
 
 // Break breaks the nth call, counted from 0, of the stores that Stores gives. It breaks none if nth is
@@ -215,7 +226,15 @@ type Faults struct {
 func (w *World) Break(nth int, fault Fault) *Faults { return &Faults{world: w, nth: nth, fault: fault} }
 
 // Stores are those of the world with the fault in them.
-func (f *Faults) Stores() roleservice.Stores { return Around(f.world.Stores(), f.hook) }
+func (f *Faults) Stores() roleservice.Stores {
+	stores := Around(f.world.Stores(), f.hook)
+	stores.Stands = func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.ended
+	}
+	return stores
+}
 
 // Calls are the calls so far.
 func (f *Faults) Calls() []Call {
@@ -224,11 +243,18 @@ func (f *Faults) Calls() []Call {
 	return slices.Clone(f.calls)
 }
 
-// Dead says whether the service has died, so that nobody hears its answer.
+// Dead says whether the service has died or lost a connection, so that nobody hears its answer.
 func (f *Faults) Dead() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.dead
+	return f.dead || f.ended
+}
+
+// WrittenAfterEnd are the writes that reached a store after a connection ended.
+func (f *Faults) WrittenAfterEnd() []Call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.after)
 }
 
 // Lost says whether a write that had to land late has not.
@@ -243,6 +269,9 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	defer f.mu.Unlock()
 	if f.dead {
 		return errLost
+	}
+	if f.ended && call.Writes() {
+		f.after = append(f.after, call)
 	}
 	f.calls = append(f.calls, call)
 	if len(f.calls)-1 != f.nth {
@@ -263,6 +292,9 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	case Dies:
 		_ = do()
 		f.dead = true
+	case Ends:
+		f.ended = true
+		return do()
 	}
 	return errLost
 }

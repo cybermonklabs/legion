@@ -2,31 +2,32 @@ package rolestore
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
-var (
-	errAway     = errors.New("the native servers are away")
-	errMailAway = fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, errAway)
-)
+var errMailAway = fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, roleservice.ErrAway)
 
 type away struct{}
 
 func (away) Read(context.Context, string) (roleservice.Record, error) {
-	return roleservice.Record{}, errAway
+	return roleservice.Record{}, roleservice.ErrAway
 }
 
-func (away) Write(context.Context, string, []byte, uint64) (bool, error) { return false, errAway }
+func (away) Write(context.Context, string, []byte, uint64) (bool, error) {
+	return false, roleservice.ErrAway
+}
 
-func (away) Delete(context.Context, string, uint64) (bool, error) { return false, errAway }
+func (away) Delete(context.Context, string, uint64) (bool, error) { return false, roleservice.ErrAway }
 
-func (away) Keys(context.Context, string) ([]string, error) { return nil, errAway }
+func (away) Keys(context.Context, string) ([]string, error) { return nil, roleservice.ErrAway }
 
-func (away) All(context.Context) (map[string][]byte, error) { return nil, errAway }
+func (away) time(context.Context) (time.Time, error) { return time.Time{}, roleservice.ErrAway }
+
+func (away) All(context.Context) (map[string][]byte, error) { return nil, roleservice.ErrAway }
 
 type mailAway struct{}
 
