@@ -43,3 +43,16 @@ An address helper must not be used in a file that runs in an archive: composed_w
 - late-completion.sh at 2aaf30800f (merged with main): exit 0, 503 s. Run 20270102T045112Z-2aaf30800f1b-c55a
 - 05:04Z: first-daemon (older head 60b834eae6) ended: one failure, TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch (shard 110), the block delete repaired at a26e820c3b.
 - 05:04Z: last-composed (453d5c19b6, merged with main) ended: all passed but TestQualifiedReferencesAcrossTwoDispatchBuilds (needs LEGION_E2E_QREFS_OLD_DISPATCH and _OLD_ROOT) and TestComposedWorkflowReturnLifecycleLive (4 cases wait 5 minutes for issue.pull_request_attribution_changed, one is refused PLAN_INPUT "no task checks work"). Control on main 454c76d704: base-cycle.
+
+## Runs that can outlive this pod (written 05:10Z)
+
+Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/pod.log | tail -80`. Its last line is LEGION_REMOTE_TEST_EXIT=<code>. Move of the pod: about 09:30Z or 11:05Z; everything on GitHub by 08:45Z.
+
+- last-daemon: 20270102T042334Z-453d5c19b646-4d36
+- last-live: 20270102T043346Z-38d2c414aa40-a549
+- first-all2: 20270102T044847Z-a26e820c3bf2-f4ed
+- last-all2: 20270102T044847Z-2aaf30800f1b-ca13
+- last-states: 20270102T045803Z-2aaf30800f1b-865d
+- base-states: 20270102T045805Z-454c76d70479-0032
+- last-size2: 20270102T050145Z-2aaf30800f1b-5283
+- base-cycle: 20270102T050534Z-454c76d70479-79a0
