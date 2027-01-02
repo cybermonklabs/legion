@@ -122,6 +122,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
+	"GET /api/v2/issues/{key}": {
+		{Name: "an at that is no commit", Change: refusalQuery("at", "main"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/issues/{key}/subscribers": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
 	},

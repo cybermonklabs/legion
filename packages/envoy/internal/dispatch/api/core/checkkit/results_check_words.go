@@ -37,6 +37,52 @@ type checkWordsSnapshot struct {
 type CheckWordsMemo struct {
 	checks    map[checkWordsKey]checkWordsHistory
 	snapshots map[checkWordsSnapshot]map[string]string
+	recorded  map[checkWordsKey]string
+}
+
+// wordsAhead reads the recorded words of each check of document that has a result of other words.
+func (m *CheckWordsMemo) wordsAhead(ctx context.Context, q store.Queryer, document string, checks []displaymodel.CheckBlock) error {
+	var blocks []string
+	var versions []int32
+	asked := map[checkWordsKey]bool{}
+	add := func(block string, version int) {
+		if key := (checkWordsKey{document, block, version}); version > 0 && !asked[key] {
+			asked[key] = true
+			blocks, versions = append(blocks, block), append(versions, int32(version))
+		}
+	}
+	for _, check := range checks {
+		for _, result := range check.Results {
+			if result.CheckVersion != check.Version && result.CheckSHA256 != check.SHA256 {
+				add(check.BlockID, check.Version)
+				add(check.BlockID, result.CheckVersion)
+			}
+		}
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	return m.readAhead(ctx, q, document, blocks, versions)
+}
+
+func (m *CheckWordsMemo) readAhead(ctx context.Context, q store.Queryer, artifact string, blocks []string, versions []int32) error {
+	texts, err := refs.RecordedBlockTexts(ctx, q, artifact, blocks, versions)
+	if err != nil {
+		return err
+	}
+	m.recorded = make(map[checkWordsKey]string, len(blocks))
+	for index, block := range blocks {
+		version := int(versions[index])
+		m.recorded[checkWordsKey{artifact, block, version}] = texts[refs.RecordedBlock{Block: block, Version: version}]
+	}
+	return nil
+}
+
+func (m *CheckWordsMemo) recordedText(ctx context.Context, q store.Queryer, artifact, block string, version int) (string, error) {
+	if text, ahead := m.recorded[checkWordsKey{artifact, block, version}]; ahead {
+		return text, nil
+	}
+	return refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
 }
 
 func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
@@ -92,7 +138,7 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 
 // Recovered Markdown is evidence only if it matches the digest recorded with the result.
 func (m *CheckWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, artifact, block string, version int, digest string) (string, error) {
-	text, err := refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
+	text, err := m.recordedText(ctx, q, artifact, block, version)
 	if err != nil || text != "" || version <= 0 {
 		return text, err
 	}

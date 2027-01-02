@@ -28,7 +28,8 @@ func TestAReadOfResultsFailsOnTheServersSideWhereAStoredPlanCannotBeRead(t *test
 	apitest.SeedExec(t, database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
 	apitest.SeedExec(t, database, "the reviewer's result of an absent job", `update check_results set ci_absent = true, role = 'reviewer' where id = $1::uuid`,
 		results.record(t, results.child, "both", hiddenResultRun).ID)
-	reads := []string{"/api/v1/issues/" + results.parent + "/results", "/api/v2/issues/" + results.parent + "/checks"}
+	reads := []string{"/api/v1/issues/" + results.parent + "/results", "/api/v2/issues/" + results.parent + "/checks",
+		"/api/v2/issues/" + results.parent + "?include=checks", "/api/v2/issues/" + results.parent + "?include=check_heads"}
 	readers := []string{apitest.SightControl, apitest.SightOutsider}
 	for _, read := range reads {
 		for _, reader := range readers {

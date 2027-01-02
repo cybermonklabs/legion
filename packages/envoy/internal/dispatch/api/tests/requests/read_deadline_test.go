@@ -437,6 +437,7 @@ func TestTheV2ReadsThatCompareAnIssuesChecksEndAtTheirOwnBound(t *testing.T) {
 	const bound = 208 * time.Second
 	for _, row := range []struct{ path, statement string }{
 		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved"},
+		{"/api/v2/issues/" + issue + "?include=checks", ", issue_repo.own, issue_repo.resolved"},
 		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery},
 	} {
 		read := func(takes time.Duration) *httptest.ResponseRecorder {
