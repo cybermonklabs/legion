@@ -2472,9 +2472,7 @@ func (r *dispatchBrokerRig) assertDirectReplyUnserved(table string, write rigWri
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
-	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
-		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
-	}, http.StatusOK, nil)
+	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, true, map[string]any{"default_repository": "example/rig-p"}, http.StatusOK, nil)
 	var projectEvents []struct {
 		ID            int64 `json:"id"`
 		Type, Project string
@@ -2617,6 +2615,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
+		"PutDesignGates":       {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes the design gates of %s's issues, and %s is no daemon's session", rigP, rigP, other.session)},
+		"PutGatedSteps":        {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes %s's gated steps, and %s is no daemon's session", rigP, rigP, other.session)},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},

@@ -142,7 +142,7 @@ var sightWriteReasons = map[string]string{
 	"PUT /api/v2/projects/{key}/controller":                                  "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/default-assignee":                            "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/default-repository":                          "a setting of the visible project, as the call wrote it",
-	"PUT /api/v1/projects/{key}/gated-steps":                                 "a setting of the visible project, as the call wrote it",
+	"PUT /api/v1/projects/{key}/gated-steps":                                 "every caller is refused here: the project's proven daemon alone writes it",
 	"DELETE /api/v1/projects/{key}/legion/daemon":                            "a setting of the visible project, as the call wrote it",
 	"DELETE /api/v2/projects/{key}/legion/daemon":                            "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/legion/daemon":                               "a setting of the visible project, as the call wrote it",

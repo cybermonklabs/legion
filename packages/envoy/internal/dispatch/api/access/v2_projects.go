@@ -177,6 +177,12 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if body.GatedSteps != nil {
+		if err := s.refuseGatedStepsWriter(r, actor, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	var assignee string
 	if body.DefaultAssignee != nil {
 		if assignee, ok = s.allowedDefaultAssignee(w, r, "default_assignee", *body.DefaultAssignee); !ok {

@@ -35,8 +35,8 @@ func TestAControllerTickRetriesASettledCloseWithoutAnIssueEvent(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	setGates := func(steps ...string) {
 		t.Helper()
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project,
-			map[string]any{"gated_steps": append([]string{}, steps...)}, nil)
+		dispatchCallAsDaemon(t, board.base, project, http.MethodPatch, "/api/v2/projects/"+project,
+			map[string]any{"gated_steps": append([]string{}, steps...)})
 	}
 	issue := createScratchDispatchIssue(t, board.base, "legion")
 	setGates()

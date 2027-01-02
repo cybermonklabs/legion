@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -143,23 +141,7 @@ func publishedGates(t *testing.T, rig *testserver.LegionStatusRig) string {
 func TestOnlyTheProjectsDaemonWritesDesignGates(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
-	}
-	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
-	writers := append(slices.Clone(rig.Credentials),
-		rig.BrokerCredential(t, "the daemon of another project", func(answer *ciphertoken.Introspection) {
-			answer.Session, answer.Scope = core.LegionDaemonSessionPrefixForTest+apitest.LegionOtherProject, cipheroauth.ScopeLegionStatus
-			answer.Projects = []string{apitest.LegionOtherProject}
-		}),
-		rig.BrokerCredential(t, "the daemon's session on a token that names no project", func(answer *ciphertoken.Introspection) {
-			answer.Session, answer.Scope = daemon, cipheroauth.ScopeLegionStatus
-			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
-		}),
-		rig.BrokerCredential(t, "the daemon's session on a token without legion-status", func(answer *ciphertoken.Introspection) {
-			answer.Session = daemon
-		}),
-	)
+	writers := rig.RivalsOfTheDaemon(t)
 	another := []map[string]any{{"step": model.GatedStepCriteria, "artifact_id": "another-document"}}
 	bodies := []struct {
 		name string
@@ -174,9 +156,6 @@ func TestOnlyTheProjectsDaemonWritesDesignGates(t *testing.T) {
 	key := publishedGates(t, rig)
 	before := storedGates(t, rig.Database, key)
 	for _, writer := range writers {
-		if writer.Name == apitest.LegionDaemonToken {
-			continue
-		}
 		code := "STEP_WRITER"
 		if writer.Verdict == apitest.LegionRefusedFirst {
 			code = writer.Code
@@ -235,6 +214,9 @@ func TestAPatchRefusedForItsDesignGatesWritesNothingElse(t *testing.T) {
 			key := publishedGates(t, rig)
 			before := storedGates(t, rig.Database, key)
 			patch.fields["design_gates"] = []any{}
+			if patch.fields["check_admission"] == true {
+				patch.fields["expected_sequence"] = apitest.ReadMarkedIssueState(t, rig.Database, key).LastSeq
+			}
 			apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, patch.fields), http.StatusForbidden, "STEP_WRITER")
 			if after := storedGates(t, rig.Database, key); after != before {
 				t.Errorf("the refused patch left %s, want %s", after, before)
@@ -293,11 +275,30 @@ func TestARepeatOfADesignGateWriteIsJudgedAsTheWriteIs(t *testing.T) {
 		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 			t.Errorf("the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 		}
+		before := storedGates(t, rig.Database, key)
 		refused := send(caller.Presenting(t, http.MethodPatch, path, "without-"+token, body))
 		apitest.RequireRefused(t, refused, http.StatusForbidden, "STEP_WRITER")
+		if after := storedGates(t, rig.Database, key); after != before {
+			t.Errorf("the refused repeat left %s, want %s", after, before)
+		}
 		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 			t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer", again.Code, again.Body.String())
 		}
+	}
+	const outsiders = "the-daemon-of-an-outsider"
+	holds.Person = "outsider@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, holds.Person, "full", "")
+	rig.Broker.Says(outsiders, holds)
+	path := "/api/v2/issues/" + rig.Issue(t, nil, "", "")
+	write := func(key string) *httptest.ResponseRecorder {
+		request := caller.Presenting(t, http.MethodPatch, path, outsiders, map[string]any{"design_gates": []any{}, "design_gates_open": true})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	apitest.RequireTaken(t, "the write of a daemon for a person who sees the project", write("before"), http.StatusOK)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
+	for _, key := range []string{"after", "before"} {
+		apitest.RequireRefused(t, write(key), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	}
 }
 

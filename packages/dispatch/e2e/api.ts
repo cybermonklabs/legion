@@ -25,6 +25,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import { brokerProof, newBrokerKey, projectDaemonToken } from "./fake-broker-proof";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -54,6 +55,7 @@ interface ApiOptions {
   actor?: Actor;
   as?: "agent" | "user";
   baseUrl?: string;
+  daemonOf?: string;
   idempotencyKey?: string;
   login?: string;
   token?: string;
@@ -234,7 +236,14 @@ async function requestResponse(
         ? { ...body, actor: options.actor ?? seedActor }
         : body;
 
-  if (as === "agent") {
+  const url = new URL(path, options.baseUrl ?? baseUrl);
+  if (options.daemonOf !== undefined) {
+    const key = await newBrokerKey();
+    const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice") : "alice";
+    const token = await projectDaemonToken(key, options.daemonOf, person);
+    headers.Authorization = `DPoP ${token}`;
+    headers.DPoP = await brokerProof(key, method, url.toString(), token);
+  } else if (as === "agent") {
     headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
@@ -246,7 +255,7 @@ async function requestResponse(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+  const response = await fetch(url, {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
@@ -404,14 +413,13 @@ export function createProject(input: Body<"/api/v1/projects", "post">, options: 
 
 export function setGatedSteps(
   project: string,
-  steps: GatedStep[],
-  options: ApiOptions = { as: "agent" }
+  steps: GatedStep[]
 ): Promise<{ project: string; steps: GatedStep[] }> {
   return request<{ project: string; steps: GatedStep[] }>(
     `/api/v1/projects/${encodeURIComponent(project)}/gated-steps`,
     "PUT",
     { steps },
-    options
+    { daemonOf: project }
   );
 }
 

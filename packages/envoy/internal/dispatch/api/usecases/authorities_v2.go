@@ -90,8 +90,8 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
-			fault = "names no member or key, or not one of a scope and Anyone"
+		case rule.Where.Name == "" || rightsStated(rule) != 1:
+			fault = "names no member or key, or not one of a scope, Anyone and Daemon"
 		case rule.Absent && (rule.Where.In != routing.PartQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == routing.PartQuery:
@@ -118,6 +118,16 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	return append(faults, fieldsWithoutRight(route)...)
 }
 
+func rightsStated(rule routing.AuthorityRule) int {
+	stated := 0
+	for _, states := range []bool{len(rule.Scopes) > 0, rule.Anyone, rule.Daemon} {
+		if states {
+			stated++
+		}
+	}
+	return stated
+}
+
 func fieldsWithoutRight(route core.ApiRoute) []string {
 	if route.Method != http.MethodPatch || len(route.Authorities) == 0 {
 		return nil
@@ -131,7 +141,7 @@ func fieldsWithoutRight(route core.ApiRoute) []string {
 		for _, member := range slices.Sorted(maps.Keys(core.MembersDeclaredBy(typ))) {
 			if !stated[member] {
 				stated[member] = true
-				faults = append(faults, fmt.Sprintf("it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone", member))
+				faults = append(faults, fmt.Sprintf("it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone or Daemon", member))
 			}
 		}
 	}

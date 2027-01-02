@@ -73,8 +73,7 @@ func newSettingsScopeRig(t *testing.T) *testserver.ControllerAPIRig {
 // a credential that does not hold the settings scope, 403 OAUTH_SCOPE_REQUIRED under the challenge
 // naming it, before it writes: a personal token holding person and approve, which is what these
 // writes needed before, and the deployment's shared token. A personal token holding settings alone
-// makes every one, so the scope replaces person and no handler asks for another. The PATCH of a
-// project's gated steps, which the daemon publishes, needs no scope.
+// makes every one, so the scope replaces person and no handler asks for another.
 func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)
@@ -87,9 +86,6 @@ func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 			apitest.RequireTaken(t, "a settings-only token", apitest.AgentRequest(t, rig.Handler, write.method, write.path, write.body, holding), write.status)
 		})
 	}
-	steps := apitest.AgentRequest(t, rig.Handler, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject,
-		map[string]any{"gated_steps": []string{"spec"}, "actor": settingsActor()}, without)
-	apitest.RequireTaken(t, "the gated steps from a token without the settings scope", steps, http.StatusOK)
 }
 
 type controllerSettingsWrite struct {

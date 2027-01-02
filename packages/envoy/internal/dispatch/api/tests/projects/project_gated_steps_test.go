@@ -30,12 +30,13 @@ import (
 
 // A deployment's design-gate steps reach the project row through Dispatch's own API, and a
 // person reading that row can tell, step by step, which of the root issue's documents is waiting
-// for them. The daemon is not in this test: the route is called with the credential class a
-// daemon holds and the list is read back off the project list.
+// for them. The route is called with the project's daemon's own token and the list is read back off
+// the project list.
 // If this test fails because it is brittle, delete it.
 func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
 	issue := apitest.CreateInteractionIssue(t, handler, "GATED", "The root", "A spec\n")
 	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "UNGATED", "name": "Ungated project",
@@ -45,12 +46,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 
 	publish := func(project string, steps []string) access.ProjectGatedStepsForTest {
 		t.Helper()
-		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
-			map[string]any{"steps": steps, "actor": apitest.SessionActor()}, "agent-token")
-		if response.Code != http.StatusOK {
-			t.Fatalf("publish %v on %s: status=%d body=%s", steps, project, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
+		return publishGatedSteps(t, rig, project, steps)
 	}
 	if answer := publish("GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
@@ -68,11 +64,11 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		why  string
 		body map[string]any
 	}{
-		{why: "a body naming no list", body: map[string]any{"actor": apitest.SessionActor()}},
-		{why: "a list naming the plan", body: map[string]any{"steps": []string{"spec", "plan"}, "actor": apitest.SessionActor()}},
-		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
+		{why: "a body naming no list", body: map[string]any{}},
+		{why: "a list naming the plan", body: map[string]any{"steps": []string{"spec", "plan"}}},
+		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}}},
 	} {
-		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
+		response := rig.Serve(rig.DaemonOf(t, "GATED")(http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body))
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
@@ -181,22 +177,29 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	}
 }
 
-// The `decisions` step is gone, and a page of the release
-// before still publishes it, so the gated-steps write takes it and stores the list without it: a
+func publishGatedSteps(t *testing.T, rig *testserver.BrokerTokenRig, project string, steps []string) access.ProjectGatedStepsForTest {
+	t.Helper()
+	response := rig.Serve(rig.DaemonOf(t, project)(http.MethodPut, "/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": steps}))
+	apitest.RequireTaken(t, "publish the gated steps of "+project, response, http.StatusOK)
+	return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
+}
+
+// The `decisions` step is gone, and the gated-steps write takes it and stores the list without it: a
 // list of that step and others stores the others, and a list of that step alone stores [spec],
 // never the empty list, which would gate nothing. A list this build reads back holds no
 // `decisions`: a stored list that holds it beside another step reads without it, and a stored list
 // of it alone reads as [spec].
 func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
 	apitest.CreateInteractionIssue(t, handler, "OLDER", "The root", "A spec\n")
 	for _, write := range []struct{ published, stored []string }{
 		{[]string{"decisions", "criteria", "spec"}, []string{"criteria", "spec"}},
 		{[]string{"spec", "decisions"}, []string{"spec"}},
 		{[]string{"decisions"}, []string{"spec"}},
 	} {
-		if answer := apitest.PublishGatedSteps(t, handler, "OLDER", write.published); !slices.Equal(answer.Steps, write.stored) {
+		if answer := publishGatedSteps(t, rig, "OLDER", write.published); !slices.Equal(answer.Steps, write.stored) {
 			t.Fatalf("publishing %v answered %v, want %v", write.published, answer.Steps, write.stored)
 		}
 		var stored []string
@@ -306,7 +309,8 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, broker) })
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Relay: true, OutboxPublisher: broker})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Relay: true, OutboxPublisher: broker})
+	handler, database := rig.Handler, rig.Database
 	for _, row := range []struct{ path, key string }{
 		{"/api/v1/projects", "RANK"},
 		{"/api/v2/projects", "BARE"},
@@ -327,15 +331,16 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	apitest.StoreRankOrder(t, database, "RANK", "board_rank_alone")
 	apitest.StoreRankOrder(t, database, "BARE", "one_board_order")
 
-	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/RANK",
-		map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}, "alice")
+	daemon := rig.DaemonOf(t, "RANK")
+	patched := rig.Serve(daemon(http.MethodPatch, "/api/v2/projects/RANK",
+		map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}))
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch project: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	requireNoRankOrder(t, "PATCH /api/v2/projects/RANK", patched.Body.Bytes())
 
-	response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
-		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first", "actor": apitest.SessionActor()}, "agent-token")
+	response := rig.Serve(daemon(http.MethodPut, "/api/v1/projects/RANK/gated-steps",
+		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first"}))
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}

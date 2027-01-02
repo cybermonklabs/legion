@@ -1,64 +1,25 @@
-import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { fakeBrokerToken } from "../fake-broker-token";
-
-const curve = { name: "ECDSA", namedCurve: "P-256" } as const;
+import { brokerProof, newBrokerKey } from "../fake-broker-proof";
+import { fakeBrokerToken, jwkThumbprint } from "../fake-broker-token";
 
 const exchangeClientID = "dispatch-token-exchange";
 
-function base64url(bytes: ArrayBuffer | Uint8Array | string): string {
-  return Buffer.from(typeof bytes === "string" ? bytes : new Uint8Array(bytes)).toString(
-    "base64url"
-  );
-}
-
-async function sha256(text: string): Promise<string> {
-  return base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-}
-
-function publicHalf(jwk: JsonWebKey): JsonWebKey {
-  return { crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y };
-}
-
 async function mint(keyFile: string, session: string, person: string, project: string) {
-  const { privateKey } = await crypto.subtle.generateKey(curve, true, ["sign", "verify"]);
-  const key = await crypto.subtle.exportKey("jwk", privateKey);
+  const key = await newBrokerKey();
   writeFileSync(keyFile, JSON.stringify(key), { mode: 0o600 });
   const token = fakeBrokerToken({
     active: true,
     client_id: exchangeClientID,
     exp: Math.floor(Date.now() / 1000) + 3600,
     valid_for: 8,
-    jkt: await sha256(JSON.stringify(publicHalf(key))),
+    jkt: await jwkThumbprint(key),
     person,
     project_scope: "person",
     projects: [project],
     session,
   });
   process.stdout.write(token);
-}
-
-async function proof(key: JsonWebKey, method: string, url: string, token: string) {
-  const target = new URL(url);
-  target.search = "";
-  target.hash = "";
-  const header = { alg: "ES256", jwk: publicHalf(key), typ: "dpop+jwt" };
-  const claims = {
-    ath: await sha256(token),
-    htm: method.toUpperCase(),
-    htu: target.toString(),
-    iat: Math.floor(Date.now() / 1000),
-    jti: randomUUID(),
-  };
-  const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
-  const signer = await crypto.subtle.importKey("jwk", key, curve, false, ["sign"]);
-  const signature = await crypto.subtle.sign(
-    { hash: "SHA-256", name: "ECDSA" },
-    signer,
-    new TextEncoder().encode(signingInput)
-  );
-  return `${signingInput}.${base64url(signature)}`;
 }
 
 async function send(
@@ -75,7 +36,7 @@ async function send(
     body,
     headers: {
       Authorization: `DPoP ${token}`,
-      DPoP: await proof(key, method, url, token),
+      DPoP: await brokerProof(key, method, url, token),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     method,

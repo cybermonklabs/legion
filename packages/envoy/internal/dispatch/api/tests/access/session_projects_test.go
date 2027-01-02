@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -56,6 +57,9 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		token := "token-of-" + agent.session
 		proved := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 		proved.Session, proved.Person = agent.session, agentsPerson
+		if agent.projectSetting != "" {
+			proved.Scope = cipheroauth.ScopeSettings
+		}
 		rig.Broker.Says(token, proved)
 		for _, project := range agent.issues {
 			apitest.RequireTaken(t, agent.session+"'s comment in "+project,
@@ -67,7 +71,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		}
 		if agent.projectSetting != "" {
 			apitest.RequireTaken(t, agent.session+"'s setting of "+agent.projectSetting,
-				rig.Send(t, token, http.MethodPut, "/api/v1/projects/"+agent.projectSetting+"/gated-steps", map[string]any{"steps": []string{"spec"}}), http.StatusOK)
+				rig.Send(t, token, http.MethodPatch, "/api/v2/projects/"+agent.projectSetting, map[string]any{"proven_sessions": true}), http.StatusOK)
 		}
 	}
 

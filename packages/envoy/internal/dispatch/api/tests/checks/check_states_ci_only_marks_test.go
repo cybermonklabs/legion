@@ -207,7 +207,7 @@ func TestACIFactSettlesAnIssueOnceItsApprovedVersionRestsOnCI(t *testing.T) {
 	t.Parallel()
 	const head = apitest.EachHeadH1
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
 	settler, statements := rig.CountedSettler(t, "a counted settler")
@@ -247,7 +247,7 @@ func TestACIFactSettlesAnIssueOnceItsApprovedVersionRestsOnCI(t *testing.T) {
 	testserver.SettleOwedBy(t, rig.Database, settler)
 	published("the approval of version 2 is taken back", "")
 	fact("version 1 stands again", "some-job", "failure", false)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{})
 	fact("no approval is asked any more", apitest.CheckStatesJob, "failure", true)
 	published("no approval is asked any more", "no")
 }
@@ -297,7 +297,7 @@ func TestACIFactSettlesAnIssueWhoseApprovalMovedWhileItsChecksWereRead(t *testin
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCheckStatesRig(t, tc.first)
-			apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+			apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
 			_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, BrowserPeers: true, Settle: time.Hour})
 			documents := deps.Docs.(*docs.Service)

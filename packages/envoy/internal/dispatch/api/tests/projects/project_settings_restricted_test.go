@@ -43,10 +43,8 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 			(project_key, session, written_at) values ($1, 'controller-session', now())`, project)
 	}
 	writes := []settingWrite{
-		{"gated-steps", "v1", put, "/gated-steps", map[string]any{"steps": []string{"criteria"}}, ok, nil},
 		{"patch-default-assignee", "v2", patch, "", map[string]any{"default_assignee": apitest.AccessFull}, ok, nil},
 		{"patch-default-repository", "v2", patch, "", map[string]any{"default_repository": repo}, ok, nil},
-		{"patch-gated-steps", "v2", patch, "", map[string]any{"gated_steps": []string{"criteria"}}, ok, nil},
 		{"patch-proven-sessions", "v2", patch, "", map[string]any{"proven_sessions": true}, ok, nil},
 		{"patch-proven-sessions-off", "v2", patch, "", map[string]any{"proven_sessions": false}, ok, seedBy(patch, map[string]any{"proven_sessions": true})},
 		{"add-architecture-source", "v2", put, "/architecture-sources/" + repo, branch, ok, nil},

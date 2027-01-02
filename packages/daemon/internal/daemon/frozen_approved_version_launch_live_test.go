@@ -134,8 +134,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	f.proxy.forward(relay.URL)
 
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	f.gateSteps(r, "criteria")
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()
@@ -143,8 +142,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	r.admit(issue.Key)
 	r.ready(issue.Key)
 	r.dispatchRowsDone(issue.Key)
-	dispatchCallAsDaemon(t, r.baseURL, r.cfg.Project, http.MethodPatch, "/api/v2/issues/"+issue.Key,
-		map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID, "holds": true}}})
+	f.holdIssueSpec(r, issue)
 	if review := r.approve(verification); review.Version != 1 {
 		t.Fatalf("independent Verification approval = %+v, want v1", review)
 	}
@@ -301,8 +299,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	// The issue-level scheduler reads the approved Verification requirement.
 	// The task take independently reads U's published Spec hold.
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	f.gateSteps(r, "criteria")
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()
@@ -311,8 +308,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	r.ready(issue.Key)
 	r.dispatchRowsDone(issue.Key)
 
-	dispatchCallAsDaemon(t, r.baseURL, r.cfg.Project, http.MethodPatch, "/api/v2/issues/"+issue.Key,
-		map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID, "holds": true}}})
+	f.holdIssueSpec(r, issue)
 	requireSpecHold := func() {
 		t.Helper()
 		var listed struct {

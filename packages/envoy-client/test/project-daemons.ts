@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
+import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 
 export interface ProjectDaemons {
@@ -16,18 +16,10 @@ export interface ProjectDaemons {
   stop(): Promise<void>;
 }
 
-async function thumbprintedKey() {
-  const key = await newDpopKey();
-  const { crv, kty, x, y } = key.publicJwk;
-  const thumbprint = createHash("sha256")
-    .update(JSON.stringify({ crv, kty, x, y }))
-    .digest("base64url");
-  return { key, thumbprint };
-}
-
 export async function projectDaemons(work: string): Promise<ProjectDaemons> {
-  const { key, thumbprint } = await thumbprintedKey();
-  const account = fixtureSecret("dispatch-account");
+  const key = await newDpopKey();
+  const thumbprint = await thumbprintOf(key.publicJwk);
+  const account = fixtureSecret("account");
   const accountFile = path.join(work, "broker-account-token");
   writeFileSync(accountFile, `${account}\n`, { mode: 0o600 });
   const projectOf = new Map<string, string>();

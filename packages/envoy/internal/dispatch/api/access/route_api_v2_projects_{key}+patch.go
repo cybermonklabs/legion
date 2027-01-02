@@ -27,8 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settings.project_default_assignee.updated naming the people; since a project always names a " +
 			"person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the " +
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
-			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
-			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
+			"spec in the order it gates them or [] for none. The project's Legion daemon writes it at every boot, on its " +
+			"own broker token that names the project and holds legion-status; a body naming a list from any other caller is " +
+			"refused with 403, STEP_WRITER where no other rule refuses it first, and nothing of it is written. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
 			"lowercase with one trailing .git trimmed, and null clears it. The default " +
 			"belongs to the deployment, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
@@ -53,7 +54,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "projects", Kind: routing.KindItem, Key: "{key}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: PatchProjectV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},
-		Authorities: append(routing.AnyoneChanges("gated_steps"), []routing.AuthorityRule{
+		Authorities: append(routing.DaemonChanges("gated_steps"), []routing.AuthorityRule{
 			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "default_assignee"}, Scopes: core.SettingsScope, Alternative: routing.ControllerRule},
 			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "default_repository"}, Scopes: core.SettingsScope},
 			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "proven_sessions"}, Scopes: core.SettingsScope, Alternative: routing.ControllerRule},
@@ -62,6 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
+			{Condition: apicode.GatedStepsWriterNotTheDaemon, Code: apicode.StepWriter},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

@@ -25,7 +25,7 @@ func TestASupersededApprovalNamesNoGateOfAHiddenIssue(t *testing.T) {
 	apitest.CreateAdviceProject(t, rig.Handler, "OPEN")
 	apitest.CreateAdviceProject(t, rig.Handler, "HIDDEN")
 	for _, project := range []string{"OPEN", "HIDDEN"} {
-		apitest.PublishGatedSteps(t, rig.Handler, project, []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, rig.Database, project, []string{model.GatedStepSpec})
 	}
 	open := testserver.CreateAdviceIssue(t, rig.Handler, "OPEN", "Open design", &spec)
 	hidden := testserver.CreateAdviceIssue(t, rig.Handler, "HIDDEN", "Hidden design", &spec)
@@ -82,7 +82,7 @@ func TestARepeatReadsNoDesignGateWhileNoProjectIsPrivate(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: trace})
 	spec := "# Design\n\nThe design, as approved.\n"
 	apitest.CreateAdviceProject(t, rig.Handler, "OPEN")
-	apitest.PublishGatedSteps(t, rig.Handler, "OPEN", []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, "OPEN", []string{model.GatedStepSpec})
 	issue := testserver.CreateAdviceIssue(t, rig.Handler, "OPEN", "Open design", &spec)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

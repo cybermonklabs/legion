@@ -657,7 +657,7 @@ func TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose(t *testing.T) {
 		}
 	}
 
-	apitest.PublishGatedSteps(t, leaf.Handler, leaf.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, leaf.Database, leaf.Project, []string{model.GatedStepCriteria})
 	leaf.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	middle.ApproveVerification(t, ":::check{#b1 when=\"default_branch\"}\nThe trunk carries the middle's document.\n:::\n")
 	root.ApproveVerification(t, ":::check{#a1 when=\"default_branch\"}\nThe trunk carries the root's document.\n:::\n")
@@ -1737,10 +1737,10 @@ func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 			rig := testserver.NewCloseRig(t, test.project)
 			content := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully.")
 			if test.requireApproval {
-				apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+				apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 				rig.ApproveVerification(t, content)
 			} else {
-				apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+				apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 				rig.Verification(t, content)
 			}
 			rig.ProtectedMerge(t, 70)
@@ -1815,7 +1815,7 @@ func TestABranchCheckWhoseBranchDoesNotMergeHoldsTheClose(t *testing.T) {
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLN")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "k1")
@@ -1834,7 +1834,7 @@ func TestAVerifiedCloseHoldsTheLintJobAndTheManualCheckEachForItself(t *testing.
 	rig := testserver.NewCloseRig(t, "VCLLM")
 	ci := apitest.NewCIRecordRig(t)
 	ci.Attach(rig.Database.Pool)
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 	rig.ApproveVerification(t, apitest.CiCheckBlock(lint, `negative_control="Break the linter." ci_check="`+lint+`"`)+"\n"+
 		apitest.CheckStatesBlock(manual, apitest.CiCheckOrdinary, "The tester opens the page at the head and reads its title."))
 	jobs := func(first int64, suite, linted string) []map[string]any {
@@ -1902,7 +1902,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("a newer draft adds no hold when the approved check passes", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCloseRig(t, "VCLO")
-		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+		apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 		rig.ApproveVerification(t, apitest.CloseDocumentCheck)
 		rig.Record(t, "d1", "pass", apitest.MergeCommit)
 		rig.PassStands(t, "d1", model.PassStandsYes)
@@ -1915,7 +1915,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("a newer draft cannot drop an approved check with no result", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCloseRig(t, "VCLQ")
-		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+		apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 		rig.ApproveVerification(t, apitest.CloseDocumentCheck+"\n:::check{#d2 when=\"default_branch\"}\nThe trunk renders the document.\n:::\n")
 		rig.Record(t, "d1", "pass", apitest.MergeCommit)
 		rig.Verification(t, apitest.CloseDocumentCheck)
@@ -1928,7 +1928,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("live checks deliver work on an ungated root", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCloseRig(t, "VCLDL")
-		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+		apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 		rig.Verification(t, apitest.CloseDocumentCheck)
 		rig.Record(t, "d1", "pass", apitest.MergeCommit)
 		rig.PassStands(t, "d1", model.PassStandsYes)
@@ -1940,7 +1940,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("an unapproved standing pass does not deliver", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCloseRig(t, "VCLDA")
-		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+		apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 		document := rig.Verification(t, apitest.CloseDocumentCheck)
 		rig.Record(t, "d1", "pass", apitest.MergeCommit)
 		rig.PassStands(t, "d1", model.PassStandsYes)
@@ -1954,7 +1954,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Run("unapproved failed and pending checks do not block a protected merge", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCloseRig(t, "VCLDB")
-		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+		apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 		rig.Verification(t, apitest.CheckStatesBlock("failed", apitest.CiCheckOrdinary, "The command prints a receipt.")+"\n"+
 			apitest.CheckStatesBlock("pending", apitest.CiCheckOrdinary, "The command exits successfully."))
 		rig.ProtectedMerge(t, 70)
@@ -1981,7 +1981,7 @@ const gatedAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nProduction ans
 func TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLGW")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 	rig.Verification(t, gatedAfterMergeCheck)
 	rig.ProtectedMerge(t, 70)
 	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
@@ -2003,7 +2003,7 @@ func TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite(t *testing.
 func TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLGL")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 	rig.Verification(t, gatedAfterMergeCheck)
 	rig.ProtectedMerge(t, 70)
 	request, revision := uuid.NewString(), rig.Revision(t)
@@ -2012,7 +2012,7 @@ func TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt(t *testing.T) {
 	if again := rig.Close(t, rig.Daemon, request, revision); !sameCloseRecord(again, refused) {
 		t.Fatalf("the repeat while the check counts answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
 	}
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 	if moved := rig.Revision(t); moved != revision {
 		t.Fatalf("the gated steps write moved %s from revision %d to %d", rig.Issue, revision, moved)
 	}
@@ -2034,7 +2034,7 @@ func TestARepeatOfACheckRefusalClosesOnceAGatedStepsWriteLiftsIt(t *testing.T) {
 func TestARepeatOfACheckRefusalThatCannotBeJudgedAgainReturnsItsFirstAnswer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLGU")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 	rig.Verification(t, gatedAfterMergeCheck)
 	rig.ProtectedMerge(t, 70)
 	person, request, revision := testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)
@@ -2068,12 +2068,12 @@ func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCloseRig(t, "VCLGC")
 			(*api.ServerConflictHookForTest(rig.Served)) = &core.WriteConflictHookForTest{}
-			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 			rig.Verification(t, gatedAfterMergeCheck)
 			rig.ProtectedMerge(t, 70)
 			request, revision := uuid.NewString(), rig.Revision(t)
 			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, request, revision), apicode.CloseCheckPending, "k1")
-			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 
 			attempts := testserver.MeetConflict(rig.Served, http.MethodPost+" /api/v2/issues/"+rig.Issue+"/close", conflict.attempt,
 				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
@@ -2274,7 +2274,7 @@ func newChildJoinedMerge(t *testing.T, child testserver.CloseRig) childJoinedMer
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
 	apitest.WantStatus(t, "attach the original child", apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
 		map[string]string{"parent": parent.Issue}, "alice"), http.StatusOK)
-	apitest.PublishGatedSteps(t, child.Handler, child.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, child.Database, child.Project, []string{model.GatedStepCriteria})
 	child.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
 	apitest.WantStatus(t, "select the child's work without a separate pull", child.PutPlan(t, uuid.NewString(), map[string]any{
 		"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": false})},

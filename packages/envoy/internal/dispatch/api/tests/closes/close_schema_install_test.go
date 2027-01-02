@@ -35,7 +35,7 @@ import (
 func closeRigOnALiveDefaultBranchCheck(t *testing.T) testserver.CloseRig {
 	t.Helper()
 	rig := testserver.NewCloseRig(t, "VCLI")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 	rig.Verification(t, apitest.CloseDocumentCheck)
 	rig.ProtectedMerge(t, 70)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
