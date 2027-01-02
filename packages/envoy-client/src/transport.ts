@@ -728,6 +728,7 @@ export type EnvoyClient = {
   readonly unregisterSession: (input: {
     readonly sessionID: string;
     readonly clientInstanceID?: string;
+    readonly retainPresence?: boolean;
     readonly timeoutMs?: number;
   }) => Promise<void>;
   readonly setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
@@ -1328,13 +1329,15 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClientWithLiv
       };
     },
     unregisterSession: async (input) => {
-      const query =
-        input.clientInstanceID === undefined
-          ? ""
-          : `?client_instance_id=${encodeURIComponent(input.clientInstanceID)}`;
+      const query: string[] = [];
+      if (input.clientInstanceID !== undefined) {
+        query.push(`client_instance_id=${encodeURIComponent(input.clientInstanceID)}`);
+      }
+      if (input.retainPresence === true) query.push("retain_presence=1");
+      const suffix = query.length > 0 ? `?${query.join("&")}` : "";
       await request(
         "unregisterSession",
-        `/v1/sessions/${encodeURIComponent(input.sessionID)}${query}`,
+        `/v1/sessions/${encodeURIComponent(input.sessionID)}${suffix}`,
         { method: "DELETE" },
         {
           actingSession: input.sessionID,

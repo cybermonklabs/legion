@@ -1462,6 +1462,22 @@ describe("EnvoyClient", () => {
     );
   });
 
+  test("opts into retaining presence on a conditional handoff DELETE", async () => {
+    const recorded = recordFetch([Response.json({ deleted: true }, { status: 200 })]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.unregisterSession({
+      sessionID: "ses_closed",
+      clientInstanceID: "0f8c/2b 1a",
+      retainPresence: true,
+    });
+
+    expect(recorded.requests[0]?.method).toBe("DELETE");
+    expect(recorded.requests[0]?.url).toBe(
+      "http://listener/v1/sessions/ses_closed?client_instance_id=0f8c%2F2b%201a&retain_presence=1"
+    );
+  });
+
   test("sets a role and returns the listener interest response", async () => {
     const recorded = recordFetch([
       jsonResponse({
