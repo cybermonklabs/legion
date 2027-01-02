@@ -404,7 +404,9 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		})
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
-		apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
+		if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "Dismiss", dismiss); early {
+			t.Fatalf("Dismiss answered %d %s while the own reply held the person's marks", response.Code, response.Body.String())
+		}
 		held.Release()
 
 		response := testwait.Receive(t, "the own reply to answer", reply)
