@@ -917,8 +917,9 @@ func failTheCheckAt(t *testing.T, rig testserver.TaskWorkflowRig, repo, head str
 			insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 1, 1)
 			on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial
 		)
-		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, event_seq, verification_serial)
-		values ($1, $2, $3, $4, '{proof}', 1, 1)
+		insert into check_state_sets (issue_key, repo, head_sha, checks, event_seq, verification_serial, pull_checks)
+		values ($1, $2, $3, '{proof}', 1, 1, '{"event_seq": 1, "verification_version": 0, "pulls": [],
+			"revision_checks": [{"check": "proof", "state": "no", "reason": "fail", "results": []}]}')
 	`, rig.Issue.Key, repo, head, rig.Issue.Document); err != nil {
 		t.Fatalf("store a failed check at %s: %v", head, err)
 	}
