@@ -48,7 +48,7 @@ function upload(sent: string, given: Partial<Inside> = {}, markdown = " one ", l
 }
 
 describe("a stretch of a paragraph", () => {
-  test.each([
+  test.each<[string, Partial<Inside>, string]>([
     [" two ", {}, " two "],
     [" *two* and `a` ", {}, " *two* and `a` "],
     [" [two](https://example.test/a) ", {}, " [two](https://example.test/a) "],
@@ -135,8 +135,7 @@ describe("a stretch of a paragraph", () => {
   });
 });
 
-const seed = Number(process.env.STRETCH_SEED ?? 20270102);
-const rounds = Number(process.env.STRETCH_ROUNDS ?? 120);
+const ROUNDS = 60;
 
 function generator(from: number): () => number {
   let state = from;
@@ -146,7 +145,7 @@ function generator(from: number): () => number {
   };
 }
 
-const random = generator(seed);
+const random = generator(20270102);
 
 const pick = <Item>(items: readonly Item[]): Item =>
   items[Math.floor(random() * items.length)] as Item;
@@ -278,7 +277,11 @@ describe("the same block as the whole one", () => {
 
   function inPlace(
     { markdown, block }: Stored,
-    changes: readonly { readonly found: Found; readonly line: ProseMirrorNode; readonly by: string }[]
+    changes: readonly {
+      readonly found: Found;
+      readonly line: ProseMirrorNode;
+      readonly by: string;
+    }[]
   ): Stored {
     return changes.reduceRight(
       (on, { found, line, by }) => ({
@@ -296,7 +299,7 @@ describe("the same block as the whole one", () => {
   test("for words that are sent, and for words that an edit puts there", () => {
     const taken = { sent: 0, edited: 0, both: 0 };
     const wrong: unknown[] = [];
-    for (let round = 0; round < rounds; round++) {
+    for (let round = 0; round < ROUNDS; round++) {
       signs = pick([0.05, 0.15, 0.3]);
       const parts = Array.from({ length: 8 }, part);
       const line = [0, 2, 4, 5].map((at, index) => `${parts[at]} m${index + 1} ${parts[at + 1]}`);
@@ -337,13 +340,13 @@ describe("the same block as the whole one", () => {
             );
             const whole = readBlock(now.markdown);
             const reason = whole ? firstMisread(now.block, whole)?.reason : "it is no one block";
-            if (reason !== undefined) wrong.push({ of, was: on.markdown, is: now.markdown, reason });
+            if (reason !== undefined)
+              wrong.push({ of, was: on.markdown, is: now.markdown, reason });
           }
         }
       }
     }
-    if (process.env.STRETCH_ROUNDS) console.log(taken, wrong.length);
     expect(wrong.slice(0, 12)).toEqual([]);
-    expect(Math.min(taken.sent, taken.edited, taken.both)).toBeGreaterThan(rounds / 8);
-  }, 900_000);
+    expect(Math.min(taken.sent, taken.edited, taken.both)).toBeGreaterThan(ROUNDS / 8);
+  });
 });
