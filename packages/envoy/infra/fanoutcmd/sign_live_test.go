@@ -3,7 +3,10 @@
 package fanoutcmd
 
 import (
+	"context"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +115,15 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 		require.Equal(t, anew, r.standing(t, 0), "the command removed a note that it had not checked")
 		require.Contains(t, got.stderr, "sign.0 stays: run the command again: it was written anew")
 		r.endNote(t, 0)
+	})
+
+	t.Run("a-note-that-one-server-lacks", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		r.note(t, 0, r.message(t, "behind"))
+		got := r.behindOn(t, 0, 0, noteAsks).run(t, byDay)
+		require.Equal(t, 0, got.code)
+		require.Zero(t, r.standing(t, 0), "the command took the word of a server that is behind, and passed a note over")
+		require.Contains(t, got.stdout, "sign.0: removed, since all 3 servers show the right message\n")
 	})
 
 	t.Run("named-server", func(t *testing.T) {
@@ -268,6 +280,17 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 		r.endNote(t, 0)
 	})
 
+	t.Run("the-address-of-a-server-that-stands-alone", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		lone := startLoneRig(t, "one")
+		lone.args = r.args
+		lone.note(t, 0, lone.message(t, "alone"))
+		got := lone.run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, lone.standing(t, 0), "the note ended although nobody asked the StatefulSet's servers")
+		require.Contains(t, got.stderr, "every note stays: the server one stands alone, and in Kubernetes the check needs a cluster of three servers, so correct the addresses in NATS_URLS\n")
+	})
+
 	t.Run("hub-of-one-server", func(t *testing.T) {
 		r.kube.set(map[string]string{})
 		r.note(t, 0, r.message(t, "one server"))
@@ -323,7 +346,7 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		require.Equal(t, 1, got.code)
 		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1")
 		require.Contains(t, got.stderr, "sign.5 stays: its note has a form that this release does not know")
-		require.Contains(t, got.stderr, "a wrong message showed at hub-1, and no server is known to be better, or it alone can have another noted message")
+		require.Contains(t, got.stderr, "a wrong message showed at hub-1, and no server is known to be better, or it alone can have another noted message, or the command could not read or place every note")
 		data, _ := r.kube.record()
 		require.NotContains(t, data, "person.fanout-sign.hub-1", "a server was named although it can hold the last message of the note that nobody can read")
 		r.endNote(t, 0)
@@ -338,7 +361,7 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		require.Equal(t, 1, got.code)
 		require.NotZero(t, r.standing(t, 0), "the note ended although hub-1 lacks the message")
 		require.NotEqual(t, "hub-1", r.leader(t, bus.Stream), "the server that lacks the message kept the lead")
-		require.Contains(t, got.stdout, "hub-1 showed a wrong message where another server shows the right one: repair its store, then run the command again\n")
+		require.Contains(t, got.stdout, "hub-1 showed a wrong message where another server shows the right one: repair its store once two runs in a row say so, then run the command again\n")
 		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1")
 		require.NotContains(t, got.stdout+got.stderr, topology.LackingServers, "the command names a record that nobody keeps there")
 		r.endNote(t, 0)
@@ -363,34 +386,37 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		})
 		r.endNote(t, 0)
 	})
+}
 
-	t.Run("one-is-away", func(t *testing.T) {
-		r.kube.set(map[string]string{})
-		r.note(t, 0, r.message(t, "away"))
-		hub.Servers[2].Stop(t)
-		r.awaitLead(t, bus.Stream)
-		r.awaitLead(t, native.MailboxStream)
-		got := r.run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2")
+func TestSignOnAHubWithAServerAway(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "hub")
+	hub := r.clusters[0]
+	r.kube.set(map[string]string{})
+	r.note(t, 0, r.message(t, "away"))
+	hub.Servers[2].Stop(t)
+	r.awaitLead(t, bus.Stream)
+	r.awaitLead(t, native.MailboxStream)
+	got := r.run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2")
 
-		for _, server := range hub.Servers[:2] {
-			server.Stop(t)
-		}
-		for _, server := range hub.Servers[:2] {
-			server.Start(t)
-		}
-		r.awaitLead(t, bus.Stream)
-		r.awaitLead(t, native.MailboxStream)
-		r.kube.set(map[string]string{})
-		got = r.run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2", "the servers that are back were not asked, since they cannot name the one that is away")
-		got = r.outsideKubernetes(hubServersNamed...).run(t, byDay)
-		require.Equal(t, 1, got.code)
-		require.Contains(t, got.stderr, "every note stays: the log also stands on Server name unknown at this time")
-		require.Contains(t, got.stderr, "so correct the names in --servers, or bring back the server that is away")
-	})
+	for _, server := range hub.Servers[:2] {
+		server.Stop(t)
+	}
+	for _, server := range hub.Servers[:2] {
+		server.Start(t)
+	}
+	r.awaitLead(t, bus.Stream)
+	r.awaitLead(t, native.MailboxStream)
+	r.kube.set(map[string]string{})
+	got = r.run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2", "the servers that are back were not asked, since they cannot name the one that is away")
+	got = r.outsideKubernetes(hubServersNamed...).run(t, byDay)
+	require.Equal(t, 1, got.code)
+	require.Contains(t, got.stderr, "every note stays: the log also stands on Server name unknown at this time")
+	require.Contains(t, got.stderr, "so correct the names in --servers, or bring back the server that is away")
 }
 
 func TestSignOnAHubOfOneServer(t *testing.T) {
@@ -461,6 +487,43 @@ func TestAReadAtALoneServerEndsWithItsConnection(t *testing.T) {
 	require.ErrorIs(t, held.prove(testwait.Context(t)), errElsewhere)
 }
 
+func TestANoteThatTheLeaderAloneShowsIsUnknown(t *testing.T) {
+	t.Parallel()
+	r := startLoneRig(t, "one")
+	number := r.note(t, 5, r.message(t, "hidden"))
+	err := r.behindOn(t, 5, 0, math.MaxInt).unknownNote(t, 5)
+	require.Equal(t, number, bus.NamedLastSequence(err), "the line does not say which number the leader has: %v", err)
+}
+
+func TestANoteThatTheLeaderLacksIsUnknown(t *testing.T) {
+	t.Parallel()
+	r := startLoneRig(t, "one")
+	r.note(t, 5, r.message(t, "lost to the leader"))
+	for name, reads := range map[string]struct{ shown, lacking int }{
+		"shown-before-the-leader-answers-a-read": {1, math.MaxInt},
+		"shown-after-the-leader-answered-a-read": {0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := r.behindOn(t, 5, reads.shown, reads.lacking).lostToLeader(t, 5).unknownNote(t, 5)
+			require.True(t, bus.WrongLastSequenceAtZero(err), "the line does not say what the leader answered: %v", err)
+		})
+	}
+}
+
+// unknownNote is the error of a read of slice's note that nothing settles in the time it has.
+func (r *rig) unknownNote(t *testing.T, slice int) error {
+	t.Helper()
+	conn := testnats.Connect(t, r.env[logURLsSetting])
+	defer conn.Close()
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	_, _, err = (&side{conn: conn, js: js}).note(ctx, slice)
+	require.ErrorContains(t, err, fmt.Sprintf("it is unknown whether sign.%d holds a note: ", slice), "a note was passed over, so the command could name a server that holds its last message")
+	return err
+}
+
 func TestSignOnTwoSetsOfServers(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "log", "mail")
@@ -522,6 +585,23 @@ func TestSignOnTwoSetsOfServers(t *testing.T) {
 		data, _ := r.kube.record()
 		require.Equal(t, before, data, "the record of the log's servers changed for a server of the mailboxes")
 		r.endNote(t, 1)
+	})
+
+	t.Run("the-address-of-a-mailbox-server-that-stands-alone", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		r.mailKube.set(map[string]string{})
+		lone := startLoneRig(t, "one")
+		mixed := &rig{
+			clusters: []*testnats.Cluster{r.clusters[0], lone.clusters[0]},
+			env:      map[string]string{logURLsSetting: r.env[logURLsSetting], nativeURLsSetting: lone.env[logURLsSetting]},
+			args:     r.args[:slices.Index(r.args, "--native-stepdown-token-file")],
+		}
+		mail, _ := mixed.mail(t, "alone")
+		mixed.note(t, 1, mail)
+		got := mixed.run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, mixed.standing(t, 1), "the note ended although nobody asked the StatefulSet's servers")
+		require.Contains(t, got.stderr, "so correct the addresses in NATIVE_NATS_URLS\n")
 	})
 
 	t.Run("entries-of-killed-runs", func(t *testing.T) {

@@ -4,5 +4,8 @@ go_library(
     name = "listenerconn",
     srcs = ["listenerconn.go"],
     importpath = "github.com/sjawhar/envoy/listenerconn",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )

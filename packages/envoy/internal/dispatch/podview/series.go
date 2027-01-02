@@ -401,6 +401,7 @@ func (r *Reader) instantSamples(ctx context.Context, query string, at time.Time,
 		return nil, fmt.Errorf("build the series query: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// arch: sends id=dispatch-pod-telemetry in="Dispatch server" to="Other outside services" via="HTTPS cloud APIs" crosses="Prometheus queries and time-series samples for Dispatch pod views" direction="two-way" when="DISPATCH_POD_VIEW_PROJECT"
 	response, err := r.client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("query the pods' series: %w", err)

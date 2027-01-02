@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -53,6 +54,43 @@ func TestHideDispatchCheckResultsKeepsTheStateAndTheResultsThatTheReaderSees(t *
 				t.Fatal(err)
 			}
 			got := json.RawMessage(row.stored)
+			if changed {
+				if got, err = EncodeInStoredOrder(got, payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if string(got) != row.want {
+				t.Errorf("the payload is %s, want %s", got, row.want)
+			}
+		})
+	}
+}
+
+func TestKeepDispatchCheckResultsKeepsWhereEachKeptResultWasRecorded(t *testing.T) {
+	t.Parallel()
+	const stored = `{"roles": ["tester", "reviewer"], "results": ["r1", "r2", "r3"], ` +
+		`"result_sources": [{"project": "PRIV", "role": "tester"}, {"project": "PUB", "role": "reviewer"}]}`
+	for name, row := range map[string]struct {
+		keeps []string
+		want  string
+	}{
+		"each result": {keeps: []string{"r1", "r2", "r3"}, want: stored},
+		"one with a source and one without": {
+			keeps: []string{"r2", "r3"}, want: `{"roles":["reviewer"],"results":["r2","r3"],"result_sources":[{"project":"PUB","role":"reviewer"}]}`,
+		},
+		"none": {want: `{"roles":[],"results":[],"result_sources":[]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(stored), &payload); err != nil {
+				t.Fatal(err)
+			}
+			changed, err := KeepDispatchCheckResults(payload, func(_ int, result string) (string, bool) { return "reviewer", slices.Contains(row.keeps, result) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := json.RawMessage(stored)
 			if changed {
 				if got, err = EncodeInStoredOrder(got, payload); err != nil {
 					t.Fatal(err)

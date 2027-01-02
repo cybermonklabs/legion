@@ -80,7 +80,7 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 		{
 			name: "a delivery of a suggestion", event: event("comment.created", suggested),
 			mode: map[string]any{"attempt": 1, "mode": "steer", "comment_id": attempt, "target": "session:s1"}, absent: []string{"suggestion", "anchor", "thread_logins"},
-			present: map[string]string{"body": `""`, "left_out": encoded("anchor, suggestion; read the comment whole with GET /api/v1/comments/" + post)},
+			present: map[string]string{"body": `""`, "left_out": encoded("anchor, suggestion; read the comment whole with GET /api/v2/comments/" + post)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
