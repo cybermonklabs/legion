@@ -394,7 +394,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
-	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
+	batch.QueueList(len(b.placedIDs), fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
 		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = coalesce(p.position, d.position)
 		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
@@ -402,7 +402,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 		  and (d.parent_block_id is distinct from p.parent
 		       or d.position is distinct from coalesce(p.position, d.position)
 		       or d.node_kind is distinct from $3
-		       or d.node_address is distinct from $4 || '#' || p.block_id)
+		       or d.node_address is distinct from $4 || '#' || p.block_id)`+store.EndListPlan(len(b.placedIDs))+`
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 

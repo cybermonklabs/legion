@@ -304,8 +304,9 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 	}
 }
 
-// Postgres expects few rows that wait for a node or a position. Where it reads the rows of the
-// document for each named link, one of these statements handles over a hundred million rows.
+// Postgres expects few rows that wait for a node or a position, and one row in all of a table that was
+// analyzed before its rows were committed. Where it reads the rows of the document or the comment for
+// each named link, one of these statements handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
 	const links, rowsForEach = 13107, 16
@@ -317,8 +318,14 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	}
 	defer setup.Rollback(ctx)
 	createReferenceProject(t, setup, "CORE")
+	createReferenceIssue(t, setup, "CORE-1", "CORE")
 	document, refKey := createReferenceArtifact(t, setup, "", "CORE", "design")
+	comment := createReferenceComment(t, setup, "CORE-1")
 	if err := setup.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	commentTables, err := ItemComment.tables()
+	if err != nil {
 		t.Fatal(err)
 	}
 	position := int64(7)
@@ -330,8 +337,18 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 	}
 	indexing.copied = indexing.planned
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		t.Run(mode, func(t *testing.T) {
+	rehoming := BlockIndexing{artifactID: document, refKey: refKey, version: 2, rehomed: indexing.planned}
+	dropping := BlockIndexing{artifactID: document, version: 2, dropped: indexing.pairs}
+	commentDropping := ItemIndexing{kind: ItemComment, tables: commentTables, itemID: comment, dropped: indexing.pairs}
+	for _, planned := range []struct {
+		name, mode string
+		analyzed   bool
+	}{
+		{"force_custom_plan", "force_custom_plan", false},
+		{"force_generic_plan", "force_generic_plan", false},
+		{"force_generic_plan, analyzed before the rows were committed", "force_generic_plan", true},
+	} {
+		t.Run(planned.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -350,19 +367,32 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 					t.Fatalf("store the links: %v", err)
 				}
 			}
+			if _, err := tx.Exec(ctx, `
+				insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+				select $1::uuid, 'block-' || i, 'comment/' || $1::uuid::text || '#block-' || i, 'issue', 'CORE-' || i, 'mentions'
+				from generate_series(1, $2::int) as i
+			`, comment, links); err != nil {
+				t.Fatalf("store the links of the comment: %v", err)
+			}
+			if planned.analyzed {
+				analyzeRelations(t, database, "graph_nodes", "block_refs", "comment_block_refs")
+			}
 			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
 					indexing.queueBlockRefs(b)
+					rehoming.queueRehomed(b)
+					dropping.queueBlockRefs(b)
+					commentDropping.queueBlockRefs(b)
 					return nil
 				})
 			})
-			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, mode) {
+			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, planned.mode) {
 				if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled > rowsForEach*links {
 					t.Errorf("statement %d handled %.0f rows for %d links, want at most %d:\n%s",
 						index+1, handled, links, rowsForEach*links, explaintest.Outline(t, plan))
 				}
 			}
-			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
+			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, planned.mode); err != nil {
 				t.Fatal(err)
 			}
 			writePhase(t, tx, "name the nodes and copy the positions", indexing.queueBlockRefs)

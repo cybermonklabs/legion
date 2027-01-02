@@ -60,8 +60,8 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 		{"a short list without statistics", 8, 500, namingEightEach, noStatistics, listedWrite.deleteReadThroughItsTargets},
 		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, noStatistics, nil},
 		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, noStatistics, listedWrite.deleteComparingEachColumn},
-		{"a long list in tables analyzed before their rows were committed", 3000, 3000 * 3000 / 10, otherDocuments{0, "1"}, ofNoRowYet, listedWrite.deletePlannedForEveryLength},
-		{"13,107 links in tables analyzed before their rows were committed", 13107, 13107 * 13107 / 10, otherDocuments{0, "1"}, ofNoRowYet, nil},
+		{"300 links in tables analyzed before their rows were committed", 300, 300 * 300 / 10, otherDocuments{0, "1"}, ofNoRowYet, listedWrite.deletePlannedForEveryLength},
+		{"1,000 links in tables analyzed before their rows were committed", 1000, 1000 * 1000 / 10, otherDocuments{0, "1"}, ofNoRowYet, nil},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()

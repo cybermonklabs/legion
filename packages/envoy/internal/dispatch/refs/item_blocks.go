@@ -1309,7 +1309,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 	}
 	if len(i.kept) > 0 {
 		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
-		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
+		b.QueueList(len(i.kept), fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
 			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
 			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
 			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
