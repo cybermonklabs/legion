@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The notices that Dispatch writes on an issue about its tasks name a pull request, its commit, its checks and its failed job only where everybody who can read the issue may see that pull request. The notice of a cancelled task then says that its pull request is still open on GitHub, and why Dispatch does not name it.
+time: 2027-01-02T13:30:00.000000000Z
+custom:
+  Issue: INFRA-7181

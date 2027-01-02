@@ -171,6 +171,9 @@ func (c PullCut) keeps(repository string, number int, daemon bool) bool {
 	return !c.hidden[ref] || daemon && c.bound[ref]
 }
 
+// HiddenCommit reports whether commit tells of a hidden pull request alone.
+func (c PullCut) HiddenCommit(commit string) bool { return c.hiddenCommit(commit, false) }
+
 func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
 	if c.visibleCommits[commit] {
 		return false

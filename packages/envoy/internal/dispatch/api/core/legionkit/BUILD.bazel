@@ -9,6 +9,7 @@ go_library(
         "gate_task_workflow.go",
         "handoffs.go",
         "issue_role_holders.go",
+        "notice_sight.go",
         "plan_facts.go",
         "plan_trees.go",
         "qualified_need_fleet.go",
