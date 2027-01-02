@@ -74,7 +74,7 @@ test.describe("in a window 900 px high", () => {
     test(`${box}: the box starts ${start} px high, grows a line at a time and scrolls from ${limit} px`, async ({
       page,
     }) => {
-      const { field } = await openBox(page, await seedWritingBoxes(), "message");
+      const { field } = await openBox(page, await seedWritingBoxes(), box);
       await expectToGrow(field, start, limit);
     });
   }
