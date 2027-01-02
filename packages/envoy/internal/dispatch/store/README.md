@@ -362,6 +362,12 @@ In the release of that code, do not drop or rename a table or column, change a c
   Where nobody agreed with the present words, both say that it waits, but the two can name different people.
   Neither ever says that somebody agreed with the present words when nobody did.
 
+- Until the release that deletes them, `merge_window_repositories.default_branch` and `base_sha` show the branch and the commit that the merge window followed last to a build that does not know `followed_branch` and `followed_commit`.
+  The trigger `merge_window_followed_pair` keeps the two pairs the same, whichever build writes, and `check_states_owe_older_gates` wakes the gates of such a build, which read the default branch there.
+  `repository_base_from_window` carries the default branch of a new row and the newest commit, where such a build writes them, to `repository_default_branches` and `workflow_task_readiness_base_tips`.
+  `base_tip_of_older_build` stores that build's pushes as the branch's last move, with an empty `pushed_sha` because that build keeps no time of a push, and holds its answers of GitHub to this build's rule.
+  The two columns and the four triggers go in one release, and with them the function `workflow_task_readiness_base_tip`, the window's part of `delivery_rank_queue_inputs`, and what `internal/dispatch/delivery/window_task_readiness.go` does for an empty `pushed_sha`.
+
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 
 **The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**

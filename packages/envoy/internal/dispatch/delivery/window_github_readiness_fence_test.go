@@ -866,35 +866,67 @@ func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 // Before a pull request's first observation the intake keeps a check status only of a check the
 // rules the window recorded require. A ruleset change can require other checks, so the wake makes
 // those recorded rules unread, and the intake keeps every status until the window records the rules
-// GitHub applies now.
+// GitHub applies now. The rules of a branch that is no longer the default branch are not known
+// either, for the intake and for the first start of a required check.
 //
 // Fails where the intake still filters by the rules recorded before the change, so the status of a
 // check the change made required is dropped.
-func TestReadinessKeepsANewlyRequiredStatusAfterARulesetWake(t *testing.T) {
+func TestReadinessKeepsANewlyRequiredStatusWhereTheRulesAreNotKnown(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = '{pr-title}',
-		required_check_apps = '{"pr-title":[15368]}'::jsonb, merge_queue = false, reviews_read = true
-		where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	deliverRulesetWake(t, r)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
-		t.Fatal(err)
-	}
-	var statuses []windowReadinessStatus
-	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'
-		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Run == 41 }) {
-		t.Fatalf("after the ruleset wake the intake kept %+v; want new-check's run 41", statuses)
+	for _, tc := range []struct {
+		name         string
+		change       func(t *testing.T, r *WindowReconcile)
+		kept, ofMain bool
+	}{
+		{"no change", func(*testing.T, *WindowReconcile) {}, false, true},
+		{"a ruleset wake", func(t *testing.T, r *WindowReconcile) { deliverRulesetWake(t, r) }, true, true},
+		{"another default branch", func(t *testing.T, r *WindowReconcile) {
+			if tag, err := r.pool.Exec(t.Context(), `update repository_default_branches set default_branch = 'trunk'
+				where repo = 'acme/widgets'`); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("make trunk the default branch: %v rows, %v", tag.RowsAffected(), err)
+			}
+		}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = '{pr-title}',
+				required_check_apps = '{"pr-title":[15368]}'::jsonb, merge_queue = false, reviews_read = true
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
+				t.Fatal(err)
+			}
+			var statuses []windowReadinessStatus
+			if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_fence->'statuses', '[]')
+				from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+				t.Fatal(err)
+			}
+			if kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Run == 41 }); kept != tc.kept {
+				t.Errorf("the intake kept %+v; new-check's run 41 among them: %t, want %t", statuses, kept, tc.kept)
+			}
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(ctx, tx)
+			required, _, known, err := windowCheckRulesOf(ctx, tx, "acme/widgets")
+			if err != nil || known != tc.ofMain {
+				t.Errorf("the required checks are %v, known %t (%v); want known %t", required, known, err, tc.ofMain)
+			}
+			var journaled bool
+			if err := tx.QueryRow(ctx, "select exists ("+legacyWindowCheckRunQuery+")", "acme/widgets", 7, "head-7").Scan(&journaled); err != nil || journaled != tc.ofMain {
+				t.Errorf("the journal takes the required checks: %t (%v); want %t", journaled, err, tc.ofMain)
+			}
+		})
 	}
 }
 

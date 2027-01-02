@@ -13,6 +13,10 @@ from public.merge_window_repositories where base_sha <> ''
 on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at
 where held.observed_at < excluded.observed_at;
 
+update public.workflow_task_readiness_base_tips t set pushed_at = w.base_moved_at
+from public.merge_window_repositories w
+where w.repo = t.repo and w.default_branch = t.base_ref and w.base_moved_at is not null;
+
 do $$
 begin
   if exists (
@@ -31,19 +35,23 @@ $$;
 create function public.repository_base_from_window() returns trigger
   language plpgsql security definer set search_path to 'pg_catalog', 'public', 'pg_temp'
 as $$
+declare
+  moved timestamptz := case when new.base_moved_at is distinct from old.base_moved_at then new.base_moved_at end;
+  seen timestamptz := greatest(new.read_at, new.base_moved_at);
 begin
   if tg_op = 'INSERT' then
     insert into repository_default_branches (repo, default_branch, read_at)
     values (new.repo, new.default_branch, new.read_at) on conflict (repo) do nothing;
   end if;
   insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_sha, pushed_at)
-  select new.repo, new.default_branch, new.base_sha, greatest(new.read_at, new.base_moved_at), case when pushed then new.base_sha end, case when pushed then new.base_moved_at end
-  from (select new.base_moved_at is distinct from old.base_moved_at as pushed) push where new.base_sha <> ''
-  on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at,
-    pushed_sha = coalesce(excluded.pushed_sha, held.pushed_sha), pushed_at = coalesce(excluded.pushed_at, held.pushed_at)
-  where held.observed_at < excluded.observed_at
-    and (held.sha is not null or excluded.pushed_sha is not null or held.pushed_at is null or held.pushed_sha = excluded.sha
-      or held.pushed_at <= excluded.observed_at - interval '1 minute');
+  select new.repo, new.default_branch, new.base_sha, seen, case when moved is null then new.base_sha else '' end, coalesce(moved, seen)
+  where new.base_sha <> ''
+  on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = greatest(held.observed_at, excluded.observed_at),
+    pushed_sha = case when moved is null and excluded.sha in (held.sha, held.pushed_sha) then held.pushed_sha else excluded.pushed_sha end,
+    pushed_at = case when moved is null and excluded.sha in (held.sha, held.pushed_sha) then held.pushed_at else excluded.pushed_at end
+  where moved is not null and held.sha = old.base_sha and old.base_sha <> new.base_sha
+    or moved is null and held.observed_at < excluded.observed_at
+      and (held.pushed_at is null or held.pushed_sha = excluded.sha or held.pushed_at <= excluded.observed_at - interval '1 minute');
   return null;
 end
 $$;
@@ -175,11 +183,12 @@ create function public.owe_workflow_task_readiness_base() returns trigger
 as $$
 begin
   if tg_table_name = 'repository_default_branches' then
-    if tg_op = 'INSERT' then
-      perform owe_workflow_task_readiness(new.repo, 0, new.default_branch);
-    elsif new.default_branch <> old.default_branch then
-      perform owe_workflow_task_readiness(new.repo, 0, '');
+    if tg_op = 'UPDATE' then
+      if new.default_branch = old.default_branch then return null; end if;
+      insert into workflow_task_readiness_base_tips as held (repo, base_ref, observed_at) values (new.repo, old.default_branch, 'epoch')
+      on conflict (repo, base_ref) do update set observed_at = held.observed_at;
     end if;
+    perform owe_workflow_task_readiness(new.repo, 0, case when tg_op = 'INSERT' then new.default_branch else '' end);
   elsif (tg_op = 'INSERT' or new.sha is distinct from old.sha)
       and exists (select from repository_default_branches where repo = new.repo and default_branch = new.base_ref) then
     perform owe_workflow_task_readiness(new.repo, 0, new.base_ref);

@@ -48,7 +48,7 @@ import (
 // the gate then passes. In cases 4, 5, 6, 8 and 9 the receipt stays pass, every pass stands (the
 // tester's on its check set at H), no slot is ready and no attempt is added. Case 8 merges a main
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
-// newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
+// newer than the recorded commit: GitHub's branch head is ahead of the record, so nothing is
 // decided, the return answers held, and the settler leaves a retry mark for when the record
 // catches up.
 //

@@ -407,34 +407,41 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "base moves"
-	moved := prior != "" && queue.base != prior
-	lagging, compared := false, ""
-	if moved {
-		whole = true
-		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
+	renamed, known, knownMovedAt := storedBranch != "" && storedBranch != queue.branch, prior, priorMovedAt
+	if renamed {
+		if known, knownMovedAt, err = r.newestCommit(ctx, full, queue.branch); err != nil {
+			return whole, err
+		}
+	}
+	moved := renamed || prior != "" && queue.base != prior
+	whole = whole || moved
+	lagging, compared, wentBack := false, "", false
+	if known != "" && queue.base != known {
+		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, known)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
-			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
+			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, known); held || heldErr != nil {
 				return whole, errors.Join(err, heldErr)
 			}
 		} else if err != nil {
 			return whole, err
 		}
-		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
+		late := comparison == "ahead" && knownMovedAt != nil && knownMovedAt.After(queue.started.Add(-windowBaseLag))
+		lagging, wentBack = late && !renamed, comparison == "ahead"
 		if comparison != "ahead" && comparison != "diverged" {
-			compared = prior
+			compared = known
 		}
 		switch {
 		case lagging:
 			whole, moved = wantWhole, false
-		case comparison != "behind" && comparison != "identical":
-			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
+		case !late && comparison != "behind" && comparison != "identical":
+			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, storedBranch, prior, priorMovedAt); err != nil {
 				return whole, err
 			}
 		}
 	}
 	if !lagging && queue.base != "" {
 		if err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			_, err := recordBaseTip(ctx, tx, full, queue.branch, queue.base, compared, queue.started)
+			_, err := recordBaseTip(ctx, tx, full, queue.branch, queue.base, compared, wentBack, queue.started)
 			return err
 		}); err != nil {
 			return whole, err
@@ -555,6 +562,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return err
 	})
 	return whole, err
+}
+
+func (r *WindowReconcile) newestCommit(ctx context.Context, repo, branch string) (sha string, movedAt *time.Time, err error) {
+	err = r.pool.QueryRow(ctx, `select coalesce(sha, ''), pushed_at from workflow_task_readiness_base_tips
+		where repo = $1 and base_ref = $2`, repo, branch).Scan(&sha, &movedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	}
+	return sha, movedAt, err
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (string, error) {
