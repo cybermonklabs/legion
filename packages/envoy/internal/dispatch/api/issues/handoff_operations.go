@@ -104,7 +104,7 @@ func handoffsAsked(in *handoffs.ListInput) (handoffSelection, resource.PlacePage
 		}
 		kept.and("id = any($%d::uuid[])", kept.Asked)
 	}
-	page, err := handoffs.Newest.Open(in.Address(), in.Limit, in.Include...)
+	page, err := handoffs.Newest.Open(in.Page(), in.Include...)
 	if err != nil {
 		return kept, page, err
 	}

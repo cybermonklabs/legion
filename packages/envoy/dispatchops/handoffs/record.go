@@ -44,7 +44,6 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordOu
 		Key:       "{id}",
 		BodyLimit: BodyLimit,
 		Refusals: []apicode.Refusal{
-			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.OwnerIssueClosed, Code: apicode.IssueClosed},
