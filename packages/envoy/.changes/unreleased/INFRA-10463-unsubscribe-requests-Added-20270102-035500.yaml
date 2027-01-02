@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/internal/agents/{session_id}/unsubscribe-requests` gives an agent's plugin the open unsubscribe requests of its
+  session, the oldest first. It answers `{items, total, next}` with at most 200 requests, and `next` is the address of the
+  next page, so a request that arrives or is reported between two pages hides none of the others. A session that is not
+  the one in the path gets `403 ACTOR_SESSION_MISMATCH`. `GET /api/v2/agents/{session_id}/unsubscribe-requests` stays as it
+  is until the plugins read the new address.
+time: 2027-01-02T03:55:00Z
+custom:
+  Issue: INFRA-10463

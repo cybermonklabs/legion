@@ -23,6 +23,7 @@ go_library(
         "agents.go",
         "app_coverage.go",
         "applied_deliveries.go",
+        "approvals.go",
         "attribution.go",
         "attribution_reason.go",
         "attribution_testhooks.go",
