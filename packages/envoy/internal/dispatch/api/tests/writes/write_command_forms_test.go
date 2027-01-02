@@ -92,6 +92,8 @@ func TestEachRequestTheCommandSends(t *testing.T) {
 	requireCommandCalls(t, rig, []commandCase{
 		{name: "an empty parent, repository and due date clear", class: person, want: apitest.CallTaken(),
 			sent: commandRequest{method: http.MethodPatch, pattern: "/api/v2/issues/{key}", ids: []string{apitest.WriteIssueOwnP0}, body: map[string]any{"parent": nil, "repo": nil, "due_date": nil}}},
+		{name: "a priority by a token of one project", class: scoped, want: apitest.CallRefused("PROJECT_SCOPE_DEPLOYMENT"),
+			sent: commandRequest{method: http.MethodPost, pattern: "/api/v2/priorities", body: map[string]any{"title": "Ship it"}}},
 		{name: "a comment's new words", class: scoped, want: apitest.CallTaken(),
 			sent: commandRequest{method: http.MethodPatch, pattern: "/api/v2/comments/{id}", ids: []string{matrixBrokerSessionComment}, body: map[string]any{"body": "Reworded."}}},
 		{name: "a comment of a document, resolved", class: scoped, want: apitest.CallTaken(),

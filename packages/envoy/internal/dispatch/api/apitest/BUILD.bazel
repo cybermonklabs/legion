@@ -571,6 +571,7 @@ go_library(
         "steps_commits.go",
         "steps_models.go",
         "stopped_agent_delivery.go",
+        "stopped_helper.go",
         "store_tuples.go",
         "store_writer_lock_steps.go",
         "stored_documents.go",

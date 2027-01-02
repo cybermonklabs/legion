@@ -568,9 +568,19 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 		token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
 		first := token.send(t, target, priority, key)
 		requireWritten(t, "the token writes for a session", first, http.StatusCreated)
-		var charged string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
+		var charged, digest string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, ''), request_digest from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged, &digest); err != nil || charged != session {
 			t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
+		}
+		digestAt := func(t testing.TB, pattern string) string {
+			return testserver.RequestDigestOf(t, rig.Served, apitest.NewDispatchRequest(t, http.MethodPost, target, priority, ""), pattern)
+		}
+		if helper := digestAt(t, target); helper != digest {
+			t.Errorf("RequestDigestOf gives the write %s, want the digest %s that the server keeps under its key", helper, digest)
+		}
+		const unserved = target + "/{id}"
+		if words := apitest.WordsThatStop(t, func(t testing.TB) { digestAt(t, unserved) }); !strings.Contains(words, http.MethodPost+" "+unserved) {
+			t.Errorf("RequestDigestOf stops the test at a route that no server mounts with %q, want the words to name %s %s", words, http.MethodPost, unserved)
 		}
 		if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
 			t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())

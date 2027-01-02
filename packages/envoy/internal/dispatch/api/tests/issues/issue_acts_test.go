@@ -5,7 +5,6 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -137,18 +136,6 @@ func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 	}
 }
 
-type stoppedTest struct {
-	testing.TB
-	failure string
-}
-
-func (s *stoppedTest) Helper() {}
-
-func (s *stoppedTest) Fatalf(format string, args ...any) {
-	s.failure = fmt.Sprintf(format, args...)
-	runtime.Goexit()
-}
-
 func answering(body string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(body))
@@ -202,16 +189,10 @@ func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
 			apitest.IssueDocumentID(t, handler, keys[0], "")
 		}},
 	} {
-		stopped := &stoppedTest{TB: t}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			row.act(stopped)
-		}()
-		<-done
+		failure := apitest.WordsThatStop(t, row.act)
 		for _, want := range row.want {
-			if !strings.Contains(stopped.failure, want) {
-				t.Errorf("%s: the helper failed the test with %q, want %q", row.what, stopped.failure, want)
+			if !strings.Contains(failure, want) {
+				t.Errorf("%s: the helper failed the test with %q, want %q", row.what, failure, want)
 			}
 		}
 	}
