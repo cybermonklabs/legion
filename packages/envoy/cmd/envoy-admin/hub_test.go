@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,10 +80,79 @@ func TestTheLogsOfTwoLoginsAreCompared(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{{"hub"}, {"hub", "end"}} {
+	for _, args := range [][]string{{"hub"}, {"hub", "cut"}} {
 		var out, errout bytes.Buffer
-		if code := run(t.Context(), args, nil, &out, &errout); code != 2 || !strings.HasPrefix(errout.String(), "envoy-admin: name the hub command compare\nusage: envoy-admin hub compare ") {
+		if code := run(t.Context(), args, nil, &out, &errout); code != 2 || errout.String() != "envoy-admin: name the hub command compare or end\n"+usage {
 			t.Errorf("%v ended with %d and\n%s", args, code, errout.String())
 		}
 	}
+}
+
+func TestAnEndTakesItsFlags(t *testing.T) {
+	t.Parallel()
+	const uid = "0f7c1c0e-1111-4222-8333-444455556666"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("example-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan string, 2)
+	cipher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked <- r.Header.Get("Authorization") + " " + string(body)
+		fmt.Fprintf(w, `{"pod_uid":%q,"ended_at":"2027-01-02T03:04:05Z","confirms":["broker","hub"]}`, uid)
+	}))
+	t.Cleanup(cipher.Close)
+	with := func(flags ...string) []string {
+		return append([]string{"--reason", "its token leaked", "--token-file", tokenFile}, flags...)
+	}
+	for name, row := range map[string]struct {
+		args []string
+		code int
+		want string
+	}{
+		"a pod":                    {with("--pod", uid, "--cipher-url", cipher.URL), 0, "\nout: the broker's routes and the hub refuse pod " + uid + " since 2027-01-02T03:04:05Z\n"},
+		"a stack without a broker": {with("--pod", uid, "--without-cipher", "--login-url", cipher.URL), 0, "\nout: the hub refuses pod " + uid + " since 2027-01-02T03:04:05Z\n"},
+		"help":                     {[]string{"--help"}, 0, endUsage},
+
+		"no flag":                         {nil, 2, "--pod or --account is required, and not both"},
+		"neither pod nor account":         {with("--cipher-url", cipher.URL), 2, "--pod or --account is required, and not both"},
+		"a pod and an account":            {with("--pod", uid, "--account", "google:a@example.com", "--cipher-url", cipher.URL), 2, "--pod or --account is required, and not both"},
+		"no reason":                       {[]string{"--pod", uid, "--cipher-url", cipher.URL, "--token-file", tokenFile}, 2, "--reason, --cipher-url and --token-file are required"},
+		"an empty reason":                 {with("--pod", uid, "--cipher-url", cipher.URL, "--reason", " "), 2, "--reason, --cipher-url and --token-file are required"},
+		"no address of the broker":        {with("--pod", uid, "--login-url", cipher.URL), 2, "--reason, --cipher-url and --token-file are required"},
+		"no address of the login":         {with("--pod", uid, "--without-cipher"), 2, "--without-cipher goes with --login-url, in place of --cipher-url"},
+		"a broker of a stack without one": {with("--pod", uid, "--without-cipher", "--login-url", cipher.URL, "--cipher-url", cipher.URL), 2, "--without-cipher goes with --login-url, in place of --cipher-url"},
+		"no token file":                   {[]string{"--pod", uid, "--cipher-url", cipher.URL, "--reason", "x"}, 2, "--reason, --cipher-url and --token-file are required"},
+		"a token file that is absent":     {with("--pod", uid, "--cipher-url", cipher.URL, "--token-file", tokenFile+"-none"), 2, "--token-file"},
+		"an address with a credential": {with("--pod", uid, "--cipher-url", "https://user:example-password@broker.example.test"), 2,
+			"--cipher-url: the URL must be https, or http on a loopback host, with no credential and no query\n"},
+		"an address without TLS": {with("--pod", uid, "--cipher-url", cipher.URL, "--login-url", "http://login.example.test"), 2,
+			"--login-url: the URL must be https, or http on a loopback host, with no credential and no query\n"},
+		"a word beside":   {with("--pod", uid, "--cipher-url", cipher.URL, "now"), 2, "nothing stands beside the flags"},
+		"an unknown flag": {with("--uid", uid), 2, "a flag or its value cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var out, errout bytes.Buffer
+			code := run(t.Context(), append([]string{"hub", "end"}, row.args...), nil, &out, &errout)
+			said, silent := out.String(), errout.String()
+			if row.code == 2 {
+				said, silent = silent, said
+			}
+			if code != row.code || !strings.Contains(said, row.want) || silent != "" || strings.Contains(said, "example-password") {
+				t.Errorf("ended with %d, want %d and %q:\n%s%s", code, row.code, row.want, out.String(), errout.String())
+			}
+		})
+	}
+	t.Cleanup(func() {
+		want := `Bearer example-token {"pod_uid":"` + uid + `","reason":"its token leaked"}`
+		if len(asked) != 2 {
+			t.Fatalf("the programs were asked %d times, want once for each of the two commands that end a pod", len(asked))
+		}
+		for range 2 {
+			if got := <-asked; got != want {
+				t.Errorf("a program was asked %q, want %q", got, want)
+			}
+		}
+	})
 }

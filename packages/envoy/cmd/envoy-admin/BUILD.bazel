@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/signinlog",
+        "//packages/envoy/internal/hubend",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/sessionmail",
         "//packages/envoy/internal/sessionmove",
