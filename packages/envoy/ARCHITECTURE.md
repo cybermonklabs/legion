@@ -4252,11 +4252,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy that cannot be deleted for 72 hours after its end is told again, under the same notice id, and notes a second gap.
 
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
-  The digest of the words and the event id alone can be missing: then nobody knows them, and another text under that id hears the answer of the first.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
   A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
   So all replicas of the role service run releases with the same fields of the outcome.
   A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
+  The digest of the words and the event id alone can be missing from an outcome that can be read: then nobody knows them, and another text under that id hears the answer of the first.
 
 - The holder of a role reads the same text of an event as a session gets from a listener, by the rules of `internal/frameprojects`.
   While no project is private, both give the whole text, without the fields that a listener adds.
