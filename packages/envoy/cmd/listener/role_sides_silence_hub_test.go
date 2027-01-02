@@ -284,6 +284,7 @@ func (h *leaderlessHub) connect(t *testing.T) *bus.Client {
 
 func (h *leaderlessHub) loseTheMetaLeader(t *testing.T) {
 	t.Helper()
+	h.MoveMetaLeader(t, h.follower)
 	for _, member := range h.others {
 		h.Servers[member].Stop(t)
 	}
