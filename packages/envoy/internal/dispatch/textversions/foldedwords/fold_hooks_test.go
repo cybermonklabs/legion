@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package versions_test
+package foldedwords_test
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -20,12 +19,12 @@ func TestAVersionThatChangesAfterTheCutIsCutAgain(t *testing.T) {
 	id := seedOldVersions(t, db, "changes", 100)
 	before := wordsRead(t, db, id, "v.search")
 	changes := 1
-	versions.SetBeforeFoldForTest(t, func(_ string, section int) {
+	t.Cleanup(versions.SetBeforeFoldForTest(func(_ string, section int) {
 		if section == 41 && changes > 0 {
 			changes--
 			storetest.PastTheTriggers(t, db, "change a version", fmt.Sprintf(`update artifact_versions set search = '''changed'':7'::tsvector where artifact_id = '%s' and number = 47`, id))
 		}
-	})
+	}))
 	if report := foldOnce(t, db, versions.DefaultFoldLimits); report.Skipped != 1 || report.Versions != 40 || report.Failed != 0 {
 		t.Errorf("the fold did %+v, want the 40 versions before the change folded and the section given back", report)
 	}
@@ -45,12 +44,12 @@ func TestAFoldThatStopsGoesOnWhereItStopped(t *testing.T) {
 	before := wordsRead(t, db, id, "v.search")
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	versions.SetBeforeFoldForTest(t, func(_ string, section int) {
+	t.Cleanup(versions.SetBeforeFoldForTest(func(_ string, section int) {
 		if section == 61 {
 			stop()
 		}
-	})
-	if _, err := versions.Fold(ctx, db.Pool, docs.TryLockDocumentRoom, noSpecs, versions.DefaultFoldLimits, passLogger(t)); !errors.Is(err, context.Canceled) {
+	}))
+	if _, err := versions.Fold(ctx, db.Pool, tryRoom, noSpecs, versions.DefaultFoldLimits, foldLogger(t)); !errors.Is(err, context.Canceled) {
 		t.Errorf("the stopped fold answers %v, want the cancellation", err)
 	}
 	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(60)) {

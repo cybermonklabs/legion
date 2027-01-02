@@ -1,4 +1,4 @@
--- 20270102060000_version_word_pieces.up.sql: the pieces that the search words of a folded version are made of.
+-- 20270102122500_version_word_pieces.up.sql: the pieces that the search words of a folded version are made of.
 --
 -- word_pieces names pieces of the version's section (artifact_version_sections), and word_starts says how many places stand
 -- before each. Both are null for a version that keeps its own list in artifact_versions.search, which each version does when
@@ -8,6 +8,8 @@
 -- server of the release before names neither column and goes on writing its rows.
 set local lock_timeout = '500ms';
 alter table public.artifact_version_forms
+  -- squawk-ignore prefer-bigint-over-smallint
   add column word_pieces smallint[],
+  -- squawk-ignore prefer-bigint-over-smallint
   add column word_starts smallint[];
 grant select (word_pieces, word_starts) on public.artifact_version_forms to dispatch_reader;

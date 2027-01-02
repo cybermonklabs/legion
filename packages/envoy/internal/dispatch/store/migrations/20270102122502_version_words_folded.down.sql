@@ -32,4 +32,4 @@ begin
   return null;
 end;
 $$;
-delete from schema_migrations where version = 20270102060002;
+delete from schema_migrations where version = 20270102122502;

@@ -1,6 +1,14 @@
--- 20270102060003_artifact_version_sections_keys.up.sql: a change of a document's keys also reaches its sections
--- (artifact_version_sections), which hold its words.
--- Replacing a function locks no table, and the trigger that calls it stands already.
+-- Restores the function of artifacts as 20270101183001_agreements_documents made it. That one passes no keys on to the
+-- sections, so a document that moves would leave its words with the keys of its old project, and this refuses while a section
+-- stands. artifact_version_unfold gives the lists back, a section at a time.
+do $$
+begin
+  if exists (select from public.artifact_version_sections) then
+    raise 'the search words of old versions stand in sections, which would keep the keys of their old project when a document moves'
+      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from ((select distinct artifact_id, section from artifact_version_sections limit 10) union (select distinct artifact_id, section from (select v.artifact_id, (v.number - 1) / 20 * 20 + 1 as section from artifact_version_forms f join artifact_versions v on v.id = f.version_id where f.word_pieces is not null limit 200) lost)) held';
+  end if;
+end
+$$;
 create or replace function public.artifacts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint; strayed bigint;
@@ -8,7 +16,7 @@ begin
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'agreements', 'decision_keeps', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'artifact_version_sections', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'doc_room_state', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
+    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'agreements', 'decision_keeps', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'doc_room_state', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.artifacts held where held.ctid = new.ctid for update;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
@@ -237,20 +245,6 @@ update public.artifact_version_counts t set "project_key" = t."project_key" from
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_artifact_version_counts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_counts', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_version_sections' = any(started)) then
-update public.artifact_version_sections t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifact_version_sections', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_sections', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'artifact_version_sections' = any(started)) then
-update public.artifact_version_sections t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifact_version_sections', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_sections', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'check_state_sets' = any(started)) then
@@ -673,3 +667,4 @@ return null;
 end
 $$;
 revoke all on function public.artifacts_row_security_propagate() from public;
+delete from schema_migrations where version = 20270102122503;

@@ -6,8 +6,8 @@ import "strings"
 
 const (
 	foldedWordsTable          = "artifact_version_sections"
-	foldedWordsTableMigration = "20270102060001_artifact_version_sections"
-	foldedWordsKeysMigration  = "20270102060003_artifact_version_sections_keys"
+	foldedWordsTableMigration = "20270102122501_artifact_version_sections"
+	foldedWordsKeysMigration  = "20270102122503_artifact_version_sections_keys"
 )
 
 func beforeFoldedWords(source RowSecurityList) RowSecurityList {
@@ -73,5 +73,5 @@ end
 $$;
 `
 	function, err := artifactsPropagationSQL(beforeFoldedWords(contentNewestRegistry()))
-	return head + function + "delete from schema_migrations where version = 20270102060003;\n", err
+	return head + function + "delete from schema_migrations where version = 20270102122503;\n", err
 }

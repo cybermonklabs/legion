@@ -17,6 +17,14 @@ func beforeWrite(artifactID string) {
 
 var beforeFoldForTest func(artifactID string, section int)
 
+// SetBeforeFoldForTest sets the hook that Fold runs after it cut a section and before the transaction that writes it, and
+// returns what puts back the hook before it. A test that sets it does not call t.Parallel.
+func SetBeforeFoldForTest(hook func(artifactID string, section int)) (restore func()) {
+	before := beforeFoldForTest
+	beforeFoldForTest = hook
+	return func() { beforeFoldForTest = before }
+}
+
 func beforeFold(artifactID string, section int) {
 	if beforeFoldForTest != nil {
 		beforeFoldForTest(artifactID, section)

@@ -1,4 +1,4 @@
--- Drops the sections, and refuses while one stands. Run the down files of 20270102060003 and 20270102060002 first, in this
+-- Drops the sections, and refuses while one stands. Run the down files of 20270102122503 and 20270102122502 first, in this
 -- order: without the first, a document that moves fails on a table that is gone.
 do $$
 begin
@@ -13,4 +13,4 @@ lock table public.artifacts in share row exclusive mode nowait;
 drop table public.artifact_version_folds, public.artifact_version_sections;
 drop function public.artifact_version_sections_row_security_stamp();
 delete from public.key_fills where table_name = 'artifact_version_sections';
-delete from schema_migrations where version = 20270102060001;
+delete from schema_migrations where version = 20270102122501;

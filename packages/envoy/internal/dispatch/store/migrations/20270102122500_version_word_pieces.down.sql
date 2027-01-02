@@ -1,5 +1,5 @@
--- Takes the pieces away, and refuses while a version has some. Run the down files of 20270102060003, 20270102060002 and
--- 20270102060001 first, in this order.
+-- Takes the pieces away, and refuses while a version has some. Run the down files of 20270102122503, 20270102122502 and
+-- 20270102122501 first, in this order.
 do $$
 begin
     if exists (select from public.artifact_version_forms f where f.word_pieces is not null) then
@@ -10,4 +10,4 @@ begin
     alter table public.artifact_version_forms drop column word_pieces, drop column word_starts;
 end
 $$;
-delete from schema_migrations where version = 20270102060000;
+delete from schema_migrations where version = 20270102122500;
