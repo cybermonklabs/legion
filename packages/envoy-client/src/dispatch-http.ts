@@ -3660,10 +3660,9 @@ export class DispatchClient {
         asked
       );
       listed.push(...(page.items ?? []));
-      asked =
-        page.next === null
-          ? undefined
-          : Object.fromEntries(new URL(page.next, this.#baseUrl).searchParams);
+      asked = page.next
+        ? Object.fromEntries(new URL(page.next, this.#baseUrl).searchParams)
+        : undefined;
     }
     return listed;
   }
@@ -3674,7 +3673,7 @@ export class DispatchClient {
       phase,
       include: "body",
     });
-    const latest = page.items?.toSorted((left, right) => right.version - left.version)[0];
+    const latest = [...(page.items ?? [])].sort((left, right) => right.version - left.version)[0];
     if (latest === undefined) return undefined;
     return latest.body === undefined ? this.handoff(latest.id) : { ...latest, body: latest.body };
   }
