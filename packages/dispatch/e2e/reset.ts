@@ -414,11 +414,6 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
-  event_delivery_rollout: {
-    class: "restored",
-    reason:
-      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
-  },
   server_processes: {
     class: "server",
     reason:
@@ -571,7 +566,7 @@ const kept: Readonly<Record<string, Kept>> = {
   table_copies: {
     class: "server",
     reason:
-      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101054000): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migrations 20270101055100, 20270101220000 and 20270101220100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
   },
   task_run_starts_fill_unreadable: {
     class: "server",

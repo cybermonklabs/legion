@@ -171,12 +171,14 @@ type foreignKey struct {
 }
 
 func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
+	if key.Child != child || key.Parent != edge.Table {
+		return false
+	}
 	var joined []string
 	for _, term := range conjuncts(edge.On) {
 		joined = append(joined, joinedColumns(term, "t")...)
 	}
-	return key.Child == child && key.Parent == edge.Table &&
-		!slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
+	return !slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
 }
 
 // alwaysLate says that the parent's insert reaches every row that the edge joins. A LateWhen that only asks whether the

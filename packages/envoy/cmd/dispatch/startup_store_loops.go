@@ -146,6 +146,7 @@ func (startup *startupState) startStoreLoops() {
 		}
 	}
 	startup.startVersionPass()
+	startup.startGraphCopy()
 	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
@@ -166,10 +167,10 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	startup.startTableCopy(jobTextLinksCopy, func() {
-		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
+		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
 	})
 	startup.startTableCopy(jobTextEditionsCopy, func() {
-		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
+		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
 	})
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
