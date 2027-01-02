@@ -149,8 +149,12 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if named, err := os.Stat(directory.Name()); err != nil || !os.SameFile(got, named) {
-			return fmt.Errorf("the directory synced as %s is not %s", directory.Name(), directory.Name())
+		named, err := os.Stat(directory.Name())
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(got, named) {
+			return fmt.Errorf("the descriptor synced as %s holds another directory", directory.Name())
 		}
 		synced = append(synced, directory.Name())
 		return directory.Sync()
