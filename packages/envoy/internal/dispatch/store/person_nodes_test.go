@@ -89,6 +89,9 @@ const (
 	nodeLater      = "7292c000-0000-4000-8000-000000000004"
 	nodeGone       = "7292c000-0000-4000-8000-000000000005"
 	nodeDirect     = "7292c000-0000-4000-8000-000000000006"
+	nodeRefused    = "7292c000-0000-4000-8000-000000000007"
+	nodeKept       = "7292c000-0000-4000-8000-000000000008"
+	nodeSentLater  = "7292c000-0000-4000-8000-000000000009"
 	nodesDocument  = "7292c000-0000-4000-8000-0000000000d1"
 	sessionsFile   = "7292c000-0000-4000-8000-0000000000d2"
 )
@@ -136,6 +139,16 @@ func sendingTo(event, session string) string {
 func attemptReaches(comment, session string) string {
 	return `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		values ('` + comment + `', 'session:` + session + `', 1, 'btw', '` + session + `', 'sent')`
+}
+
+func attemptWaits(comment, target string, attempt int, session, state string) string {
+	return fmt.Sprintf(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ('%s', '%s', %d, 'btw', nullif('%s', ''), '%s')`, comment, target, attempt, session, state)
+}
+
+func attemptFails(comment string, attempt int, author string) string {
+	return fmt.Sprintf(`update comment_deliveries set state = 'failed', error = 'not taken', error_author = nullif('%s', '')::jsonb
+		where comment_id = '%s' and attempt = %d`, author, comment, attempt)
 }
 
 func TestPersonNodesHoldWhatEachWriteLeavesListed(t *testing.T) {
@@ -202,6 +215,22 @@ func TestPersonNodesHoldWhatEachWriteLeavesListed(t *testing.T) {
 		{"and back to an issue", `update comments set issue_key = 'PNODE-1', artifact_id = null where id = '` + nodeOnIssue + `'`, nil, 22},
 		{"a document moved to another project", `update artifacts set project_key = 'PELSE' where id = '` + nodesDocument + `'`, nil, 22},
 		{"a comment's row deleted", `delete from comments where id = '` + nodeOnDocument + `'`, nil, 22},
+
+		{"three comments of a session that reached nobody", `
+			insert into comments (id, issue_key, author, body)
+			select id::uuid, 'PNODE-1', '{"kind":"session","id":"ses_writer"}', 'To an agent'
+			from unnest(array['` + nodeRefused + `', '` + nodeKept + `', '` + nodeSentLater + `']) id`, nil, 22},
+		{"an attempt that waits for its session", attemptWaits(nodeRefused, "session:ses_a", 1, "ses_a", "pending"), nil, 22},
+		{"that attempt failed with no author", attemptFails(nodeRefused, 1, ""), nil, 22},
+		{"a second one that waits", attemptWaits(nodeRefused, "session:ses_a", 2, "ses_a", "pending"), nil, 22},
+		{"the second failed by another session", attemptFails(nodeRefused, 2, `{"kind":"session","id":"ses_b"}`), nil, 22},
+		{"a third one that waits", attemptWaits(nodeRefused, "session:ses_a", 3, "ses_a", "pending"), nil, 22},
+		{"the third refused by its own session", attemptFails(nodeRefused, 3, `{"kind":"session","id":"ses_a"}`), nil, 24},
+		{"and then failed with no author", attemptFails(nodeRefused, 3, ""), nil, 24},
+		{"an attempt kept for whoever takes a role", attemptWaits(nodeKept, "role:reviewer", 1, "", "queued"), nil, 24},
+		{"the role's attempt answered by its holder", `update comment_deliveries set session_id = 'ses_a' where comment_id = '` + nodeKept + `'`, nil, 26},
+		{"an attempt that is sent later", attemptWaits(nodeSentLater, "session:ses_a", 1, "ses_a", "pending"), nil, 26},
+		{"the sending of it", `update comment_deliveries set state = 'sent' where comment_id = '` + nodeSentLater + `'`, nil, 28},
 	} {
 		execFixture(t, t.Context(), s, write.what, write.sql, write.args...)
 		requirePersonNodesKept(t, s, write.what, write.listed)
