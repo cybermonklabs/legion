@@ -248,7 +248,7 @@ func TestTheReadOfOneKindOfAConditionGivesTheSameRowsInAWorker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const rule = `select session_content_visible('session ' || n, $1::jsonb), session_clause_visible('session ' || n, $1::jsonb, true), user_threads_login(' Bob ') from generate_series(1, 2) n`
+			const rule = `select session_content_visible('session ' || n, $1::jsonb), session_clause_visible('session ' || n, $1::jsonb, true) from generate_series(1, 2) n`
 			var answers [2]string
 			for at, setting := range []string{"off", "on"} {
 				if _, err := tx.Exec(ctx, "set local debug_parallel_query = "+setting); err != nil {

@@ -67,7 +67,7 @@ func (p SearchParameters) conditionRowsByKind(ctx context.Context, tx pgx.Tx, en
 			found.add(name, "")
 			continue
 		}
-		items, apart, err := p.readableRowsOfKind(ctx, tx, engine, kind, most)
+		items, apart, err := p.readableRowsOfKind(ctx, tx, engine, kind, most, deadline)
 		if err != nil {
 			return found, fmt.Errorf("read the rows of kind %s that meet the search's condition: %w", name, err)
 		}
@@ -86,19 +86,19 @@ func (p SearchParameters) conditionRowsByKind(ctx context.Context, tx pgx.Tx, en
 	return found, setSearchConditionScan(ctx, tx, searchConditionScanReset)
 }
 
-func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, engine searchEngine, kind int, most int64) (items []string, apart int64, err error) {
+func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, engine searchEngine, kind int, most int64, deadline time.Time) (items []string, apart int64, err error) {
 	params, arguments := searchBM25ReadParams(p.conditionWindow()), append(searchBM25CountArguments(p, engine), most)
-	batch := &pgx.Batch{}
-	batch.Queue(searchConditionOfKindSQL(p.projectScope(), params, kind), arguments...).Query(func(rows pgx.Rows) (err error) {
-		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	if kind == searchCommentKind {
-		batch.Queue(searchConditionStatusCommentsSQL(p.projectScope(), params), arguments...).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&apart)
-		})
+	rows, err := tx.Query(ctx, searchConditionOfKindSQL(p.projectScope(), params, kind), arguments...)
+	if err != nil {
+		return nil, 0, err
 	}
-	err = tx.SendBatch(ctx, batch).Close()
+	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != searchCommentKind {
+		return items, 0, err
+	}
+	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+		return nil, 0, err
+	}
+	err = tx.QueryRow(ctx, searchConditionStatusCommentsSQL(p.projectScope(), params), arguments...).Scan(&apart)
 	return items, apart, err
 }
 
