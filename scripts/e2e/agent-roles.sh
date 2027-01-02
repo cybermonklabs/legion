@@ -1378,7 +1378,10 @@ lacks() {
 workflow() { dispatch_as_run api --path "/api/v2/issues/$issue/workflow" >"$at/workflow.new" && mv "$at/workflow.new" "$at/workflow.json"; }
 in_workflow() { workflow && jq -e "$@" "$at/workflow.json" >/dev/null; }
 in_state() { operator state --json | jq -e "$1" >/dev/null; }
-token_of() { claim_of "$1" | jq -er --arg field "${2:-token}" '.[$field] | select(. != null and . != "")'; }
+# The session is the one whose conversation this script reads: a claim of a free place can name no session, or another one.
+token_of() {
+  if [ "${2:-token}" = session ]; then read_of "$1" && of "$1" -e '.session | strings'; else claim_of "$1" | jq -er '.token | select(. != null and . != "")'; fi
+}
 
 stays() {
   rm -f "$at/claim-$1"
