@@ -16,7 +16,7 @@ import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits } from "./pending-edits";
-import type { RowWriter } from "./pending-rows";
+import type { RowWriter, UnloadRow } from "./pending-rows";
 import {
   NOTHING_DROPPED,
   type PendingState,
@@ -27,7 +27,6 @@ import {
   unsavedEntriesOfRows,
 } from "./pending-sync";
 import { createProofDoc } from "./proof-doc";
-import type { UnloadRow } from "./unload-fallback";
 
 export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
   const byDocument = new Map<string, UnloadRow[]>();
@@ -42,11 +41,11 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string 
 
 export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export { openPendingEdits } from "./pending-edits";
-export {
-  type PendingEdits,
-  type PendingKey,
-  type RestoredEdit,
-  type RowWriter,
+export type {
+  PendingEdits,
+  PendingKey,
+  RestoredEdit,
+  RowWriter,
 } from "./pending-rows";
 export {
   type PendingState,

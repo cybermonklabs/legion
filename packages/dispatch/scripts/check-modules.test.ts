@@ -215,6 +215,14 @@ describe("compare", () => {
     expect(compare("list", [taken], [], [], touches(new Set(["new.ts"]))).problems).toEqual([]);
   });
 
+  test("a target moved to its folder's index keeps the count of an importer that stays", () => {
+    const old: Entry = { rule: "r", from: "importer.ts", to: "x.ts", owner: "INFRA-1" };
+    const now: Entry = { ...old, to: "x/index.ts" };
+    const moved = new Set([old.to, now.to]);
+    const isTouched = touches(moved, new Set([now.to]), new Set(), new Set([old.to]));
+    expect(compare("list", [now], [now], [old], isTouched).problems).toEqual([]);
+  });
+
   test("a feature-cycle edge belongs to an added file only through an import of it", () => {
     const added = `${F}/agents/New.tsx`;
     const cruise: Cruise = {

@@ -939,7 +939,6 @@ bun_script_test(
 
 # The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
 # known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
-# The rules on cycles and on relative imports out of a package read e2e too.
 bun_script_test(
     name = "check_modules",
     size = "small",
