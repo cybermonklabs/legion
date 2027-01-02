@@ -578,7 +578,7 @@ func (w *TaskWorkflow) roundInputsCurrent(round TaskFailureRound) bool {
 		if selected == input || input.Delivered {
 			continue
 		}
-		for selected != nil && selected.ID != id && w.byAttempt[selected.ID].round == round.ID {
+		for selected != nil && selected.ID != id && selected.Report == nil && w.byAttempt[selected.ID].round == round.ID {
 			selected = w.Attempt(selected.Previous)
 		}
 		if selected == nil || selected.ID != id {
