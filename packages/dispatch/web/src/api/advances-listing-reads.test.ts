@@ -185,10 +185,8 @@ test.each(listings)(
       expect(continued.length).toBeGreaterThan(0);
       expect(continued.filter(({ address }) => !offered.has(address))).toEqual([]);
       const limits = sent.map(({ query }) => query.get("limit"));
-      const pages = limits.slice("status" in filters ? 0 : 1, -1);
-      expect(limits.at(0)).toBe("status" in filters ? "250" : "0");
-      expect(pages.every((limit) => limit === "250")).toBe(true);
-      expect(limits.at(-1)).toBe("0");
+      const pages = sent.slice(1).map(() => "250");
+      expect(limits).toEqual("status" in filters ? [...pages, "0"] : ["0", ...pages]);
     } finally {
       client.clear();
     }

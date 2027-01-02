@@ -138,10 +138,12 @@ export async function everyIssue(
   const inOrder = () => [...rows.values()].sort(inIssueListOrder);
 
   const countsFirst = statuses.length > 1 && !filters.pinned && context.purpose !== "background";
-  if (countsFirst && (await count()).total > MAX_ISSUE_PAGE_LIMIT) {
+  const counted = countsFirst ? (await count()).total : 0;
+  if (counted > MAX_ISSUE_PAGE_LIMIT) {
     if (partsAfter !== undefined)
       await Promise.race([partsAfter, new Promise((done) => setTimeout(done, PARTS_WAIT_MS))]);
     await inParts();
+    if (rows.size === counted) return inOrder();
   } else {
     const only = await readPart(filters, statuses.length === 1 ? statuses[0] : undefined);
     if (only.next === null && rows.size === only.total) return inOrder();

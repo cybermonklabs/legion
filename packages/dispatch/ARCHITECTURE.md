@@ -59,9 +59,9 @@ Each concern goes through one module (paths under `web/src/`):
   The walks that a person waits for share eight page slots in one tab, and background walks share four of their own, so that background reads without an answer hold up no person's list.
   A background read claims its request budget before it takes a slot.
   The combined rows are deduplicated and restored to status, rank, exact creation time and key order.
-  A read of the undivided list's total after the parts must agree with their unique row count.
+  Their unique row count must agree with the undivided list's total from before the parts, or else with a second read of that total after them.
   A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
-  Equal counts do not prove equal issues: one that moves into a status already read and one that closes after it was read cancel out.
+  Equal counts do not prove equal issues: one that moves into a status already read cancels out with one that closes after it was read, or with one that opens during the read.
   The events of both are kept during the walk and read again after it, so such a list is right about a second later.
   A board column has the same limit: when issues behind its first page move ahead of that page's last card before the next page is read, the column ends below its count until the events of those moves refresh it.
   The table draws its first page while the complete list loads, and holds filters, counts and actions that require the rest.

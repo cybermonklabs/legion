@@ -64,8 +64,7 @@ test("a document query walks the authorized list whole in server order, each pag
     expect(continued.filter(({ address }) => !offered.has(address))).toEqual([]);
     expect(sent.map(({ query }) => query.get("limit"))).toEqual([
       "0",
-      ...sent.slice(2).map(() => "250"),
-      "0",
+      ...sent.slice(1).map(() => "250"),
     ]);
   } finally {
     client.clear();
