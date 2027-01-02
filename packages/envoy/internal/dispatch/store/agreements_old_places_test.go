@@ -19,6 +19,7 @@ const (
 	storedKeptTuples          = `select count(*)::text from graph_tuples where kind in ('kept_by', 'kept_text_sum')`
 	everyAgreement            = `select jsonb_agg(to_jsonb(held) order by id)::text from agreements held`
 	everyTupleBesideKeptOnes  = `select jsonb_agg(to_jsonb(held) order by seq)::text from graph_tuples held where kind not in ('kept_by', 'kept_text_sum') and from_kind <> 'attribute'`
+	endedStepsOfOld           = `select string_agg(table_name, ' ' order by table_name) from key_fills where table_name in ('answer_agreements', 'decision_keeps') and done_at is not null`
 	everyOldRow               = `select jsonb_agg(to_jsonb(held) order by block_id)::text from decision_keeps held`
 	functionsAndTriggersOfOld = `select string_agg(name, ' ' order by name) from (
 		select tgname::text as name from pg_trigger where not tgisinternal and (tgname ~ 'old_decision|decision_keeps' or tgrelid = to_regclass('public.decision_keeps'))
@@ -54,7 +55,7 @@ func TestTheOldPlacesOfAnAgreementAreGone(t *testing.T) {
 		"d1 kept_by, d1 kept_text_sum, d2 kept_by, d2 kept_text_sum, d3 kept_by, d3 kept_text_sum, d4 kept_by, d4 kept_text_sum, d5 kept_by, d5 kept_text_sum")
 	contentWant(t, database, `select string_agg(block_id, ' ' order by block_id) from decision_keeps`, "d1 d2 d4 d5 heading")
 	contentWant(t, database, `select text_sha256 from decision_keeps where block_id = 'd2'`, "A")
-	contentWant(t, database, `select string_agg(table_name, ' ' order by table_name) from key_fills where table_name ~ 'decision_keeps|answer_agreements'`, "answer_agreements decision_keeps")
+	contentWant(t, database, endedStepsOfOld, "answer_agreements decision_keeps")
 	agreements, tuples := readText(t, database, everyAgreement), readText(t, database, everyTupleBesideKeptOnes)
 
 	if err := database.Migrate(testwait.Context(t)); err != nil {
@@ -64,7 +65,6 @@ func TestTheOldPlacesOfAnAgreementAreGone(t *testing.T) {
 	for what, query := range map[string]string{
 		"relations":               `select string_agg(relname, ' ') from pg_class where relnamespace = 'public'::regnamespace and relname ~ 'decision_keeps|answer_agreements'`,
 		"functions and triggers":  functionsAndTriggersOfOld,
-		"rows of the key fill":    `select string_agg(table_name, ' ') from key_fills where table_name ~ 'decision_keeps|answer_agreements'`,
 		"functions that name one": `select string_agg(proname, ' ') from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ 'decision_keeps|answer_agreements|kept_text_sum|''kept_by'''`,
 		"views that name one":     `select string_agg(viewname, ' ') from pg_views where schemaname = 'public' and definition ~ 'decision_keeps|answer_agreements'`,
 		"policies that name one":  `select string_agg(policyname, ' ') from pg_policies where concat(qual, with_check) ~ 'decision_keeps|answer_agreements'`,
@@ -74,6 +74,7 @@ func TestTheOldPlacesOfAnAgreementAreGone(t *testing.T) {
 		}
 	}
 	contentWant(t, database, storedKeptTuples, "0")
+	contentWant(t, database, endedStepsOfOld, "answer_agreements decision_keeps")
 	if after := readText(t, database, everyAgreement); after != agreements {
 		t.Errorf("the agreements are\n%s\nwant them as they were\n%s", after, agreements)
 	}
@@ -92,6 +93,8 @@ func TestTheOldPlacesStayWhereTheyDifferFromTheAgreements(t *testing.T) {
 	}{
 		{"the old row names another person", `update decision_keeps set kept_by = 'mallory' where block_id = 'd1'`, 1},
 		{"the old row has another time", `update decision_keeps set kept_at = kept_at + interval '1 microsecond' where block_id in ('d1', 'd2')`, 2},
+		{"the old row has other words", `update decision_keeps set text_sha256 = 'Z' where block_id = 'd1'`, 1},
+		{"the old row has another version", `update decision_keeps set changed_version = changed_version + 1 where block_id = 'd1'`, 1},
 		{"an agreement has no old row", `delete from decision_keeps where block_id = 'd1'`, 1},
 		{"no agreement explains the old row", `insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at) values ('` + agreementDocument + `', 'd3', 'A', 1, 'bob', now())`, 1},
 	} {

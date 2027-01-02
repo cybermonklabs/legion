@@ -2164,7 +2164,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 }
 
 func wakeKey(role string, at time.Time) string {
-	return fmt.Sprintf("legion.wake.role.%s.%d", role, at.Unix()/300*300)
+	return id.Keyed(fmt.Sprintf("legion.wake.role.%s.%d", role, at.Unix()/300*300))
 }
 
 func wakeStepShift(t *testing.T, kept time.Time) time.Duration {
@@ -2185,6 +2185,11 @@ type hourWake struct {
 	key      string
 	kind     string
 	role     string
+	at       time.Time
+}
+
+func (w hourWake) swept(role string) bool {
+	return w.role == role && w.key == wakeKey(role, w.at)
 }
 
 func (r *hourRig) wakes() []hourWake {
@@ -2214,14 +2219,11 @@ func (r *hourRig) wakesInWait() ([]hourWake, error) {
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			r.t.Fatalf("decode the wake report stored at %d: %v", stored.Sequence, err)
 		}
-		var report struct {
-			Kind string `json:"kind"`
-			Role string `json:"role"`
-		}
+		var report wakeReport
 		if err := json.Unmarshal([]byte(item.Payload), &report); err != nil {
 			r.t.Fatalf("decode the wake report %s: %v", item.Payload, err)
 		}
-		r.wakesRead = append(r.wakesRead, hourWake{sequence: stored.Sequence, key: item.DedupeKey, kind: report.Kind, role: report.Role})
+		r.wakesRead = append(r.wakesRead, hourWake{sequence: stored.Sequence, key: item.DedupeKey, kind: report.Kind, role: report.Role, at: time.UnixMilli(report.At)})
 	}
 	return slices.Clone(r.wakesRead), nil
 }
@@ -2229,7 +2231,7 @@ func (r *hourRig) wakesInWait() ([]hourWake, error) {
 func sweptWakes(wakes []hourWake, role string) []string {
 	var keys []string
 	for _, wake := range wakes {
-		if strings.HasPrefix(wake.key, "legion.wake.role."+role+".") {
+		if wake.swept(role) {
 			keys = append(keys, wake.key)
 		}
 	}
@@ -2239,7 +2241,7 @@ func sweptWakes(wakes []hourWake, role string) []string {
 func keepWakes(wakes []hourWake, role string) []string {
 	var keys []string
 	for _, wake := range wakes {
-		if wake.role == role && wake.kind == "role_message" && !strings.HasPrefix(wake.key, "legion.wake.role.") {
+		if wake.role == role && wake.kind == "role_message" && !wake.swept(role) {
 			keys = append(keys, wake.key)
 		}
 	}

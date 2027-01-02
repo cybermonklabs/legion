@@ -190,7 +190,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 
 	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
+			"until a later version of its plan changes the task (register_plan, or `dispatch plan register` by command) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

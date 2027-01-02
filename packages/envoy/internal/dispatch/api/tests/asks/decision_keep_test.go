@@ -39,7 +39,7 @@ func (row keptRow) same(other keptRow) bool {
 		row.changedVersion == other.changedVersion && row.keptAt.Equal(other.keptAt)
 }
 
-func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
+func TestAKeepStoresTheVersionInWhichTheDecisionsWordsLastChanged(t *testing.T) {
 	t.Parallel()
 	handler, database, _, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()

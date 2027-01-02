@@ -32,6 +32,7 @@ drop trigger agreements_state_old_decision_removed on agreements;
 drop trigger decision_keeps_make_agreement on decision_keeps;
 drop trigger zz_row_security_stamp on decision_keeps;
 drop trigger if exists zz_row_security_stamp_unfilled on decision_keeps;
+-- squawk-ignore ban-drop-view
 drop view answer_agreements;
 
 -- The triggers above were the only callers of these four.
@@ -43,7 +44,3 @@ drop function decision_keeps_make_agreement();
 drop function agreement_actor(agreements);
 -- squawk-ignore ban-drop-function
 drop function decision_keeps_row_security_stamp();
-
--- A server ends the row of a table that it knows, and no other. An operator who begins the key fill again after a restore opens
--- every row, and it would never end while these two are there.
-delete from key_fills where table_name in ('answer_agreements', 'decision_keeps');
