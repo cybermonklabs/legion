@@ -288,7 +288,7 @@ func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root st
 	const action = "\nRead the tree and decide what it needs. You can ask a role what it waits on."
 	const omissionSpace = len("\n18446744073709551615 details omitted.")
 	var reason strings.Builder
-	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, measure.Quiet.Hours())
+	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet. No agent of the tree is at work.", root) // control (8): the quiet duration is left out
 	omitted := 0
 	appendDetail := func(detail string) bool {
 		if reason.Len()+len(detail)+omissionSpace+len(action) > stalledTreeNoticeReasonBytes {
