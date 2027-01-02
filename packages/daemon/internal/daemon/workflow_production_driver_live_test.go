@@ -326,9 +326,6 @@ func seedWorkflowProductionNumbers(t *testing.T, database, home, other string) {
 		(index+1)*100, home, other); err != nil || tag.RowsAffected() != 2 {
 		t.Fatal("could not reserve separate issue numbers for this fixture")
 	}
-	if _, err := conn.Exec(t.Context(), `select setval(pg_get_serial_sequence('events', 'id'), $1, false)`, (index+1)*10000); err != nil {
-		t.Fatal("could not reserve separate event IDs for this fixture")
-	}
 }
 
 func productionEventID(t *testing.T, text string) int64 {
