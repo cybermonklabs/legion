@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -21,11 +22,16 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
 func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
-	actor, _, ok := AdmittedCallerOf(r)
+	return CallerProjectIn(r.Context(), r.Header)
+}
+
+// CallerProjectIn is CallerProject for a handler that has the request's context and headers alone.
+func CallerProjectIn(ctx context.Context, headers http.Header) (ProjectTie, error) {
+	actor, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return ProjectTie{}, ErrNoAdmittedCaller
 	}
-	return ProjectOfCaller(r, actor), nil
+	return ProjectOfCaller(&http.Request{Header: headers}, actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

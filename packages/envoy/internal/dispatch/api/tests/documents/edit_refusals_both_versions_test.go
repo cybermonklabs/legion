@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 	t.Parallel()
-	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
+	contract, route := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		t.Run(version, func(t *testing.T) {
 			handler, _, _ := testserver.PreconditionTestHandler(t)

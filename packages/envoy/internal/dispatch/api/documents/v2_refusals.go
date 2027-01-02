@@ -1,9 +1,5 @@
 package documents
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 
-var (
-	DocumentLiveRefusal = apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive}
-)
+var DocumentLiveRefusal = wirekit.DocumentLiveRefusal

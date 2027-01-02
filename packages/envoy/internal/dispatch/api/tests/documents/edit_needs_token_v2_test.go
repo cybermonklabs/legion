@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -43,7 +44,7 @@ Its only paragraph.
 
 func TestAnEditThatRemovesTextItDoesNotQuoteNeedsAToken(t *testing.T) {
 	t.Parallel()
-	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
+	contract, route := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
 	handler, _, _ := testserver.PreconditionTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TOKENS", "Tokens of an edit", "Lead.").Key
 	documentFor := func(t *testing.T, name string) string {
@@ -264,7 +265,7 @@ var contentToken = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 
 func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 	t.Parallel()
-	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
+	contract, route := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/artifacts/{id}/edits")
 	handler, _, _ := testserver.PreconditionTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "ANSWERS", "Tokens of an answer", "Lead.").Key
 	insert := []map[string]any{{"op": "insert", "after": "end", "markdown": "A last line."}}

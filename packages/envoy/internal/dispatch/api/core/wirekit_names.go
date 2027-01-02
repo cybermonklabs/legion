@@ -325,6 +325,10 @@ func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return wirekit.DocumentContentRefusals(more...)
 }
 
+func DocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return wirekit.DocumentWriteRefusals(more...)
+}
+
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return wirekit.DocumentRefusals(more...)
 }
@@ -531,6 +535,10 @@ func SentQuery(r *http.Request) url.Values {
 
 func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return wirekit.StoredVersionRefusals(more...)
+}
+
+func StaleContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return wirekit.StaleContentRefusals(more...)
 }
 
 func SuccessorIs(method string, target string, bindings ...string) wirekit.Successor {
