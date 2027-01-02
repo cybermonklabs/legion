@@ -284,6 +284,9 @@ func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
 			timing.NoteConnection()
 			refusedOn(t, ctx, timing)
 		}, http.StatusServiceUnavailable, true},
+		"the refusal of a wait that its caller ended": {func(_ *testing.T, ctx context.Context, _ *accesslog.Timing) {
+			_ = connwait.Refuse(ctx, true)
+		}, http.StatusServiceUnavailable, true},
 		"an answer without what its refused wait was for": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
 			refusedOn(t, connwait.Apart(ctx), timing)
 		}, http.StatusOK, false},

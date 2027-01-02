@@ -63,6 +63,25 @@ func Refused(err error) (*RefusedError, bool) {
 	return refused, errors.As(err, &refused)
 }
 
+// Refuse refuses a wait of ctx's request that its caller ended by a bound of its own, later than the
+// request's first connection or not, and gives the refusal. It counts as any refused wait does.
+func Refuse(ctx context.Context, later bool) error {
+	refused := &RefusedError{Later: later}
+	noteRefused(ctx, accesslog.TimingOf(ctx), refused)
+	return refused
+}
+
+func noteRefused(ctx context.Context, timing *accesslog.Timing, refused *RefusedError) {
+	if apart := apartOf(ctx); apart != nil {
+		apart.Store(true)
+	} else {
+		timing.NoteRefusedWait()
+	}
+	if end, held := ctx.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
+		end(refused)
+	}
+}
+
 type endOnRefusalKey struct{}
 
 // EndOnRefusal is ctx that the first refused wait under it ends, with its *RefusedError as the cause,
@@ -220,14 +239,7 @@ func (w *Wait) finish(err error) {
 func (w *Wait) refuseLocked(later bool) {
 	refused := &RefusedError{Later: later}
 	w.finishLocked(refused)
-	if apart := apartOf(w); apart != nil {
-		apart.Store(true)
-	} else {
-		w.timing.NoteRefusedWait()
-	}
-	if end, held := w.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
-		end(refused)
-	}
+	noteRefused(w, w.timing, refused)
 }
 
 func apartOf(ctx context.Context) *atomic.Bool {
