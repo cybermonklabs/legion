@@ -1,10 +1,12 @@
 package roleservice_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -205,4 +207,83 @@ func TestASessionsRepeatWhileNobodyHoldsTheRoleWaitsForTheNextHolder(t *testing.
 	s.handles(b, stored.EventID)
 	s.send(sender, "m-1", nil)
 	s.stored(0)
+}
+
+func TestARepeatAfterItsReaderClaimedTheRoleAgainStoresNothing(t *testing.T) {
+	for _, mode := range []string{native.RoleReleaseModeHandBack, native.RoleReleaseModeRelease} {
+		t.Run(mode, func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			s.holds(a)
+			first := s.send(daemon, "m-1", nil)
+			s.handles(a, first.EventID)
+			read := s.epochOf(a).HolderEpoch
+			s.release(a, mode)
+			s.holds(a)
+			if again := s.epochOf(a).HolderEpoch; again == read {
+				s.fails("%s holds the role again under epoch %d, the one of its receipt", a.Session, again)
+			}
+			s.send(daemon, "m-1", nil)
+			s.stored(0)
+			s.readsOnly(a)
+			s.outcomes(1)
+		})
+	}
+}
+
+func TestARepeatStoresNothingForAnEarlierReaderThatHoldsTheRoleAgain(t *testing.T) {
+	s, a, b := plainScene(t), agent(sessionA), agent(sessionB)
+	s.holds(a)
+	first := s.send(daemon, "m-1", nil)
+	s.handles(a, first.EventID)
+	s.release(a, native.RoleReleaseModeRelease)
+	s.holds(b)
+	forB := s.again(daemon)
+	deliveredTo(s, forB, sessionB, first.EventID)
+	s.handles(b, forB.EventID)
+	s.release(b, native.RoleReleaseModeRelease)
+	s.holds(a)
+	s.send(daemon, "m-1", nil)
+	s.stored(0)
+	s.readsOnly(a)
+	s.outcomes(2)
+}
+
+func TestANewCopyWhoseStoreWasLostWaitsWhileItsReaderHoldsTheRole(t *testing.T) {
+	a, b, c := agent(sessionA), agent(sessionB), agent("ses_c")
+	readByA := func(t *testing.T) (*scene, roleservice.SendAnswer) {
+		s := plainScene(t)
+		s.holds(a)
+		first := s.send(daemon, "m-1", nil)
+		s.handles(a, first.EventID)
+		s.release(a, native.RoleReleaseModeRelease)
+		s.holds(b)
+		return s, first
+	}
+	probe, _ := readByA(t)
+	calls := probe.world.Break(-1, "")
+	probe.engine = probe.world.EngineOn(calls.Stores())
+	probe.again(daemon)
+	put := slices.IndexFunc(calls.Calls(), func(call storetest.Call) bool { return call.Name == "Mail.Put" })
+	if put < 0 {
+		t.Fatalf("the repeat for %s stores no copy: %+v", b.Session, calls.Calls())
+	}
+	s, first := readByA(t)
+	s.breaks(put, storetest.NothingLanded)
+	if got := s.again(daemon); got.Result != rolelease.SendUnavailable {
+		s.fails("the repeat whose store is lost = %+v, want unavailable", got)
+	}
+	s.stored(0)
+	s.release(b, native.RoleReleaseModeRelease)
+	s.holds(a)
+	if got := s.again(daemon); !reflect.DeepEqual(got, first) {
+		s.fails("the repeat while %s holds the role again = %+v, want the first answer %+v", a.Session, got, first)
+	}
+	s.stored(0)
+	s.readsOnly(a)
+	s.release(a, native.RoleReleaseModeRelease)
+	s.holds(c)
+	forC := s.again(daemon)
+	deliveredTo(s, forC, c.Session, first.EventID)
+	s.stored(1)
+	s.readsOnly(c, forC.EventID)
 }

@@ -17,12 +17,16 @@ import (
 // repeat of a confirmed message hears its first answer, and a repeat of one that ended otherwise hears
 // that it ended.
 //
-// ConfirmedEpoch is the holder epoch of the reader whose receipt confirmed the copy. It is 0 for every other
-// end, and for a receipt that was written before receipts kept it: a repeat of such a message hears its first
-// answer, whoever holds the role. Once the holder that confirmed the copy no longer holds the role, a repeat
-// is decided anew (Send), for a new copy with an outcome of its own under RenewedCopyID. Renewed is set on the
-// outcome of the message's first copy alone. It is the ConfirmedEpoch of the copy that the latest new copy
-// took the place of, and so names that new copy. It is 0 until the first new copy.
+// ConfirmedEpoch and ConfirmedBy are the holder epoch and the session of the reader whose receipt confirmed
+// the copy. Both are empty for every other end, and for a receipt that was written before receipts kept them:
+// a repeat of such a message hears its first answer, whoever holds the role. A session that claims the role
+// again gets a new epoch, so the session, and not the epoch, says who read the message.
+//
+// Once the role is held by nobody, or by a session that confirmed no copy of the message, a repeat is decided
+// anew (Send), for a new copy with an outcome of its own under RenewedCopyID. Renewed and ReadBefore are set
+// on the outcome of the message's first copy alone. Renewed is the ConfirmedEpoch of the copy that the latest
+// new copy took the place of, and so names that new copy. ReadBefore lists the sessions whose receipts
+// confirmed each copy that a new copy took the place of. Both are empty until the first new copy.
 type Outcome struct {
 	Answer         SendAnswer
 	Mailbox        string
@@ -30,7 +34,9 @@ type Outcome struct {
 	Sequence       uint64
 	EndedAt        time.Time
 	ConfirmedEpoch uint64
+	ConfirmedBy    string
 	Renewed        uint64
+	ReadBefore     []string
 }
 
 func (o Outcome) repeat() SendAnswer {
@@ -40,13 +46,19 @@ func (o Outcome) repeat() SendAnswer {
 	return o.Answer
 }
 
-// renewsAfter is the epoch of the receipt that confirmed the copy, if the holder of that epoch no longer holds
-// the role: nobody holds it, or a holder with another epoch does. It is 0 for every other outcome.
-func (o Outcome) renewsAfter(held Held) uint64 {
-	if o.Ended != EndConfirmed || o.ConfirmedEpoch == 0 || held.Holds != No && held.Epoch == o.ConfirmedEpoch {
+// renewsAfter is the epoch of the receipt that confirmed the copy, if the role is held by nobody, or by a
+// session that is neither the one that confirmed the copy nor one of readBefore, which confirmed earlier
+// copies of the message. It is 0 for every other outcome.
+func (o Outcome) renewsAfter(held Held, readBefore []string) uint64 {
+	if o.Ended != EndConfirmed || o.ConfirmedEpoch == 0 || o.ConfirmedBy == "" || held.byOneOf([]string{o.ConfirmedBy}) || held.byOneOf(readBefore) {
 		return 0
 	}
 	return o.ConfirmedEpoch
+}
+
+// byOneOf says whether one of these sessions holds the role, under any epoch.
+func (h Held) byOneOf(sessions []string) bool {
+	return h.Holds != No && h.Holder != nil && slices.Contains(sessions, h.Holder.Session)
 }
 
 // EndOutcome is the outcome of a message whose copy with this sequence ended at this time. A copy without
@@ -94,9 +106,9 @@ type outcomeHolderWire struct {
 	Epoch   uint64             `json:"epoch"`
 }
 
-// outcomeWire leaves out confirmed_epoch and renewed_after where they are 0. So an outcome that was written
-// before them reads as it was written, and a release that does not know them cannot read an outcome that has
-// one (ErrUnreadable).
+// outcomeWire leaves out confirmed_epoch, confirmed_by, renewed_after and read_before where they are empty. So
+// an outcome that was written before them reads as it was written, and a release that does not know them
+// cannot read an outcome that has one (ErrUnreadable).
 type outcomeWire struct {
 	V              int                `json:"v"`
 	Result         string             `json:"result"`
@@ -107,7 +119,9 @@ type outcomeWire struct {
 	Sequence       *uint64            `json:"sequence"`
 	EndedAt        *int64             `json:"ended_at"`
 	ConfirmedEpoch uint64             `json:"confirmed_epoch,omitzero"`
+	ConfirmedBy    string             `json:"confirmed_by,omitzero"`
 	Renewed        uint64             `json:"renewed_after,omitzero"`
+	ReadBefore     []string           `json:"read_before,omitzero"`
 }
 
 var sendRefusals = []string{
@@ -128,10 +142,11 @@ func (o Outcome) check() error {
 		return fmt.Errorf("a message that was %s ended as %q", a.Result, o.Ended)
 	case (o.Ended == "") != (o.Sequence == 0), (o.Ended == "") != o.EndedAt.IsZero():
 		return fmt.Errorf("an end %q names copy %d at %v: an end names both, and no other outcome names either", o.Ended, o.Sequence, o.EndedAt)
-	case o.ConfirmedEpoch != 0 && o.Ended != EndConfirmed, o.Renewed != 0 && o.ConfirmedEpoch == 0, o.ConfirmedEpoch > maxEpoch, o.Renewed > maxEpoch:
-		return fmt.Errorf("an end %q names a receipt under epoch %d and a new copy after epoch %d", o.Ended, o.ConfirmedEpoch, o.Renewed)
+	case o.ConfirmedEpoch != 0 && o.Ended != EndConfirmed, (o.ConfirmedEpoch == 0) != (o.ConfirmedBy == ""), o.Renewed != 0 && o.ConfirmedEpoch == 0,
+		(o.Renewed == 0) != (len(o.ReadBefore) == 0), o.ReadBefore != nil && len(o.ReadBefore) == 0, o.ConfirmedEpoch > maxEpoch, o.Renewed > maxEpoch:
+		return fmt.Errorf("an end %q names a receipt under epoch %d by %q, a new copy after epoch %d and readers %q", o.Ended, o.ConfirmedEpoch, o.ConfirmedBy, o.Renewed, o.ReadBefore)
 	}
-	if err := checkTimes(o.EndedAt); err != nil {
+	if err := errors.Join(checkTimes(o.EndedAt), o.checkReaders()); err != nil {
 		return err
 	}
 	if h := a.Holder; h != nil {
@@ -144,11 +159,28 @@ func (o Outcome) check() error {
 	return nil
 }
 
+// checkReaders checks the sessions that confirmed copies of the message: each is a session id, and
+// ReadBefore names each once.
+func (o Outcome) checkReaders() error {
+	var errs []error
+	if o.ConfirmedBy != "" {
+		errs = append(errs, checkSession(o.ConfirmedBy, ""))
+	}
+	for i, s := range o.ReadBefore {
+		if slices.Contains(o.ReadBefore[:i], s) {
+			errs = append(errs, fmt.Errorf("%q read the message twice", s))
+		}
+		errs = append(errs, checkSession(s, ""))
+	}
+	return errors.Join(errs...)
+}
+
 // EncodeOutcome is the stored text of o.
 func EncodeOutcome(o Outcome) ([]byte, error) {
 	wire := outcomeWire{
 		V: recordVersion, Result: o.Answer.Result, Reason: orNull(o.Answer.Reason), Mailbox: o.Mailbox, Ended: orNull(o.Ended),
-		Sequence: orNull(o.Sequence), EndedAt: millis(o.EndedAt), ConfirmedEpoch: o.ConfirmedEpoch, Renewed: o.Renewed,
+		Sequence: orNull(o.Sequence), EndedAt: millis(o.EndedAt), ConfirmedEpoch: o.ConfirmedEpoch, ConfirmedBy: o.ConfirmedBy,
+		Renewed: o.Renewed, ReadBefore: o.ReadBefore,
 	}
 	if h := o.Answer.Holder; h != nil {
 		wire.Holder = new(outcomeHolderWire(*h))
@@ -161,7 +193,8 @@ func DecodeOutcome(raw []byte) (Outcome, error) {
 	return decodeRecord("an outcome", raw, func(wire outcomeWire) Outcome {
 		o := Outcome{
 			Answer: SendAnswer{Result: wire.Result, Reason: orZero(wire.Reason)}, Mailbox: wire.Mailbox, Ended: orZero(wire.Ended),
-			Sequence: orZero(wire.Sequence), EndedAt: instant(wire.EndedAt), ConfirmedEpoch: wire.ConfirmedEpoch, Renewed: wire.Renewed,
+			Sequence: orZero(wire.Sequence), EndedAt: instant(wire.EndedAt), ConfirmedEpoch: wire.ConfirmedEpoch, ConfirmedBy: wire.ConfirmedBy,
+			Renewed: wire.Renewed, ReadBefore: wire.ReadBefore,
 		}
 		if wire.Holder != nil {
 			o.Answer.Holder = new(AnswerHolder(*wire.Holder))

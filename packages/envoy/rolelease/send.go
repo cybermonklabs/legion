@@ -36,8 +36,9 @@ const (
 // SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
 // mailbox already, which has to be looked for before a refusal counts. KnowsStored is a daemon that can read
 // SendStored for a suspended holder: every other caller knows that answer from any holder that is away.
-// Recorded is the outcome of the copy that the send is decided for, and Renewed says that this copy is a new
-// one that a repeat was decided anew for (Send).
+// Recorded is the outcome of the copy that the send is decided for. First is nil for the message's first
+// copy. For a new copy that a repeat was decided anew for (Send), First is the outcome of the first copy
+// that names the new copy: its ReadBefore lists the sessions whose receipts confirmed the copies before.
 type SendInput struct {
 	Facts
 	By          Caller
@@ -48,7 +49,7 @@ type SendInput struct {
 	TooLarge    bool
 	Found       bool
 	Recorded    *Outcome
-	Renewed     bool
+	First       *Outcome
 	Mailbox     string
 	Public      Public
 }
@@ -78,29 +79,36 @@ type AnswerHolder struct {
 
 // SendDecision is the answer of a send and what has to be written before it is given: the copy, then
 // Record under the copy's id. A decision with Renew decides none of that: the send is decided again for
-// the copy named RenewedCopyID(the id of the first copy, Renew), with the outcome of that copy and Renewed.
+// the copy named RenewedCopyID(the id of the first copy, Renew), with the outcome of that copy, and with a
+// First that names that copy with Renewed and ReadBefore. ReadBefore is the list of the first copy's outcome
+// with the session whose receipt confirmed the copy that the new copy takes the place of. FromFirst says
+// that the answer is the one of First, and so speaks of the first copy.
 type SendDecision struct {
-	Answer SendAnswer
-	Store  bool
-	Record *Outcome
-	Renew  uint64
+	Answer     SendAnswer
+	Store      bool
+	Record     *Outcome
+	Renew      uint64
+	ReadBefore []string
+	FromFirst  bool
 }
 
 // Send decides one send. It is delivered if a running agent holds the role, is not suspended, and sees
 // the message as far as its lease says. A message that is in the mailbox already is never refused.
 //
 // A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was written
-// for, but for one case. If a holder's receipt confirmed the copy, and that holder no longer holds the
-// role because nobody holds it or a holder with another epoch does, the repeat is decided anew for the
-// role as it is now. Then Renew is the epoch of that receipt, and the send is decided again for a new
-// copy with an id and an outcome of its own (RenewedCopyID). So a holder that claims the role after the
-// receipt of another one gets the message once, and a repeat after that hears the answer of the new copy.
-// A repeat whose copy is still in the mailbox hears the answer of its outcome, so the next holder reads the
-// one copy that is there. So does a repeat whose copy the current holder confirmed.
+// for, but for one case. If a session's receipt confirmed the copy, and the role is now held by nobody or by
+// a session that confirmed no copy of the message, the repeat is decided anew for the role as it is now.
+// Then Renew is the epoch of that receipt, and the send is decided again for a new copy with an id and an
+// outcome of its own (RenewedCopyID). So a session that claims the role after the receipt of another one
+// gets the message once, and a repeat after that hears the answer of the new copy. A repeat whose copy is
+// still in the mailbox hears the answer of its outcome, so the next holder reads the one copy that is there.
+// So does a repeat while the role is held by a session that confirmed a copy of the message, also under a
+// later epoch, after it gave the role back and claimed it again.
 //
 // The decision for a new copy records an outcome only where the copy is stored or delivered. A refusal,
 // for example while nobody holds the role, is not recorded and so does not stay with the message: a
-// later repeat is decided anew again.
+// later repeat is decided anew again. A new copy that has no outcome yet is not decided while a session
+// that confirmed a copy before holds the role: the repeat hears the answer of the first copy.
 //
 // A send through a listener whose ceiling leaves the role's project out is refused before all of that and
 // leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
@@ -116,11 +124,22 @@ func Send(in SendInput) SendDecision {
 	case No:
 		answer = refuseSend(SendNotInProject, nil)
 	default:
+		var readBefore []string
+		if in.First != nil {
+			readBefore = in.First.ReadBefore
+		}
 		if recorded {
-			if epoch := in.Recorded.renewsAfter(in.Held()); epoch != 0 {
-				return SendDecision{Renew: epoch}
+			if epoch := in.Recorded.renewsAfter(in.Held(), readBefore); epoch != 0 {
+				readers := slices.Clone(readBefore)
+				if !slices.Contains(readers, in.Recorded.ConfirmedBy) {
+					readers = append(readers, in.Recorded.ConfirmedBy)
+				}
+				return SendDecision{Renew: epoch, ReadBefore: readers}
 			}
 			return SendDecision{Answer: in.Recorded.repeat()}
+		}
+		if in.First != nil && in.Held().byOneOf(readBefore) {
+			return SendDecision{Answer: in.First.repeat(), FromFirst: true}
 		}
 		answer = in.choose()
 	}
@@ -131,7 +150,7 @@ func Send(in SendInput) SendDecision {
 		answer = SendAnswer{Result: SendStored}
 	}
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
-	if !recorded && (!in.Renewed || answer.Result != SendRefused) {
+	if !recorded && (in.First == nil || answer.Result != SendRefused) {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox}
 	}
 	return d

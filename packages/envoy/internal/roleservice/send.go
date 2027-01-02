@@ -97,9 +97,10 @@ type sendCall struct {
 // try decides the send once and writes what the decision needs. It is not done, and has no error, where a
 // write found that another call wrote first, so the next try reads again.
 //
-// A new copy is named in the outcome of the first copy before it is stored, and its outcome is written
-// after that. A try that stops between the two leaves a new copy that is named and has no outcome, which
-// the next repeat decides as the first copy of a message that has none.
+// A new copy is named in the outcome of the first copy, with the sessions that confirmed the copies before,
+// before it is stored, and its outcome is written after that. A try that stops between the two leaves a new
+// copy that is named and has no outcome. The next repeat decides it as a copy that has none, unless one of
+// those sessions holds the role: then it hears the answer of the first copy (rolelease.Send).
 func (c *sendCall) try(ctx context.Context) (SendAnswer, bool, error) {
 	firstOutcome, firstRevision, err := c.outcome(ctx, c.first.id)
 	if err != nil {
@@ -111,7 +112,9 @@ func (c *sendCall) try(ctx context.Context) (SendAnswer, bool, error) {
 	}
 	c.in.Facts = f.Facts
 	m, recorded, revision := c.first, firstOutcome, firstRevision
+	c.in.First = nil
 	if o := firstOutcome; o != nil && o.Mailbox == c.in.Mailbox && o.Renewed != 0 {
+		c.in.First = o
 		if m, recorded, revision, err = c.copyAfter(ctx, o.Renewed); err != nil {
 			return SendAnswer{}, false, err
 		}
@@ -122,15 +125,16 @@ func (c *sendCall) try(ctx context.Context) (SendAnswer, bool, error) {
 	}
 	replaced := m
 	if after := decision.Renew; after != 0 {
+		named := *firstOutcome
+		named.Renewed, named.ReadBefore = after, decision.ReadBefore
 		if m, recorded, revision, err = c.copyAfter(ctx, after); err != nil {
 			return SendAnswer{}, false, err
 		}
+		c.in.First = &named
 		if decision, err = c.decide(ctx, m, recorded); err != nil || decision.Renew != 0 {
 			return SendAnswer{}, false, err
 		}
 		if decision.Record != nil {
-			named := *firstOutcome
-			named.Renewed = after
 			if landed, err := c.writeOutcome(ctx, c.first.id, named, firstRevision); err != nil || !landed {
 				return SendAnswer{}, false, err
 			}
@@ -140,7 +144,11 @@ func (c *sendCall) try(ctx context.Context) (SendAnswer, bool, error) {
 		return SendAnswer{}, false, err
 	}
 	answer := SendAnswer{SendAnswer: decision.Answer}
-	if answer.Result == rolelease.SendDelivered || answer.Result == rolelease.SendStored {
+	switch {
+	case answer.Result != rolelease.SendDelivered && answer.Result != rolelease.SendStored:
+	case decision.FromFirst:
+		answer.EventID = c.first.eventID
+	default:
 		answer.EventID = m.eventID
 	}
 	settled := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
@@ -197,7 +205,7 @@ func (c *sendCall) decide(ctx context.Context, m message, recorded *rolelease.Ou
 	if m.id != c.at {
 		c.in.Found, c.in.TooLarge, c.at = false, false, m.id
 	}
-	c.in.Copy, c.in.Delivery, c.in.Recorded, c.in.Renewed = m.record, m.asks, recorded, m.id != c.first.id
+	c.in.Copy, c.in.Delivery, c.in.Recorded = m.record, m.asks, recorded
 	decision := rolelease.Send(c.in)
 	if decision.Answer.Result != rolelease.SendRefused || c.in.Found {
 		return decision, nil

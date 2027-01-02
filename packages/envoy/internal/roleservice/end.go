@@ -21,15 +21,16 @@ type ender struct {
 	*Engine
 	role     rolelease.Role
 	identity string
-	reader   uint64
+	epoch    uint64
+	session  string
 }
 
 func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return &ender{Engine: e, role: role} }
 
-// confirmer is the ender of a receipt under this holder epoch, which MayAct checked against the lease. Decide
-// writes the epoch into the outcome of the copy that the receipt confirms.
-func (e *Engine) confirmer(role rolelease.Role, epoch uint64) rolemailbox.Ender {
-	return &ender{Engine: e, role: role, reader: epoch}
+// confirmer is the ender of a receipt by this reader, whose session and holder epoch MayAct checked against
+// the lease. Decide writes both into the outcome of the copy that the receipt confirms.
+func (e *Engine) confirmer(role rolelease.Role, r *reader) rolemailbox.Ender {
+	return &ender{Engine: e, role: role, epoch: r.epoch, session: r.by.Session}
 }
 
 func (e *ender) mailbox(ctx context.Context) (string, error) {
@@ -47,7 +48,7 @@ func (e *ender) mailbox(ctx context.Context) (string, error) {
 // returns the end that stands. The outcome is written under the revision that was read, and only while the
 // copy is stored at its sequence. So of a receipt, a refusal and the pass that end one copy at once, the first
 // write decides and the others finish its end, and a call that holds a copy that is gone decides nothing
-// for the message that is stored under its id now. A receipt's end names the epoch of its reader.
+// for the message that is stored under its id now. A receipt's end names the session and epoch of its reader.
 func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) (rolemailbox.End, error) {
 	if _, err := copyRecord(c); err != nil {
 		return rolemailbox.End{}, err
@@ -77,7 +78,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
 		ends := rolelease.EndOutcome(before, identity, reasonOf(how), how.Sequence, how.At)
 		if how.Confirmed {
-			ends.ConfirmedEpoch = e.reader
+			ends.ConfirmedEpoch, ends.ConfirmedBy = e.epoch, e.session
 		}
 		landed, err := e.writeOutcome(ctx, string(c.ID), ends, revision)
 		if err != nil {

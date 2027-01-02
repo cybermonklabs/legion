@@ -14,7 +14,7 @@ import (
 func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask, native.RoleCallVerbReceipt,
 		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) error {
-			_, err := e.mail.Confirm(ctx, rolemailbox.Name(role.Mailbox()), r, e.confirmer(role, r.epoch), ref)
+			_, err := e.mail.Confirm(ctx, rolemailbox.Name(role.Mailbox()), r, e.confirmer(role, r), ref)
 			return err
 		})
 }

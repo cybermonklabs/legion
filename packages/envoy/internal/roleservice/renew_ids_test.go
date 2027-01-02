@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -39,10 +40,11 @@ func TestEachCopyStoredAnewTakesItsIdFromTheMessageAndTheReceiptBeforeIt(t *test
 	s.holds(c)
 	s.again(daemon)
 	copyOf(c, rolelease.RenewedCopyID(base, s.epochOf(b).HolderEpoch))
-	if o := outcomeOf(base); o.ConfirmedEpoch != s.epochOf(a).HolderEpoch || o.Renewed != s.epochOf(b).HolderEpoch {
-		t.Errorf("the outcome of the first copy = %+v, want it confirmed under epoch %d and stored anew after epoch %d", o, s.epochOf(a).HolderEpoch, s.epochOf(b).HolderEpoch)
+	ofA, ofB := s.epochOf(a).HolderEpoch, s.epochOf(b).HolderEpoch
+	if o := outcomeOf(base); o.ConfirmedEpoch != ofA || o.ConfirmedBy != a.Session || o.Renewed != ofB || !slices.Equal(o.ReadBefore, []string{a.Session, b.Session}) {
+		t.Errorf("the outcome of the first copy = %+v, want it confirmed by %s under epoch %d, stored anew after epoch %d, and read by %s and %s before", o, a.Session, ofA, ofB, a.Session, b.Session)
 	}
-	if o := outcomeOf(forB); o.ConfirmedEpoch != s.epochOf(b).HolderEpoch || o.Renewed != 0 {
-		t.Errorf("the outcome of the copy for %s = %+v, want it confirmed under epoch %d", b.Session, o, s.epochOf(b).HolderEpoch)
+	if o := outcomeOf(forB); o.ConfirmedEpoch != ofB || o.ConfirmedBy != b.Session || o.Renewed != 0 || o.ReadBefore != nil {
+		t.Errorf("the outcome of the copy for %s = %+v, want it confirmed by %s under epoch %d", b.Session, o, b.Session, ofB)
 	}
 }

@@ -12,12 +12,15 @@ import (
 
 const newerEpoch = oldEpoch + 5
 
-// confirmedBy is the outcome of a message that was delivered to s1 and whose copy 4 a receipt under epoch
-// confirmed. An epoch of 0 is a receipt written before the epoch was kept.
+// confirmedBy is the outcome of a message that was delivered to s1 and whose copy 4 a receipt of s1 under
+// epoch confirmed. An epoch of 0 is a receipt written before the epoch and the session were kept.
 func confirmedBy(epoch uint64, change ...func(*rolelease.Outcome)) rolelease.Outcome {
 	o := rolelease.Outcome{
 		Answer:  rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: &rolelease.AnswerHolder{Session: "s1", Process: "p1", State: native.HolderLive, Epoch: oldEpoch}},
 		Mailbox: "stream-1", Ended: rolelease.EndConfirmed, Sequence: 4, EndedAt: endedAt, ConfirmedEpoch: epoch,
+	}
+	if epoch != 0 {
+		o.ConfirmedBy = "s1"
 	}
 	for _, c := range change {
 		c(&o)
@@ -25,11 +28,29 @@ func confirmedBy(epoch uint64, change ...func(*rolelease.Outcome)) rolelease.Out
 	return o
 }
 
+func readBy(session string) func(*rolelease.Outcome) {
+	return func(o *rolelease.Outcome) { o.ConfirmedBy = session }
+}
+
+// after is a send for the new copy that the outcome of the first copy names, after the receipts of these
+// sessions. The first copy is the one that s1 confirmed under oldEpoch.
+func after(readers ...string) func(*rolelease.SendInput) {
+	return func(in *rolelease.SendInput) {
+		first := confirmedBy(oldEpoch, func(o *rolelease.Outcome) { o.Renewed, o.ReadBefore = oldEpoch, readers })
+		in.First = &first
+	}
+}
+
+// claimedAgain is a lease that gives the role to its session under a newer epoch, as a claim after a release
+// or a hand-back does.
+func claimedAgain(l *rolelease.Lease) { l.Epoch = newerEpoch + 5 }
+
 func outcome(o rolelease.Outcome) func(*rolelease.SendInput) {
 	return func(in *rolelease.SendInput) { in.Recorded = &o }
 }
 
-func renewed(in *rolelease.SendInput) { in.Renewed = true }
+// renewed is a send for the new copy that follows the receipt of s1.
+var renewed = after("s1")
 
 // heldByS2 is the lease of the holder that claimed the role after s1.
 func heldByS2(change ...func(*rolelease.Lease)) rolelease.Lease {
@@ -61,6 +82,10 @@ func TestARepeatAfterTheReceiptOfAFormerHolderIsDecidedAnew(t *testing.T) {
 		{"nobody holds it, and the sender is a session", sending(t, facts(leaseless()), fromSession, outcome(confirmedBy(oldEpoch))), oldEpoch, "", "", false, false},
 		{"its copy is still in the mailbox", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(open)), 0, first.Result, "", false, false},
 		{"its copy ended by its age", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(expired)), 0, rolelease.SendEnded, rolelease.EndExpired, false, false},
+		{"the session whose receipt confirmed it gave the role back and claimed it again", sending(t, facts(heldBy(claimedAgain), seen(0)), fromDaemon, outcome(confirmedBy(oldEpoch))), 0, first.Result, "", false, false},
+		{"that session claimed it again and is away", sending(t, facts(heldBy(claimedAgain), seen(time.Hour)), fromDaemon, outcome(confirmedBy(oldEpoch))), 0, first.Result, "", false, false},
+		{"that session keeps it by the key of its suspended role under another epoch", sending(t, facts(leaseless(), keyOfS1, suspended), fromDaemon, outcome(confirmedBy(oldEpoch))), 0, first.Result, "", false, false},
+		{"its receipt names an epoch and no session", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(oldEpoch, readBy("")))), 0, first.Result, "", false, false},
 		{"its receipt was written before the epoch was kept", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(0))), 0, first.Result, "", false, false},
 		{"its outcome is for a mailbox that is gone", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(oldEpoch, func(o *rolelease.Outcome) { o.Mailbox = "stream-0" }))), 0, rolelease.SendDelivered, "", true, true},
 		{"the sender does not see the role's project", sending(t, facts(heldByS2(), seen(0)), fromSession, outcome(confirmedBy(oldEpoch)), func(in *rolelease.SendInput) { in.By.Projects = nil }), 0, rolelease.SendRefused, rolelease.SendNotInProject, false, false},
@@ -96,7 +121,7 @@ func TestADecisionAnewRecordsOnlyACopyThatWasTaken(t *testing.T) {
 		{"it is too large", sending(t, facts(heldByS2(), seen(0)), fromDaemon, func(in *rolelease.SendInput) { in.TooLarge = true }, renewed), rolelease.SendRefused, rolelease.SendTooLarge, false, false, 0},
 		{"the sender does not see the role's project", sending(t, facts(heldByS2(), seen(0)), fromSession, func(in *rolelease.SendInput) { in.By.Projects = nil }, renewed), rolelease.SendRefused, rolelease.SendNotInProject, false, false, 0},
 		{"its own outcome is there", sending(t, facts(heldByS2(), seen(time.Hour)), fromDaemon, outcome(rolelease.Outcome{Answer: delivered, Mailbox: "stream-1"}), renewed), rolelease.SendDelivered, "", false, false, 0},
-		{"the holder that it was stored for confirmed it", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(newerEpoch)), renewed), rolelease.SendDelivered, "", false, false, 0},
+		{"the holder that it was stored for confirmed it", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(newerEpoch, readBy("s2"))), renewed), rolelease.SendDelivered, "", false, false, 0},
 		{"a holder confirmed it and left", sending(t, facts(leaseless()), fromDaemon, outcome(confirmedBy(newerEpoch)), renewed), "", "", false, false, newerEpoch},
 	} {
 		d := rolelease.Send(row.in)
@@ -107,8 +132,52 @@ func TestADecisionAnewRecordsOnlyACopyThatWasTaken(t *testing.T) {
 			t.Errorf("%s: records %+v for %+v", row.what, d.Record, d.Answer)
 		}
 	}
-	if d := rolelease.Send(sending(t, facts(heldByS2(), seen(0)), fromDaemon, renewed)); !reflect.DeepEqual(d.Answer, delivered) {
-		t.Errorf("a copy stored anew is delivered as %+v, want %+v", d.Answer, delivered)
+	if d := rolelease.Send(sending(t, facts(heldByS2(), seen(0)), fromDaemon, renewed)); !reflect.DeepEqual(d.Answer, delivered) || d.FromFirst {
+		t.Errorf("a copy stored anew is delivered as %+v, from the first copy %v, want %+v", d.Answer, d.FromFirst, delivered)
+	}
+}
+
+func TestANewCopyThatNoOutcomeNamesWaitsWhileAReaderHoldsTheRole(t *testing.T) {
+	first := confirmedBy(oldEpoch).Answer
+	for what, in := range map[string]rolelease.SendInput{
+		"the session that confirmed the first copy claimed the role again": sending(t, facts(heldBy(claimedAgain), seen(0)), fromDaemon, renewed),
+		"that session is away": sending(t, facts(heldBy(claimedAgain), seen(time.Hour)), fromDaemon, renewed),
+		"that session keeps it by the key of its suspended role": sending(t, facts(leaseless(), keyOfS1, suspended), fromDaemon, renewed),
+		"the new copy is stored already":                         sending(t, facts(heldBy(claimedAgain), seen(0)), fromDaemon, alreadyThere, renewed),
+		"a session that confirmed a later copy holds it":         sending(t, facts(heldByS2(claimedAgain), seen(0)), fromDaemon, after("s1", "s2")),
+	} {
+		if d := rolelease.Send(in); !reflect.DeepEqual(d.Answer, first) || !d.FromFirst || d.Store || d.Record != nil || d.Renew != 0 {
+			t.Errorf("%s: %+v, from the first copy %v, stores %v, records %+v, renews after %d; want the answer %+v of the first copy alone", what, d.Answer, d.FromFirst, d.Store, d.Record, d.Renew, first)
+		}
+	}
+	if d := rolelease.Send(sending(t, facts(heldByS2(), seen(0)), fromDaemon, after("s1"))); d.FromFirst || !d.Store || d.Record == nil {
+		t.Errorf("the new copy while a session that confirmed no copy holds the role: %+v, stores %v, records %+v; want it stored and recorded", d.Answer, d.Store, d.Record)
+	}
+}
+
+func TestARepeatDecidedAnewNamesEachSessionThatConfirmedACopy(t *testing.T) {
+	heldByS3 := heldBy(func(l *rolelease.Lease) { l.Epoch, l.Holder.Session = newerEpoch+5, "s3" })
+	byS2 := outcome(confirmedBy(newerEpoch, readBy("s2")))
+	for _, row := range []struct {
+		what    string
+		in      rolelease.SendInput
+		renew   uint64
+		readers []string
+	}{
+		{"the first copy, which s1 confirmed, while s2 holds the role", sending(t, facts(heldByS2(), seen(0)), fromDaemon, outcome(confirmedBy(oldEpoch))), oldEpoch, []string{"s1"}},
+		{"a new copy that s2 confirmed after s1, while s3 holds the role", sending(t, facts(heldByS3, seen(0)), fromDaemon, after("s1"), byS2), newerEpoch, []string{"s1", "s2"}},
+		{"that copy, while nobody holds the role", sending(t, facts(leaseless()), fromDaemon, after("s1"), byS2), newerEpoch, []string{"s1", "s2"}},
+		{"that copy, after s1 claimed the role again", sending(t, facts(heldBy(claimedAgain), seen(0)), fromDaemon, after("s1"), byS2), 0, nil},
+		{"that copy, after s2 claimed the role again", sending(t, facts(heldByS2(claimedAgain), seen(0)), fromDaemon, after("s1"), byS2), 0, nil},
+		{"a new copy that s1 confirmed after s2, while s3 holds the role", sending(t, facts(heldByS3, seen(0)), fromDaemon, after("s1", "s2"), outcome(confirmedBy(newerEpoch+1))), newerEpoch + 1, []string{"s1", "s2"}},
+	} {
+		d := rolelease.Send(row.in)
+		if d.Renew != row.renew || !reflect.DeepEqual(d.ReadBefore, row.readers) {
+			t.Errorf("%s: renews after %d for the readers %q; want %d and %q", row.what, d.Renew, d.ReadBefore, row.renew, row.readers)
+		}
+		if d.Renew == 0 && d.Answer.Result != rolelease.SendDelivered {
+			t.Errorf("%s: %+v, want the answer of its outcome", row.what, d.Answer)
+		}
 	}
 }
 
