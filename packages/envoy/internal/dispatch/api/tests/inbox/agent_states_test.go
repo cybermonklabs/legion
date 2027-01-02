@@ -63,6 +63,44 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 // access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
 // mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
 // two that nobody wrote to, and answered by each agent. An agent began others under its own name, with each agent acting for it.
+func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
+	t.Parallel()
+	const pinned = 20
+	recorder := &storetest.StatementArgsRecorder{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
+	each := fmt.Sprintf(` from generate_series(1, %d) n`, pinned)
+	storetest.SeedWithoutTriggers(t, rig.database,
+		`insert into session_projects (session_id, project_key) select kind || n, '`+countsPublicProject+`'`+each+`, unnest(array['pinned ', 'writer ']) kind`,
+		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
+		`insert into session_projects_filled default values on conflict do nothing`,
+		`insert into comments (id, direct_session_id, author, body)
+			select md5('begun ' || n)::uuid, 'pinned ' || n, jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', 'writer ' || n)), 'Ready?'`+each,
+		`insert into comments (direct_session_id, author, body, reply_to)
+			select 'pinned ' || n, jsonb_build_object('kind', 'session', 'id', 'pinned ' || n), 'Yes.', md5('begun ' || n)::uuid`+each,
+		`insert into user_agents (login, session_id, pinned_at) select '`+seenReader+`', 'pinned ' || n, now()`+each)
+	rig.makePrivate(t)
+	const path = "/api/v1/me/agents/state"
+	before := len(recorder.Matching("user_agent_reply_read"))
+	counts := agentStateRoutes[path](t, apitest.WantStatus(t, "GET "+path, rig.send(t, http.MethodGet, path, nil), http.StatusOK))
+	unread := 0
+	for _, count := range counts {
+		unread += count
+	}
+	if len(counts) != pinned || unread != pinned {
+		t.Errorf("the state of %d pinned agents with an unread reply each holds %v", pinned, counts)
+	}
+	for _, statement := range recorder.Matching("user_agent_reply_read")[before:] {
+		plan, raw := apitest.AnalyzePlan(t, rig.database, statement.SQL, statement.Args...)
+		for _, node := range plan.EveryNode() {
+			if strings.HasPrefix(node.Alias, "party") && node.Loops > 0 {
+				t.Errorf("the access rule is asked %.0f times for one writer alone: %s", node.Loops, raw)
+			}
+		}
+	}
+}
+
 func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}

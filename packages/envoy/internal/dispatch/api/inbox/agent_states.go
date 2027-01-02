@@ -53,13 +53,6 @@ func answersToOwnPosts(agents string) string {
 					` + agents + `))))`
 }
 
-func marksOfPage(marks string) string {
-	return `
-			select ` + marks + ` and ` + agentsWhole + `
-			union all
-			select ` + marks + ` and not (` + agentsWhole + `) and session_id = any(array(select session_id from cut))`
-}
-
 func agentStatesQuery(viewer, listed string) string {
 	conversation, reply := "", ""
 	counted := func(unread, firstPost string) string {
@@ -101,13 +94,25 @@ func agentStatesQuery(viewer, listed string) string {
 		select named.session_id from unnest($2::text[]) named(session_id)
 		where exists (select from comments root where ` + agentRoot + ` and root.direct_session_id = named.session_id offset 0)
 	),
-	-- The index of user_agents answers which agents the person marked. What a mark holds stands in the row alone, so only the
-	-- rows of the page are read for it.
-	marked as materialized (select session_id from user_agents where login = $1 and ` + agentAsked + `),
+	-- What a mark holds stands in the row alone. A read of all the agents takes the person's rows once. A page asks the index
+	-- which agents the person marked, and takes the rows of its own agents alone.
+	every_row as materialized (
+		select session_id, cleared_before, read_through, pinned_at from user_agents where login = $1 and ` + agentsWhole + `
+	),
+	marked as materialized (
+		select session_id from every_row
+		union all
+		select session_id from user_agents where login = $1 and not (` + agentsWhole + `) and ` + agentAsked + `
+	),
 	-- The replies of an agent that the person never read or cleared are read from their own first posts, and those of another
 	-- from that time on: without a start, the read is of every post that anybody exchanged with the agent. An "in" or "not in" a
 	-- list that Postgres expects to be too long to hash goes through the whole list for each agent, hence "except" and in_cut.
-	unread_without_mark as materialized (` + unreadReplies(answersToOwnPosts(`select session_id from written_to except select session_id from marked`)) + `
+	-- Only the row tells that an agent is pinned and no more. So a read of all the agents counts its replies here, where the
+	-- access rule is asked once for every writer of a first post, and a page counts them in unread_on_page.
+	unread_without_mark as materialized (` + unreadReplies(answersToOwnPosts(`select session_id from written_to except (
+					select session_id from every_row where num_nonnulls(cleared_before, read_through) > 0
+					union all
+					select session_id from marked where not (`+agentsWhole+`))`)) + `
 	),` + countedWithoutMark + `,
 	listed as materialized (
 		select session_id from (select * from marked union select * from counted_without_mark) held` + listed + `
@@ -119,7 +124,11 @@ func agentStatesQuery(viewer, listed string) string {
 		       greatest(max(cleared_before), max(read_through)) as at, session_id in (select session_id from written_to) as written_to
 		from (
 			select session_id, null::timestamptz as cleared_before, null::timestamptz as read_through, null::timestamptz as pinned_at, true as in_cut from cut
-			union all ` + marksOfPage(`session_id, cleared_before, read_through, pinned_at, false from user_agents where login = $1`) + `
+			union all
+			select session_id, cleared_before, read_through, pinned_at, false from every_row
+			union all
+			select session_id, cleared_before, read_through, pinned_at, false from user_agents
+			where login = $1 and not (` + agentsWhole + `) and session_id = any(array(select session_id from cut))
 		) mark group by session_id having bool_or(in_cut)
 	),
 	unread_on_page as materialized (` + unreadReplies(`
@@ -129,7 +138,7 @@ func agentStatesQuery(viewer, listed string) string {
 				  and reply.reply_to is not null and reply.author->>'kind' = 'session'
 				offset 0) reply
 			where page.written_to and page.at is not null
-			union all`+answersToOwnPosts(`select session_id from page where written_to and at is null and pinned_at is not null`)) + `
+			union all`+answersToOwnPosts(`select session_id from page where written_to and at is null and pinned_at is not null and not (`+agentsWhole+`)`)) + `
 	),
 	first_post_on_page as materialized (` + access.FirstPostsSQL(`select root_id from unread_on_page`) + `),
 	counted_on_page as materialized (
