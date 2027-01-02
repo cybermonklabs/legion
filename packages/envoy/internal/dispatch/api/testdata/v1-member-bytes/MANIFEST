@@ -85,6 +85,7 @@ write-comment-reopen	200	POST /api/v1/comments/{id}/reopen
 write-comment-reply	201	POST /api/v1/comments/{id}/reply
 write-comment-resolve	200	POST /api/v1/comments/{id}/resolve
 write-decline	200	POST /api/v1/asks/{id}/decline
+write-direct-reply	201	POST /api/v1/comments/{id}/direct-replies
 write-document-ask	201	POST /api/v1/artifacts/{id}/asks
 write-document-comment	201	POST /api/v1/artifacts/{id}/comments
 write-issue-ask	201	POST /api/v1/issues/{key}/asks

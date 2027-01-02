@@ -462,6 +462,7 @@ var rebuildFields = map[string]string{
 	"staleHeldDelivery":     built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
 	"commandMessageTold":    "kept: the held delivery whose legacy start was logged; rebuilding the row does not undo that notice",
 	"taskBlockedTold":       "kept: the generation, state, delivery and reason whose task-binding block was logged; a different key logs again",
+	"leftTreeWaitLogged":    "kept: the tree whose launch wait for a refusal of a left tree was logged at Warn; rebuilding the row does not undo that notice, and a claim in another tree warns again",
 	"refusalLogged":         built,
 	"unagedSession":         built,
 	"admitted":              built,
