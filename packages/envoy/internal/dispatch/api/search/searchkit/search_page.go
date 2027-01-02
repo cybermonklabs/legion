@@ -25,10 +25,7 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 ),
 `, searchKeywordWeight, searchMeaningWeight, searchOwnKeyScoreSQL)
 
-var (
-	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
-)
+var windowItemUUID = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 
 var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the

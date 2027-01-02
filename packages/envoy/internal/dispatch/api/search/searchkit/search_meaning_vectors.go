@@ -54,10 +54,6 @@ var (
 
 var meaningVectorFormArms = []*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
 
-func (k SearchKinds) hasVectorFormArm() bool {
-	return slices.ContainsFunc(meaningVectorFormArms, func(arm *meaningVectorArmKind) bool { return arm.rankedIn(k) })
-}
-
 var meaningVectorArmOf = func() (of [len(SearchIndexedKinds)]*meaningVectorArmKind) {
 	for _, arm := range meaningVectorArmKinds {
 		of[arm.search] = arm
@@ -65,8 +61,8 @@ var meaningVectorArmOf = func() (of [len(SearchIndexedKinds)]*meaningVectorArmKi
 	return of
 }()
 
-func (p SearchParameters) withStatementArms() SearchParameters {
-	p.Kinds |= searchMeaningUnindexedKinds
+func (p SearchParameters) withRelatedArms() SearchParameters {
+	p.Kinds |= searchKindsByWordsAlone
 	return p
 }
 
@@ -118,10 +114,6 @@ func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
 select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rowsCounted + `
           from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model") + arm.rowsJoins + `
          where ` + arm.live("$2") + `)`
-}
-
-func (s *Server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters SearchParameters) bool {
-	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArmsFill(ctx, q, parameters.VectorArms) != core.FillNotDone
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

@@ -297,7 +297,7 @@ func (s *Server) RunRelatedCheck(
 	switch {
 	case input.KeywordsOnly:
 		reason = RelatedReasonKeywordsRequested
-	case s.Deps.Embedder == nil:
+	case s.Deps.Embedder == nil || s.meaningVectorsFillOn(bounded, s.Deps.Store.Pool) == core.FillNotDone:
 		reason = RelatedReasonNoEmbedder
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))

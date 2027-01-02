@@ -27,18 +27,12 @@ var (
 		plain:     relatedMeaningBoundQuery("", relatedMeaningSeen),
 		excluding: relatedMeaningBoundQuery(relatedExcludedOwners(16), relatedMeaningExcludingSeen),
 	}
-	relatedMeaningScopedStatement = RelatedStatement{
-		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
-	}
 )
 
 func relatedMeaningBoundQuery(exclude string, seen int) string {
 	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
+		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchKindsByWordsAlone, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
 }
 
 func relatedOpener(matches, seen int) string {

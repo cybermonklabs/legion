@@ -35,7 +35,7 @@ func (s *Server) RelatedOtherProjects(
 	var tx pgx.Tx
 	err := s.Hooks.BeforeCrossProjectReadForAPI(ctx)
 	if err == nil {
-		fill = s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
+		fill = s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool)
 		tx, err = s.BeginMeaningScan(ctx)
 	}
 	if err != nil {
@@ -45,10 +45,7 @@ func (s *Server) RelatedOtherProjects(
 	if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
-	if fill != core.FillNotDone {
-		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
-	}
-	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
+	return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
 }
 
 var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as (

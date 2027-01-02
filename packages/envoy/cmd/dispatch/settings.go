@@ -134,7 +134,8 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
-	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on, once the fill of meaning_vectors is done, the keyword read runs beside the meaning arms"},
+	{"DISPATCH_SEARCH_HEDGE_AFTER", "the keyword read runs beside the meaning arms, and one keyword read follows a meaning statement that runs out of time"},
+	{"DISPATCH_MEANING_VECTOR_ARMS", "every search by meaning reads meaning_vectors once its fill is done, and answers by words alone until then"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"

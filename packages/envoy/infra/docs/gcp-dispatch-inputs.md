@@ -1661,13 +1661,12 @@ entry with no secret. Unset, nothing of it renders, and the intake's reads prese
 
 ### Meaning search
 
-Seven optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
+Six optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
 Each renders one variable on the `envoy-dispatch` container, in every mode that runs Dispatch, and
 only when given: with none given, nothing renders and existing pods stay unchanged.
 
 | Input | Variable | Unset, Dispatch uses | What the component accepts |
 | --- | --- | --- | --- |
-| `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
 | `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the system pool of the app that runs `api`, which is its shared pool less the 4 connections of the request pool: by default 8, or 7 where that app also runs `worker`. |
 | `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
 | `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
@@ -1685,13 +1684,8 @@ Size the three build inputs by the database, not by the pod: the builds run in P
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
 
-Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
+Changing any of the six replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.
-
-Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until its graph is warm, a project's document or comment slice of more
-than 10,000 copies is left out of searches, whose answers are marked
-`degraded: "meaning_partial"`.
 
 ### Web search
 

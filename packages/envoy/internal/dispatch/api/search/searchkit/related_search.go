@@ -107,7 +107,7 @@ func (s *Server) relatedMeaningSearch(
 	ctx context.Context, project string, picked RelatedTerms, matches RelatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
+	fill := s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -129,17 +129,13 @@ func (s *Server) relatedMeaningSearch(
 	}
 	identity := s.Deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	if fill != core.FillNotDone {
-		scope := SearchParameters{Project: project, Viewer: viewer, Clock: s.Clock()}.withStatementArms()
-		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
-		if err != nil {
-			return displaymodel.SearchResponse{}, model.Viewer{}, err
-		}
-		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
-		response, err := s.RelatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
-		return response, viewer, err
+	scope := SearchParameters{Project: project, Viewer: viewer, Clock: s.Clock()}.withRelatedArms()
+	queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+	if err != nil {
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
+	vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+	response, err := s.RelatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
 	return response, viewer, err
 }
 
@@ -150,7 +146,7 @@ func (s *Server) runRelatedMeaningQueue(
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
 	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity)
-	queue.fillUnread = fill == core.FillUnread
+	queue.fillUnread = fill != core.FillDone
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
 	}

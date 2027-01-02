@@ -206,15 +206,15 @@ const searchBM25LegsUnique = `legs_unique as (
 ),
 `
 
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
-	return searchBM25MeaningCandidates(projects, window, kinds, meaningKinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25MeaningCandidates(projects, window, kinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
 
-func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params) string {
+func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range SearchIndexedKinds {
-		if meaningKinds&(1<<index) == 0 {
+		if kinds&(1<<index) == 0 {
 			author := "null::jsonb"
 			if index == searchDocumentKind {
 				author = "(select i.created_by from issues i where i.key = meaning_document.issue_key)"

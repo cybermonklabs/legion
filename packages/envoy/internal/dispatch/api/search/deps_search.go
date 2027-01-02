@@ -12,7 +12,6 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		HedgeEmbedder:           input.HedgeEmbedder,
 		EmbedKeepWarmInterval:   input.EmbedKeepWarmInterval,
 		EmbedKeepWarmIdentity:   input.EmbedKeepWarmIdentity,
-		MeaningVectorArms:       input.MeaningVectorArms,
 		MeaningSlots:            input.MeaningSlots,
 		SearchAddedIssues:       input.SearchAddedIssues,
 		SearchReranking:         input.SearchReranking,
@@ -34,7 +33,6 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       core.SearchReranking

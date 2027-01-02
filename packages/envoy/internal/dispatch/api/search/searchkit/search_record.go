@@ -205,7 +205,6 @@ type SearchTrace struct {
 	noted, notedCause       string
 	degraded, degradedCause string
 	ownLine                 bool
-	vectorArms              bool
 	embedder                string
 	textVersion             int
 	embedUS                 *int64
@@ -250,7 +249,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
+	t.ownLine = parameters.LogKey != ""
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -527,7 +526,7 @@ func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 		}
 		return
 	}
-	if trace.degraded != "" && trace.status == core.SearchOutcomeOK && !trace.vectorArms {
+	if trace.degraded != "" && trace.status == core.SearchOutcomeOK {
 		s.SearchDegraded.Inc(SearchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	record, admitted := trace.Record, trace.Record != nil

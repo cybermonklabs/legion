@@ -40,7 +40,7 @@ func TestTheMeaningGraphBuildInputsRenderTheirSettings(t *testing.T) {
 
 func TestTheMeaningSearchInputsRenderTheirSettings(t *testing.T) {
 	t.Parallel()
-	variables := []string{"DISPATCH_MEANING_VECTOR_ARMS", "DISPATCH_MEANING_SLOTS", "DISPATCH_MEANING_PREWARM_SCOPE", "DISPATCH_MEANING_PREWARM_SESSIONS"}
+	variables := []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_MEANING_PREWARM_SCOPE", "DISPATCH_MEANING_PREWARM_SESSIONS"}
 	for _, mode := range dispatchSwitchModes {
 		t.Run(mode.name, func(t *testing.T) {
 			unset, err := runDispatch(t, mode.args(), true)
@@ -51,29 +51,18 @@ func TestTheMeaningSearchInputsRenderTheirSettings(t *testing.T) {
 			}
 
 			args := mode.args()
-			args.MeaningVectorArms = pulumi.BoolRef(true)
 			args.MeaningSlots = pulumi.IntRef(7)
 			args.MeaningPrewarmScope = pulumi.StringRef("rerank")
 			args.MeaningPrewarmSessions = pulumi.IntRef(2)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			env := appEnv(t, m)
-			require.Equal(t, "on", env["DISPATCH_MEANING_VECTOR_ARMS"])
 			require.Equal(t, "7", env["DISPATCH_MEANING_SLOTS"])
 			require.Equal(t, "rerank", env["DISPATCH_MEANING_PREWARM_SCOPE"])
 			require.Equal(t, "2", env["DISPATCH_MEANING_PREWARM_SESSIONS"])
 			requireOnlyTheAppEnvDiffers(t, unset, m, variables...)
 		})
 	}
-}
-
-func TestAFalseMeaningVectorArmsRendersOff(t *testing.T) {
-	t.Parallel()
-	args := dispatchArgs()
-	args.MeaningVectorArms = pulumi.BoolRef(false)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	require.Equal(t, "off", appEnv(t, m)["DISPATCH_MEANING_VECTOR_ARMS"])
 }
 
 func TestTheMeaningInputsTakeWhatDispatchTakesAtBoot(t *testing.T) {

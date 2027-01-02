@@ -210,6 +210,8 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
+	case parameters.Versions == nil && s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) == core.FillNotDone:
+		trace.noteNoEmbedder()
 	default:
 		slots := s.MeaningSearchSlots()
 		held := true
@@ -217,11 +219,6 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		case parameters.WaitForMeaning:
 			if err := slots.WaitForAnswerer(ctx); err != nil {
 				return searchPage{}, err
-			}
-		case !parameters.Kinds.hasMeaningArm() && !s.meaningVectorFormArmsRun(ctx, s.SearchReads(parameters), parameters):
-			if !slots.TryInteractive() {
-				held = false
-				run = s.runKeywordsOnly
 			}
 		case !slots.TryInteractive():
 			step := trace.start(searchStepMeaningSlot)
@@ -437,14 +434,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
-	fill := core.FillNotDone
+	fill := core.FillUnread
+	var marks []context.Context
 	if parameters.Versions == nil {
 		fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
-		fill = s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
-	}
-	queueArms := meaningQueueArms(parameters, fill != core.FillNotDone)
-	var marks []context.Context
-	if len(queueArms) > 0 {
+		fill = s.meaningVectorsFillOn(ctx, fills)
 		marks = s.meaningHelperMarks(ctx, parameters)
 	}
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
@@ -472,28 +466,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if parameters.Versions != nil {
 		shape = meaningShapeAtACut(parameters)
 	} else {
-		filtered := parameters.filtered()
-		set := parameters.pageStatements()
-		statements := &set.searchMeaningForms
-		if len(queueArms) > 0 {
-			statements = set.bound
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity)
-		}
-		several := parameters.projectScope() == searchSeveralProjects
-		statement, shape = meaningStatementFor(statements, parameters.Project, filtered)
-		if several {
-			statement, shape = meaningStatementForSeveral(statements, filtered)
-		}
-		if parameters.Until != nil {
-			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
-			if several {
-				statement = statements.meaningSeveralJoinedUntil
-			}
-		}
-	}
-	if queue != nil {
-		queue.fillUnread = fill == core.FillUnread
-		shape += searchShapeVectors
+		statement, shape = parameters.meaningStatement(), parameters.meaningShape()
+		queue = s.newMeaningQueue(parameters, meaningQueueArms(parameters), meaningVectorReadProjects(parameters), deadline, identity)
+		queue.fillUnread = fill != core.FillDone
 		defer func() {
 			queue.stop()
 			queue.recordHelpers(SearchTraceOf(ctx), outcome(err))
@@ -527,7 +502,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	if shared != nil {
 		err := shared.readOn(ctx, tx, func(context.Context) ([]float32, error) {
-			if vector, _, err := embedding.collect(embeddedBy); err == nil {
+			if vector, err := embedding.collect(embeddedBy); err == nil {
 				return vector, nil
 			}
 			return nil, errNoSearchVector
@@ -546,7 +521,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	degraded := ""
 	var arguments []any
-	vector, waited, err := embedding.collect(embeddedBy)
+	vector, err := embedding.collect(embeddedBy)
 	meaning := err == nil
 	if !meaning {
 		if shared != nil {
@@ -609,10 +584,8 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if meaning {
 			statementLimit = s.MeaningStatementBound
 		}
-		if waited || queue != nil || statementLimit > 0 {
-			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
-				return searchPage{}, SearchEndedAt(err, bound)
-			}
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
 		}
 		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
 	}
@@ -665,22 +638,27 @@ func meaningPageBindings(arguments []any, queue *meaningQueue) []any {
 	return append(append(arguments, true), queue.answers(meaningVectorArmKinds)...)
 }
 
-func meaningStatementFor(statements *searchMeaningForms, project string, filtered bool) (statement, shape string) {
-	switch {
-	case filtered:
-		return statements.meaningJoined, searchShapeMeaningJoined
-	case project == "":
-		return statements.meaningEvery, searchShapeMeaningEvery
-	default:
-		return statements.meaningScoped, searchShapeMeaningScoped
+func (p SearchParameters) meaningStatement() string {
+	statements := p.pageStatements()
+	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
+	case several && until:
+		return statements.meaningSeveralUntil
+	case several:
+		return statements.meaningSeveral
+	case until:
+		return statements.meaningUntil
 	}
+	return statements.meaning
 }
 
-func meaningStatementForSeveral(statements *searchMeaningForms, filtered bool) (statement, shape string) {
-	if filtered {
-		return statements.meaningSeveralJoined, searchShapeMeaningJoined
+func (p SearchParameters) meaningShape() string {
+	switch {
+	case p.filtered():
+		return searchShapeMeaningJoined + searchShapeVectors
+	case p.Project == "" && p.projectScope() != searchSeveralProjects:
+		return searchShapeMeaningEvery + searchShapeVectors
 	}
-	return statements.meaningSeveral, searchShapeMeaningScoped
+	return searchShapeMeaningScoped + searchShapeVectors
 }
 
 func meaningShapeAtACut(parameters SearchParameters) string {

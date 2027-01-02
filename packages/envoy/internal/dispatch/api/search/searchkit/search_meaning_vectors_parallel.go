@@ -149,10 +149,7 @@ type meaningQueue struct {
 	filteredPlace           bool
 }
 
-func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVectorArmKind {
-	if !armsRun {
-		return nil
-	}
+func meaningQueueArms(parameters SearchParameters) []*meaningVectorArmKind {
 	var arms []*meaningVectorArmKind
 	for _, arm := range meaningVectorArmKinds {
 		if arm.rankedIn(parameters.Kinds) {

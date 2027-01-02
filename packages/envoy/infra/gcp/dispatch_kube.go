@@ -799,13 +799,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.meaningGraphBuildWorkers != nil {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
 	}
-	if s.meaningVectorArms != nil {
-		arms := "off"
-		if *s.meaningVectorArms {
-			arms = "on"
-		}
-		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_VECTOR_ARMS", arms))
-	}
 	if s.meaningSlots != nil {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_SLOTS", strconv.Itoa(*s.meaningSlots)))
 	}
