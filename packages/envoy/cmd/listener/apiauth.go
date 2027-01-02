@@ -140,7 +140,7 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 			requestPath(r))
 		return "", time.Time{}, err
 	}
-	if account := fold.ASCII(claims.Email); oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer && a.workloadPrincipal(account) {
+	if account := fold.ASCII(claims.Email); oidc.CanonicalIssuer(claims.Issuer) == oidc.IAPIssuer && a.workloadPrincipal(account) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", workloadPrincipalReason),
 			requestPath(r),
