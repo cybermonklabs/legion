@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/iamidtoken",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
     ],
@@ -32,6 +33,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/iamidtoken",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",

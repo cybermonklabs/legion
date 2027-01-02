@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,7 +242,7 @@ func TestCaptureWritesOnlySanitizedClaims(t *testing.T) {
 		t.Cleanup(credentials.Close)
 		answers := standIn(t, map[string]string{
 			hostOf(t, cipherclient.DefaultSecurityTokenServiceURL): tokenService.URL,
-			hostOf(t, cipherclient.DefaultIAMCredentialsURL):       credentials.URL,
+			hostOf(t, iamidtoken.DefaultIAMCredentialsURL):         credentials.URL,
 		})
 		out := filepath.Join(t.TempDir(), "google-noncompute.json")
 		var stderr bytes.Buffer

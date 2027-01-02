@@ -215,7 +215,7 @@ func (m MintedIdentity) Named() bool { return m.Account != "" }
 // WithMintedIdentity makes every listener call present Dispatch's own identity as the service
 // account identity names: an identity token with its email for identity.Audience, which IAM
 // Credentials' generateIdToken mints with the access token of the machine Dispatch runs on
-// (cipherclient.AccountIdentity, the one place Envoy mints a named account's token), so that
+// (iamidtoken.AccountIdentity, the one place Envoy mints a named account's token), so that
 // machine's account must be allowed to mint for that account. The client holds the token as it
 // holds the token of WithGoogleIdentity (ciphertoken.GoogleAccount), and drops it when the
 // listener refuses it. A mint that failed is that call's failure (ErrAccountToken). It,

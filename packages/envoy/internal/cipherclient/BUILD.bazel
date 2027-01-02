@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cipherclient",
     srcs = [
-        "accountidentity.go",
         "accountsession.go",
         "brokerclient.go",
         "connproof.go",
@@ -45,6 +44,7 @@ go_library(
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/iamidtoken",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",

@@ -1,4 +1,4 @@
-package cipherclient
+package iamidtoken
 
 import (
 	"context"
@@ -36,7 +36,7 @@ func (a *AccountIdentity) Token(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.Account, err)
 	}
-	token, err := generateIDToken(ctx, a.HTTP, a.IAMCredentialsURL, a.Account, a.Account, a.Audience, access)
+	token, err := Mint(ctx, a.HTTP, a.IAMCredentialsURL, a.Account, a.Account, a.Audience, access)
 	if err != nil {
 		return "", "", err
 	}

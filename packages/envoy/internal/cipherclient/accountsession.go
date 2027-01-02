@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -98,7 +99,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 		}
-		access = MachineAccess()
+		access = iamidtoken.MachineAccess()
 	}
 	httpClient := cfg.HTTP
 	if httpClient == nil {
@@ -221,7 +222,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	identity := &AccountIdentity{Account: s.cfg.Account, Audience: audience, IAMCredentialsURL: s.cfg.IAMCredentialsURL, HTTP: s.http, Access: s.access}
+	identity := &iamidtoken.AccountIdentity{Account: s.cfg.Account, Audience: audience, IAMCredentialsURL: s.cfg.IAMCredentialsURL, HTTP: s.http, Access: s.access}
 	key, err := proof.NewKey()
 	if err != nil {
 		return nil, err

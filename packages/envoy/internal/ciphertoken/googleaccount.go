@@ -11,8 +11,8 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -105,8 +105,8 @@ func (g *GoogleAccount) generateIDToken() (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
-	g.accessOnce.Do(func() { g.access = cipherclient.MachineAccess() })
-	identity := &cipherclient.AccountIdentity{
+	g.accessOnce.Do(func() { g.access = iamidtoken.MachineAccess() })
+	identity := &iamidtoken.AccountIdentity{
 		Account: g.ServiceAccount, Audience: g.Audience, IAMCredentialsURL: g.IAMCredentialsURL,
 		HTTP: redirects.Refused(cmp.Or(g.HTTP, http.DefaultClient)), Access: g.access,
 	}

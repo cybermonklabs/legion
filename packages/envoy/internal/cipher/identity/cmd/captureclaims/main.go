@@ -37,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -189,7 +190,7 @@ var modes = map[string]mode{
 			return identitySource(in,
 				"cipherclient.PoolIdentity.Token: the credential in <external-token-file> (cipherclient.NewProjectedToken) traded at "+
 					cipherclient.DefaultSecurityTokenServiceURL+" for <pool-audience>, and the federated access token spent on IAM Credentials' generateIdToken at "+
-					cipherclient.DefaultIAMCredentialsURL+" for <service-account>, with the audience <audience> and includeEmail true",
+					iamidtoken.DefaultIAMCredentialsURL+" for <service-account>, with the audience <audience> and includeEmail true",
 				&cipherclient.PoolIdentity{
 					Subject: cipherclient.NewProjectedToken(in.externalTokenFile), Audience: in.poolAudience,
 					ServiceAccount: in.serviceAccount, TokenAudience: in.audience, HTTP: cipherclient.HTTPClient(),

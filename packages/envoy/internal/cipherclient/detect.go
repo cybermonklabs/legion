@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -145,7 +146,7 @@ var errCredentialUnread = errors.New("the external_account credential " + creden
 var errCredentialRepeatsKey = errors.New("the credentials file " + credentialsFileVar + " names repeats a key, which Google's library could read as another credential than this client does")
 
 func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*poolTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 2*iamidtoken.CallTimeout)
 	defer cancel()
 	if repeated, err := repeatsKey(e.CredentialsJSON, credentialFieldsType); err != nil {
 		return "", "", errCredentialUnread
@@ -187,7 +188,7 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 	if access.Value == "" {
 		return "", "", e.mintFailure(certified, "the exchange answered no access token")
 	}
-	token, err := generateIDToken(ctx, e.HTTP, e.IAMCredentialsURL, e.ServiceAccount, e.account(), e.Audience, access.Value)
+	token, err := iamidtoken.Mint(ctx, e.HTTP, e.IAMCredentialsURL, e.ServiceAccount, e.account(), e.Audience, access.Value)
 	if err != nil {
 		return "", "", err
 	}

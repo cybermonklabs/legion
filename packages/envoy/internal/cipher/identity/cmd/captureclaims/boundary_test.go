@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/iamidtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,7 +68,7 @@ func TestCaptureRedactsAcquisitionAndDiscoveryFailures(t *testing.T) {
 			t.Cleanup(upstream.Close)
 			standIn(t, map[string]string{
 				hostOf(t, cipherclient.DefaultSecurityTokenServiceURL): upstream.URL,
-				hostOf(t, cipherclient.DefaultIAMCredentialsURL):       upstream.URL,
+				hostOf(t, iamidtoken.DefaultIAMCredentialsURL):         upstream.URL,
 			})
 			out := filepath.Join(t.TempDir(), "claims.json")
 			var stderr bytes.Buffer
