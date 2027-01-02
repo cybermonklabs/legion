@@ -410,3 +410,53 @@ func TestAGroupMarkWakesTheWriter(t *testing.T) {
 		t.Fatalf("notification on %q, want %q", note.Channel, owedChannel)
 	}
 }
+
+// A read of the merge queue and Dispatch storing the head it lists, in two transactions open at
+// once, bind the group: whichever commits second binds it from the other's committed row.
+func TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroup(t *testing.T) {
+	g := newGroupMarks(t)
+	ctx := t.Context()
+	g.moveHead(7, head1)
+	g.recordGroup(groupOne)
+	headWrite, err := g.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = headWrite.Rollback(context.Background()) }()
+	if _, err := headWrite.Exec(ctx, `update pull_request_heads set head_sha = $3 where lower(repo) = lower($1) and number = $2`, wRepo, 7, head2); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal([]queued{{Number: 7, Head: head2, Group: groupOne, Position: 1, State: "QUEUED"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueRead, err := g.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = queueRead.Rollback(context.Background()) }()
+	if _, err := queueRead.Exec(ctx, `insert into merge_window_queues (repo, read_at, entries) values ($1, clock_timestamp(), $2::jsonb)
+		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, wRepo, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueRead.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := headWrite.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantMembers(t, g.members(groupOne), member(7, head2))
+}
+
+// verification_owe_group marks its groups in commit order, so two transactions that mark the same
+// groups take their rows in one order.
+func TestAGroupMarkTakesItsGroupsInCommitOrder(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupTwo)
+	g.recordGroup(groupOne)
+	g.clearMarks()
+	g.exec(`select verification_owe_group($1, array[$2, $3]::text[])`, wRepo, groupTwo, groupOne)
+	if one, two := g.mark(groupOne), g.mark(groupTwo); one == 0 || two == 0 || one > two {
+		t.Fatalf("marks: group one %d, group two %d, want group one marked first", one, two)
+	}
+}

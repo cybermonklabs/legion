@@ -192,3 +192,20 @@ func TestAGroupSummaryStaysWithinTheBound(t *testing.T) {
 		t.Fatalf("the summary does not say that lines are left out:\n%s", summary[len(summary)-300:])
 	}
 }
+
+// Where one member fails the group and another has no decision yet, the summary says that the
+// undecided member is not decided yet, not that it passes.
+func TestTheSummarySaysAnUndecidedMemberIsNotDecidedYet(t *testing.T) {
+	t.Parallel()
+	d := DecideGroup(group(
+		GroupMember{Number: 7, Head: headA, Position: 1, Current: headA, Decisions: []MemberDecision{failing(issue, 11, "k1 reads no")}},
+		GroupMember{Number: 8, Head: headB, Position: 2, Current: headB},
+	))
+	if d.Outcome != GroupDecided || d.Pass {
+		t.Fatalf("setup: decision = %+v, want a decided failure", d)
+	}
+	summary := d.Summary()
+	if !strings.Contains(summary, "- #8 at `"+headB+"`: is not decided yet") || strings.Contains(summary, "- #8 at `"+headB+"`: passes") {
+		t.Fatalf("summary:\n%s\nwant #8 named as not decided yet", summary)
+	}
+}

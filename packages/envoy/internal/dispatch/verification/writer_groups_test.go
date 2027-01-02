@@ -1,11 +1,14 @@
 package verification
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -386,5 +389,184 @@ func TestAGroupRunIsLoggedOnceAndAFailedReadKeepsItsMark(t *testing.T) {
 	r.drain()
 	if lines := groupLines(); len(lines) != 1 {
 		t.Fatalf("a round that found group one's run unchanged logged it again: %+v", lines)
+	}
+}
+
+// failRead makes each read of issue's evidence fail with err, or read again where err is nil.
+func (r *writerReader) failRead(issue string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		delete(r.fail, issue)
+		return
+	}
+	r.fail[issue] = err
+}
+
+// A member whose issue is owed a new decision is undecided, so the group waits: the stored decision
+// may no longer count. Here #7's check fails after it passed, and the read of its issue's evidence
+// fails, so the issue keeps its mark while the window records the group.
+func TestAGroupWaitsWhileAMembersIssueIsOwed(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.reader.failCheck(issue1, 7, head1)
+	r.reader.failRead(issue1, errors.New("the evidence is unreadable"))
+	r.owe(issue1)
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.round()
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("setup: %s has %d marks after a failed read, want its mark kept", issue1, n)
+	}
+	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("group one got %q %q while #7's issue is owed a new decision, want no run", conclusion, title)
+	}
+	r.reader.failRead(issue1, nil)
+	r.clock.Advance(time.Hour)
+	r.drain()
+	if conclusion, title, _ := r.run(groupOne); conclusion != "failure" || title != "#7 of this merge group does not pass" {
+		t.Fatalf("group one after #7's issue was decided again = %q %q, want a failure that names #7", conclusion, title)
+	}
+}
+
+// The queue can list a pull request that Dispatch stores no head for. That member is undecided, so
+// the group waits, since a failure makes GitHub drop the entry. Once Dispatch stores the pull request
+// at the listed head, the group is decided.
+func TestAGroupWaitsForAMemberThatDispatchStoresNoHeadFor(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 9, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	r.drain()
+	if got, want := r.members(groupOne), "#7@1111111111 #9@2222222222"; got != want {
+		t.Fatalf("setup: group one merges %q, want %q", got, want)
+	}
+	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("group one got %q %q while Dispatch stores no head for #9, want no run", conclusion, title)
+	}
+	r.pull(9, head2, issue2)
+	r.reader.pass(issue2, 9, head2)
+	r.drain()
+	if conclusion, title, _ := r.run(groupOne); conclusion != "success" {
+		t.Fatalf("group one after Dispatch stored #9 = %q %q, want success", conclusion, title)
+	}
+}
+
+// At boot the writer marks each live group, so a group whose answer changed while no writer ran is
+// decided again. Here #7 loses its issue, and the marks that change made are lost with the restart.
+func TestTheCatchUpDecidesAgainAGroupWhoseMemberLostItsIssue(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if conclusion := r.conclusion(groupOne); conclusion != "success" {
+		t.Fatalf("setup: group one = %q, want success", conclusion)
+	}
+	r.exec(`update pull_request_heads set issue_key = null where lower(repo) = lower($1) and number = 7`, wRepo)
+	r.exec(`delete from verification_owed`)
+	r.exec(`delete from verification_owed_groups`)
+	r.catchUp(r.writer)
+	r.drain()
+	if conclusion, title, summary := r.run(groupOne); conclusion != "failure" || !strings.Contains(summary, "#7 has no issue") {
+		t.Fatalf("group one after the catch-up = %q %q\n%s\nwant a failure that says #7 has no issue", conclusion, title, summary)
+	}
+}
+
+// A member passes only where the run at its queued head passes: every pull request that decides
+// there must pass, as the pull request's own Dispatch verification requires (decidingPulls). Here
+// #9 of another issue is open at #7's head and fails there.
+func TestAGroupFailsWhereTheRunAtAMembersHeadFails(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.pull(9, head1, issue2)
+	r.reader.pass(issue1, 7, head1)
+	r.reader.failCheck(issue2, 9, head1)
+	r.drain()
+	if conclusion := r.conclusion(head1); conclusion != "failure" {
+		t.Fatalf("setup: the run at #7's head = %q, want failure", conclusion)
+	}
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if conclusion, title, summary := r.run(groupOne); conclusion != "failure" || title != "#7 of this merge group does not pass" || !strings.Contains(summary, "#9") {
+		t.Fatalf("group one = %q %q\n%s\nwant a failure of #7 that names #9", conclusion, title, summary)
+	}
+}
+
+// Where the window records a live group at a commit, only the group's decision is written there: an
+// open pull request whose head is the group commit gets no run of its own there.
+func TestAPullRequestAtALiveGroupCommitLeavesTheGroupsRun(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if conclusion := r.conclusion(groupOne); conclusion != "success" {
+		t.Fatalf("setup: group one = %q, want success", conclusion)
+	}
+	r.pull(11, groupOne, issue3)
+	r.reader.failCheck(issue3, 11, groupOne)
+	r.owe(issue3)
+	r.drain()
+	if conclusion, title, _ := r.run(groupOne); conclusion != "success" || title != "Every pull request of this merge group passes" {
+		t.Fatalf("group one's run = %q %q after #11 opened at the group commit, want the group's success", conclusion, title)
+	}
+}
+
+// A group destroyed after the writer decided it and before the publisher posts gets no run: the
+// publisher asks whether the group's decision still stands before a failure too.
+func TestAGroupDestroyedBeforeItsPostGetsNoFailure(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.failCheck(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, groupOne); err != nil {
+			t.Error(err)
+		}
+	}
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if len(r.publisher.handed()) == 0 {
+		t.Fatal("setup: the writer handed the publisher no post")
+	}
+	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("a group destroyed before its post got %q %q, want no run", conclusion, title)
+	}
+}
+
+// A group that waits on a member with no decision yet is decided again when the member loses its
+// issue, and fails.
+func TestAWaitingGroupIsDecidedAgainWhenAMemberLosesItsIssue(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.failRead(issue1, errors.New("the evidence is unreadable"))
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.round()
+	if conclusion, _, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("setup: group one got %q while #7 is undecided, want no run", conclusion)
+	}
+	if n := r.count(`select count(*) from verification_owed_groups where head_sha = $1`, groupOne); n != 0 {
+		t.Fatalf("setup: the waiting group keeps %d marks, want none", n)
+	}
+	r.reader.failRead(issue1, nil)
+	r.exec(`update pull_request_heads set issue_key = null where lower(repo) = lower($1) and number = 7`, wRepo)
+	r.drain()
+	if conclusion, title, summary := r.run(groupOne); conclusion != "failure" || !strings.Contains(summary, "#7 has no issue") {
+		t.Fatalf("group one after #7 lost its issue = %q %q\n%s\nwant a failure that says #7 has no issue", conclusion, title, summary)
 	}
 }
