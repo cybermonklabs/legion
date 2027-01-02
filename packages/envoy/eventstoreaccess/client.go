@@ -1,4 +1,7 @@
-package telemetry
+// Package eventstoreaccess is how a program reaches the event store, the ClickHouse that holds the
+// events of every product: the client, the roles that its migrations make, what the logins of a
+// deployment are granted, and the configuration of the reader that fills it.
+package eventstoreaccess
 
 import (
 	"context"
@@ -17,11 +20,13 @@ const requestTimeout = 6 * time.Minute
 
 const errorBodyLimit = 2 << 10
 
+// Login is a user of the event store.
 type Login struct {
 	User     string
 	Password string
 }
 
+// Client sends statements to the event store as one user.
 type Client struct {
 	url   string
 	login Login
@@ -34,6 +39,7 @@ func NewClient(base string, login Login) *Client {
 	return newClient(base, login, newTransport())
 }
 
+// NewClientAt is NewClient, with every connection made to address instead of the host that base names.
 func NewClientAt(base string, login Login, address string) *Client {
 	transport := newTransport()
 	transport.Proxy = nil
@@ -62,6 +68,7 @@ func newClient(base string, login Login, transport *http.Transport) *Client {
 	return &Client{url: strings.TrimRight(base, "/") + "/", login: login, http: &http.Client{Timeout: requestTimeout, Transport: transport}}
 }
 
+// Error is a statement that ClickHouse refused. Code is its exception code.
 type Error struct {
 	Status int
 	Code   int
@@ -107,6 +114,7 @@ func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 	return string(answer), nil
 }
 
+// IsCode says whether err is a refusal by ClickHouse with this exception code.
 func IsCode(err error, code int) bool {
 	var refused *Error
 	return errors.As(err, &refused) && refused.Code == code

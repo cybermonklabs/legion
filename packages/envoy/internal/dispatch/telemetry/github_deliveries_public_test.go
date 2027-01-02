@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -96,7 +97,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
 		"repositories": []any{map[string]any{"id": float64(5), "full_name": "Acme/Private"}},
 	}})
-	insert := func(login telemetry.Login, envelopes ...contracts.Envelope) {
+	insert := func(login eventstoreaccess.Login, envelopes ...contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t, envelopes...)); err != nil {
 			t.Fatalf("insert the rows as %s: %v", login.User, err)

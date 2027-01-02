@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -330,7 +331,7 @@ func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int 
 
 // runTwo runs two runners at once, each under the one key, and answers how many versions the set
 // holds, failing t on either runner's error.
-func runTwo(t *testing.T, client *telemetry.Client) int {
+func runTwo(t *testing.T, client *eventstoreaccess.Client) int {
 	t.Helper()
 	var key sync.Mutex
 	held := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
@@ -546,7 +547,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 			}
 			continue
 		}
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
 	}
@@ -569,7 +570,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	// kept the limits above. The control is the admin login, which holds neither role and reads
 	// ClickHouse's defaults.
 	const roleSettings = "SELECT getSetting('query_plan_join_swap_table'), getSetting('use_query_condition_cache')"
-	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
+	for _, login := range []eventstoreaccess.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
 		if got := store.Query(t, login, roleSettings); got != "false\tfalse" {
 			t.Errorf("%s reads with query_plan_join_swap_table and use_query_condition_cache %q, want false and false from its role", login.User, got)
 		}
@@ -592,7 +593,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		{"a query that turns off its row limit", "SELECT number FROM numbers(100001) SETTINGS max_result_rows = 0 FORMAT Null", constraintViolation},
 		{"a raised thread count", "SELECT 1 SETTINGS max_threads = 3", constraintViolation},
 	} {
-		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), row.query); !telemetry.IsCode(err, row.code) {
+		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), row.query); !eventstoreaccess.IsCode(err, row.code) {
 			t.Errorf("legion_dispatch_reader: %s = %v, want exception %d", row.what, err, row.code)
 		}
 		if _, err := store.Client(telemetrytest.ReaderPlans).Query(t.Context(), row.query); err != nil {
@@ -613,7 +614,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		if threads := threadsOf(answer); threads < 1 || threads > 2 {
 			t.Errorf("legion_dispatch_reader setting max_threads to 0 runs on %q threads, want 1 or 2", answer)
 		}
-	} else if !telemetry.IsCode(err, constraintViolation) {
+	} else if !eventstoreaccess.IsCode(err, constraintViolation) {
 		t.Errorf("legion_dispatch_reader setting max_threads to 0 = %v, want exception %d or an answer of at most 2 threads", err, constraintViolation)
 	}
 }
@@ -649,7 +650,7 @@ func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.S
 			t.Errorf("drop the probe's settings profile: %v", err)
 		}
 	})
-	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "CREATE SETTINGS PROFILE legion_schema_probe SETTINGS readonly = 1"); !telemetry.IsCode(err, accessDenied) {
+	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "CREATE SETTINGS PROFILE legion_schema_probe SETTINGS readonly = 1"); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("legion_schema making a settings profile of readonly = 1 = %v, want ACCESS_DENIED", err)
 	}
 }
@@ -688,13 +689,13 @@ func TestAReadersQuerySetsTheListedSettingsAlone(t *testing.T) {
 		store.Query(t, telemetrytest.Reader, read+taken)
 	}
 	const other = read + "max_block_size = 1000"
-	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), other); !telemetry.IsCode(err, readOnly) {
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), other); !eventstoreaccess.IsCode(err, readOnly) {
 		t.Errorf("%s = %v, want exception %d", other, err, readOnly)
 	}
 	store.Query(t, telemetrytest.ReaderPlans, other)
 	const nested = "SELECT * FROM (SELECT b.v FROM (SELECT 1 AS k) AS a LEFT JOIN (SELECT 2 AS k, 5 AS v) AS b ON a.k = b.k SETTINGS join_use_nulls = 1)"
 	for _, row := range []struct {
-		login telemetry.Login
+		login eventstoreaccess.Login
 		want  string
 	}{{telemetrytest.Reader, "0"}, {telemetrytest.ReaderPlans, `\N`}} {
 		if got := store.Query(t, row.login, nested); got != row.want {
@@ -1089,11 +1090,11 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		t.Errorf("legion_bus_writer reading events.bus_in = %q, %v; want 0 rows", answer, err)
 	}
 	for _, table := range []string{"bus", "dispatch_events", "legion_state_events", "ci_jobs", "dispatch_events_public", "bus_freshness", "project_visibility", "legion_schema_versions"} {
-		if _, err := writer.Query(ctx, "SELECT count() FROM events."+table); !telemetry.IsCode(err, accessDenied) {
+		if _, err := writer.Query(ctx, "SELECT count() FROM events."+table); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_bus_writer reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
 	}
-	if err := writer.Exec(ctx, "INSERT INTO events.bus (stream, subject, body) VALUES ('ENVOY_NOTIFICATIONS', 'notifications.legion.writer.state', '{}')"); !telemetry.IsCode(err, accessDenied) {
+	if err := writer.Exec(ctx, "INSERT INTO events.bus (stream, subject, body) VALUES ('ENVOY_NOTIFICATIONS', 'notifications.legion.writer.state', '{}')"); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("legion_bus_writer inserting into events.bus = %v, want ACCESS_DENIED", err)
 	}
 
@@ -1188,7 +1189,7 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 			t.Fatalf("control: %s: %v", statement, err)
 		}
 	}
-	if err := writer.Exec(ctx, insert); !telemetry.IsCode(err, accessDenied) {
+	if err := writer.Exec(ctx, insert); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("control: legion_bus_writer's insert through events.bus_in's view with a definer that may not insert into events.bus = %v, want ACCESS_DENIED", err)
 	}
 }
@@ -1499,7 +1500,7 @@ func laneMessages(t *testing.T, project string) string {
 
 // projectsIn is the projects the rows of events.<table> name as login reads them, the empty
 // string standing for a row of no project.
-func projectsIn(t *testing.T, store *telemetrytest.Store, login telemetry.Login, table string) string {
+func projectsIn(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, table string) string {
 	t.Helper()
 	return store.Query(t, login, "SELECT arraySort(groupUniqArray(project_key)) FROM events."+table)
 }
@@ -1554,7 +1555,7 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 		if stored := projectsIn(t, store, telemetrytest.Admin, lane.table); stored != "['','PB','PU','PV']" {
 			t.Fatalf("events.%s holds rows of %s, want a row of each of '', PB, PU and PV, so a view's want of a row is its filter's doing", lane.table, stored)
 		}
-		if _, err := reader.Query(ctx, "SELECT count() FROM events."+lane.table); !telemetry.IsCode(err, accessDenied) {
+		if _, err := reader.Query(ctx, "SELECT count() FROM events."+lane.table); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", lane.table, err)
 		}
 		if seen := projectsIn(t, store, telemetrytest.Reader, lane.view); seen != "['','PB']" {

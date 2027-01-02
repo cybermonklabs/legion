@@ -7,16 +7,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
-func testMergeProofsLiveRoundTrip(t *testing.T, live *telemetrytest.Store, factLogin telemetry.Login,
+func testMergeProofsLiveRoundTrip(t *testing.T, live liveEventStore, factLogin eventstoreaccess.Login,
 	deliver func(*testing.T, string, string, string, uint64, uint64, time.Time, time.Time, map[string]string),
 ) {
 	t.Helper()
 	ctx := t.Context()
-	admin := live.Client(telemetrytest.Admin)
+	admin := live.admin
 	exec := func(sql string) {
 		t.Helper()
 		if err := admin.Exec(ctx, sql); err != nil {
@@ -25,7 +24,7 @@ func testMergeProofsLiveRoundTrip(t *testing.T, live *telemetrytest.Store, factL
 	}
 	wantNoProofRows := func() {
 		t.Helper()
-		if got := live.Query(t, factLogin, "SELECT count() FROM events.git_merge_proofs FINAL"); got != "0" {
+		if got := live.query(t, factLogin, "SELECT count() FROM events.git_merge_proofs FINAL"); got != "0" {
 			t.Fatalf("proof rows before the successful writer run = %s, want zero", got)
 		}
 	}
@@ -42,7 +41,7 @@ VALUES (2, 'EXAMPLE', '` + proofJobRepo + `', [], '2026-01-01 00:00:00.000')`)
 		{Repo: proofJobRepo, Tip: third, OK: 1, RunAt: factsStamp(3), BackfillFrom: factsStamp(-15)},
 	})))
 
-	store, err := newClickhouseGitStore(ctx, live.URL, telemetry.Login{User: "events_merge_proofs", Password: "merge-proofs-test"})
+	store, err := newClickhouseGitStore(ctx, live.url, eventstoreaccess.Login{User: "events_merge_proofs", Password: "merge-proofs-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +85,7 @@ SELECT * EXCEPT (` + column + `) FROM events.fixture_github_pull_items`)
 	h.wantReads(nil, nil)
 	wantNoProofRows()
 
-	if err := live.Client(factLogin).Exec(ctx, "INSERT INTO events.git_merge_proofs SELECT * FROM events.git_merge_proofs WHERE 0"); !telemetry.IsCode(err, 497) {
+	if err := eventstoreaccess.NewClient(live.url, factLogin).Exec(ctx, "INSERT INTO events.git_merge_proofs SELECT * FROM events.git_merge_proofs WHERE 0"); !eventstoreaccess.IsCode(err, 497) {
 		t.Fatalf("git-facts login proof INSERT returned %v, want access denied", err)
 	}
 
@@ -124,7 +123,7 @@ SELECT * EXCEPT (` + column + `) FROM events.fixture_github_pull_items`)
 	}
 	read := func(sha string) string {
 		t.Helper()
-		return live.Query(t, factLogin, "SELECT first_parent, repository_id, pr_state, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
+		return live.query(t, factLogin, "SELECT first_parent, repository_id, pr_state, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
 			"arrayMap(f -> (f.old_path, f.new_path, f.status, f.before_count, f.after_count, f.complete, "+
 			"arrayMap(d -> (d.side, d.kind, d.name, d.count), f.declarations), f.reason), files) "+
 			"FROM events.git_merge_proofs FINAL WHERE repo = "+quote(proofJobRepo)+" AND sha = "+quote(sha)+
@@ -163,7 +162,7 @@ SELECT * EXCEPT (` + column + `) FROM events.fixture_github_pull_items`)
 		}
 	}
 	exec("ALTER TABLE events.github_deliveries DELETE WHERE number = 5 AND repository = " + quote(proofJobRepo) + " AND position(payload, " + quote(first) + ") > 0 SETTINGS mutations_sync = 2")
-	if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_pull_items WHERE number = 5 AND merge_commit_sha = "+quote(first)); got != "0" {
+	if got := live.query(t, eventStoreAdmin, "SELECT count() FROM events.github_pull_items WHERE number = 5 AND merge_commit_sha = "+quote(first)); got != "0" {
 		t.Fatalf("the deleted close still has %s rows", got)
 	}
 	if after := run(factsAt(6)); !reflect.DeepEqual(after, conflicted) || after[second].RunAt != wantVersion {
@@ -193,7 +192,7 @@ SELECT * EXCEPT (` + column + `) FROM events.fixture_github_pull_items`)
 		row.RepositoryID = new(uint64(9262))
 		wantPhysicalRows := func(want string) {
 			t.Helper()
-			if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.git_merge_proofs WHERE repo = "+
+			if got := live.query(t, eventStoreAdmin, "SELECT count() FROM events.git_merge_proofs WHERE repo = "+
 				quote(row.Repo)+" AND sha = "+quote(row.SHA)); got != want {
 				t.Fatalf("physical proof rows for %s = %s, want %s", row.SHA, got, want)
 			}
