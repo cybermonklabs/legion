@@ -220,9 +220,9 @@ func checkHeardTakeGoesBack(t *testing.T, tc heardTakeGoesBack) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot())
-		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+		case "GET /api/internal/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, team)
 		case "POST " + path + "close":
 			var request dispatch.TaskReleaseClose

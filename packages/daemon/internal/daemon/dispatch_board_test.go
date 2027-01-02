@@ -81,7 +81,6 @@ type liveDispatch struct {
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal
-	runReports        map[string]report.Receipt
 	workflows         map[string]dispatch.WorkflowSnapshot
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
@@ -474,8 +473,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"grants":[]}`)
 	case req.Method == http.MethodGet && path == "/api/v2/issues":
 		b.listIssues(req, w)
-	case req.Method == http.MethodGet && path == "/api/v2/openapi":
-		_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
+	case req.Method == http.MethodGet && path == "/api/internal/openapi":
+		_, _ = io.WriteString(w, `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`)
 	case req.Method == http.MethodGet && path == "/healthz":
 		_, _ = io.WriteString(w, `{"status":"ok","commit":null}`)
 	case req.Method == http.MethodGet && path == "/api/v2/events":
@@ -493,7 +492,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/notice-comments":
+	case req.Method == http.MethodPost && key != "" && path == "/api/internal/issues/"+key+"/notices":
 		var input struct {
 			Body    string                        `json:"body"`
 			Refusal *dispatchbody.ArtifactRefusal `json:"artifact_refusal"`
@@ -555,20 +554,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putStep(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/"):
 		b.takePlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/attestations/"):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/internal/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
+	case req.Method == http.MethodGet && key != "" && path == "/api/internal/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow":
+	case req.Method == http.MethodGet && key != "" && path == "/api/internal/issues/"+key+"/workflow":
 		b.answerWorkflow(key, req, w)
-	case req.Method == http.MethodPut && key != "" && isRunLaunchPath(path, key):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/internal/issues/") && isRunLaunchPath(path, key):
 		b.bindRunLaunch(key, path, req, w)
-	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
+	case req.Method == http.MethodDelete && key != "" && strings.HasPrefix(path, "/api/v2/issues/") && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
-		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
-		b.takeRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") &&
 		strings.Contains(path, "/report-applications/"):
 		_, _ = io.WriteString(w, `{}`)
@@ -585,24 +580,28 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (b *liveDispatch) serveRunReport(issue string, w http.ResponseWriter, req *http.Request) bool {
-	prefix := "/api/v2/issues/" + issue + "/runs/"
-	tail, ok := strings.CutPrefix(req.URL.Path, prefix)
+	api, tail, ok := strings.Cut(req.URL.Path, "/issues/"+issue+"/runs/")
 	run, route, split := strings.Cut(tail, "/")
 	if !ok || !split || run == "" {
 		return false
 	}
-	runPath := prefix + run
+	internal := api == "/api/internal"
+	runPath := issue + "/" + run
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	answer := json.NewEncoder(w)
 	missing := func() { answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no matching report or launch") }
 	switch {
-	case req.Method == http.MethodPut && route == "reports":
+	case internal && req.Method == http.MethodPost && route == "reports":
 		b.submitRunReport(issue, run, runPath, w, req)
-	case req.Method == http.MethodGet && (route == "report" || strings.HasPrefix(route, "reports/")):
-		id := b.latestReports[runPath]
-		if route != "report" {
-			id = strings.TrimPrefix(route, "reports/")
+	case internal && req.Method == http.MethodGet && strings.HasPrefix(route, "reports/"):
+		id := strings.TrimPrefix(route, "reports/")
+		if id == "latest" {
+			id = b.latestReports[runPath]
+			if id == "" {
+				answerRefusal(w, http.StatusNotFound, "RUN_HAS_NO_REPORT", "the run has no report")
+				return true
+			}
 		}
 		receipt := b.reportReceipts[id]
 		if receipt.ID == "" || receipt.Issue != issue || receipt.Run != run {
@@ -610,7 +609,7 @@ func (b *liveDispatch) serveRunReport(issue string, w http.ResponseWriter, req *
 			return true
 		}
 		_ = answer.Encode(receipt)
-	case req.Method == http.MethodPut && (strings.HasPrefix(route, "report-applications/") || strings.HasPrefix(route, "report-returns/")):
+	case !internal && req.Method == http.MethodPut && (strings.HasPrefix(route, "report-applications/") || strings.HasPrefix(route, "report-returns/")):
 		action, id, _ := strings.Cut(route, "/")
 		receipt := b.reportReceipts[id]
 		if receipt.ID == "" || receipt.Issue != issue || receipt.Run != run {
@@ -1226,12 +1225,28 @@ func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
 }
 
 func issueOfDispatchPath(path string) string {
-	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
-	if !ok {
-		rest = strings.TrimPrefix(path, "/api/v2/issues/")
+	rest := path
+	for _, prefix := range []string{"/api/v1/issues/", "/api/v2/issues/", "/api/internal/issues/"} {
+		rest = strings.TrimPrefix(rest, prefix)
 	}
 	key, _, _ := strings.Cut(rest, "/")
 	return key
+}
+
+func internalPath(path string) string {
+	return strings.Replace(path, "/api/v2/", "/api/internal/", 1)
+}
+
+func calledLaunchPath(req *http.Request) (path string, execution bool) {
+	path, execution = strings.CutSuffix(req.URL.Path, "/execution")
+	if req.Method != http.MethodPut || execution {
+		return path, execution
+	}
+	rest, internal := strings.CutPrefix(path, "/api/internal/")
+	if !internal {
+		return "", false
+	}
+	return "/api/v2/" + rest, false
 }
 
 func (b *liveDispatch) placeParked(key, status, primary string) {
@@ -1320,7 +1335,7 @@ func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, i
 func (b *liveDispatch) standingReport(issue, run string) (report.Receipt, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	receipt := b.reportReceipts[b.latestReports["/api/v2/issues/"+issue+"/runs/"+run]]
+	receipt := b.reportReceipts[b.latestReports[issue+"/"+run]]
 	return receipt, receipt.ID != "" && (receipt.Status == report.Accepted || receipt.Status == report.Applied)
 }
 
@@ -1756,7 +1771,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 }
 
-// refuseWorkflowReads makes the board answer each GET /api/v2/issues/{key}/workflow of key with 503, as a Dispatch
+// refuseWorkflowReads makes the board answer each GET /api/internal/issues/{key}/workflow of key with 503, as a Dispatch
 // that cannot read the workflow does, until it is called again with refuse false.
 func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 	b.mu.Lock()
@@ -1793,8 +1808,8 @@ func (b *liveDispatch) openHistory(key string) {
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
-// DELETE of the same path retires it.
+// /api/internal/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
+// DELETE of the same path under /api/v2 retires it.
 type liveRunLaunch struct {
 	number    uint64
 	session   string
@@ -1809,10 +1824,10 @@ const liveWorkflowPlanning = "@plan"
 // liveInFlight is envoy model.IssueStatusesInFlight, the statuses work runs in.
 var liveInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
 
-// runLaunchOf names the run and the launch number of the path /api/v2/issues/{key}/runs/{run}/launches/{number}.
+// runLaunchOf names the run and the launch number of a path that ends in /issues/{key}/runs/{run}/launches/{number}.
 // A longer path, such as a launch's execution, is not a launch.
 func runLaunchOf(path, key string) (run, number string, ok bool) {
-	rest, found := strings.CutPrefix(path, "/api/v2/issues/"+key+"/runs/")
+	_, rest, found := strings.Cut(path, "/issues/"+key+"/runs/")
 	parts := strings.Split(rest, "/")
 	if !found || len(parts) != 3 || parts[0] == "" || parts[1] != "launches" || parts[2] == "" {
 		return "", "", false
@@ -1951,7 +1966,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 	return slices.Clone(b.runLaunches[key][run])
 }
 
-// answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
+// answerWorkflow answers GET /api/internal/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
 // getIssueWorkflow answers a project daemon (envoy api/legion/workflow_tasks.go), from what the board holds:
 //
 //   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.

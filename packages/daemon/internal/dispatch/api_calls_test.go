@@ -1272,8 +1272,8 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 			w.Header().Add("Link", "<"+r.URL.Path+"?"+next.Encode()+`>; rel="next"`)
 		}
 		w.WriteHeader(status)
-		if path == "/api/v2/openapi" {
-			_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
+		if path == "/api/internal/openapi" {
+			_, _ = io.WriteString(w, `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`)
 		}
 		if schema == nil {
 			return
@@ -1319,9 +1319,7 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		server.where = r.Method + " " + r.URL.Path
 		server.sent[server.where] = true
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			server.fault("the document has no such route")
-		}
+		server.fault("the document has no such route")
 		http.NotFound(w, r)
 	})
 	for path, methods := range document.paths {
