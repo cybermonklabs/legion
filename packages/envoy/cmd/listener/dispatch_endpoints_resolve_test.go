@@ -847,7 +847,7 @@ func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 			}
 			rig.requireOutcome(t, "the private item", resolveRequest(dispatchItem(row.sessionID), row.sessionID, map[string]any{"project": project}), outcome)
 			rig.requireOutcome(t, "the read for the private item", map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": row.sessionID, "project": project}, read)
-			if probed := held.probed.Load(); (probed == 1) != row.shown || probed > 1 {
+			if probed := held.probesHeard(t); (probed == 1) != row.shown || probed > 1 {
 				t.Errorf("the session was probed %d times, want one probe only where the item may reach it", probed)
 			}
 			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, row.sessionID)
