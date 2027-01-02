@@ -8,3 +8,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 08d1cae9ec4ae1c3907c0bf65202f53a1062a26bef0747c96338383d2928f9e9	bazel	//packages/daemon/internal/launcher:launcher_test_shard_8	TestAStartReadAfterTheStopOfItsGenerationStartsNoChild	-	treatment	-	-
 08d1cae9ec4ae1c3907c0bf65202f53a1062a26bef0747c96338383d2928f9e9	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskReportUsesOriginalAttemptAfterSourceParks	-	treatment	-	-
 08d1cae9ec4ae1c3907c0bf65202f53a1062a26bef0747c96338383d2928f9e9	bazel	//packages/daemon/internal/daemon:daemon_tree_stop_test	TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume	-	treatment	-	-
+08d1cae9ec4ae1c3907c0bf65202f53a1062a26bef0747c96338383d2928f9e9	bazel	//packages/daemon/internal/launcher:launcher_test_shard_8	TestAStartReadAfterTheStopOfItsGenerationStartsNoChild	-	control	1	tests/census/infra-3570/faults/v-tree-stop/1.patch

@@ -12,3 +12,4 @@ f632e13b0236255fca025aff61dae05e61060201147f386ec3ad696dc91ce9f2	bazel	//package
 f632e13b0236255fca025aff61dae05e61060201147f386ec3ad696dc91ce9f2	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch	-	treatment	-	-
 f632e13b0236255fca025aff61dae05e61060201147f386ec3ad696dc91ce9f2	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch	-	treatment	-	-
 f632e13b0236255fca025aff61dae05e61060201147f386ec3ad696dc91ce9f2	bazel	//packages/daemon/internal/daemon:daemon_tree_stop_test	TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume	-	treatment	-	-
+f632e13b0236255fca025aff61dae05e61060201147f386ec3ad696dc91ce9f2	bazel	//packages/daemon/internal/launcher:launcher_test_shard_8	TestAStartReadAfterTheStopOfItsGenerationStartsNoChild	-	control	1	tests/census/infra-3570/faults/v-tree-stop/1.patch

@@ -1,0 +1,11 @@
+Fault: a report that names the authorized commit H1 is judged at the pull head H2 instead
+Expect: has stored decision "pass" at cursor [0-9]+, want "fail"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac..91125a4ae5d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -26,3 +26,3 @@ func TestedHead(placement *report.Placement, commit string) string {
+ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
+-	if commit == "" && placement.PullRequest > 0 {
++	if placement.PullRequest > 0 {
+ 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
