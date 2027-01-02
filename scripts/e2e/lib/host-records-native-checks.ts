@@ -59,7 +59,7 @@ export interface NativeSession {
     /** The pod's watch registers the session at the broker. */
     readonly registers: (session: string) => Promise<number>;
     /** The plugin's server stands still until the answer is called, so what Envoy has for the session stays there. */
-    readonly silencesTheServer: () => () => void;
+    readonly silencesTheServer: () => () => boolean;
   };
   /** Starts the program again in the conversation that the person left at the clear. */
   readonly resumeLeft?: () => Promise<void>;

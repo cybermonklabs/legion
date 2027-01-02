@@ -192,7 +192,11 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
         if (servers.length === 0) throw new Refusal("The session has no server of the plugin");
         for (const pid of servers) process.kill(pid, "SIGSTOP");
         return () => {
-          for (const pid of servers.splice(0)) process.kill(pid, "SIGCONT");
+          const stopped = servers.splice(0);
+          if (stopped.length === 0) return true;
+          const now = serversOf(host).map(({ pid }) => pid);
+          for (const pid of stopped) if (now.includes(pid)) process.kill(pid, "SIGCONT");
+          return now.length === stopped.length && stopped.every((pid) => now.includes(pid));
         };
       },
     },

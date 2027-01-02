@@ -47,8 +47,10 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   let fresh: string;
   // Claude Code keeps each message that the plugin gives it in a turn as a note of its own, and the note stays in the conversation that the person leaves.
   // So there the plugin's server stands still until the new conversation is there, and the six wait in Envoy alone.
-  const serverGoesOn = session.terminal?.silencesTheServer();
+  let serverGoesOn: (() => boolean) | undefined;
+  let isTheSameServer = true;
   try {
+    serverGoesOn = session.terminal?.silencesTheServer();
     for (const { from, text } of all) {
       ids.push(String((await relay.agent(old, text)).event_id));
       await inTheMailbox(stores, from);
@@ -58,17 +60,22 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     fresh = (await session.clear(goesOn)).session;
   } finally {
     goesOn();
-    serverGoesOn?.();
+    isTheSameServer = serverGoesOn?.() ?? true;
   }
+  if (!isTheSameServer) throw new Refusal("Claude Code replaced the server that stood still, so none of them went to the new conversation");
+  const isUntouched = async (): Promise<void> => {
   const took = await Promise.all(all.map(({ from }) => rowsWith(session, old, from)));
   if (took.some((count) => count > 0)) throw new Refusal(`The old conversation took some of the six as its turn ended, so the new one does not handle them all: ${JSON.stringify(took)}`);
   const keptByTheProgram = ((await session.heldLines?.(old).catch(() => [])) ?? []).join("\n");
   if (all.some(({ from }) => keptByTheProgram.includes(from))) throw new Refusal("Claude Code holds one of the six as its own note, so the old conversation gets it again with its next request");
+  };
+  await isUntouched();
   const isInTheNew = async (): Promise<true | undefined> => ((await Promise.all(all.map(({ from }) => rowsWith(session, fresh, from)))).every((count) => count > 0) ? true : undefined);
   await until("the new conversation to show the six messages", isInTheNew, AFTER_A_KILL_MS, session.log);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   await session.capture("final-native");
+  await isUntouched();
   const inTheNew = await Promise.all(all.map(({ from }) => rowsWith(session, fresh, from)));
   const inTheNewWhole = (await session.rows(fresh)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from, to }) => card.includes(from) && card.includes(to))).length;
   if (inTheNewWhole < MESSAGES) throw new Refusal(`The new conversation does not hold the six messages whole, so a short card in the old one would show nothing: ${inTheNewWhole}`);
@@ -177,7 +184,7 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   const cards = await ofTheSix();
   const again = all.map(({ from, text }) => cards.filter((card) => card.includes(from)).map((card) => ({ isWhole: text.split("\n").every((line) => card.includes(line)), says: card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing" })));
   const frames = relayFrames(session, [old, fresh, ...(third === undefined ? [] : [third])], [first, last, own, afterTheStart, ...all.map(({ from }) => from)]);
-  const found: Json = { then, old, fresh, third: third ?? null, inTheNew, shownBehindTheTurn, heldBehindTheTurn, savedBehindTheTurn, turnsBehindTheTurn, inTheThird, cameByItself, turnsWithThemUnread, readsTheLastOne: session.requests(afterTheStart), driverTurns, turnsOfTheirOwn, turnsAfterTheLastStart, shownAfterTheLastStart, again, own: await rowsWith(session, atTheEnd, own), first: await rowsWith(session, old, first), frames };
+  const found: Json = { theSeventh, then, old, fresh, third: third ?? null, inTheNew, shownBehindTheTurn, heldBehindTheTurn, savedBehindTheTurn, turnsBehindTheTurn, inTheThird, cameByItself, turnsWithThemUnread, readsTheLastOne: session.requests(afterTheStart), driverTurns, turnsOfTheirOwn, turnsAfterTheLastStart, shownAfterTheLastStart, again, own: await rowsWith(session, atTheEnd, own), first: await rowsWith(session, old, first), frames };
   judged(session, "quiet-cards.jsonl", "native-quiet-cards", found);
   assert.deepEqual(inTheNew, all.map(() => 1), "The new conversation does not show each message once");
   const saved = savedBehindTheTurn.filter(Boolean).length;

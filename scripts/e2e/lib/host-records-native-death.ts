@@ -4,6 +4,8 @@ import { LATE_COPY_MS, marker, rolesTo, servicesOf } from "./host-records-pi-rea
 import { claimedRole } from "./host-records-role";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
+const REACHES_MS = 10_000;
+
 
 const aged = (): Promise<void> => Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
 
@@ -138,33 +140,46 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   await session.begin();
   const old = session.id();
   const stores = await storesOf(session);
+  const resumes = async (id: string): Promise<Json> => {
+    const opened = await terminal.goesTo(`/resume ${id}`);
+    if (opened.session !== id || opened.source !== "resume") throw new Refusal(`The /resume opened another conversation: ${JSON.stringify(opened)}`);
+    return opened;
+  };
   const handled = marker("handled-before-the-clear");
   await arrives(session, handled);
+  await asks(session);
   await aged();
   const cleared = await terminal.goesTo("/clear");
   if (cleared.source !== "clear") throw new Refusal(`The /clear opened no new conversation: ${JSON.stringify(cleared)}`);
   // Claude Code resumes no conversation that nobody has written in.
   await session.prompt(marker("typed-after-the-clear"));
   const isNotedAfterTheClear = terminal.isNoted(cleared.session);
-  const back = await terminal.goesTo(`/resume ${old}`);
+  const back = await resumes(old);
   const again = marker("for-the-older-one-again");
   await arrives(session, again, AFTER_A_KILL_MS);
+  await asks(session);
+  await Bun.sleep(LATE_COPY_MS);
   const isNotedAfterTheReturn = terminal.isNoted(cleared.session);
   await terminal.registers(cleared.session);
   const waits = marker("waits-for-the-older-one");
   const goesOn = terminal.silencesTheServer();
+  let isTheSameServer = false;
+  let isNotedAtTheResume = false;
   let forth: Json;
   try {
-    await relay.publish(old, waits);
-    await inTheMailbox(stores, waits);
-    forth = await terminal.goesTo(`/resume ${cleared.session}`);
+    await waitsUnread(session, stores, waits);
+    isNotedAtTheResume = terminal.isNoted(cleared.session);
+    forth = await resumes(cleared.session);
   } finally {
-    goesOn();
+    isTheSameServer = goesOn();
   }
-  const comesLater = marker("comes-later-for-the-older-one");
-  await relay.publish(old, comesLater);
+  if (!isTheSameServer) throw new Refusal("Claude Code replaced the server that stood still, so none of them went from one conversation to the other");
   const own = marker("for-the-newer-one");
   await arrives(session, own, AFTER_A_KILL_MS);
+  const comesLater = marker("comes-later-for-the-older-one");
+  await relay.publish(old, comesLater);
+  await inTheMailbox(stores, comesLater);
+  await Bun.sleep(REACHES_MS);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   const all = { handled, again, waits, comesLater, own };
@@ -178,8 +193,9 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
       )
     );
   const inTheNewer = await places();
+  const readInTheNewer = [session.requests(waits), session.requests(comesLater)];
   await session.capture("in-the-newer-one");
-  const home = await terminal.goesTo(`/resume ${old}`);
+  const home = await resumes(old);
   const shownAfterMs = { waits: await shows(session, waits, AFTER_A_KILL_MS).catch(() => null), comesLater: await shows(session, comesLater, MAIL_MS).catch(() => null) };
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);
@@ -188,9 +204,11 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   const said = { inTheOlder: await told(session, old), inTheNewer: await told(session, cleared.session) };
   const losses = lossesIn(A_LOSS, said.inTheOlder, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
-  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { old, cleared, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, inTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
+  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { old, cleared, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
   if (!isNotedAfterTheClear) throw new Refusal("The plugin has no note of the older conversation after the /clear, so nothing could make a later /resume look like a clear");
   assert.deepEqual([inTheNewer.waits![1], inTheNewer.comesLater![1]], [0, 0], "Mail of the older conversation shows in the newer one after a /resume");
+  assert.deepEqual(readInTheNewer, [0, 0], "The newer conversation read mail of the older one");
+  if (inTheNewer.waits![0] !== 0 || inTheNewer.comesLater![0] !== 0) throw new Refusal(`The older conversation has the two already, so nothing waited at the /resume: ${JSON.stringify(inTheNewer)}`);
   assert.deepEqual(atTheEnd, { handled: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], own: [0, 1] }, "A message does not show once, in its own conversation");
   assert(Object.values(shownAfterMs).every((ms) => ms !== null), `A message does not show by itself once the person is back: ${JSON.stringify(shownAfterMs)}`);
   assert.deepEqual(losses, [], "The agent is told of a loss although nothing was lost");
