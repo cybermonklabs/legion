@@ -89,7 +89,7 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) error {
-	return k.ActThroughSession(r, session)
+	return k.ActThroughSession(r.Context(), session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {

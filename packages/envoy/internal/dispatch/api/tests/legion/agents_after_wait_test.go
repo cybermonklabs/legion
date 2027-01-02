@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,7 +66,7 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 		_, _ = io.WriteString(w, `[`+strings.Join(listed, ",")+`]`)
 	}))
 	testcleanup.Add(t, listener.Close)
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader, Register: apptest.RegisterModules}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER", againTwice: apitest.SightSeen} {
@@ -107,6 +108,7 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 		{"/api/v2/agents?include=pod&ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v1/issues/" + againOtherIssue + "/subscribers", true},
 		{"/api/v2/issues/" + againOtherIssue + "/subscribers", true},
+		{"/api/v2/follows?node=" + againOtherIssue, true},
 		{"/api/v1/agents/known?" + ids, true},
 		{"/api/v2/known-sessions?" + ids, true},
 	}

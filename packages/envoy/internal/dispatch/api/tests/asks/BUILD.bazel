@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchops/follows",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

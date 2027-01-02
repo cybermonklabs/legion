@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "how": {
+      "description": "Why the agent hears of the node: explicit, it follows it; writer, it wrote in the thread; document, the thread's document credits it; spec, the issue's spec credits it, while the issue has no route and no agent claims it; subscription, its own program is subscribed to the issue or the document.",
+      "enum": [
+        "explicit",
+        "writer",
+        "document",
+        "spec",
+        "subscription"
+      ],
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/FollowNode"
+    },
+    "since": {
+      "description": "When the agent began to follow; null where no time is stored.",
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "subscription": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FollowSubscription"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "For an issue or a document; null for a question and a thread."
+    },
+    "title": {
+      "description": "Empty for an agent without a title. agent= leaves out a title that the Envoy listener alone knows.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "title",
+    "node",
+    "how",
+    "since",
+    "subscription"
+  ],
+  "type": "object"
+}

@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -12,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func documentSubject(project, slug string) conversationkit.EventSubject {
+// DocumentSubject is the subject on which the events of a document of a project go out.
+func DocumentSubject(project, slug string) conversationkit.EventSubject {
 	return func(typ string) string { return contracts.DispatchDocumentSubject(project, slug, typ) }
 }
 
@@ -27,11 +29,21 @@ func (s *Server) documentSubscribers(w http.ResponseWriter, r *http.Request) ([]
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return nil, false
 	}
-	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-	if ok && after != r.Context() {
-		ok = (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathArtifact)
+	subscribers, err := s.DocumentSubscribers(r.Context(), w, artifact)
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
 	}
-	return subscribers, ok
+	return subscribers, err == nil
+}
+
+// DocumentSubscribers lists the sessions whose programs subscribe to a document of a project, and that the request's
+// caller may see.
+func (s *Server) DocumentSubscribers(ctx context.Context, w http.ResponseWriter, artifact model.Artifact) ([]conversationkit.Subscriber, error) {
+	after, subscribers, err := conversationkit.Of(s.Server).OwnerSubscribers(ctx, w, core.DocumentOwner(artifact.ID), DocumentSubject(artifact.Project, artifact.Slug))
+	if err == nil && after != ctx {
+		err = (&apiaccess.Server{Server: s.Server}).RefuseUnseenRow(after, routing.ProjectPathArtifact, core.StepPath{"id": artifact.ID})
+	}
+	return subscribers, err
 }
 
 func (s *Server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {

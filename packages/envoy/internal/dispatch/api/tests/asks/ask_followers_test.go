@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchops/follows"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -35,7 +37,7 @@ import (
 func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL, Register: apptest.RegisterModules})
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Follower caller boundary", "# Spec")
 	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asker", "Ship it?")
 	comment := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -52,7 +54,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	answerA.Session, answerB.Session = sessionA, sessionB
 	rig.Broker.Says("follower-a", answerA)
 	rig.Broker.Says("follower-b", answerB)
-	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
 	contract := testserver.NewTourContract(t)
 	pathPattern := strings.NewReplacer(askID, "{id}", commentID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
 	for _, route := range []struct {
@@ -69,6 +70,12 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
+		{"ask-following", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + askID, "ask.follower_added", "ACTOR_SESSION_MISMATCH", http.StatusOK},
+		{"ask-stopped", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + askID, "ask.follower_removed", "ACTOR_SESSION_MISMATCH", http.StatusOK},
+		{"comment-following", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + commentID, "thread.follower_added", "ACTOR_SESSION_MISMATCH", http.StatusOK},
+		{"comment-stopped", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + commentID, "thread.follower_removed", "ACTOR_SESSION_MISMATCH", http.StatusOK},
+		{"issue-stopped", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + issue.Key, "subscription.remove_requested", "ACTOR_SESSION_MISMATCH", http.StatusAccepted},
+		{"artifact-stopped", http.MethodPut, "/api/v2/follows/" + sessionB + "/" + document.ID, "subscription.remove_requested", "ACTOR_SESSION_MISMATCH", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			listener.Mu.Lock()
@@ -78,8 +85,14 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			listener.Mu.Unlock()
 			keyed := strings.HasPrefix(route.target, "/api/v2/")
+			body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
+			kind, state, _ := strings.Cut(route.name, "-")
+			follow := strings.HasPrefix(route.target, "/api/v2/follows/")
+			if follow {
+				body["kind"], body["state"] = kind, state
+			}
 			var declared core.ApiRouteForTest
-			if keyed {
+			if keyed && !follow {
 				declared = testserver.TableRoute(t, route.method+" "+pathPattern.Replace(route.target))
 			}
 			send := func(caller *testserver.BrokerCaller, token, key string) *httptest.ResponseRecorder {
@@ -87,7 +100,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 				request := caller.Presenting(t, route.method, route.target, token, body)
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				response := rig.Serve(request)
-				if keyed {
+				if keyed && !follow {
 					contract.HoldStatusOrDefault(t, declared, response)
 				}
 				return response
@@ -136,12 +149,16 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			if after := events(); after != before+1 {
 				t.Fatalf("the path's session left %d matching events, want %d", after, before+1)
 			}
-			switch route.status {
-			case http.StatusOK:
+			switch {
+			case follow:
+				if answer := apitest.DecodeBody[follows.FollowAnswer](t, success); answer.Agent != sessionB || answer.Node.Kind != kind {
+					t.Fatalf("the saved success = %+v, want the path's agent and a %s", answer, kind)
+				}
+			case route.status == http.StatusOK:
 				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || strings.HasPrefix(route.name, "ask-") && follower.Since.IsZero() {
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
-			case http.StatusAccepted:
+			case route.status == http.StatusAccepted:
 				apitest.DecodeBody[conversationkit.UnsubscribeAnswer](t, success)
 			}
 			wrong := send(callerA, "follower-a", heldKey)

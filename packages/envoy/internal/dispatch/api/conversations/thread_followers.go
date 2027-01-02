@@ -100,14 +100,16 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
-const commentIssueReachQuery = `
+func issueReachQuery(key string) string {
+	return `
 	select i.key, i.route, ` + recipients.IssueSessionClaimantSQL + `
-	from comments c
-	join issues i on i.key = c.issue_key
-	where c.id = $1
-`
+	from issues i
+	where i.key = ` + key
+}
 
 var (
+	reachOfIssueQuery     = issueReachQuery("$1")
+	reachOfCommentQuery   = issueReachQuery("(select issue_key from comments where id = $1)")
 	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
 	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
@@ -136,7 +138,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		})
 		return err
 	})
-	batch.Queue(commentIssueReachQuery, root).QueryRow(func(row pgx.Row) error {
+	batch.Queue(reachOfCommentQuery, root).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&issueKey, &route, &claimant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -164,6 +166,26 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		followers[index].Title = titles[followers[index].SessionID]
 	}
 	return followers, nil
+}
+
+// SpecReach lists the sessions that a person's words on an issue reach for no other reason than that the issue's
+// spec credits them: none while the issue has a route, or a session that claims it.
+func SpecReach(ctx context.Context, q core.Queryer, issueKey string) ([]string, error) {
+	var key, claimant string
+	var route *string
+	err := q.QueryRow(ctx, reachOfIssueQuery, issueKey).Scan(&key, &route, &claimant)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !recipients.ReachesSpecCredits(route, claimant) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read whom %s reaches: %w", issueKey, err)
+	}
+	credited, err := specCredits(ctx, q, issueKey, nil)
+	sessions := make([]string, len(credited))
+	for index, follower := range credited {
+		sessions[index] = follower.SessionID
+	}
+	return sessions, err
 }
 
 func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
@@ -216,39 +238,50 @@ func titleStoredAtCommit(actor model.Actor, sessionID string) string {
 }
 
 func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read ThreadFollowRead) bool {
-	ctx := r.Context()
+	method := http.MethodDelete
+	if follow {
+		method = http.MethodPut
+	}
+	ofAsk := func(askID string) string {
+		return fmt.Sprintf("%s %s/asks/%s/followers/%s", method, core.VersionPrefix(core.RequestAPIVersion(r)), askID, sessionID)
+	}
+	err := s.SetThreadFollower(r.Context(), r.PathValue("id"), sessionID, actor, follow, ofAsk, read)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
+}
+
+// SetThreadFollower makes a session follow the thread that a comment is in, or leave it, as actor asks. read reads back
+// what the write left, before the commit. ofAsk words the request that does the same for an ask, which the refusal of a
+// comment in an ask's thread names.
+func (s *Server) SetThreadFollower(ctx context.Context, commentID, sessionID string, actor model.Actor, follow bool, ofAsk func(askID string) string, read ThreadFollowRead) error {
 	var comment model.Comment
 	var own core.Owner
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if comment, err = conversationkit.Of(s.Server).LoadComment(ctx, tx, r.PathValue("id")); err != nil {
+		if comment, err = conversationkit.Of(s.Server).LoadComment(ctx, tx, commentID); err != nil {
 			return err
 		}
 		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
 		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+		return err
 	}
 	defer tx.Rollback(ctx)
-	root, err := FollowableThread(ctx, tx, core.RequestAPIVersion(r), comment.ID, sessionID, follow)
+	root, err := FollowableThread(ctx, tx, comment.ID, follow, ofAsk)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+		return err
 	}
 	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+		return err
 	}
 	if !changed {
-		if read != nil {
-			if err := read(ctx, tx, root, sessionID, ""); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return false
-			}
+		if read == nil {
+			return nil
 		}
-		return true
+		return read(ctx, tx, root, sessionID, "")
 	}
 	kind := model.ThreadFollowerRemoved
 	if follow {
@@ -263,31 +296,29 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	if err == nil && read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+	if err == nil {
+		err = tx.Commit(ctx)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+	if err != nil {
+		return err
 	}
 	s.Publish(ctx, event)
-	return true
+	return nil
 }
 
-func FollowableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
+func FollowableThread(ctx context.Context, q core.Queryer, commentID string, follow bool, ofAsk func(askID string) string) (string, error) {
 	root, askID, err := conversationkit.ThreadRootOf(ctx, q, commentID)
 	switch {
 	case err != nil:
 		return "", err
 	case askID != "":
-		verb, method := "unfollow", http.MethodDelete
+		verb := "unfollow"
 		if follow {
-			verb, method = "follow", http.MethodPut
+			verb = "follow"
 		}
 		return "", core.Errorf(apicode.AskThread,
-			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s %s/asks/%s/followers/%s)",
-			commentID, askID, verb, askID, method, core.VersionPrefix(version), askID, sessionID)
+			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s)",
+			commentID, askID, verb, askID, ofAsk(askID))
 	case root == "":
 		return "", ThreadRootless(commentID)
 	}

@@ -23,6 +23,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
+	"GET /api/v2/follows":                             "node names one row, which the read checks as SightPath does, and agent gets the rows that the caller sees",
 	"GET /api/v2/issues":                              filteredBefore,
 	"GET /api/v2/reference-reads":                     filteredBefore,
 	"GET /api/v2/reference-row-count":                 filteredBefore,
@@ -35,6 +36,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/snippets":                            "it answers what GET /api/v2/repositories/{owner}/{repo}/snippet answers, by the same function",
 	"GET /api/v2/workflow-changes":                    filteredBefore,
 	"POST /api/v2/delivery-rank":                      filteredBefore,
+	"PUT /api/v2/follows/{follower}/{node}":           "the body says what the node of the path is, so the handler checks that row, as SightPath does",
 	"POST /api/v2/going-requests":                     filteredBefore,
 	"POST /api/v2/search-records/{id}/opened-hits":    filteredBefore,
 }

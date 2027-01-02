@@ -638,21 +638,23 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   reaches every session that wrote the document. Each arrives on the session's own inbox topic. A
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
-  A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
-  thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
-  where the session wrote that first comment, the thread's resolution and reopening no longer
-  reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
-  on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets the reply, and so does the session
-  the issue is routed to: as both stand when the outbox sends the reply, or, with
-  `DISPATCH_RECIPIENTS_AT_COMMIT=on`, when it is written. A later comment of the session in the thread rejoins it,
-  and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
-  hear a thread it never wrote in. Each change appends `thread.follower_added` or
-  `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
-  made the change (`by`); a person can move any session, which then hears of it on its inbox
-  topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
-  `dispatch unfollow --ask <id>` leaves it.
+  A session leaves a thread with `dispatch unfollow --comment <id>` (`PUT
+  /api/v2/follows/{session_id}/{id}` with `{"kind": "comment", "state": "stopped"}`, where `{id}` is
+  any comment of the thread): the thread's later replies, their edits and deletes, the edit and
+  delete of its first comment, and, where the session wrote that first comment, the thread's
+  resolution and reopening no longer reach it, whether it wrote in the thread, wrote the thread's
+  document, or wrote the issue's spec on an issue with no route and no session claim. A reply that
+  mentions it still does, as the mention. The session that holds the issue's claim still gets the
+  reply, and so does the session the issue is routed to: as both stand when the outbox sends the
+  reply, or, with `DISPATCH_RECIPIENTS_AT_COMMIT=on`, when it is written. A later comment of the
+  session in the thread rejoins it, and so does `dispatch follow --comment <id>` (the same path with
+  the state `following`), which also lets a session hear a thread it never wrote in. Each change
+  appends `thread.follower_added` or `thread.follower_removed`, naming the thread's root comment
+  (`comment_id`), the session and who made the change (`by`); a person can move any session, which
+  then hears of it on its inbox topic. An ask's thread is the ask's: its comments answer `409
+  ASK_THREAD`, and `dispatch unfollow --ask <id>` leaves it. `PUT /api/v2/follows/{session_id}/{id}`
+  with the kind `ask` also takes the leave of a session that hears of the ask only because it wrote
+  the issue's spec, until the session writes there or follows the ask.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session.
@@ -664,6 +666,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+  A session that left an ask hears no comment in the ask's thread this way either, until it writes there or follows the ask again.
 - A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
   It shows no card and starts no agent turn, also for a Legion controller.
 
@@ -759,10 +762,10 @@ An agent can act twice on such a message, for example send a mail twice.
 
 ### Asking an agent to unsubscribe
 
-`DELETE /api/v2/issues/<KEY>/subscribers/<session_id>`, or the same path under `/api/v2/artifacts/<id>` for a project document, asks a session's own program to end the session's subscription to that issue or document.
+`PUT /api/v2/follows/<session_id>/<KEY>` with `{"kind": "issue", "state": "stopped"}`, or with a project document's id and the kind `artifact`, asks a session's own program to end the session's subscription to that issue or document.
 It is a request, not the end of the subscription:
 
-- Dispatch appends one `subscription.remove_requested` event, without `pending: true`, and answers `202` with the write's recipients in `write_recipients`.
+- Dispatch appends one `subscription.remove_requested` event, without `pending: true`, and answers `202` with the state `end_requested` and the write's recipients in `write_recipients`.
   Each call is a request of its own, also while another one is open; a call sent again under one `Idempotency-Key` is one request.
 - Dispatch then takes the topics out of the listener's record of the session, unless the request is reported by then.
   If that fails, the request stands.
@@ -785,7 +788,7 @@ Where the listener refuses, the request stays open, the agent is told once, and 
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
-A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `404 SUBSCRIBER_NOT_FOUND`, or the listener's own failure.
+A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `200` with the state `stopped`, or the listener's own failure.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions

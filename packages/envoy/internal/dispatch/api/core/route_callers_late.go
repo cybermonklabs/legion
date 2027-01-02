@@ -109,7 +109,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 		}
 		switch {
 		case !proven:
-			refuseUnprovenRemover(w, r, session.ID)
+			s.WriteHandlerError(w, r, UnprovenRemoverError(session.ID))
 		case caller.ID != r.PathValue(sessionPath):
 			s.RefuseCaller(w, r, rule)
 		default:

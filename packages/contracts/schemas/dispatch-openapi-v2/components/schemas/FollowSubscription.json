@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_state": {
+      "description": "The agent's state on Envoy; null for one that Envoy does not list.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_seen": {
+      "description": "Milliseconds since 1970.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "removable": {
+      "description": "Whether state stopped can end the subscription.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "topics": {
+      "description": "The topics of the agent's own program that match, and null where the Envoy listener is not asked (agent=).",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unsubscribe_requested": {
+      "description": "Whether a request to the agent's own program to end the subscription is open.",
+      "type": "boolean"
+    },
+    "via": {
+      "description": "The first topic that also matches other issues or documents; null where none does.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "topics",
+    "via",
+    "removable",
+    "agent_state",
+    "last_seen",
+    "unsubscribe_requested"
+  ],
+  "type": "object"
+}

@@ -1359,7 +1359,7 @@ func (s *Server) ActingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		if err := s.ActThroughSession(r, named); err != nil {
+		if err := s.ActThroughSession(r.Context(), named); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -1439,18 +1439,23 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, MayNameSessionIn(s.Database()))
+	acting, err := s.PersonThroughSession(r.Context(), actor, supplied)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
 	}
-	if session != "" {
-		if err := s.ActThroughSession(r, session); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return model.Actor{}, false
-		}
+	return acting, err == nil
+}
+
+// PersonThroughSession is person with the session that supplied names as the one they act through, whose use it records.
+func (s *Server) PersonThroughSession(ctx context.Context, person model.Actor, supplied *model.Actor) (model.Actor, error) {
+	acting, session, err := apiform.ActingSession(ctx, person, supplied, MayNameSessionIn(s.Database()))
+	if err == nil && session != "" {
+		err = s.ActThroughSession(ctx, session)
 	}
-	return acting, true
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return acting, nil
 }
 
 func MayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {

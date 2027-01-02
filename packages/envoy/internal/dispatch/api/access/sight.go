@@ -148,18 +148,24 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	return refusal, nil
 }
 
-// RequireSeenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and answers as
-// it does. of is the kind of the row that r's path names.
+// RequireSeenRow answers for RefuseUnseenRow of the row that r's path names.
 func (s *Server) RequireSeenRow(w http.ResponseWriter, r *http.Request, of routing.ProjectPath) bool {
-	reads, err := s.ReadsRow(r.Context(), of, r)
-	if err == nil && !reads {
-		code, message := SightNotFound(of, nil)
-		err = core.Errorf(code, "%s", message)
-	}
+	err := s.RefuseUnseenRow(r.Context(), of, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return err == nil
+}
+
+// RefuseUnseenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and refuses as
+// it does. of is the kind of the row that path names.
+func (s *Server) RefuseUnseenRow(ctx context.Context, of routing.ProjectPath, path core.PathValues) error {
+	reads, err := s.ReadsRow(ctx, of, path)
+	if err == nil && !reads {
+		code, message := SightNotFound(of, nil)
+		err = core.Errorf(code, "%s", message)
+	}
+	return err
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {

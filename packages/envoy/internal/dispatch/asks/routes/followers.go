@@ -154,13 +154,22 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
-	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
+	err := h.SetFollower(r.Context(), who, follow, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
-		return false
 	}
-	h.Kit.Wrote(r.Context(), follow.AskID, nil, committed, events...)
-	return true
+	return err == nil
+}
+
+// SetFollower makes the change follow as who asks, and tells the open pages of it. read reads back what the write left,
+// before the commit.
+func (h *Routes) SetFollower(ctx context.Context, who model.Actor, follow asking.Follow, read asking.ReadBack) error {
+	events, committed, err := h.Asks.Follow(ctx, follow, who, read)
+	if err != nil {
+		return err
+	}
+	h.Kit.Wrote(ctx, follow.AskID, nil, committed, events...)
+	return nil
 }
 
 var errFollowerOfAnotherSession = errors.New("asks: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")

@@ -86,6 +86,13 @@ var callerValueChecks = []callerValueCheck{
 			defer v.Exec(t, `delete from session_owners where session_id = $1 and first_at = $2`, session, tied)
 			return v.Send(t, v.built.Send, v.built.Target)
 		}},
+	{code: apicode.ActorSessionMismatch, check: "the hold of an agent to what it follows itself (followsAsPerson)",
+		value: "the agent the path names", why: "an agent whose credential holds no person scope changes its own follows alone",
+		mounts:  []string{callerFollowChange},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: callerFollowChange},
+		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			return v.stopsItsOwnFollow(t)
+		}},
 	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session, and a person's token as no Legion daemon; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
@@ -508,15 +515,44 @@ var callerHandlerChecks = []callerHandlerCheck{
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
+	{code: apicode.ProjectScope, check: "the project check of the node that a change of a follow names (admitToNode)",
+		why:     "the body says what the path's node is, so the project that the credential must reach is known once the body is read",
+		mounts:  []string{callerFollowChange},
+		witness: callerMounted{mount: callerFollowChange},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			v.kind = callerIssueDaemon(t, v)
+			return v.stopsItsOwnFollow(t)
+		}},
 }
 
-func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {
+const callerFollowChange = "PUT /api/v2/follows/{follower}/{node}"
+
+func (v callerVary) stopsItsOwnFollow(t *testing.T) callerfixture.CallerReply {
+	t.Helper()
+	built := v.fresh(t)
+	var agent model.Actor
+	if err := json.Unmarshal(v.Recorded(t, built), &agent); err != nil {
+		t.Fatalf("read the caller's recorded actor: %v", err)
+	}
+	send := callerBodyEdited(t, built.Send, func(body map[string]any) { body["state"] = "stopped" })
+	send.Target = callerfixture.CallerFilled(t, v.mount.Pattern, map[string]string{
+		"follower": agent.ID, "node": v.mount.PathValue(built.Send.Target, "{node}"),
+	}, nil)
+	return v.Send(t, send, built.Target)
+}
+
+func callerIssueDaemon(t *testing.T, v callerVary) callerfixture.CapturedCaller {
 	t.Helper()
 	at := slices.IndexFunc(callerfixture.CapturedCallers(), func(kind callerfixture.CapturedCaller) bool { return kind.Id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = callerfixture.CapturedCallers()[at]
+	return callerfixture.CapturedCallers()[at]
+}
+
+func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {
+	t.Helper()
+	v.kind = callerIssueDaemon(t, v)
 	built := v.fresh(t)
 	return v.Send(t, built.Send, built.Target)
 }
@@ -528,6 +564,11 @@ func callerMountHandlerCheck(mount callerfixture.CallerMount, reply callerfixtur
 		}
 	}
 	return "", callerHandlerCheck{}, false
+}
+
+func callerMountHandlerChecks(mount callerfixture.CallerMount, reply callerfixture.CallerReply) bool {
+	_, _, listed := callerMountHandlerCheck(mount, reply)
+	return listed
 }
 
 func callerHandlerEntry(at int) string { return fmt.Sprintf("callerHandlerChecks[%d]", at) }

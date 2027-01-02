@@ -48,12 +48,14 @@ func currentOutSQL(answered, held string) string {
 	`
 }
 
-func currentInSQL(answered, held string) string {
+const ofKinds = `($3::text[] is null or t.kind = any($3::text[]))`
+
+func currentInSQL(answered, held, links string) string {
 	return `
 		select ` + answered + ` from (
 			` + CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, held,
 		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
-				and ($3::text[] is null or t.kind = any($3::text[]))`) + `
+				and `+links) + `
 		) newest
 		where asserted
 		order by kind, from_kind, from_id
@@ -69,11 +71,22 @@ func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, k
 }
 
 func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, currentInSQL(answeredTupleColumns("newest"), tupleColumns), toKind, toID, kindList(kinds))
+	rows, err := q.Query(ctx, currentInSQL(answeredTupleColumns("newest"), tupleColumns, ofKinds), toKind, toID, kindList(kinds))
 	if err != nil {
 		return nil, fmt.Errorf("read current relations into %s/%s: %w", toKind, toID, err)
 	}
 	return scanTuples(rows)
+}
+
+// FollowsOf reads the asks and the comment threads that the session follows now. The kind stands in the statement,
+// since a prepared plan that takes it as a parameter can read every link of the session.
+func FollowsOf(ctx context.Context, q store.Queryer, session string) ([]Followed, error) {
+	rows, err := q.Query(ctx, currentInSQL(`from_kind, from_id, at`, `kind, from_kind, from_id, at, asserted`,
+		`t.kind = '`+TupleFollowedBy+`' and t.from_kind in ('`+KindAsk+`', '`+KindComment+`')`), KindSession, session)
+	if err != nil {
+		return nil, fmt.Errorf("read what session %s follows: %w", session, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Followed])
 }
 
 // LinksOut is CurrentOut for a command that a login without the right to look up writers runs.
@@ -87,7 +100,7 @@ func LinksOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kin
 
 // LinksIn is CurrentIn for a command that a login without the right to look up writers runs.
 func LinksIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Link, error) {
-	links, err := readLinks(ctx, q, currentInSQL(linkColumns, linkColumns+`, asserted`), toKind, toID, kinds)
+	links, err := readLinks(ctx, q, currentInSQL(linkColumns, linkColumns+`, asserted`, ofKinds), toKind, toID, kinds)
 	if err != nil {
 		return nil, fmt.Errorf("read current links into %s/%s: %w", toKind, toID, err)
 	}

@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/Follow"
+      },
+      "type": "array"
+    },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands; null on the last one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

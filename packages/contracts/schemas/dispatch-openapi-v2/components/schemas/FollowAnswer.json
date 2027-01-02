@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/FollowNode"
+    },
+    "since": {
+      "description": "When the agent began to follow the question or the thread, or left it; null where no time is stored, and for an issue or a document.",
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "description": "end_requested: the agent's own program is asked to end its subscription, and the request is open until the program reports it.",
+      "enum": [
+        "following",
+        "stopped",
+        "end_requested"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "agent",
+    "node",
+    "state",
+    "since"
+  ],
+  "type": "object"
+}

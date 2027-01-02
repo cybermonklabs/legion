@@ -775,7 +775,7 @@ func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
+	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), IssueSubjects(project, key)...)
 }
 
 func (s *Server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {

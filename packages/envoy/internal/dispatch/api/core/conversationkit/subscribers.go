@@ -72,24 +72,21 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns is another one than that of r where it
+// OwnerSubscribers lists the subscribers of own. The context that it returns is another one than ctx where it
 // waited for the pod bindings.
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, bool) {
-	ctx := r.Context()
-	listed, ok := s.SubscribersOf(w, r, subjects...)
-	if !ok {
-		return ctx, nil, false
+func (s *Server) OwnerSubscribers(ctx context.Context, w http.ResponseWriter, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, error) {
+	subscribers, err := s.SubscribersOf(ctx, subjects...)
+	if err == nil {
+		subscribers, err = s.withUnsubscribeRequests(ctx, own, subscribers)
 	}
-	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
 	if err == nil {
 		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}
 	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return ctx, nil, false
+		return ctx, nil, err
 	}
 	sortSubscribers(subscribers)
-	return ctx, subscribers, true
+	return ctx, subscribers, nil
 }
 
 func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) (context.Context, []Subscriber, error) {
@@ -117,17 +114,16 @@ func (row *Subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) ([]Subscriber, bool) {
+// SubscribersOf lists the sessions whose programs the Envoy listener gives an event of one of subjects.
+func (s *Server) SubscribersOf(ctx context.Context, subjects ...EventSubject) ([]Subscriber, error) {
 	if s.Deps.Envoy == nil {
-		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return nil, errNoListener()
 	}
 	interests := make(map[string]listenerwire.InterestRow)
 	for _, subject := range subjects {
-		rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
+		rows, err := s.Deps.Envoy.ListInterests(ctx, subject.anyEvent())
 		if err != nil {
-			s.WriteEnvoyError(w, r, err)
-			return nil, false
+			return nil, err
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
@@ -147,10 +143,9 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		}
 	}
 	slices.Sort(ids)
-	sessions, err := s.Deps.Envoy.SessionsByID(r.Context(), ids)
+	sessions, err := s.Deps.Envoy.SessionsByID(ctx, ids)
 	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
@@ -177,7 +172,11 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		}
 		result = append(result, entry)
 	}
-	return result, true
+	return result, nil
+}
+
+func errNoListener() error {
+	return core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 }
 
 var UnsubscribeUnprovenRefusal = apicode.Refusal{
@@ -200,7 +199,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.ActingPersonFrom(r, caller)
 		if err == nil {
-			err = s.refuseSeenSessionOfAnotherPerson(r.Context(), w, acting, r.PathValue("session_id"))
+			err = s.RefuseSeenSessionOfAnotherPerson(r.Context(), w, acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -213,7 +212,9 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	}
 }
 
-func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
+// RefuseSeenSessionOfAnotherPerson refuses a credential of a person that names a session of another person. It refuses
+// nothing for a session that the caller does not see, which is answered as an unknown one.
+func (s *Server) RefuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
 	if !core.NamesDaemonSession(sessionID) {
 		after, seen, err := s.SeesAgent(ctx, w, sessionID)
 		if err != nil || !seen {
@@ -230,7 +231,7 @@ type UnsubscribeAnswer struct{}
 
 func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
 	if s.Deps.Envoy == nil {
-		return nil, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, errNoListener()
 	}
 	var matched []string
 	for _, subject := range subjects {
@@ -259,9 +260,15 @@ func errNotSubscribed() error {
 	return core.Errorf(apicode.SubscriberNotFound, "session is not subscribed")
 }
 
+// NotSubscribed reports whether err refuses a request to unsubscribe since the session has no such subscription.
+func NotSubscribed(err error) bool {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	return ok && refused.Code == apicode.SubscriberNotFound
+}
+
 func namesNoTopicToRemove(err error) bool {
 	refused, ok := errors.AsType[*apicode.Refused](err)
-	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
+	return NotSubscribed(err) || ok && refused.Code == apicode.NotRemovable
 }
 
 func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
@@ -336,32 +343,39 @@ func (s *Server) UnsubscribeSession(
 				"Nothing was written. Reload the page, then unsubscribe the agent again.")
 		return
 	}
-	sessionID := r.PathValue("session_id")
-	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
-	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
+	if err := s.RequestUnsubscribe(r.Context(), w, actor, own, r.PathValue("session_id"), subjects...); err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+}
+
+// RequestUnsubscribe asks the program of a session to end its subscription to own, and takes the subjects of own out of
+// the Envoy listener's record of it.
+func (s *Server) RequestUnsubscribe(ctx context.Context, w http.ResponseWriter, actor model.Actor, own core.Owner, sessionID string, subjects ...EventSubject) error {
+	listed, refusal := s.listedTopics(ctx, sessionID, subjects...)
+	if err := s.refuseUnseenSubscriber(ctx, w, sessionID, refusal); err != nil {
+		return err
+	}
+	request, err := s.recordUnsubscribeRequest(ctx, actor, own, sessionID, listed, refusal)
 	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return
+		return err
 	}
-	ctx := core.OutlivingTheClient(r)
+	ctx = core.OutlivingTheClientOf(ctx)
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
+			append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", request.ID},
 				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+				append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", request.ID, "topics", listed},
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	return nil
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {

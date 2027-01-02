@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "kind": {
+      "description": "What {node} is: an issue by its key, or a document, a question or a comment by its id, whole or its first 8 characters or more. A comment stands for its thread.",
+      "enum": [
+        "issue",
+        "artifact",
+        "ask",
+        "comment"
+      ],
+      "type": "string"
+    },
+    "state": {
+      "description": "following is for a question or a thread. For an issue or a document, stopped asks the agent's own program to end its subscription.",
+      "enum": [
+        "following",
+        "stopped"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "state"
+  ],
+  "type": "object"
+}

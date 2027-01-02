@@ -54,6 +54,12 @@ type Link struct {
 	ToKind, ToID     string
 }
 
+// Followed is an ask, or a comment's thread by its first comment, that a session follows since At.
+type Followed struct {
+	Kind, ID string
+	At       time.Time
+}
+
 // Tuple is a link from one node to another, which has a Kind, or a value of a node, which has the
 // name of an Attribute in its place and KindValue as its ToKind.
 type Tuple struct {

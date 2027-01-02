@@ -16,11 +16,7 @@ func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, su
 	if err != nil {
 		return nil, err
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return nil, err
-	}
-	requests, err := core.UnsubscribeRequests(ctx, pool, column, value)
+	requests, err := core.UnsubscribeRequests(ctx, s.StoreOf(ctx).Pool, column, value)
 	if err != nil {
 		return nil, err
 	}
@@ -41,27 +37,37 @@ func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, su
 		}
 	}
 	unlisted := slices.Sorted(maps.Keys(requested))
-	registered, err := s.Deps.Envoy.SessionsByID(ctx, unlisted)
+	added, err := s.KnownSessions(ctx, unlisted)
 	if err != nil {
 		return nil, err
 	}
-	added := make(map[string]envoy.Session, len(unlisted))
-	for _, session := range registered {
-		added[session.SessionID] = session
-	}
-	unregistered := slices.DeleteFunc(unlisted, func(sessionID string) bool {
-		_, found := added[sessionID]
-		return found
-	})
-	known, err := s.ResolveBroadcastSessions(ctx, unregistered)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(added, known)
 	for sessionID, session := range added {
 		row := requested[sessionID]
 		row.describe(session)
 		subscribers = append(subscribers, row)
 	}
 	return subscribers, nil
+}
+
+// KnownSessions reads what the Envoy listener or, for a session that it does not know, its last broadcast tells of the
+// sessions of ids. It leaves out each session that neither knows.
+func (s *Server) KnownSessions(ctx context.Context, ids []string) (map[string]envoy.Session, error) {
+	registered, err := s.Deps.Envoy.SessionsByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]envoy.Session, len(ids))
+	for _, session := range registered {
+		known[session.SessionID] = session
+	}
+	unregistered := slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		_, found := known[id]
+		return found
+	})
+	broadcast, err := s.ResolveBroadcastSessions(ctx, unregistered)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(known, broadcast)
+	return known, nil
 }

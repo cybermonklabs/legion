@@ -23,6 +23,14 @@ func (state threadFollowState) Following() bool {
 	return state.lastWritten != nil && (!state.recorded || state.lastWritten.After(state.since))
 }
 
+// Since is when the session last followed the thread or left it, and nil for one that only wrote there.
+func (state threadFollowState) Since() *time.Time {
+	if !state.recorded {
+		return nil
+	}
+	return &state.since
+}
+
 func (state threadFollowState) LeaveStands() bool {
 	return state.recorded && !state.follows &&
 		(state.lastWritten == nil || !state.lastWritten.After(state.since))

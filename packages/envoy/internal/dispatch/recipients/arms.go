@@ -616,11 +616,13 @@ func (a *armBuilder) notActor(conditions []string, column string) []string {
 
 // EventThread is the comment thread an event of eventType with payload p is in, for the read of
 // who left it (Leaves): a reply's ReplyTo, else the event's own comment, ID, for its edit, delete,
-// resolution or reopening. An event in an ask's thread (AskID) names none, since an ask's thread
-// is its followers', and so does a new comment that heads a thread, which nobody can have left
-// yet.
+// resolution or reopening. A comment in an ask's thread names the ask (AskID), which a session that
+// the issue's spec credits can have left. A new comment that heads a thread names none, which
+// nobody can have left yet.
 func EventThread(eventType string, p Payload) string {
 	switch {
+	case p.AskID != "" && strings.HasPrefix(eventType, "comment."):
+		return p.AskID
 	case p.AskID != "":
 		return ""
 	case p.ReplyTo != "":
