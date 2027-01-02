@@ -139,9 +139,8 @@ func (l *sessionLists) holds(t *testing.T, when string, want ...Interest) {
 
 func (l *sessionLists) follows(t *testing.T, when string, want bool, subjects ...string) {
 	t.Helper()
-	got, err := l.known.Follows(t.Context(), subjects...)
-	if err != nil || got != want {
-		t.Fatalf("%s: a session follows %v: %t, %v, want %t", when, subjects, got, err, want)
+	if got := l.known.Follows(t.Context(), subjects...); got != want {
+		t.Fatalf("%s: a session follows %v: %t, want %t", when, subjects, got, want)
 	}
 }
 
@@ -160,7 +159,45 @@ func (l *sessionLists) pauseReader(t *testing.T) (reader string) {
 	return reader
 }
 
-func awaitQuestion[T any](t *testing.T, lists *sessionLists, name string, answered <-chan T) {
+func (l *sessionLists) loseNewest(t *testing.T) {
+	t.Helper()
+	stream, err := l.js.Stream(testwait.Context(t), bus.Stream)
+	if err == nil {
+		err = stream.DeleteMsg(testwait.Context(t), stream.CachedInfo().State.LastSeq)
+	}
+	if err != nil {
+		t.Fatalf("delete the last message of the log: %v", err)
+	}
+}
+
+func (l *sessionLists) questions() map[string]func(context.Context) (settled bool) {
+	return map[string]func(context.Context) bool{
+		"Follows": func(ctx context.Context) bool { return !l.known.Follows(ctx, widgetsJob) },
+		"Following": func(ctx context.Context) bool {
+			_, err := l.known.Following(ctx, widgetsConflict)
+			return !errors.Is(err, ErrListsBehind)
+		},
+		"List": func(ctx context.Context) bool {
+			_, err := l.known.List(ctx)
+			return !errors.Is(err, ErrListsBehind)
+		},
+	}
+}
+
+type clockWithEnd struct {
+	*clocktest.Fake
+	ended func()
+}
+
+func (c clockWithEnd) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithTimeout(ctx, d)
+	return ctx, func() {
+		cancel()
+		c.ended()
+	}
+}
+
+func awaitQuestion(t *testing.T, lists *sessionLists, name string, answered <-chan bool) {
 	t.Helper()
 	testwait.Until(t, name+" to wait for the list", func() (bool, bool) {
 		if len(answered) > 0 {
@@ -182,6 +219,7 @@ func TestTheNewestListOfASessionSaysWhatItFollows(t *testing.T) {
 	lists.store(t, "ses_ci", listentry.List{Topics: []string{"notifications.dispatch.issue.INFRA.INFRA-1", widgetsCI}})
 	lists.store(t, "ses_wide", listentry.List{Topics: []string{everyWidget}})
 	lists.open(t)
+	lists.holds(t, "a list from before the start", following("ses_ci", widgetsCI))
 	lists.follows(t, "a list from before the start", true, widgetsJob)
 	lists.follows(t, "a list from before the start", false, widgetsConflict)
 	lists.store(t, "ses_pull", listentry.List{Topics: []string{widgetsPull, everyWidget}})
@@ -238,9 +276,9 @@ func TestAListThatCannotBeDecodedCountsAsFollowingEachTopicUntilTheLogDropsIt(t 
 	}
 	lists.clock.AwaitArmedAt(t, "the check of each minute", lists.clock.Now().Add(time.Minute))
 	lists.clock.Advance(time.Minute)
-	testwait.Until(t, "the list to be forgotten once the log dropped it", func() (error, bool) {
-		followed, err := lists.known.Follows(t.Context(), widgetsJob)
-		return err, err == nil && !followed
+	testwait.Until(t, "the list to be forgotten once the log dropped it", func() (followed, forgotten bool) {
+		followed = lists.known.Follows(t.Context(), widgetsJob)
+		return followed, !followed
 	})
 }
 
@@ -249,32 +287,81 @@ func TestNoAnswerLacksAListThatIsNotReadYet(t *testing.T) {
 	lists := newSessionLists(t)
 	lists.open(t)
 	lists.holds(t, "no list")
+	comparison := lists.clock.Now().Add(time.Minute)
+	lists.clock.AwaitArmedAt(t, "the pause after the first comparison", comparison)
 	lists.pauseReader(t)
 	lists.store(t, "ses_late", listentry.List{Topics: []string{widgetsCI, widgetsPull}})
-	for name, ask := range map[string]func(context.Context) (any, error){
-		"Follows":   func(ctx context.Context) (any, error) { return lists.known.Follows(ctx, widgetsJob) },
-		"Following": func(ctx context.Context) (any, error) { return lists.known.Following(ctx, widgetsConflict) },
-		"List":      func(ctx context.Context) (any, error) { return lists.known.List(ctx) },
-	} {
+	for name, settles := range lists.questions() {
 		lists.known.change(func() {})
-		answered := make(chan error, 1)
-		go func() {
-			_, err := ask(t.Context())
-			answered <- err
-		}()
+		answered := make(chan bool, 1)
+		go func() { answered <- settles(t.Context()) }()
 		awaitQuestion(t, lists, name, answered)
 		lists.clock.Advance(time.Second)
-		if err := testwait.Receive(t, name+" to answer", answered); !errors.Is(err, ErrListsBehind) {
-			t.Fatalf("%s answered with %v beside a list that is not read, want ErrListsBehind", name, err)
+		if testwait.Receive(t, name+" to answer", answered) {
+			t.Fatalf("%s answered as if each list was read, beside one that is not", name)
 		}
 	}
-	before, _ := lists.reading()
-	testwait.Until(t, "a new reading in place of the one that stands still", func() (uint64, bool) {
-		lists.clock.Advance(10 * time.Second)
-		begun, place := lists.reading()
-		return place, begun != nil && begun != before
-	})
+	for _, next := range []struct {
+		name  string
+		pause time.Duration
+	}{
+		{"the pause after a comparison that waited in vain", time.Minute},
+		{"the pause before the new reading", time.Second},
+	} {
+		lists.known.change(func() {})
+		lists.clock.Advance(comparison.Sub(lists.clock.Now()))
+		awaitQuestion(t, lists, "the comparison", nil)
+		lists.clock.Advance(time.Second)
+		comparison = lists.clock.Now().Add(next.pause)
+		lists.clock.AwaitArmedAt(t, next.name, comparison)
+	}
+	lists.clock.Advance(time.Second)
 	lists.holds(t, "the list is read", following("ses_late", widgetsCI, widgetsPull))
+}
+
+func TestNoAnswerComesFromTheReadingAfterTheProvenOne(t *testing.T) {
+	t.Parallel()
+	lists := newSessionLists(t)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+	lists.open(t)
+	for name, settles := range lists.questions() {
+		lists.holds(t, "before "+name, following("ses_a", widgetsPull))
+		lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
+		proven, _ := lists.reading()
+		next := &listReading{log: proven.log, end: func(error) {}, compared: true}
+		lists.known.clock = clockWithEnd{lists.clock, func() {
+			lists.known.change(func() { lists.known.reading = next })
+			proven.end(errors.New("the reading broke"))
+		}}
+		if settles(t.Context()) {
+			t.Fatalf("%s answered from the reading after the one that showed it each list", name)
+		}
+		lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+		lists.known.clock = lists.clock
+		lists.clock.Advance(time.Second)
+		testwait.Until(t, "the new reading", func() (place uint64, begun bool) {
+			reading, place := lists.reading()
+			return place, reading != next
+		})
+	}
+}
+
+func TestALogThatLostItsNewestListIsReadAnewBeforeANo(t *testing.T) {
+	t.Parallel()
+	lists := newSessionLists(t)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	lists.store(t, "ses_a", listentry.List{})
+	lists.open(t)
+	lists.holds(t, "the newest list names no topic")
+	lists.follows(t, "the newest list names no topic", false, widgetsJob)
+	lists.loseNewest(t)
+	if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
+		t.Fatal(err)
+	}
+	lists.follows(t, "the log lost that list and grew on", true, widgetsJob)
+	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+	lists.clock.Advance(time.Second)
+	lists.holds(t, "the list before it is the newest again", following("ses_a", widgetsCI))
 }
 
 func TestAListThatTheReaderPassesOverCountsAsFollowingEachTopic(t *testing.T) {
@@ -285,26 +372,17 @@ func TestAListThatTheReaderPassesOverCountsAsFollowingEachTopic(t *testing.T) {
 	lists.holds(t, "an earlier list", following("ses_passed", widgetsPull))
 	reader := lists.pauseReader(t)
 	lists.store(t, "ses_passed", listentry.List{Topics: []string{widgetsCI}})
-	log, err := lists.js.Stream(testwait.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
 	lists.known.change(func() {})
-	answered := make(chan string, 1)
-	go func() {
-		followed, err := lists.known.Follows(t.Context(), widgetsJob)
-		answered <- fmt.Sprintf("%t, %v", followed, err)
-	}()
+	answered := make(chan bool, 1)
+	go func() { answered <- lists.known.Follows(t.Context(), widgetsJob) }()
 	awaitQuestion(t, lists, "Follows", answered)
-	if err := log.DeleteMsg(testwait.Context(t), log.CachedInfo().State.LastSeq); err != nil {
-		t.Fatal(err)
-	}
+	lists.loseNewest(t)
 	lists.store(t, "ses_later", listentry.List{Topics: []string{widgetsPull}})
 	if _, err := lists.js.ResumeConsumer(testwait.Context(t), bus.Stream, reader); err != nil {
 		t.Fatal(err)
 	}
-	if got := testwait.Receive(t, "Follows to answer", answered); got != "true, <nil>" {
-		t.Fatalf("a session follows the topic of a list that the reader passed over: %s, want true", got)
+	if !testwait.Receive(t, "Follows to answer", answered) {
+		t.Fatal("no session follows the topic of a list that the reader passed over, want that one may")
 	}
 	lists.holds(t, "a list that the reader passed over", following("ses_later", widgetsPull))
 	if got := strings.Count(lists.said.String(), "ses_passed"); got != 1 {
@@ -318,6 +396,9 @@ func TestAListThatTheReaderPassesOverCountsAsFollowingEachTopic(t *testing.T) {
 func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	t.Parallel()
 	lists := newSessionLists(t)
+	for session := range 2 * listsInOnePull {
+		lists.store(t, fmt.Sprintf("ses_%d", session), listentry.List{})
+	}
 	lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
 	damaged := lists.store(t, "ses_damaged", listentry.List{Topics: []string{everyWidget}})
 	if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
@@ -327,7 +408,7 @@ func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	lists.holds(t, "each list is read", following("ses_read", widgetsPull))
 	lists.follows(t, "each list is read", false, widgetsJob)
 
-	before, _ := lists.reading()
+	before, place := lists.reading()
 	lists.server.FlipStored(t, bus.Stream, damaged)
 	lists.operate(t, lists.server.AdminURL)
 	lists.follows(t, "the newest list cannot be read", true, widgetsJob)
@@ -337,16 +418,20 @@ func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 
 	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
 	lists.clock.Advance(time.Second)
-	testwait.Until(t, "the list before the damaged one to be read anew", func() (uint64, bool) {
-		begun, place := lists.reading()
-		return place, begun != nil && begun != before && place == 1
+	testwait.Until(t, "each list before the damaged one to be read anew", func() (uint64, bool) {
+		begun, reached := lists.reading()
+		return reached, begun != nil && begun != before && reached == place-1
 	})
 	lists.store(t, "ses_later", listentry.List{})
 	lists.holds(t, "a readable list after the damaged one", following("ses_read", widgetsPull))
 	lists.follows(t, "a readable list after the damaged one", true, widgetsJob)
-	lists.clock.AwaitArmedAt(t, "the next comparison", lists.clock.Now().Add(time.Minute))
-	if got := strings.Count(lists.said.String(), "ses_damaged"); got != 1 {
-		t.Fatalf("the index named the session of the damaged list %d times, want once:\n%s", got, &lists.said)
+	lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
+	for range 2 {
+		lists.clock.Advance(time.Minute)
+		lists.clock.AwaitArmedAt(t, "the pause after a further comparison", lists.clock.Now().Add(time.Minute))
+	}
+	if got := strings.Count(lists.said.String(), "session_id="); got != 1 || !strings.Contains(lists.said.String(), "session_id=ses_damaged") {
+		t.Fatalf("the index named a session %d times, want ses_damaged once and no other:\n%s", got, &lists.said)
 	}
 	lists.store(t, "ses_damaged", listentry.List{})
 	lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))
@@ -420,6 +505,11 @@ func TestAnIndexThatCannotBeginToReadSaysWhyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	lists.open(t)
+	answered := make(chan bool, 1)
+	go func() { answered <- lists.known.Follows(t.Context(), widgetsJob) }()
+	if !testwait.Receive(t, "Follows to answer at once while no list is read", answered) {
+		t.Fatal("no session follows a topic before any list was read, want that one may")
+	}
 	requireSaid("the first attempt without a log", 1)
 	requireSaid("the second attempt without a log", 1)
 	lists.clock.AwaitArmedAt(t, "the pause after the third attempt", lists.clock.Now().Add(time.Second))

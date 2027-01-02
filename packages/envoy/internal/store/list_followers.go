@@ -31,32 +31,27 @@ const (
 	listComparePause = time.Minute
 )
 
-// ErrListsBehind says that the index cannot show within its second that it holds the newest list of the log. So
-// it says nothing, where "nobody" could be wrong.
+// ErrListsBehind says that the index cannot show within its second that it holds the newest list of the log, so it
+// names no follower.
 var ErrListsBehind = errors.New("the session lists in the log are not all read yet")
-
-var (
-	errListReaderBehind = fmt.Errorf("%w: the reader has not brought the newest one", ErrListsBehind)
-	errNewestListUnread = fmt.Errorf("%w: the log's leader does not give the newest one", ErrListsBehind)
-)
 
 // ListFollowers knows who follows CI events (contracts.IsGithubCIKindSubject) and single pull requests
 // (mergestate.NamesPullRequest) by the newest list that a session has in the log, and keeps no other topic.
 // The topics that a handover repeats do not count: its successor's own list states them. Those of a list that a
 // move ended still count for Follows, since the session's row can lack them until the move is done. It can name
-// a follower too many. While it cannot read a session's newest list, each topic counts as followed.
+// a follower too many. While it cannot show that it has read each session's newest list, each topic counts as
+// followed.
 type ListFollowers struct {
 	client *bus.Client
 	clock  clock.Clock
 	logger *slog.Logger
 
-	mu           sync.Mutex
-	index        *subjectIndex
-	lists        map[string]keptList
-	unread       map[string]struct{}
-	newestUnread bool
-	reading      *listReading
-	changed      chan struct{}
+	mu      sync.Mutex
+	index   *subjectIndex
+	lists   map[string]keptList
+	unread  map[string]struct{}
+	reading *listReading
+	changed chan struct{}
 }
 
 type keptList struct {
@@ -67,11 +62,16 @@ type keptList struct {
 }
 
 type listReading struct {
-	log     logIdentity
-	end     context.CancelCauseFunc
-	whole   bool
-	reached uint64
-	seen    uint64
+	log      logIdentity
+	end      context.CancelCauseFunc
+	compared bool
+	reached  uint64
+	seen     uint64
+}
+
+type newestList struct {
+	first          uint64
+	behind, unread bool
 }
 
 type logIdentity struct {
@@ -80,7 +80,7 @@ type logIdentity struct {
 }
 
 // OpenListFollowers reads the newest list of each session and then each new one, until ctx ends. It returns
-// at once, so the first answers can wait for that reading. After a break, and where the log was replaced or went
+// at once, so Following and List can wait for that reading. After a break, and where the log was replaced or went
 // back, it reads them all anew, and then forgets each session whose list the log no longer gave it.
 func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock, logger *slog.Logger) *ListFollowers {
 	f := &ListFollowers{
@@ -91,19 +91,17 @@ func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock,
 	return f
 }
 
-// Follows answers whether a session follows one of subjects. A yes can rest on a list that has changed since.
-// Before a no, the index holds the newest list that the log held when the question came, and where that takes
-// longer than a second the answer is ErrListsBehind. While the newest list of any session cannot be read, each
-// answer is yes.
-func (f *ListFollowers) Follows(ctx context.Context, subjects ...string) (bool, error) {
-	if f.anyFollows(subjects) {
-		return true, nil
+// Follows answers whether a session follows one of subjects. A yes can be wrong: it can rest on a list that has
+// changed since, and it is the answer wherever a no has no proof. A no has one: the index held the newest list that
+// the log held when the question came. For that proof it waits a second at most, and not at all while a reading of
+// all lists goes on or the newest list of a session cannot be read.
+func (f *ListFollowers) Follows(ctx context.Context, subjects ...string) bool {
+	if followed, _ := f.mayFollow(subjects); followed {
+		return true
 	}
-	err := f.catchUp(ctx)
-	if f.anyFollows(subjects) {
-		return true, nil
-	}
-	return false, err
+	proven, err := f.catchUp(ctx)
+	followed, by := f.mayFollow(subjects)
+	return err != nil || followed || by != proven
 }
 
 // Following returns each session that follows one of subjects, with the topics that are kept of its list, in the
@@ -124,11 +122,15 @@ func (f *ListFollowers) List(ctx context.Context) ([]Interest, error) {
 }
 
 func (f *ListFollowers) sessions(ctx context.Context, walk func(visit func(session string))) ([]Interest, error) {
-	if err := f.catchUp(ctx); err != nil {
+	proven, err := f.catchUp(ctx)
+	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.reading != proven {
+		return nil, fmt.Errorf("%w: a new reading took the place of the proven one", ErrListsBehind)
+	}
 	var following []Interest
 	walk(oncePerKey(func(session string) {
 		if list := f.lists[session]; len(list.topics) > 0 && !list.moved {
@@ -139,14 +141,14 @@ func (f *ListFollowers) sessions(ctx context.Context, walk func(visit func(sessi
 	return following, nil
 }
 
-func (f *ListFollowers) anyFollows(subjects []string) bool {
+func (f *ListFollowers) mayFollow(subjects []string) (found bool, by *listReading) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	found := f.newestUnread || len(f.unread) > 0
+	found = f.reading == nil || !f.reading.compared || len(f.unread) > 0
 	if !found {
 		f.match(subjects, func(string) { found = true })
 	}
-	return found
+	return found, f.reading
 }
 
 func (f *ListFollowers) match(subjects []string, visit func(session string)) {
@@ -233,8 +235,7 @@ func (f *ListFollowers) readLog(ctx context.Context) (logIdentity, jetstream.Str
 func (f *ListFollowers) apply(reading *listReading, session string, place uint64, body []byte) {
 	list, err := listentry.DecodeList(body)
 	if err != nil {
-		f.logger.Warn("listener cannot decode the newest list of a session, so it takes each CI event as followed",
-			slog.String("session_id", session), slog.Uint64("log_seq", place), slog.String("error", err.Error()))
+		f.warnUnread(session, fmt.Errorf("decode the one at %d: %w", place, err))
 	}
 	kind := (listentry.Entry{List: list}).Kind()
 	kept := keptList{place: place, moved: kind == listentry.MoveEnd, reading: reading}
@@ -254,7 +255,6 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 			f.index.set(session, Interest{Topics: kept.topics})
 		}
 		f.lists[session] = kept
-		f.newestUnread = false
 		reading.reached = place
 	})
 }
@@ -296,49 +296,55 @@ func (f *ListFollowers) await(ctx context.Context, reached func() bool) bool {
 	return true
 }
 
-func (f *ListFollowers) catchUp(ctx context.Context) error {
+func (f *ListFollowers) catchUp(ctx context.Context) (proven *listReading, err error) {
 	ctx, cancel := f.clock.WithTimeout(ctx, listCatchUpBound)
 	defer cancel()
 	var reading *listReading
 	if !f.await(ctx, func() bool {
 		reading = f.reading
-		return reading != nil && reading.whole
+		return reading != nil && reading.compared
 	}) {
-		return fmt.Errorf("%w: the first reading goes on", ErrListsBehind)
+		return nil, fmt.Errorf("%w: the first reading goes on", ErrListsBehind)
 	}
-	_, err := f.reach(ctx, reading)
-	return err
+	newest, err := f.reach(ctx, reading)
+	switch {
+	case err != nil:
+		return nil, err
+	case newest.unread:
+		return nil, fmt.Errorf("%w: the log's leader does not give the newest one", ErrListsBehind)
+	case newest.behind:
+		return nil, fmt.Errorf("%w: the reader has not brought the newest one", ErrListsBehind)
+	}
+	return reading, nil
 }
 
-func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (first uint64, err error) {
+func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (newestList, error) {
 	ctx = bus.ShareLeaderAsks(ctx)
-	var before uint64
-	f.change(func() { before = max(reading.seen, reading.reached) })
+	var seen, brought uint64
+	f.change(func() { seen, brought = max(reading.seen, reading.reached), reading.reached })
 	newest, err := bus.AskLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
 		return bus.LastValue(ctx, f.reads(), bus.Stream, everySessionList, "")
 	})
 	unread := errors.Is(err, bus.ErrUnreadableSubject)
 	if err != nil && newest.Seq == 0 && !unread {
-		return 0, fmt.Errorf("%w: ask for the newest one: %w", ErrListsBehind, err)
+		return newestList{}, fmt.Errorf("%w: ask for the newest one: %w", ErrListsBehind, err)
 	}
 	log, state, err := f.readLog(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("%w: read the identity of the log: %w", ErrListsBehind, err)
+		return newestList{}, fmt.Errorf("%w: read the identity of the log: %w", ErrListsBehind, err)
 	}
-	if log != reading.log || state.LastSeq < before {
+	lost := !unread && newest.Seq < brought && brought >= state.FirstSeq
+	if log != reading.log || state.LastSeq < seen || lost {
 		err := errors.New("the log was replaced or went back")
 		f.abandon(reading, err)
-		return 0, fmt.Errorf("%w: %w", ErrListsBehind, err)
+		return newestList{}, fmt.Errorf("%w: %w", ErrListsBehind, err)
 	}
-	f.change(func() {
-		reading.seen = max(reading.seen, state.LastSeq)
-		f.newestUnread = unread
-	})
+	f.change(func() { reading.seen = max(reading.seen, state.LastSeq) })
 	if unread {
-		return state.FirstSeq, errNewestListUnread
+		return newestList{first: state.FirstSeq, unread: true}, nil
 	}
 	if !f.await(ctx, func() bool { return reading.reached >= newest.Seq }) {
-		return state.FirstSeq, fmt.Errorf("%w, at %d", errListReaderBehind, newest.Seq)
+		return newestList{first: state.FirstSeq, behind: true}, nil
 	}
 	session := strings.TrimPrefix(newest.Subject, native.SessionListPrefix)
 	var passed bool
@@ -350,10 +356,9 @@ func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (first 
 		}
 	})
 	if passed {
-		f.logger.Warn("listener did not get the newest list of a session, so it takes each CI event as followed",
-			slog.String("session_id", session), slog.Uint64("log_seq", newest.Seq))
+		f.warnUnread(session, fmt.Errorf("the reader passed over the one at %d", newest.Seq))
 	}
-	return state.FirstSeq, nil
+	return newestList{first: state.FirstSeq}, nil
 }
 
 func (f *ListFollowers) abandon(reading *listReading, cause error) {
@@ -366,33 +371,33 @@ func (f *ListFollowers) abandon(reading *listReading, cause error) {
 }
 
 func (f *ListFollowers) watch(ctx context.Context, reading *listReading) {
-	f.within(ctx, func(ctx context.Context) { _, _ = f.reach(ctx, reading) })
-	said, behind, stood := false, false, uint64(0)
+	var lacked map[string]bool
+	behind, stood := false, uint64(0)
 	for {
-		var missing []string
-		var err error
-		f.within(ctx, func(ctx context.Context) { missing, err = f.compare(ctx, reading) })
-		var whole bool
+		asking, cancel := f.clock.WithTimeout(ctx, listCatchUpBound)
+		missing, newest, err := f.compare(asking, reading)
+		cancel()
+		var compared bool
 		var place uint64
-		f.change(func() { whole, place = reading.whole, reading.reached })
-		switch {
-		case errors.Is(err, errListReaderBehind):
-			if behind && place == stood {
-				f.abandon(reading, err)
+		f.change(func() { compared, place = reading.compared, reading.reached })
+		if err == nil {
+			if newest.behind && behind && place == stood {
+				f.abandon(reading, fmt.Errorf("the reader brought no list after the one at %d", place))
 				return
 			}
-			behind, stood = true, place
-		case err == nil || errors.Is(err, errNewestListUnread):
-			behind = false
-			unread := len(missing) > 0 || err != nil
-			if unread && !said {
-				f.logger.Warn("listener does not get each session list that the log's leader names, so it takes each CI event as followed",
-					slog.Int("lists", len(missing)), slog.Any("session_ids", missing[:min(len(missing), 10)]))
+			behind, stood = newest.behind, place
+			still := make(map[string]bool, len(missing))
+			for _, session := range missing {
+				named, again := lacked[session]
+				if again && !named {
+					f.warnUnread(session, errors.New("the log's leader names a list of it, and the reader does not bring it"))
+				}
+				still[session] = again
 			}
-			said = unread
+			lacked = still
 		}
 		pause := listComparePause
-		if !whole {
+		if !compared {
 			pause = listReadPause
 		}
 		if f.clock.Sleep(ctx, pause) != nil {
@@ -401,30 +406,23 @@ func (f *ListFollowers) watch(ctx context.Context, reading *listReading) {
 	}
 }
 
-func (f *ListFollowers) within(ctx context.Context, ask func(ctx context.Context)) {
-	ctx, cancel := f.clock.WithTimeout(ctx, listCatchUpBound)
-	defer cancel()
-	ask(ctx)
-}
-
-func (f *ListFollowers) compare(ctx context.Context, reading *listReading) (missing []string, err error) {
+func (f *ListFollowers) compare(ctx context.Context, reading *listReading) (missing []string, newest newestList, err error) {
 	ctx = bus.ShareLeaderAsks(ctx)
 	named, err := bus.AskLeader(ctx, func(ctx context.Context) ([]string, error) {
 		return bus.ListSubjects(ctx, f.reads(), bus.Stream, everySessionList)
 	})
 	if err != nil {
-		return nil, err
+		return nil, newestList{}, err
 	}
-	first, err := f.reach(ctx, reading)
-	if err != nil && !errors.Is(err, errListReaderBehind) && !errors.Is(err, errNewestListUnread) {
-		return nil, err
+	if newest, err = f.reach(ctx, reading); err != nil {
+		return nil, newestList{}, err
 	}
 	f.change(func() {
 		if f.reading != reading {
 			return
 		}
 		for session, list := range f.lists {
-			if list.reading != reading || list.place < first {
+			if list.reading != reading || list.place < newest.first {
 				f.forget(session)
 			}
 		}
@@ -440,7 +438,12 @@ func (f *ListFollowers) compare(ctx context.Context, reading *listReading) (miss
 				missing = append(missing, session)
 			}
 		}
-		reading.whole = true
+		reading.compared = true
 	})
-	return missing, err
+	return missing, newest, nil
+}
+
+func (f *ListFollowers) warnUnread(session string, why error) {
+	f.logger.Warn("listener cannot read the newest list of a session, so it takes each CI event as followed, and no answer about who follows names the session",
+		slog.String("session_id", session), slog.String("error", why.Error()))
 }
