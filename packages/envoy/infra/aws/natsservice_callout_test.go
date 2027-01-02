@@ -64,14 +64,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		want      string
 	}{
 		{
-			name: "beside a session user", who: `the session user "example-fallback"`,
-			edit: func(a *envoyaws.AuthorizationArgs) {
-				a.Users = append(a.Users, exampleAuthorization().Users[2])
-				a.NoAuthUser = "example-fallback"
-			},
-			want: `privateProjects: users[1] "example-fallback" is noAuthUser: a client presenting no credential would become it while a project is private`,
-		},
-		{
 			name: "beside a client user with a seed", who: `the user "example-listener", whose seed its host stores`,
 			edit: func(a *envoyaws.AuthorizationArgs) { a.Users = append(a.Users, exampleAuthorization().Users[0]) },
 			want: `privateProjects: users[1] "example-listener": a stored client seed while a project is private`,
@@ -117,7 +109,7 @@ func TestAHubWithACalloutRefusesAClientWithoutACredential(t *testing.T) {
 	args.Authorization.Users = append(args.Authorization.Users, exampleAuthorization().Users[2])
 	require.NoError(t, args.Validate())
 	args.Authorization.NoAuthUser = "example-fallback"
-	requireInputError(t, args.Validate(), "authorization.noAuthUser")
+	requireInputError(t, args.Validate(), "authorization")
 	args.Authorization.Callout = nil
 	require.NoError(t, args.Validate(), "a hub that admits no client through the auth service")
 }

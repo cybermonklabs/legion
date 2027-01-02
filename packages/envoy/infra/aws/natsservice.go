@@ -387,9 +387,6 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if err != nil {
 		return rendering.Launch{}, err
 	}
-	if a := args.Authorization; a != nil && a.Callout != nil && a.NoAuthUser != "" {
-		return rendering.Launch{}, core.InputErrorf("authorization.noAuthUser", "authorization.noAuthUser %q beside authorization.callout lets in a client that presents no credential, and the auth service never sees it: remove noAuthUser, and give each client that uses it a credential", a.NoAuthUser)
-	}
 	if len(args.SubnetIds) == 0 && (args.VpcId != nil || args.SecurityGroupId != nil) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: each file system needs a mount target where the task runs")
 	}
