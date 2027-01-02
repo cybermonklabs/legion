@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -2685,7 +2685,7 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 		"clientToken":   config.ClientToken,
 		"site":          config.Site,
 		"env":           config.Env,
-		"proxy":         "/api/v2/rum/forward",
+		"proxy":         "/api/internal/rum/forward",
 	}
 	if full.Code != http.StatusOK || etag == plain.Header().Get("ETag") || !opened || !closed ||
 		before+after != index || strings.ContainsAny(data, `<>&`+"\u2028\u2029") ||

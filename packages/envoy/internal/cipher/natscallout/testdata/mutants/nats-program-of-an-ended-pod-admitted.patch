@@ -1,0 +1,14 @@
+# nats-program-of-an-ended-pod-admitted: a program is let in though the operator has ended its pod or its account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/an_ended_pod_or_account
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -89,7 +89,7 @@
+ 		return Decision{}, err
+ 	}
+ 	ended, unread := serviceEnded(ctx, deps, caller)
+-	if ended {
++	if ended && false {
+ 		return Decision{}, refuse(labelServiceEnded, serviceEndedReason)
+ 	}
+ 	if unread != nil {
