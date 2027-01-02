@@ -103,7 +103,7 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
 
-`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than a third of the batch's duration, so a `duty` above 0.75 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
@@ -111,6 +111,7 @@ So with both running at their defaults, they can spend up to half of the time in
 Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
 Run one at a time where the database has little room.
 A batch gives way to the migrations.
+The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.

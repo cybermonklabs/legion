@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "asks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "milestones": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "milestones",
+    "issues"
+  ],
+  "type": "object"
+}
