@@ -135,7 +135,7 @@ func closureStatements(t *testing.T, ctx context.Context, issue linkedIntoIssue)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	references, err := refs.Closure(ctx, recorded, apitest.RecordedReader(t, tx, linkedIntoReader), issue.key, text.Origins{}, nil)
+	references, err := refs.Closure(ctx, recorded, apitest.RecordedReader(t, tx, linkedIntoReader), issue.key, text.Origins{})
 	if err != nil {
 		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)
 	}

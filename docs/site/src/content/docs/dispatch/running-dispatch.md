@@ -66,10 +66,6 @@ The `worker` role runs both the merge window reconcile and the evaluator when `D
 The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process's roles open.
 [Roles](#roles), under Running more than one copy, says what each role serves and which pools it opens, with each pool's default and floor.
 
-`DISPATCH_EDITOR_CODE` chooses the code that a process reads and writes Markdown with: `off`, the default, is the server's Go code, and `on` is the document editor's own code.
-A process reads the setting once, at its start, so a change takes a restart and no new build.
-A build that does not hold the editor's code refuses to start with `on`, and `config check`, `migrate` and `stored-order` refuse it too.
-
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.

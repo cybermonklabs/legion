@@ -129,7 +129,7 @@ func edgeStatementLines(t *testing.T, ctx context.Context, q BatchQueryer, who m
 func closureStatementLines(t *testing.T, ctx context.Context, pool *store.Pool, who model.Actor, issue string) (out, in []string) {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: pool}
-	if _, err := Closure(ctx, recorder, who, issue, text.Origins{}, nil); err != nil {
+	if _, err := Closure(ctx, recorder, who, issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s for %s: %v", issue, who.ID, err)
 	}
 	lines := func(marker string) []string {
@@ -235,7 +235,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		for _, edge := range edges {
 			t.Errorf("the edges out of X list %s to %s %s for bob, whose every far end is one he may not read", edge.Kind, edge.Node.Kind, edge.Node.ID)
 		}
-		references, err := Closure(ctx, pool, accessOutsider, accessIssue, text.Origins{}, nil)
+		references, err := Closure(ctx, pool, accessOutsider, accessIssue, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the references of X for bob: %v", err)
 		}
@@ -470,7 +470,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			t.Fatalf("read the edges of %+v for bob: %v", query, err)
 		}
 	}
-	if _, err := Closure(ctx, recorder, accessOutsider, accessIssue, text.Origins{}, nil); err != nil {
+	if _, err := Closure(ctx, recorder, accessOutsider, accessIssue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of X for bob: %v", err)
 	}
 	for _, kindCase := range nodeAccessCases() {

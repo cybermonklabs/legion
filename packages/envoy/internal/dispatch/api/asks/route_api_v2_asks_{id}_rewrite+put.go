@@ -52,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, core.DocumentServiceDownRefusal, core.ValuePastBoundRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, core.ValuePastBoundRefusal,
 			core.ValueInvalidRefusal, core.AskMissingRefusal,
 		},
 	}

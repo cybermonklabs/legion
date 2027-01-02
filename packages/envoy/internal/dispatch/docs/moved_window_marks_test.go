@@ -295,7 +295,7 @@ func deleteMovedComment(ctx context.Context, tx pgx.Tx, id string) error {
 		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id); err != nil {
 		return err
 	}
-	if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, id, "", testOrigins, time.Now(), nil, nil); err != nil {
+	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, "", testOrigins, time.Now(), nil, nil); err != nil {
 		return err
 	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return refs.TombstoneItem(b, refs.ItemComment, id) })

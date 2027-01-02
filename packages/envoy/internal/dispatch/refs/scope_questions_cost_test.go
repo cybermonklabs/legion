@@ -42,10 +42,10 @@ func TestTheOptionsOfOneAskStayQuickAgainstManyQuestions(t *testing.T) {
 		t.Parallel()
 		change := ScopeChange{changed: questions}
 		within(t, func() {
-			if reached, err := change.reachesAny(t.Context(), nil, texts, text.Origins{}); err != nil || reached {
+			if change.reachesAny(texts, text.Origins{}) {
 				t.Error("no option names a changed question, and the answer is yes")
 			}
-			if reached, err := change.reachesAny(t.Context(), nil, append(texts[:len(texts):len(texts)], "#q499"), text.Origins{}); err != nil || !reached {
+			if !change.reachesAny(append(texts[:len(texts):len(texts)], "#q499"), text.Origins{}) {
 				t.Error("the last option names a changed question, and the answer is no")
 			}
 		})
@@ -55,9 +55,9 @@ func TestTheOptionsOfOneAskStayQuickAgainstManyQuestions(t *testing.T) {
 		reader := &Reader{kind: string(ItemAsk), source: &sourceReads{asked: true, questions: questions}}
 		linked := append(parts[:len(parts):len(parts)], itemblocks.Block{Text: "#q498"}, itemblocks.Block{Type: AskAnswerPart, Text: "#q499"})
 		within(t, func() {
-			pairs, err := askPartPairs(linked, append(ids[:len(ids):len(ids)], "option", "answer"), AskText{}, reader, reader.writtenBy(model.Actor{Kind: "user", ID: "alice"}))
-			if err != nil || len(pairs) != 2 {
-				t.Errorf("the parts hold %d links (%v), want the option's and the answer's: %#v", len(pairs), err, pairs)
+			pairs := askPartPairs(linked, append(ids[:len(ids):len(ids)], "option", "answer"), AskText{}, reader, reader.writtenBy(model.Actor{Kind: "user", ID: "alice"}))
+			if len(pairs) != 2 {
+				t.Errorf("the parts hold %d links, want the option's and the answer's: %#v", len(pairs), pairs)
 			}
 		})
 	})

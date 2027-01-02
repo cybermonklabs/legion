@@ -231,7 +231,6 @@ go_library(
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/docs/roomowner",
         "//packages/envoy/internal/dispatch/docs/roomwork",
-        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",

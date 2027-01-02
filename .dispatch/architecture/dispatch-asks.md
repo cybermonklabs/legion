@@ -7,7 +7,6 @@ depends_on:
   dispatch-agreements: build
   dispatch-api: build
   dispatch-asks-rows: build
-  dispatch-doctext: build
   dispatch-events: build
   dispatch-graph: build
   dispatch-issues: build

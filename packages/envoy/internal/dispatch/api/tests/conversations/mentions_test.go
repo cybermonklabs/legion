@@ -144,8 +144,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	lines := apiinbox.MyReplyLinesForTest{}
-	row, answered, err := apiinbox.ScanMyReplyRowForTest(t.Context(), stored.Row, lines)
+	row, answered, err := apiinbox.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}
@@ -157,9 +156,9 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		if err != nil {
 			t.Fatalf("read inbox.Read's answer for %s: %v", thread, err)
 		}
-		apiinbox.AnswerReplyForTest(&row.Reply, ask, lines)
+		apiinbox.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
 	}
-	return apiinbox.CutMyReplyRowForTest(t.Context(), row, lines, apitest.TestOrigins)
+	return row
 }
 
 func requireMentionNewest(t *testing.T, surface string, row displaymodel.MyReplyRow, thread, kind, line, author string, at time.Time, unreadCount int) {

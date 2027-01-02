@@ -197,7 +197,7 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 
 func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin, nil,
+	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
 		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
 	}
@@ -498,7 +498,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				comment.ID, saved).Scan(&editedAt); err != nil {
 				t.Fatalf("write the saved body: %v", err)
 			}
-			if _, err := refs.IndexItem(ctx, save, nil, refs.ItemComment, comment.ID, saved, apitest.TestOrigins, editedAt, nil, nil); err != nil {
+			if _, err := refs.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, apitest.TestOrigins, editedAt, nil, nil); err != nil {
 				t.Fatalf("index the saved body: %v", err)
 			}
 

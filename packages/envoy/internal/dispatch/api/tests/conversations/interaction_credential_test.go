@@ -222,7 +222,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	}
 	target := refs.Target{Kind: graphstore.KindInteraction, ID: run}
 	for _, reader := range []interactionCredential{alice, bob, cookie, shared} {
-		excerpted, err := refs.ExcerptedNodes(ctx, pool, apitest.RecordedReader(t, pool, reader.actor), []refs.Target{target}, text.Origins{}, nil)
+		excerpted, err := refs.ExcerptedNodes(ctx, pool, apitest.RecordedReader(t, pool, reader.actor), []refs.Target{target}, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the run's words as %s: %v", reader.name, err)
 		}

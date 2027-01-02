@@ -188,7 +188,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 
 	comment := f.createComment(t, issue.Key)
 	tx = begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, nil, refs.ItemComment, comment.ID)
+	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
 	must(t, err)
 	if !written {
 		t.Fatal("the block index did not write the comment's windows")

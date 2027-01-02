@@ -297,7 +297,7 @@ func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			teller, database, left := newTellerCase(t, mergebot.ModeStage)
 			left.Test = tc.input
-			if tc.name == "ask_path" && itemblocks.Check(t.Context(), nil, "body", "Files: "+tc.input) == nil {
+			if tc.name == "ask_path" && itemblocks.Check("body", "Files: "+tc.input) == nil {
 				t.Fatal("the unfenced control did not expose the injected ask")
 			}
 			if told, err := teller.Tell(t.Context(), left); err != nil || !told {
@@ -310,7 +310,7 @@ func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
 			if !strings.Contains(body, "Files:\n"+tc.fenced+"\nThe merge bot is in stage mode:") {
 				t.Errorf("path was not kept as sanitized code:\n%q", body)
 			}
-			if err := itemblocks.Check(t.Context(), nil, "body", body); err != nil {
+			if err := itemblocks.Check("body", body); err != nil {
 				t.Errorf("the real body validator refused the comment: %v", err)
 			}
 		})
@@ -328,7 +328,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 		{"long_fence_item", strings.Repeat("`", contracts.DispatchBlockUnits), "", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if itemblocks.Check(t.Context(), nil, "body", "Failed test: "+tc.input) == nil {
+			if itemblocks.Check("body", "Failed test: "+tc.input) == nil {
 				t.Fatal("the over-limit control was accepted")
 			}
 			teller, database, left := newTellerCase(t, mergebot.ModeStage)
@@ -343,7 +343,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
-			if err := itemblocks.Check(t.Context(), nil, "body", body); err != nil {
+			if err := itemblocks.Check("body", body); err != nil {
 				t.Errorf("the real body validator refused the bounded comment: %v", err)
 			}
 			_, code, opened := strings.Cut(body, "Failed test:\n```\n")
@@ -388,7 +388,7 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	if !strings.Contains(body, want) {
 		t.Fatalf("comment %q; want %q", body, want)
 	}
-	if err := itemblocks.Check(t.Context(), nil, "body", body); err != nil {
+	if err := itemblocks.Check("body", body); err != nil {
 		t.Errorf("the real body validator refused the comment: %v", err)
 	}
 	plain := left[0]

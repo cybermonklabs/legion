@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -84,7 +85,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	body = lineending.ToLF(body)
 	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
-	requested, err := s.validateBroadcastInput(r.Context(), body, delivery, sessionIDs)
+	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -146,11 +147,11 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
 
-func (s *Server) validateBroadcastInput(ctx context.Context, body, delivery string, sessionIDs []string) ([]string, error) {
+func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, core.Errorf(apicode.InvalidMessage, "message body is required")
 	}
-	if err := s.CheckBody(ctx, "body", body); err != nil {
+	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
 	if !listenerwire.IsDeliveryMode(delivery) {

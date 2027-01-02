@@ -113,6 +113,18 @@ func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
 	return doc, nil
 }
 
+func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
+	var starts []int
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, starts, nil
+}
+
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
@@ -441,6 +453,15 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 			starts[index] = offset + start
 		}
 		block = block.NextSibling()
+	}
+	return starts
+}
+
+func startsInMarkdown(starts []int, offsets markdownOffsets) []int {
+	if offsets.moves() {
+		for index := range starts {
+			offsets.inMarkdown(&starts[index])
+		}
 	}
 	return starts
 }

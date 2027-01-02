@@ -71,12 +71,9 @@ func (s *Server) PlanItemWrite(
 	}
 	var located []text.Located
 	if cites {
-		reader := refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.Deps.Origins, document).ReadingWith(s.Deps.Texts)
-		if located, err = reader.Read(body); err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
+		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.Deps.Origins, document).Mentions(body)
 	}
-	indexing, err := refs.PlanItemIndex(ctx, s.Deps.Texts, index, kind, itemID, body, s.Deps.Origins, at, located, carried)
+	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.Deps.Origins, at, located, carried)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

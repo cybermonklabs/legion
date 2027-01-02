@@ -29,11 +29,11 @@ func TestItemBlocksReadTheUTF16CasesAsAWriteRange(t *testing.T) {
 		}
 		counted[value] = true
 		atTheBound := strings.Repeat("a", contracts.DispatchBlockUnits-c.Units) + value
-		if err := Check(t.Context(), nil, "body", atTheBound); err != nil {
+		if err := Check("body", atTheBound); err != nil {
 			t.Errorf("Check(%q after %d of a) = %v; want nil, one block of %d units (units %d)", value, contracts.DispatchBlockUnits-c.Units, err, contracts.DispatchBlockUnits, c.Units)
 		}
 		var over *CapExceeded
-		if err := Check(t.Context(), nil, "body", "a"+atTheBound); !errors.As(err, &over) || over.Position != 1 || over.Units != contracts.DispatchBlockUnits+1 {
+		if err := Check("body", "a"+atTheBound); !errors.As(err, &over) || over.Position != 1 || over.Units != contracts.DispatchBlockUnits+1 {
 			t.Errorf("Check(%q after %d of a) = %v; want block 1 refused at %d units (units %d)", value, contracts.DispatchBlockUnits-c.Units+1, err, contracts.DispatchBlockUnits+1, c.Units)
 		}
 	}

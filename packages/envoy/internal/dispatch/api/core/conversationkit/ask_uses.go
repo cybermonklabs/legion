@@ -25,7 +25,7 @@ import (
 
 func (s *Server) AskUses() *asking.Asks {
 	return &asking.Asks{
-		Docs: s.Deps.Docs, Reads: s.AskReads(), Questions: s.questionSources(), Events: s.Deps.Events, Origins: s.Deps.Origins, Texts: s.Deps.Texts, Server: askServer{s.Server},
+		Docs: s.Deps.Docs, Reads: s.AskReads(), Questions: s.questionSources(), Events: s.Deps.Events, Origins: s.Deps.Origins, Server: askServer{s.Server},
 	}
 }
 

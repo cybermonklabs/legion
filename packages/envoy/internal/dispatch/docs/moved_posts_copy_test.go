@@ -4,7 +4,6 @@ package docs
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -94,14 +93,13 @@ func TestACopiedMessageKeepsTheBlocksItWasStoredWith(t *testing.T) {
 	ctx := context.Background()
 	database := openMovedPostsBase(t)
 	post := movedID(91)
-	const lead, last = "See #q1:\n| a |\n|---|\n| 1 |", "Done."
-	writeIndexedBaseMessage(t, database, post, lead+"\n\n"+last)
-	movedExec(t, database.Pool, `delete from message_blocks where message_id = $1 and block_id = 'b3'`, post)
-	for id, text := range map[string]string{"b1": lead, "b2": last} {
-		movedExec(t, database.Pool, `
-			update message_blocks set type = 'text', text_sha256 = encode(sha256(convert_to($3, 'UTF8')), 'hex')
-			where message_id = $1 and block_id = $2`, post, id, text)
-	}
+	const lead, table = "See #q1:", "| a |\n|---|\n| 1 |"
+	writeIndexedBaseMessage(t, database, post, lead+"\n"+table+"\n\nDone.")
+	movedExec(t, database.Pool, `update message_blocks set position = 2 where message_id = $1 and block_id = 'b2'`, post)
+	movedExec(t, database.Pool, `update message_blocks set text_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') where message_id = $1 and block_id = 'b1'`, post, lead)
+	movedExec(t, database.Pool, `
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+		values ($1::uuid, 'b3', 'message/' || $1::text || '#b3', 1, 'table', encode(sha256(convert_to($2, 'UTF8')), 'hex'), '| a |', now(), now())`, post, table)
 	blocks := func(kind string) string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -121,14 +119,7 @@ func TestACopiedMessageKeepsTheBlocksItWasStoredWith(t *testing.T) {
 	if got := blocks("comment"); got != want {
 		t.Errorf("the copy's blocks = %q, want the message's, %q", got, want)
 	}
-	var texts []string
-	if err := database.Pool.QueryRow(ctx, `select array_agg(text order by block_id) from comment_block_texts where comment_id = $1`, post).Scan(&texts); err != nil {
-		t.Fatalf("read the recorded texts of the copy's blocks: %v", err)
-	}
-	if !slices.Equal(texts, []string{lead, last}) {
-		t.Errorf("the recorded texts of the copy's blocks = %q, want %q", texts, []string{lead, last})
-	}
-	if indexed, err := refs.ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, nil, "comment", post, testOrigins, refs.ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
+	if indexed, err := refs.ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", post, testOrigins, refs.ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
 		t.Fatalf("index the copy again = %v (%v), want it indexed", indexed, err)
 	}
 	if got := blocks("comment"); got != want {

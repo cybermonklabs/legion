@@ -11,7 +11,6 @@ depends_on:
   dispatch-deploys: build
   dispatch-docs: build
   dispatch-documents: build
-  dispatch-doctext: build
   dispatch-events: build
   dispatch-github: build
   dispatch-going: build

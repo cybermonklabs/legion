@@ -1897,12 +1897,12 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	run := issues.NewStatusChangeRunForTest(issues.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &core.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
 	all := append(slices.Clone(issues.StatusChangeRunResumedForTest(run).Moved), issues.StatusChangeRunMovedForTest(run)...)
 	body := issues.StatusChangeRunNamedCommentForTest(run)
-	if err := itemblocks.Check(t.Context(), nil, "body", body); err != nil {
+	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
-	blocks, err := itemblocks.Split(t.Context(), nil, body)
-	if err != nil || len(blocks) != 2 {
-		t.Fatalf("the comment is %d blocks, %v, want a paragraph and a list", len(blocks), err)
+	blocks := itemblocks.Split(body)
+	if len(blocks) != 2 {
+		t.Fatalf("the comment is %d blocks, want a paragraph and a list", len(blocks))
 	}
 	want := "Dispatch changed the issues below, because alice's status change of " + named + " passed `include_children` and `unlink_children`. " + statusChangeRule
 	if blocks[0].Text != want {

@@ -19,8 +19,8 @@ func TestLoneCRFallbackStillNeedsTheBodyReaderCopy(t *testing.T) {
 		t.Fatal("line-feed reading must refuse the leaf directive")
 	}
 	var decision, lineFeedDecision *DecisionBlock
-	lineFeedErr := Check(t.Context(), nil, "body", strings.ReplaceAll(body, "\r", "\n"))
-	err = Check(t.Context(), nil, "body", body)
+	lineFeedErr := Check("body", strings.ReplaceAll(body, "\r", "\n"))
+	err = Check("body", body)
 	if !errors.As(lineFeedErr, &lineFeedDecision) || !errors.As(err, &decision) ||
 		decision.Position != lineFeedDecision.Position || decision.Type != lineFeedDecision.Type {
 		t.Fatalf("body check = %v, want the line-feed decision %v", err, lineFeedErr)

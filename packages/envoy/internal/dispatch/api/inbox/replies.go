@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -37,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -434,7 +432,6 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	counted := limit != nil && state != myRepliesStateDismissed
 	var replyRows, agentRows []displaymodel.MyReplyRow
-	lines := myReplyLines{}
 	var answered map[string]struct{}
 	var replyTotal, agentTotal int
 	if wantReply {
@@ -460,7 +457,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		pageQuery, replyArgs = withLabels(pageQuery, replyArgs, read.labels)
 		first.Queue(pageQuery, replyArgs...).Query(func(rows pgx.Rows) error {
 			var err error
-			replyRows, answered, err = scanMyReplyRows(ctx, rows, lines)
+			replyRows, answered, err = s.ScanMyReplyRows(ctx, rows)
 			return err
 		})
 		restorePlans()
@@ -479,7 +476,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		}
 		first.Queue(pageQuery, args...).Query(func(rows pgx.Rows) error {
 			var err error
-			agentRows, agentTotal, err = scanMyAgentRows(rows, counted, lines)
+			agentRows, agentTotal, err = s.ScanMyAgentRows(rows, counted)
 			return err
 		})
 	}
@@ -517,7 +514,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, lines, s.CheckInClock().Now())
+	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now())
 	var labels map[string][]string
 	if read.issueLabels {
 		labels = queueIssueLabels(&second, rows)
@@ -529,7 +526,6 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	lines.cutInto(ctx, s.Deps.Display.ForAnswer(), s.Deps.Origins, response.Rows)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
 		documentkit.RegisterApprovalGateTrees(reader, gate)
@@ -648,11 +644,11 @@ func myRepliesOrderOf(state string, row displaymodel.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-func scanMyReplyRows(ctx context.Context, rows pgx.Rows, lines myReplyLines) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
+func (s *Server) ScanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
 	read := []displaymodel.MyReplyRow{}
 	var answered map[string]struct{}
 	for rows.Next() {
-		row, answerWrite, err := scanMyReplyRow(ctx, rows, lines)
+		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.Deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -670,7 +666,7 @@ func scanMyReplyRows(ctx context.Context, rows pgx.Rows, lines myReplyLines) ([]
 	return read, answered, nil
 }
 
-func scanMyReplyRow(ctx context.Context, scanned pgx.Row, lines myReplyLines) (displaymodel.MyReplyRow, bool, error) {
+func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
 	var row displaymodel.MyReplyRow
 	var issueKey, issueTitle, project, slug, name, replyID, askType *string
 	var subject, body string
@@ -728,7 +724,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, lines myReplyLines) (d
 		}
 		subject = conversationkit.ShownCommentBody(ctx, *row.RootAuthor, subject)
 	}
-	row.SubjectPiece = lines.hold(row.ThreadID, subject, body)
+	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
 		var value model.Anchor
 		if err := model.DecodeAnchor(anchor, &value); err != nil {
@@ -736,12 +732,13 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, lines myReplyLines) (d
 		}
 		row.Anchor = &value
 	}
+	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
 	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil
 }
 
-func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, lines myReplyLines, now time.Time) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
+func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
 	var issueKeys, sessions []string
 	for index := range page {
 		row := &page[index]
@@ -752,7 +749,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
-	queueMyReplyAnswers(b, page, answered, lines)
+	queueMyReplyAnswers(b, page, answered, origins)
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(issueKeys) != 0 {
 		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
@@ -761,7 +758,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	return gates, delivery.QueueSessionTitles(b, sessions)
 }
 
-func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, lines myReplyLines) {
+func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, origins text.Origins) {
 	ids := []string{}
 	var rowOf map[string]*displaymodel.MyReplyRow
 	for i := range page {
@@ -781,7 +778,7 @@ func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered 
 			if err != nil {
 				return err
 			}
-			answerReply(&rowOf[ask.ID].Reply, ask, lines)
+			answerReply(&rowOf[ask.ID].Reply, ask, origins)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read the answers of my replies: %w", err)
@@ -843,40 +840,13 @@ func scanMyReplyAnswer(row pgx.Row) (asks.Ask, error) {
 	return asks.ReadAnswer(id, state, answer, nodeAnswer)
 }
 
-func answerReply(reply *displaymodel.MyReplyReply, ask asks.Ask, lines myReplyLines) {
+func answerReply(reply *displaymodel.MyReplyReply, ask asks.Ask, origins text.Origins) {
 	if ask.Answer == nil {
 		return
 	}
 	reply.Kind = "answer"
 	reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-	lines[ask.ID].reply = refs.FirstLineCut(ask.Answer.Line(), refs.FirstLineRunes)
-}
-
-type myReplyLines map[string]*struct{ subject, reply mentions.Cut }
-
-func (l myReplyLines) hold(thread, subject, reply string) (subjectPiece bool) {
-	held := &struct{ subject, reply mentions.Cut }{
-		subject: refs.FirstLineCut(subject, refs.FirstLineRunes), reply: refs.FirstLineCut(reply, refs.FirstLineRunes),
-	}
-	l[thread] = held
-	return held.subject.Piece
-}
-
-func (l myReplyLines) cutInto(ctx context.Context, reads *doctext.DisplayReads, origins text.Origins, pages ...[]displaymodel.MyReplyRow) {
-	var cuts []mentions.Cut
-	for _, rows := range pages {
-		for index := range rows {
-			held := l[rows[index].ThreadID]
-			cuts = append(cuts, held.subject, held.reply)
-		}
-	}
-	heads := reads.Heads(ctx, cuts, origins)
-	for _, rows := range pages {
-		for index := range rows {
-			rows[index].Subject, rows[index].Reply.FirstLine = heads[0], heads[1]
-			heads = heads[2:]
-		}
-	}
+	reply.FirstLine, _ = refs.FirstLine(ask.Answer.Line(), origins)
 }
 
 type threadReadInput struct {

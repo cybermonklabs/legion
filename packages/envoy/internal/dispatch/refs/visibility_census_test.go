@@ -305,11 +305,11 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	for _, kind := range nodeKinds {
 		family("kind "+kind, func(recorder *recordingQueryer, record recordCall) {
 			record("TargetNames", "TargetNames of kind "+kind, func() error {
-				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
+				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 				return err
 			})
 			record("TargetNodes", "TargetNodes of kind "+kind, func() error {
-				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
+				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 				return err
 			})
 			record("Node", "Node of kind "+kind, func() error {
@@ -348,11 +348,11 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			return err
 		})
 		record("ExcerptedNodes", "ExcerptedNodes of every kind at once", func() error {
-			_, err := ExcerptedNodes(ctx, recorder, who, everyKind, text.Origins{}, nil)
+			_, err := ExcerptedNodes(ctx, recorder, who, everyKind, text.Origins{})
 			return err
 		})
 		record("TargetNames", "TargetNames of every kind at once", func() error {
-			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{}, nil)
+			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{})
 			return err
 		})
 		record("BlockTexts", "BlockTexts of every kind at once", func() error {
@@ -362,7 +362,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("ReferencedBy", func(recorder *recordingQueryer, record recordCall) {
 		record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
-			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{}, nil)
+			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
 			return err
 		})
 	})
@@ -405,7 +405,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("Closure", func(recorder *recordingQueryer, record recordCall) {
 		record("Closure", "Closure of CORE-1", func() error {
-			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{}, nil)
+			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
 			return err
 		})
 	})
@@ -492,9 +492,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
 			batch := &pgx.Batch{}
 			var meta QuestionMapMeta
-			if err := QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta); err != nil {
-				return err
-			}
+			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
 			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
 				return err
 			}

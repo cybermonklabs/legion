@@ -780,7 +780,7 @@ func (s *Server) createBroadcastV2(w http.ResponseWriter, r *http.Request, recov
 func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, core.ValuePastBoundRefusal,
-		conversationkit.BodyDecisionBlockRefusal, core.DocumentServiceDownRefusal, core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
+		conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
 	}, more...)
 }
 

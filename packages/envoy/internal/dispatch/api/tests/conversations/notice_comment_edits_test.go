@@ -101,10 +101,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 			refusal: map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, blocks: 32769, units: len(sentence), editedOnce: true},
 	} {
 		units := 0
-		blocks, err := itemblocks.Split(t.Context(), nil, kind.stored)
-		if err != nil {
-			t.Fatal(err)
-		}
+		blocks := itemblocks.Split(kind.stored)
 		for _, block := range blocks {
 			units = max(units, text.Units16(block.Text))
 		}

@@ -111,7 +111,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `AdmittedCallerOf` (`internal/dispatch/api/core/sightkit/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
-    Compare `CheckBody` (`internal/dispatch/api/core/server.go`).
+    Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
 
   - A read that takes one review for the newest: can an older one come out?
     Compare `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`).

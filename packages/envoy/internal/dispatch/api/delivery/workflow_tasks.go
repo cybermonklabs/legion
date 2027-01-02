@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -23,7 +22,7 @@ func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer legi
 
 // noticeClosedTests tells the architect that Dispatch ended each tester's waiting report whose pull
 // requests closed without a merge. Settlement ends a report once, so it tells the architect once.
-func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, texts *doctext.Texts, issue string, tests []workflowstore.ClosedTest) ([]model.Event, error) {
+func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, tests []workflowstore.ClosedTest) ([]model.Event, error) {
 	if len(tests) == 0 {
 		return nil, nil
 	}
@@ -38,5 +37,5 @@ func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, te
 				"If the pull request reopens, its checks decide the report again. Otherwise give the test new inputs; on the same inputs it does not run again.",
 			test.Receipt, test.Task)})
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, texts, issue, legionkit.TaskWorkflowActor, notices)
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, notices)
 }

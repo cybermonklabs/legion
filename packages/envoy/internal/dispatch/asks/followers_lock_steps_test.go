@@ -106,7 +106,7 @@ func follow(ctx context.Context, tx pgx.Tx, ask string, who model.Actor, at time
 	if err != nil {
 		return Following{}, err
 	}
-	following, err := Follow(ctx, NewUnsent(writes, text.Origins{}, nil), lock, ask, who.ID, who, at)
+	following, err := Follow(ctx, NewUnsent(writes, text.Origins{}), lock, ask, who.ID, who, at)
 	if err != nil {
 		return Following{}, err
 	}
