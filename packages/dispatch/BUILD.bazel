@@ -124,6 +124,7 @@ filegroup(
     ) + [
         "//packages/cipher-client:srcs",
         "//packages/claude-envoy:reads_dispatch",
+        "//packages/contracts:dispatch_openapi_v2_document",
         "//packages/contracts:reads_dispatch_web",
         "//packages/contracts:srcs",
         "//packages/design:srcs",

@@ -309,7 +309,6 @@ filegroup(
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
         "fixtures/short-thumbprint.json",
-        ":dispatch_openapi_v2_document",
         ":files_fixtures_dispatch_api_all",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
