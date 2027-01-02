@@ -29,14 +29,15 @@ type Decided struct {
 
 // DecidedPartUnchecked reads every answer that the asks were given whose ids are in the text array ids, in no order.
 //
-// It names every type of events_ask_payload_id, since for two of them Postgres also reads all of events_issue_ask_turns.
+// A row policy keeps a condition on the payload out of every index, so dispatch_ask_event_keys finds the events. A request
+// gets those alone that its caller may see.
 func DecidedPartUnchecked(ids string, decided *[]Decided) Part {
 	return Part{
 		Select: `
 			with decided as materialized (
 				select e.id, e.type, e.payload, e.actor, e.created_at
 				from events e
-				where e.type in ('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved') and e.payload->>'id' = any(` + ids + `)
+				where e.id = any(array(select found.id from public.dispatch_ask_event_keys(` + ids + `) found))
 			)
 			` + rows.AnswerEvents(`e.id, e.payload->>'id' as ask_id, e.created_at, e.payload->'answer' as answer`, `decided e`, `true`),
 		Keep: func(row pgx.Row) error {
