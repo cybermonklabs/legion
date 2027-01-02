@@ -92,6 +92,7 @@ func input(t *testing.T, spec runtime.SpawnSpec) actorstart.Input {
 		OMPRules:        true,
 		Codex:           actorstart.Codex{BaseURL: "https://models.legion.example/v1", Model: "openai/gpt-5.5"},
 		ModelToken:      actorstart.ModelToken{Route: testTokenRoute, CAFile: testTokenCA},
+		OMPModels:       testOMPModels(t),
 	}
 	if spec.Role != claim.RoleController {
 		workspace, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
@@ -380,6 +381,11 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 		{"a secret named as the boot token file", runtime.BackendOmp, func(in *actorstart.Input) {
 			in.Spec.Secrets = map[string]string{"LEGION_BOOT_TOKEN": "x"}
 		}, "secret LEGION_BOOT_TOKEN is a file the start writes itself"},
+		{"a secret named as the model routes file", runtime.BackendOmp, func(in *actorstart.Input) {
+			in.Spec.Secrets = map[string]string{"omp-models.yml": "x"}
+		}, "secret omp-models.yml is a file the start writes itself"},
+		{"Oh My Pi model routes with no token route", runtime.BackendOmp, func(in *actorstart.Input) { in.ModelToken.Route = "" },
+			"its Oh My Pi model routes: the model gateway's token route"},
 		{"a fresh Claude Code start with no session", runtime.BackendClaude, func(in *actorstart.Input) { in.Session = "" }, "a fresh start needs the input's Session"},
 		{"a token route over http", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = "http://model-token.legion.example" }, "is not an https origin"},
 		{"a token route with a path", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = testTokenRoute + "/v1" }, "is not an https origin"},

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -58,7 +59,29 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	start := actorStartInput(cfg, block)
+	if start.OMPModels, err = readActorModelRoutes(block); err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: start, operators: operators}, nil
+}
+
+// readActorModelRoutes reads the operator's Oh My Pi model-routes file that the block names, which
+// each Oh My Pi start in an actor copies; none where the block names none, which config allows only
+// while no role runs Oh My Pi.
+func readActorModelRoutes(block *config.Actors) (actorstart.OMPModels, error) {
+	if block.ModelRoutesFile == "" {
+		return actorstart.OMPModels{}, nil
+	}
+	data, err := os.ReadFile(block.ModelRoutesFile)
+	if err != nil {
+		return actorstart.OMPModels{}, fmt.Errorf("runtime.actors.model_routes_file: %w", err)
+	}
+	models, err := actorstart.ParseOMPModels(data, block.Egress.ModelGateway.Origin())
+	if err != nil {
+		return actorstart.OMPModels{}, fmt.Errorf("runtime.actors.model_routes_file %s: %w", block.ModelRoutesFile, err)
+	}
+	return models, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the

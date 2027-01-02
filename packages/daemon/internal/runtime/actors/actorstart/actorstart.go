@@ -100,6 +100,10 @@ type Codex struct {
 //     NestedFiles), so that an Oh My Pi role gets the rules of package omprules, as in a pod.
 //   - Codex and ModelToken are a Codex role's. Codex.BaseURL is an https URL, since the actor's model
 //     token goes to it.
+//   - OMPModels is the operator's Oh My Pi model-routes file (config
+//     runtime.actors.model_routes_file). An Oh My Pi start with it writes its own models.yml from it
+//     at OMPModelsFile before Oh My Pi starts, with the ModelToken command as each provider's key;
+//     one with none writes no models.yml.
 type Input struct {
 	Spec                  runtime.SpawnSpec
 	Project               string
@@ -132,6 +136,7 @@ type Input struct {
 	OMPRules              bool
 	Codex                 Codex
 	ModelToken            ModelToken
+	OMPModels             OMPModels
 }
 
 const (
@@ -250,13 +255,16 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	s.env = s.environment()
 
 	var agent []string
+	ompExecutable := ""
 	claudeDir := ""
 	frame := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation,
 		Claim: string(spec.Claim), TaskScope: spec.TaskScope}
 	var claude claudeStart
 	switch runtime.Of(spec.Backend) {
 	case runtime.BackendOmp:
-		agent, err = s.ompArgv()
+		if agent, err = s.ompArgv(); err == nil {
+			ompExecutable = agent[0]
+		}
 	case runtime.BackendClaude:
 		claude, err = s.claude()
 		agent = claude.argv
@@ -284,6 +292,11 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		s.env = append(shimwire.WithoutEnv(s.env, settingsOverlays), settingsOverlays+"="+overlays)
 		if in.OMPRules {
 			maps.Copy(s.files, omprules.Files())
+		}
+		if in.OMPModels.document != nil {
+			if agent, err = s.withOMPModels(agent); err != nil {
+				return shimwire.LauncherStart{}, err
+			}
 		}
 	}
 	if arms != "" {
@@ -314,7 +327,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		}
 	}
 	if runtime.Of(spec.Backend) == runtime.BackendOmp {
-		frame.AgentExecutable = agent[0]
+		frame.AgentExecutable = ompExecutable
 		if frame.ResumeFile != "" {
 			frame.ResumeSessionID = spec.ResumeSessionID
 		}
@@ -390,7 +403,7 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("its claim %s names no slot", spec.Claim)
 	}
 	for _, name := range []string{bootTokenKey, runtime.SystemPromptFile, claudeMCPFile, runtime.OMPWorkerSettingsFile,
-		runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix} {
+		runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix, ompModelsStartFile} {
 		if _, taken := spec.Secrets[name]; taken {
 			return spec, fmt.Errorf("its secret %s is a file the start writes itself", name)
 		}
@@ -554,6 +567,27 @@ func (s *start) ompArgv() ([]string, error) {
 	}
 	return append(argv, "--mode", "rpc", "--append-system-prompt", s.promptPath()), nil
 }
+
+// withOMPModels writes the start's models.yml as a generation's file, with the model-gateway token
+// command as each provider's key and the start's own headers, and puts its install before agent,
+// Oh My Pi's argv.
+func (s *start) withOMPModels(agent []string) ([]string, error) {
+	key, err := ompModelKey(s.in.ModelToken)
+	if err != nil {
+		return nil, fmt.Errorf("its Oh My Pi model routes: %w", err)
+	}
+	models, err := s.in.OMPModels.StartFile(key, s.ompModelHeaders())
+	if err != nil {
+		return nil, fmt.Errorf("its Oh My Pi model routes: %w", err)
+	}
+	s.files[ompModelsStartFile] = models
+	return ompModelsArgv(s.dir+"/"+ompModelsStartFile, agent), nil
+}
+
+// ompModelHeaders are the request headers of the start's own, which its models.yml sets over each
+// provider's headers and over the headers of each model that names some, replacing a header of the
+// same name in any case: none yet.
+func (s *start) ompModelHeaders() map[string]string { return nil }
 
 func sessionIDFault(id string) string {
 	switch {

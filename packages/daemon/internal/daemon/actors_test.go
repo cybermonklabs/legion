@@ -168,6 +168,56 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	}
 }
 
+// The daemon reads the operator's Oh My Pi model-routes file at boot, which every Oh My Pi start in
+// an actor then writes as its own models.yml: a block that names the file gives each start its
+// routes, and the boot refuses a file that is missing or that routes a provider past the model
+// gateway, the one model host an actor's egress passes. A block that names no file, which config
+// allows only while no role runs Oh My Pi, gives the starts none.
+func TestTheDaemonReadsTheActorsModelRoutesAtBoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	routes := "providers:\n  anthropic:\n    baseUrl: https://model-gateway.legion.example\n    apiKey: '!cat /var/run/model-gateway-key/key'\n" +
+		"    models:\n      - {id: claude-fable-5}\n"
+	boot := func(file string) (actorReads, error) {
+		block := testActorsBlock()
+		block.Egress.ModelGateway = config.ActorEndpoint{Host: "model-gateway.legion.example", Port: 443}
+		block.ModelRoutesFile = file
+		return readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors, Actors: block}})
+	}
+	reads, err := boot(write("models.yml", routes))
+	if err != nil {
+		t.Fatalf("readActors of a block whose model routes reach the model gateway: %v", err)
+	}
+	written, err := reads.start.OMPModels.StartFile("!key", nil)
+	if err != nil || !strings.Contains(written, "baseUrl: https://model-gateway.legion.example\n") || !strings.Contains(written, "claude-fable-5") {
+		t.Fatalf("the starts' model routes write %q, %v; want the operator's providers", written, err)
+	}
+	for name, file := range map[string]string{
+		"a missing file":                filepath.Join(dir, "absent.yml"),
+		"a provider past the gateway":   write("public.yml", strings.Replace(routes, "model-gateway.legion.example", "api.anthropic.com", 1)),
+		"a file with no providers":      write("empty.yml", "equivalence: {}\n"),
+		"a provider that names no base": write("nobase.yml", strings.Replace(routes, "    baseUrl: https://model-gateway.legion.example\n", "", 1)),
+	} {
+		if _, err := boot(file); err == nil || !strings.Contains(err.Error(), "runtime.actors.model_routes_file") {
+			t.Errorf("%s: readActors = %v, want a refusal that names runtime.actors.model_routes_file", name, err)
+		}
+	}
+	reads, err = boot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reads.start.OMPModels.StartFile("!key", nil); err == nil {
+		t.Error("a block that names no model routes file gives the starts routes, want none")
+	}
+}
+
 const operatorsKubeconfig = `apiVersion: v1
 kind: Config
 clusters:
