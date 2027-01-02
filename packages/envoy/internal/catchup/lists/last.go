@@ -96,7 +96,7 @@ func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State,
 }
 
 func (k *Keeper) copied(ctx context.Context, store *stores.Store, session string) (bool, error) {
-	at, _, err := store.ReadListCopy(ctx, session)
+	at, _, err := store.ReadListCopyAgain(ctx, session)
 	if err != nil {
 		return false, k.failed(session, "the copy of the list was not read", err)
 	}

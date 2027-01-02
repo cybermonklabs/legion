@@ -32,6 +32,7 @@ go_library(
         "lockwait.go",
         "log.go",
         "meaning_vectors.go",
+        "merge_sources.go",
         "message_shapes.go",
         "migrate.go",
         "migration_deadline.go",
