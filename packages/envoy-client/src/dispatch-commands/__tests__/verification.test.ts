@@ -36,12 +36,12 @@ const decision = {
   missing: [{ kind: "attestation", detail: "task t1 step review has no attestation" }],
 };
 
-async function cli(answer: unknown = decision, status = 200, pr = "12") {
+async function cli(answer: unknown = decision, status = 200, pr = "12", more: string[] = []) {
   const root = directory();
   const requests: string[] = [];
   let output = "";
   const code = await runDispatchCli(
-    ["verification", "--repo", "acme/widgets", "--pr", pr],
+    ["verification", "--repo", "acme/widgets", "--pr", pr, ...more],
     {
       HOME: root,
       DISPATCH_STATE_DIR: root,
@@ -80,6 +80,7 @@ test("dispatch verification asks for the pull request's number and prints the de
   expect(result.requests).toEqual(["GET /api/v2/verification?repo=acme%2Fwidgets&number=12"]);
   expect(result.output).toBe(
     [
+      "revision 0",
       "acme/widgets#12 at 0123456789: fail (ACME-1, Legion)",
       "counted design_gate ACME-1/spec at 0123456789 by design gate: the spec's approval stands",
       "counted check k1 at 0123456789 by ci/test: pass (carried from fedcba9876)",
@@ -92,7 +93,7 @@ test("dispatch verification asks for the pull request's number and prints the de
 test("dispatch verification prints pass for a pull request with nothing missing and not Legion for one outside Legion", async () => {
   const result = await cli({ ...decision, pass: true, legion_pr: false, missing: [] });
   expect(result.code, result.output).toBe(OK);
-  expect(result.output.split("\n")[0]).toBe(
+  expect(result.output.split("\n")[1]).toBe(
     "acme/widgets#12 at 0123456789: pass (ACME-1, not Legion)"
   );
   expect(result.output).not.toContain("missing");
@@ -108,6 +109,7 @@ test("dispatch verification prints a hidden issue's items by kind and commit alo
   expect(result.code, result.output).toBe(OK);
   expect(result.output).toBe(
     [
+      "revision 0",
       "acme/widgets#12 at 0123456789: fail (issue hidden, Legion)",
       "counted check at 0123456789",
       "missing acceptance",
@@ -132,4 +134,38 @@ test("dispatch verification refuses a pull request number below 1 before any req
   expect(result.code).toBe(USAGE);
   expect(result.requests).toEqual([]);
   expect(result.output).toContain("- --pr: Too small: expected number to be >=1");
+});
+
+test("dispatch verification --revision asks for that stored decision and prints its revision first", async () => {
+  const result = await cli({ ...decision, revision: 7 }, 200, "12", ["--revision", "7"]);
+  expect(result.code, result.output).toBe(OK);
+  expect(result.requests).toEqual(["GET /api/v2/verification?repo=acme%2Fwidgets&number=12&revision=7"]);
+  expect(result.output.split("\n").slice(0, 2)).toEqual([
+    "revision 7",
+    "acme/widgets#12 at 0123456789: fail (ACME-1, Legion)",
+  ]);
+});
+
+test("dispatch verification --live asks for a decision made for the read, revision 0", async () => {
+  const result = await cli(decision, 200, "12", ["--live"]);
+  expect(result.code, result.output).toBe(OK);
+  expect(result.requests).toEqual(["GET /api/v2/verification?repo=acme%2Fwidgets&number=12&live=true"]);
+  expect(result.output.split("\n")[0]).toBe("revision 0");
+});
+
+test.each([
+  [["--revision", "0"]],
+  [["--revision", "7", "--live"]],
+])("dispatch verification refuses %p before any request", async (more) => {
+  const result = await cli(decision, 200, "12", more);
+  expect(result.code).toBe(USAGE);
+  expect(result.requests).toEqual([]);
+});
+
+test("dispatch verification prints a revision that names no decision of the pull request by its code", async () => {
+  const error = "Dispatch stores no decision of acme/widgets#12 at revision 9";
+  const result = await cli({ code: "NOT_FOUND", error }, 404, "12", ["--revision", "9"]);
+  expect(result.code).toBe(REFUSED);
+  expect(result.requests).toEqual(["GET /api/v2/verification?repo=acme%2Fwidgets&number=12&revision=9"]);
+  expect(result.output).toContain(`NOT_FOUND: ${error}`);
 });

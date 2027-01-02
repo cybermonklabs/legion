@@ -109,6 +109,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
+	jobVerificationWriter
 )
 
 const (
@@ -207,6 +208,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
+	jobVerificationWriter:             {"verification writer", workerRole, []string{"verification writer"}, []string{"verification-writer"}},
 }
 
 func leaseCallersOf(set roles.Set) []string {

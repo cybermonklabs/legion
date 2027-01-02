@@ -61,15 +61,30 @@ func (a verificationAnswer) counted(kind string) []string {
 
 func verificationRequest(t *testing.T, handler http.Handler, login, repo string, number int) *httptest.ResponseRecorder {
 	t.Helper()
+	return verificationRequestWith(t, handler, login, repo, number, nil)
+}
+
+// verificationRequestWith asks for the decision of repo#number with the query's other keys, such
+// as revision and live, beside repo and number.
+func verificationRequestWith(t *testing.T, handler http.Handler, login, repo string, number int, more url.Values) *httptest.ResponseRecorder {
+	t.Helper()
 	query := url.Values{"repo": {repo}, "number": {strconv.Itoa(number)}}
+	for key, values := range more {
+		query[key] = values
+	}
 	return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/verification?"+query.Encode(), nil, login)
 }
 
 func readVerification(t *testing.T, handler http.Handler, login, repo string, number int) verificationAnswer {
 	t.Helper()
-	response := verificationRequest(t, handler, login, repo, number)
+	return readVerificationWith(t, handler, login, repo, number, nil)
+}
+
+func readVerificationWith(t *testing.T, handler http.Handler, login, repo string, number int, more url.Values) verificationAnswer {
+	t.Helper()
+	response := verificationRequestWith(t, handler, login, repo, number, more)
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET verification of %s#%d as %s = HTTP %d %s; want 200", repo, number, login, response.Code, response.Body.String())
+		t.Fatalf("GET verification of %s#%d %v as %s = HTTP %d %s; want 200", repo, number, more, login, response.Code, response.Body.String())
 	}
 	var answer verificationAnswer
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
@@ -660,5 +675,165 @@ func TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes(t *testi
 				t.Fatalf("#70 from %s after a pass of %s: counted checks %q; want that pass alone", tc.headRepo, tc.applies, got)
 			}
 		})
+	}
+}
+
+// storedVerification is a row of verification_decisions, the writer's record of a decision.
+type storedVerification struct {
+	repo    string
+	number  int
+	head    string
+	issue   string
+	pass    bool
+	legion  bool
+	counted []verificationCounted
+	missing []verificationMissing
+}
+
+// storeVerification writes the row as the writer stores a decision and gives its revision.
+func storeVerification(t *testing.T, r gateRig, row storedVerification) int64 {
+	t.Helper()
+	counted, err := json.Marshal(row.counted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := json.Marshal(row.missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision int64
+	if err := api.ServerDepsForTest(r.served).Store.Pool.QueryRow(t.Context(), `
+		insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb) returning revision`,
+		row.repo, row.number, row.head, row.issue, row.pass, row.legion, counted, missing).Scan(&revision); err != nil {
+		t.Fatalf("store a decision of %s#%d at %s: %v", row.repo, row.number, row.head, err)
+	}
+	return revision
+}
+
+// sameItems reports whether the answer's items are the stored ones, compared as JSON.
+func sameItems(t *testing.T, got, want any) bool {
+	t.Helper()
+	a, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(a) == string(b)
+}
+
+// TestTheVerificationRouteAnswersTheNewestStoredDecisionAndAGivenRevision stores two decisions of
+// #70, the older at another head, then one of #71 and one of acme/gadgets#70. With no revision the
+// route answers #70's newest stored decision as stored, with its revision and its head, whatever the
+// live decision says, under any case spelling of the repository; revision=<r> answers that stored
+// decision; a revision of another pull request, or one nothing stored, answers 404 NOT_FOUND;
+// live=true answers the live decision with revision 0; and revision beside live=true, or a revision
+// below 1, answers 400 INVALID_QUERY.
+func TestTheVerificationRouteAnswersTheNewestStoredDecisionAndAGivenRevision(t *testing.T) {
+	t.Parallel()
+	const gadgets = "acme/gadgets"
+	r := newVerificationRig(t, gateCheck, gadgets)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	if live := readVerification(t, r.handler, "alice", r.repo, 70); live.Revision != 0 || live.Pass {
+		t.Fatalf("precondition: with nothing stored #70 reads %+v; want the live decision, revision 0, failing", live)
+	}
+	olderCounted := []verificationCounted{{Kind: "check", ID: "k0", Commit: apitest.NewHeadCommit, Source: "session ses-former (implementer)", Detail: "pass"}}
+	olderMissing := []verificationMissing{{Kind: "check", Detail: "k1 reads no result at the head"}}
+	older := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.NewHeadCommit, issue: r.issue,
+		counted: olderCounted, missing: olderMissing})
+	newestCounted := []verificationCounted{
+		{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"},
+		{Kind: "acceptance", ID: "acceptance", Commit: apitest.HeadCommit, Source: "alice through ses-stored", Detail: "accepts #70"},
+	}
+	newest := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
+		counted: newestCounted, missing: []verificationMissing{}})
+	otherPull := storeVerification(t, r, storedVerification{repo: r.repo, number: 71, head: apitest.HeadCommit, issue: r.issue,
+		counted: []verificationCounted{}, missing: olderMissing})
+	otherRepo := storeVerification(t, r, storedVerification{repo: gadgets, number: 70, head: apitest.HeadCommit, issue: r.issue,
+		counted: []verificationCounted{}, missing: olderMissing})
+	if older >= newest || newest >= otherPull || otherPull >= otherRepo {
+		t.Fatalf("revisions %d, %d, %d, %d; want them rising in the order of their writes", older, newest, otherPull, otherRepo)
+	}
+
+	for _, repo := range []string{r.repo, "ACME/Widgets"} {
+		answer := readVerification(t, r.handler, "alice", repo, 70)
+		if answer.Revision != newest || answer.Repo != r.repo || answer.Number != 70 || answer.Head != apitest.HeadCommit ||
+			answer.Issue == nil || *answer.Issue != r.issue || !answer.Pass || answer.LegionPR ||
+			!sameItems(t, answer.Counted, newestCounted) || answer.Missing == nil || len(answer.Missing) != 0 {
+			t.Fatalf("#70 read as %s with no revision = %+v; want the newest stored decision, revision %d, as stored", repo, answer, newest)
+		}
+	}
+	given := readVerificationWith(t, r.handler, "alice", r.repo, 70, url.Values{"revision": {strconv.FormatInt(older, 10)}})
+	if given.Revision != older || given.Head != apitest.NewHeadCommit || given.Issue == nil || *given.Issue != r.issue || given.Pass ||
+		!sameItems(t, given.Counted, olderCounted) || !sameItems(t, given.Missing, olderMissing) {
+		t.Fatalf("#70 at revision=%d = %+v; want that stored decision at %s as stored", older, given, apitest.NewHeadCommit)
+	}
+	for _, revision := range []int64{otherPull, otherRepo, otherRepo + 1000} {
+		response := verificationRequestWith(t, r.handler, "alice", r.repo, 70, url.Values{"revision": {strconv.FormatInt(revision, 10)}})
+		if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
+			t.Errorf("#70 at revision=%d, no decision of #70: HTTP %d %s; want 404 NOT_FOUND", revision, response.Code, response.Body.String())
+		}
+	}
+	live := readVerificationWith(t, r.handler, "alice", r.repo, 70, url.Values{"live": {"true"}})
+	if live.Revision != 0 || live.Head != apitest.HeadCommit || live.Pass ||
+		!slices.Contains(live.Missing, verificationMissing{Kind: "acceptance", Detail: "no acceptance names #70"}) {
+		t.Fatalf("#70 with live=true = %+v; want the live decision, revision 0, missing its acceptance", live)
+	}
+	for _, query := range []url.Values{
+		{"revision": {strconv.FormatInt(older, 10)}, "live": {"true"}},
+		{"revision": {"0"}},
+	} {
+		response := verificationRequestWith(t, r.handler, "alice", r.repo, 70, query)
+		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
+			t.Errorf("#70 with %v: HTTP %d %s; want 400 INVALID_QUERY", query, response.Code, response.Body.String())
+		}
+	}
+}
+
+// TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject stores a decision of #70 whose
+// records name ids, sessions and details, then makes GATE private to alice. alice reads it by
+// revision= as stored. bob, a full member who cannot see GATE, reads it by revision= and as the
+// newest: the pull request, head, revision and verdict stay, the issue is null, each counted item
+// gives its kind and commit alone and each missing item its kind alone, and the body holds none of
+// the stored words.
+func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	counted := []verificationCounted{{Kind: "check", ID: "k-secret", Commit: apitest.HeadCommit, Source: "session ses-secret (implementer)",
+		Detail: "pass", Carried: &struct {
+			From string `json:"from"`
+		}{From: apitest.NewHeadCommit}}}
+	missing := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70 in the hidden plan"}}
+	revision := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, legion: true,
+		counted: counted, missing: missing})
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(),
+		`update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
+		t.Fatal(err)
+	}
+	byRevision := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+	seen := readVerificationWith(t, r.handler, "alice", r.repo, 70, byRevision)
+	if seen.Revision != revision || seen.Issue == nil || *seen.Issue != r.issue || !sameItems(t, seen.Counted, counted) || !sameItems(t, seen.Missing, missing) {
+		t.Fatalf("alice, who sees GATE, read revision %d as %+v; want it as stored", revision, seen)
+	}
+	for _, query := range []url.Values{byRevision, nil} {
+		response := verificationRequestWith(t, r.handler, "bob", r.repo, 70, query)
+		if response.Code != http.StatusOK {
+			t.Fatalf("bob read #70 with %v: HTTP %d %s; want 200", query, response.Code, response.Body.String())
+		}
+		for _, word := range []string{r.issue, "k-secret", "ses-secret", "hidden plan", apitest.NewHeadCommit} {
+			if strings.Contains(response.Body.String(), word) {
+				t.Errorf("bob read #70 with %v, whose body holds %q: %s", query, word, response.Body.String())
+			}
+		}
+		hidden := readVerificationWith(t, r.handler, "bob", r.repo, 70, query)
+		want := []verificationCounted{{Kind: "check", Commit: apitest.HeadCommit}}
+		if hidden.Revision != revision || hidden.Repo != r.repo || hidden.Number != 70 || hidden.Head != apitest.HeadCommit ||
+			hidden.Issue != nil || hidden.Pass || !hidden.LegionPR || !sameItems(t, hidden.Counted, want) ||
+			!slices.Equal(hidden.Missing, []verificationMissing{{Kind: "acceptance"}}) {
+			t.Errorf("bob, who does not see GATE, read #70 with %v as %+v; want revision %d with each item's kind, a counted item's commit, and no issue", query, hidden, revision)
+		}
 	}
 }
