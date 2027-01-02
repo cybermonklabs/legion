@@ -56,6 +56,7 @@ import {
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
 import { replyRow } from "../features/threads/replies-fixture";
+import { asInboxAnswers } from "./network";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -422,7 +423,9 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([entered]))
+    );
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
