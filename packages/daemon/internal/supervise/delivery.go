@@ -105,6 +105,7 @@ type Delivery struct {
 	RetroRun                RetroRun
 	RetroCloseAt            *time.Time
 	RetroWakeBinding        string
+	RetroWakeCopyUntil      time.Time
 	PlanTask                string
 	Phase                   phase.Phase
 	QueuedAt                time.Time
@@ -587,7 +588,8 @@ func (r RequestDeliver) delivery(id string, role claim.Role, at time.Time) Deliv
 		Resume: r.Resume, News: r.News, NewsOnly: r.NewsOnly, Entry: r.Entry, Role: role,
 		PhaseAssignment: r.PhaseAssignment, PhaseAssignmentEntry: r.PhaseAssignmentEntry,
 		CheckLook: r.CheckLook, LookID: r.LookID, RetroRun: r.RetroRun, RetroCloseAt: r.RetroCloseAt, RetroWakeBinding: r.RetroWakeBinding,
-		PlanTask: r.PlanTask, WaitID: r.WaitID,
+		RetroWakeCopyUntil: r.RetroWakeCopyUntil,
+		PlanTask:           r.PlanTask, WaitID: r.WaitID,
 		QueuedAt: at, RoundNamed: r.RoundNamed, Branch: r.Branch, Agent: r.Agent, StartAt: r.StartAt}
 }
 

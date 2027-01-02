@@ -88,14 +88,17 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 		return err
 	}
 	proof := publications[n.CopyID]
+	bare := proof == nil
 	err = e.wakeRole(ctx, *n, f.Now, proof)
 	for _, unread := range mail {
-		if unread.ID == n.CopyID || publications[unread.ID] == nil {
+		proof := publications[unread.ID]
+		if unread.ID == n.CopyID || proof == nil && bare {
 			continue
 		}
 		later := rolelease.NudgeFor(f, []rolelease.Unread{unread}, e.public(ctx), key)
 		if later != nil && later.Kind == rolelease.NudgeRole {
-			err = errors.Join(err, e.wakeRole(ctx, *later, f.Now, publications[unread.ID]))
+			bare = bare || proof == nil
+			err = errors.Join(err, e.wakeRole(ctx, *later, f.Now, proof))
 		}
 	}
 	return err

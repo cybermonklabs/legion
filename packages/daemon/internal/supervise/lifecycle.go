@@ -34,14 +34,15 @@ func (o StartObligation) Valid() bool {
 }
 
 type StartWork struct {
-	Phase            phase.Phase
-	Generation       uint64
-	PlanTask         string
-	Agent            plan.AgentID
-	Obligation       StartObligation
-	ResumeSession    string
-	RetroCloseAt     time.Time
-	RetroWakeBinding string
+	Phase              phase.Phase
+	Generation         uint64
+	PlanTask           string
+	Agent              plan.AgentID
+	Obligation         StartObligation
+	ResumeSession      string
+	RetroCloseAt       time.Time
+	RetroWakeBinding   string
+	RetroWakeCopyUntil time.Time
 }
 
 func (start StartWork) kept() StartWork {
@@ -57,7 +58,8 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 			return ErrStartLeft
 		}
 		holds, err := m.retroWakeHolds(ctx, Delivery{
-			RetroCloseAt: &start.RetroCloseAt, RetroWakeBinding: start.RetroWakeBinding, Generation: start.Generation,
+			RetroCloseAt: &start.RetroCloseAt, RetroWakeBinding: start.RetroWakeBinding,
+			RetroWakeCopyUntil: start.RetroWakeCopyUntil, Generation: start.Generation,
 		})
 		if err != nil {
 			return err

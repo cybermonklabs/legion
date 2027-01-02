@@ -46,9 +46,13 @@ type nativeRetroFinding struct {
 type nativeRetroFindingClock struct {
 	supervise.RealClock
 	advance atomic.Int64
+	fixed   atomic.Int64
 }
 
 func (c *nativeRetroFindingClock) Now() time.Time {
+	if at := c.fixed.Load(); at != 0 {
+		return time.Unix(0, at)
+	}
 	return c.RealClock.Now().Add(time.Duration(c.advance.Load()))
 }
 
@@ -107,17 +111,24 @@ func TestTheRosterTakesVerifiedCloseBeforeTheRetrosFindingReachesTheOriginalArch
 func TestAReplayCannotRenewTheAuthenticatedFindingOfAnOldLauncher(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		expired bool
-	}{{"original-retention-live", false}, {"original-retention-expired", true}} {
+		name        string
+		legacyExit  bool
+		expired     bool
+		acceptFirst bool
+	}{
+		{name: "original-retention-live", legacyExit: true},
+		{name: "original-retention-expired", legacyExit: true, expired: true},
+		{name: "timed-launch-copy-expires-before-intake", expired: true},
+		{name: "timed-launch-copy-expires-after-queueing", expired: true, acceptFirst: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			flow := &nativeRetroProtectedFlow{legacyExit: true}
+			flow := &nativeRetroProtectedFlow{legacyExit: tc.legacyExit}
 			r := makeNativeRetroFindingRig(t, flow)
 			flow.finishClose(r)
 			r.setFindingWakePaused(true)
 			finding := flow.publish(r, "the unchanged example still omits the empty case.")
-			r.reportAndExitRetro()
+			endedAt := r.reportAndExitRetro()
 			var envelope idleRigEnvelope
 			var wake listenerwire.LegionWakeReport
 			if err := json.Unmarshal(finding.wake.Data, &envelope); err != nil {
@@ -130,15 +141,32 @@ func TestAReplayCannotRenewTheAuthenticatedFindingOfAnOldLauncher(t *testing.T) 
 			if proof == nil || proof.Session != r.retro.Session || proof.ID != finding.id {
 				t.Fatal("the actual listener did not name the authenticated publication of the original retrospective")
 			}
-			deadline := min(proof.Until, proof.At+time.Hour.Milliseconds())
+			deadline := time.UnixMilli(min(proof.Until, proof.At+time.Hour.Milliseconds()))
+			if !tc.legacyExit && !deadline.Before(endedAt.Add(time.Hour)) {
+				t.Fatal("the authenticated copy must expire while the timed launch still authorizes a wake")
+			}
 			r.stopDaemon()
 			r.holdFindingStarts()
-			if tc.expired {
-				r.clock.(*nativeRetroFindingClock).advance.Store(int64(time.Until(time.UnixMilli(deadline)) + time.Second))
+			if tc.expired && !tc.acceptFirst {
+				r.clock.(*nativeRetroFindingClock).fixed.Store(deadline.UnixNano())
 			}
 			r.boot()
 			r.setFindingWakePaused(false)
 			r.awaitWakeAck(finding, finding.wake.Sequence)
+			if tc.acceptFirst {
+				r.requireQueuedFindingStarts(1)
+				r.stopDaemon()
+				r.clock.(*nativeRetroFindingClock).fixed.Store(deadline.UnixNano())
+				r.boot()
+				row := r.releaseFindingStarts()
+				testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the start of the expired copy to settle", func() bool {
+					var exists bool
+					if err := r.pool.QueryRow(t.Context(), `select exists(select 1 from outbox where id = $1)`, row).Scan(&exists); err != nil {
+						t.Fatal(err)
+					}
+					return !exists
+				})
+			}
 			if tc.expired {
 				r.awaitWakeAck(finding, r.replay(finding.wake))
 				r.requireQueuedFindingStarts(0)
@@ -154,8 +182,8 @@ func TestAReplayCannotRenewTheAuthenticatedFindingOfAnOldLauncher(t *testing.T) 
 			launch := r.readRetroLaunch()
 			var until int64
 			if err := r.pool.QueryRow(t.Context(), `select (extract(epoch from retro_finding_until) * 1000)::bigint
-				from task_agent_launches where binding_id = $1 and retro_exited_at is null`, launch.BindingID).Scan(&until); err != nil || until != deadline {
-				t.Fatalf("the authenticated legacy wake deadline changed: got %d, want the original deadline %d: %v", until, deadline, err)
+				from task_agent_launches where binding_id = $1 and retro_exited_at is null`, launch.BindingID).Scan(&until); err != nil || until != deadline.UnixMilli() {
+				t.Fatalf("the authenticated legacy wake deadline changed: got %d, want the original deadline %d: %v", until, deadline.UnixMilli(), err)
 			}
 		})
 	}
@@ -678,7 +706,6 @@ func (r *nativeRetroFindingRig) captureFinding(text, role string, publish func()
 			Topic  string `json:"topic"`
 		}
 		var wake listenerwire.LegionWakeReport
-		// A wake names the role, not the finding. Match within this publish to the fixture's unheld role.
 		return json.Unmarshal(data, &item) == nil && item.EventID != "" && item.Source == "envoy" && item.Topic == wakeTopic &&
 			json.Unmarshal([]byte(item.Payload), &wake) == nil && wake.Kept && wake.Kind == listenerwire.WakeKindRole &&
 			wake.Role == role && wake.At >= publishingAt && wake.At <= answeredAt
@@ -931,7 +958,8 @@ func (r *nativeRetroFindingRig) requireWakeWindow(endedAt time.Time) {
 		{endedAt.Add(time.Hour), false},
 	} {
 		got, err := store.ReadOnly(ctx, r.pool, "read the retained retro's wake window", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return r.records.TreeTakesRetroWake(ctx, tx, r.issue.key, arm.at)
+			binding, pending, err := record.NativeRetroWakeStatus(ctx, tx, r.issue.key, arm.at, r.closedAt, "", record.NativeRetroPublication{})
+			return binding != "" && !pending, err
 		})
 		if err != nil || got != arm.want {
 			r.t.Fatalf("root takes a retro wake %s after the launch ended: got %t, %v; want %t", arm.at.Sub(endedAt), got, err, arm.want)

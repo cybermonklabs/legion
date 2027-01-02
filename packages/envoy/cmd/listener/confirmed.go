@@ -679,8 +679,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 	}
 	checked := send.holder
 	resolved := first
-	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
-	if vouched != nil {
+	keep := keepRolePublication(role, send.item, sender, bus.ForwardKeep(send.origin(), retention))
+	past := pastWithdrawn{keep: keep}
+	if vouched != nil || keep.AuthenticatedSender != "" {
 		past.keep.Since = arrived
 	}
 	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())

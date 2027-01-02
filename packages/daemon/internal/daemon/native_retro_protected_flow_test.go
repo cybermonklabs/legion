@@ -205,7 +205,7 @@ func (f *nativeRetroProtectedFlow) start(r *nativeRetroFindingRig) {
 	r.agents.setPlan(issue, string(claim.RoleArchitect), idleRigPlan{RetroReply: &nativeRetroReply{
 		Dispatch: f.driver.dispatch.base, Broker: broker.url, MachineSubject: broker.machineTokenFile, Issue: issue, Thread: thread.ID,
 	}})
-	form := fmt.Sprintf(`:::plan_task{#work role="implementer" merges="true"}
+	form := fmt.Sprintf(`:::plan_task{#work steps="implementer acceptance:owner" merges="true"}
 Implement the change.
 :::
 
@@ -230,6 +230,11 @@ Review the change.
 	work := f.task(r, claim.RoleImplementer)
 	f.report(r, work, report.Facts{Summary: "Implemented the change.", Commit: f.head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: f.pull}})
+	owner := f.task(r, claim.RoleArchitect)
+	if string(owner.Token) != r.original.Claim || owner.Session != r.original.Session {
+		t.Fatal("the plan's acceptance step did not use the original architect's session")
+	}
+	f.report(r, owner, report.Facts{Summary: "Accepted the change.", Commit: f.head, Verdict: "pass", Body: "{}"})
 	review := f.task(r, claim.RoleReviewer)
 	f.report(r, review, report.Facts{Summary: "Reviewed the change.", Commit: f.head, Verdict: "pass", Body: "{}"})
 	merger := f.task(r, claim.RoleMerger)
@@ -281,8 +286,12 @@ func nativeRetroTaskLaunch(ctx context.Context, client *dispatch.HTTPClient, st 
 	if err != nil {
 		return store.SavedTaskLaunch{}, false, err
 	}
+	taskRole := string(role)
+	if role == claim.RoleArchitect {
+		taskRole = "acceptance"
+	}
 	for _, slot := range snapshot.Tasks {
-		if slot.Role == string(role) && slot.Attempt != "" {
+		if slot.Role == taskRole && slot.Attempt != "" {
 			return st.LatestTaskLaunch(ctx, issue, slot.Key, slot.Attempt)
 		}
 	}
@@ -641,7 +650,7 @@ func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, r
 	}
 	if keepWorking {
 		r.requireLiveRetro()
-	} else if !exitBeforeClose {
+	} else {
 		r.requireExpiryEndsArchitect(endedAt)
 	}
 }

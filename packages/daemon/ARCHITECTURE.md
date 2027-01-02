@@ -20,10 +20,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   If the Done roster arrives before the notification, it reads and applies Dispatch's original verified close receipt before advancing the issue.
   A kept finding can wake that session while a retained retrospective runs or until one hour after its recorded launcher exit.
   The launcher's exit sets that deadline; it does not replace the execution-end record Dispatch uses.
-  If the launcher proves only that the process ended, an authenticated publication by that exact retrospective can wake the original architect until the earlier of the copy's original expiry and one hour from publication.
-  A daemon restart or a later wake report never moves this deadline.
-  A queued wake stays bound to the launch that authorized it.
-  A replacement launch cannot authorize the old wake, even if the replacement has its own proof.
+  An authenticated kept copy can justify a wake only until the earlier of its original expiry and one hour from publication.
+  When the launcher only proves that the process ended, a late wake needs such a copy from the exact retrospective launch.
+  A queued wake stays bound to its launch across restart and can use only authenticated copies still held for that launch.
+  A replacement cannot authorize the old wake or use a publication from the earlier launch, even when both launches share a session.
   A newer close, an operator stop or expiry also makes the queued wake ineligible.
 
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.

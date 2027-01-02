@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -109,14 +111,14 @@ func TestAPendingFindingCannotWakeTheArchitectAfterItsLegacyLaunchIsReplaced(t *
 		retro_finding_until = $1, retro_finding_close_at = $2 where session = 'first'`, firstExit.Add(30*time.Minute), closedAt); err != nil {
 		t.Fatal(err)
 	}
-	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding); why != "" || err != nil {
+	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding, firstExit.Add(30*time.Minute)); why != "" || err != nil {
 		t.Fatalf("the authorized finding must first be able to start the architect: %q, %v", why, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
 		select issue, task_key, attempt, launch + 1, claim_token, team_run from task_agent_launches where session = 'first'`); err != nil {
 		t.Fatal(err)
 	}
-	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding); why == "" || err != nil {
+	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding, firstExit.Add(30*time.Minute)); why == "" || err != nil {
 		t.Fatalf("the previous launch's authorized finding stood after replacement: %q, %v", why, err)
 	}
 }
@@ -131,18 +133,138 @@ func TestAPendingFindingCannotWakeTheArchitectAfterItsTimedLaunchIsReplaced(t *t
 		t.Fatal(err)
 	}
 	justBefore := due.Add(-time.Microsecond)
-	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding); why != "" || err != nil {
+	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding, time.Time{}); why != "" || err != nil {
 		t.Fatalf("the timed launch's finding did not stand before expiry: %q, %v", why, err)
 	}
-	if why, err := RetroWakeStands(ctx, tx, root, due, &closedAt, binding); why == "" || err != nil {
+	if why, err := RetroWakeStands(ctx, tx, root, due, &closedAt, binding, time.Time{}); why == "" || err != nil {
 		t.Fatalf("the timed launch's finding stood at expiry: %q, %v", why, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
 		select issue, task_key, attempt, launch + 1, claim_token, team_run from task_agent_launches where session = 'first'`); err != nil {
 		t.Fatal(err)
 	}
-	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding); why == "" || err != nil {
+	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding, time.Time{}); why == "" || err != nil {
 		t.Fatalf("the replaced launch's historical execution end still authorized its finding: %q, %v", why, err)
+	}
+	for _, at := range []time.Time{justBefore, due} {
+		var holds bool
+		if err := tx.QueryRow(ctx, `select `+pods.NativeRetroPodHoldsSQL("$1", "$2::timestamptz"), root.Key, at).Scan(&holds); err != nil || holds {
+			t.Fatalf("superseded launch still held the root pod and delayed cleanup: %t, %v", holds, err)
+		}
+	}
+}
+
+func TestAReusedRetroSessionKeepsOnlyTheCurrentLaunchPublication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		sameAttempt bool
+	}{{"another-attempt", false}, {"same-attempt", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tx, root, priorEnd := retainedRetroExpiryFixture(t)
+			ctx, closedAt := t.Context(), *root.ClosedOnChecksAt
+			publishedAt := priorEnd.Add(time.Minute)
+			observedEnd := publishedAt.Add(time.Minute)
+			deadline := publishedAt.Add(30 * time.Minute)
+
+			var binding string
+			if err := tx.QueryRow(ctx, `with resumed as (
+				insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, session, team_run,
+					process_generation, process_locator, ended_at, retro_exit_observed_at)
+				select issue, task_key, case when $1 then attempt else gen_random_uuid() end, launch + 1,
+					claim_token, session, team_run, process_generation + 1, '{"incarnation":"resumed"}', $2, $2
+				from task_agent_launches where session = 'first' returning *
+			), associated as (
+				insert into native_retros_at_close (issue, closed_at, task_key, attempt, team_run, architect, session)
+				select issue, $3, task_key, attempt, team_run, 'legion-legion-legion-208-architect', 'architect'
+				from resumed on conflict do nothing
+			)
+			select binding_id::text from resumed`, tc.sameAttempt, observedEnd, closedAt).Scan(&binding); err != nil {
+				t.Fatal(err)
+			}
+			staleAt := priorEnd.Add(-time.Millisecond)
+			if kept, err := store.KeepNativeRetroPublication(ctx, tx, root.Key, "first", closedAt, staleAt, deadline); err != nil || kept {
+				t.Fatalf("the previous launch's publication was kept for the resumed session: %t, %v", kept, err)
+			}
+			if kept, err := store.KeepNativeRetroPublication(ctx, tx, root.Key, "first", closedAt, publishedAt, deadline); err != nil || !kept {
+				t.Fatalf("the resumed launch's own publication was refused: %t, %v", kept, err)
+			}
+			receipt := record.NativeRetroPublication{Session: "first", At: publishedAt, Retained: true}
+			if chosen, pending, err := record.NativeRetroWakeStatus(ctx, tx, root.Key, observedEnd, closedAt, "", receipt); err != nil || chosen != binding || pending {
+				t.Fatalf("the resumed launch's retained finding selected %q, pending %t, error %v; want %q", chosen, pending, err, binding)
+			}
+			stale := record.NativeRetroPublication{Session: "first", At: staleAt}
+			if _, err := tx.Exec(ctx, `update task_agent_launches set retro_exited_at = ended_at where binding_id = $1`, binding); err != nil {
+				t.Fatal(err)
+			}
+			if chosen, _, err := record.NativeRetroWakeStatus(ctx, tx, root.Key, observedEnd, closedAt, "", stale); err != nil || chosen == binding {
+				t.Fatalf("the previous launch's publication selected the resumed launch's timed authority: %q, %v", chosen, err)
+			}
+			if why, err := RetroWakeStands(ctx, tx, root, deadline, &closedAt, binding, deadline); why == "" || err != nil {
+				t.Fatalf("the resumed launch's timed end extended an expired kept copy: %q, %v", why, err)
+			}
+			if _, err := tx.Exec(ctx, `update task_agent_launches set retro_exited_at = null where binding_id = $1`, binding); err != nil {
+				t.Fatal(err)
+			}
+			if why, err := RetroWakeStands(ctx, tx, root, deadline.Add(-time.Microsecond), &closedAt, binding, deadline); why != "" || err != nil {
+				t.Fatalf("the resumed launch lost its wake before the original retention ended: %q, %v", why, err)
+			}
+			if why, err := RetroWakeStands(ctx, tx, root, deadline, &closedAt, binding, deadline); why == "" || err != nil {
+				t.Fatalf("the resumed launch's wake stood at the original retention deadline: %q, %v", why, err)
+			}
+			laterAt, laterDeadline := publishedAt.Add(time.Second), deadline.Add(time.Second)
+			if kept, err := store.KeepNativeRetroPublication(ctx, tx, root.Key, "first", closedAt, laterAt, laterDeadline); err != nil || !kept {
+				t.Fatalf("a second live copy from the same launch did not stand: %t, %v", kept, err)
+			}
+			if why, err := RetroWakeStands(ctx, tx, root, deadline, &closedAt, binding, deadline); why != "" || err != nil {
+				t.Fatalf("the expired first copy hid a second live copy from this launch: %q, %v", why, err)
+			}
+			if why, err := RetroWakeStands(ctx, tx, root, laterDeadline, &closedAt, binding, deadline); why == "" || err != nil {
+				t.Fatalf("the wake stood after both copies expired: %q, %v", why, err)
+			}
+		})
+	}
+}
+
+func TestAReusedRetroAttemptKeepsOnlyAReceiptForTheCurrentClose(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name  string
+		exact bool
+	}{{"untimed", false}, {"timed", true}} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			tx, root, ended := retainedRetroExpiryFixture(t)
+			ctx, closeAt := t.Context(), *root.ClosedOnChecksAt
+			oldClose := closeAt.Add(-10 * time.Minute)
+			if _, err := tx.Exec(ctx, `insert into native_retros_at_close (issue, closed_at, task_key, attempt, team_run, architect, session)
+				select issue, $1, task_key, attempt, team_run, architect, session from native_retros_at_close
+				where attempt = (select attempt from task_agent_launches where session = 'first')`, oldClose); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `update task_agent_launches set retro_exit_observed_at = ended_at,
+				retro_exited_at = case when $1 then ended_at end, retro_finding_close_at = $2,
+				retro_finding_until = $2::timestamptz + interval '1 hour' where session = 'first'`, arm.exact, oldClose); err != nil {
+				t.Fatal(err)
+			}
+			binding := retainedRetroBinding(t, tx)
+			for _, receipt := range []struct {
+				at   time.Time
+				owns bool
+			}{{closeAt.Add(-time.Minute), false}, {closeAt.Add(time.Minute), true}} {
+				proven, err := store.KeepNativeRetroPublication(ctx, tx, root.Key, "first", closeAt, receipt.at, receipt.at.Add(time.Hour))
+				if err != nil || proven != receipt.owns {
+					t.Fatalf("publication %s from Close %s kept = %t, want %t: %v", receipt.at, closeAt, proven, receipt.owns, err)
+				}
+				chosen, pending, err := record.NativeRetroWakeStatus(ctx, tx, root.Key, ended, closeAt, "",
+					record.NativeRetroPublication{Session: "first", At: receipt.at, Retained: proven})
+				if err != nil || pending || (chosen == binding) != receipt.owns {
+					t.Fatalf("publication %s from Close %s chose %q with pending %t and error %v; matching binding wanted %t",
+						receipt.at, closeAt, chosen, pending, err, receipt.owns)
+				}
+			}
+		})
 	}
 }
 

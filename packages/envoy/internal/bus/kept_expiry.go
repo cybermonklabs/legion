@@ -110,9 +110,11 @@ func KeepOf(subject string, header nats.Header) Keep {
 		return Keep{Origin: subject}
 	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	if OriginHeaderTrusted(subject) {
+		keep.AuthenticatedSender = header.Get(keptSenderHeader)
+	}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
-		keep.AuthenticatedSender = header.Get(keptSenderHeader)
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)

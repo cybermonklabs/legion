@@ -46,6 +46,11 @@ func RoleServiceOnBehalfOf(kind, identity string) string {
 	return kind + ":" + identity
 }
 
+func (c VerifiedDelegatedCaller) ProvesSession() bool {
+	return c.Kind == RoleCallerSession && c.Session != "" &&
+		c.Scope.OnBehalfOf != "" && c.Scope.OnBehalfOf != RoleUnverified && !strings.HasPrefix(c.Scope.OnBehalfOf, "oidc:")
+}
+
 // RoleServiceDispatchScope is what the Dispatch of machineID states with each role send: every
 // project, in its own name. It refuses a machine id that a send subject or the authority cannot hold.
 func RoleServiceDispatchScope(machineID string) (CanonicalScope, error) {

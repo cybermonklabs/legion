@@ -463,14 +463,15 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, waiting []keptLaneWait) {
 	now := cfg.now()
-	wakes := false
+	bare := false
 	var publish func(contracts.Envelope, bus.StoredMessage)
-	foundPublication := false
-	if listenerwire.CanCarryKeptPublication(role) {
+	carriesPublication := listenerwire.CanCarryKeptPublication(role)
+	if carriesPublication {
 		publish = func(item contracts.Envelope, stored bus.StoredMessage) {
 			if publication := keptRolePublication(item, stored); publication != nil {
-				foundPublication = true
 				cfg.wakeStore().publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now, publication)
+			} else {
+				bare = true
 			}
 		}
 	}
@@ -492,9 +493,9 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			}
 			continue
 		}
-		wakes = wakes || laneWakes
+		bare = bare || !carriesPublication && laneWakes
 	}
-	if wakes && !foundPublication {
+	if bare {
 		cfg.wakeStore().publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now, nil)
 	}
 }

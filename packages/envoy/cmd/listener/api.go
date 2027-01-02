@@ -634,6 +634,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var repeat *keyedRepeat
 		if item.Role != "" {
+			keep = keepRolePublication(item.Role, item, sender, keep)
+			if keep.AuthenticatedSender != "" {
+				keep.Since = d.delivery.now()
+			}
 			var answered bool
 			if repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, false); answered {
 				return

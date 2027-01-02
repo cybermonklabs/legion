@@ -147,6 +147,7 @@ func TestAQueuedNativeRetroWakeCannotBorrowItsReplacementLaunchProof(t *testing.
 	}
 	fresh := delivery
 	fresh.RetroWakeBinding = replacement
+	fresh.RetroWakeCopyUntil = r.closedAt.Add(time.Hour)
 	if holds, err := gate.retroWakeHolds(ctx, before, fresh); err != nil || !holds {
 		t.Fatalf("the replacement's own retained evidence did not authorize its own delivery: %t, %v", holds, err)
 	}
@@ -218,7 +219,7 @@ func publishNativeRetroCloseBeyondMissedReopen(t *testing.T, r *nativeRetroFindi
 				return false, err
 			}
 			generation = root.ArchitectGeneration()
-			binding, pending, err := record.NativeRetroWakeStatus(ctx, tx, key, r.clock.Now(), closedAt, "", "", true)
+			binding, pending, err := record.NativeRetroWakeStatus(ctx, tx, key, r.clock.Now(), closedAt, "", record.NativeRetroPublication{})
 			return binding != "" && !pending, err
 		})
 		if err != nil {

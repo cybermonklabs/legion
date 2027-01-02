@@ -2704,6 +2704,15 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
+	nativeWake := m.claim.Start.RetroWakeBinding != ""
+	if nativeWake {
+		switch err := m.startHolds(ctx, m.claim.Start); {
+		case errors.Is(err, ErrStartLeft) && m.claim.Locator == nil && m.claim.State == StateLaunching:
+			return m.startLeft(ctx, err)
+		case err != nil:
+			return err
+		}
+	}
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
@@ -2715,10 +2724,10 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			// nothing open has no task to start it, so its run of unproductive exits launches it again.
 			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
 			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
-			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
+			if !nativeWake && !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
 			}
-			if c.Start.Generation != 0 {
+			if c.Start.Generation != 0 && !nativeWake {
 				if err := m.startHolds(ctx, c.Start); err != nil {
 					return err
 				}
@@ -2990,7 +2999,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.stopUnconfirmed = false
 			m.leftTreeWaitLogged = ""
 			m.credentialSince = time.Time{}
-			m.claim.Locator, m.claim.Start = &loc, StartWork{}
+			m.claim.Locator = &loc
+			if m.claim.Start.RetroWakeBinding == "" {
+				m.claim.Start = StartWork{}
+			}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
@@ -4839,7 +4851,7 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		(c.TerminalCapabilityGeneration != 0 || len(c.TerminalCapabilityHash) != 0) {
 		c.TerminalCapabilityHash, c.TerminalCapabilityGeneration, changed = nil, 0, true
 	}
-	if c.Locator != nil && c.Start != (StartWork{}) {
+	if c.Locator != nil && c.Start != (StartWork{}) && c.Start.RetroWakeBinding == "" {
 		c.Start, changed = StartWork{}, true
 	}
 	if c.ArchitectExitStep != "" && (c.Locator != nil || c.StopHolds() || c.Over) {

@@ -194,6 +194,7 @@ func (s *roleService) tooLarge(caller roleCaller, send native.RoleSendRequest, p
 		return false
 	}
 	by := rolelease.Caller{Kind: rolelease.CallerKind(caller.Kind), Principal: caller.Identity, Session: caller.Session}
+	by.SessionProved = caller.ProvesSession()
 	if caller.Kind != native.RoleCallerDaemon {
 		by.Principal = roleservice.PrincipalOf(caller.Scope)
 	}

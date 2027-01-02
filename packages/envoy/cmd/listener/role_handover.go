@@ -513,6 +513,9 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
+	if message.Keep.AuthenticatedSender != "" {
+		keep.AuthenticatedSender, keep.Since, keep.For = message.Keep.AuthenticatedSender, message.Keep.Since, message.Keep.For
+	}
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
 	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)

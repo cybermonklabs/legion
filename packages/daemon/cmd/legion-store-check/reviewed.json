@@ -522,7 +522,7 @@
     },
     {
       "name": "native_retros_at_close",
-      "sha256": "98e0da9d9a65761dffdf38733854232a034aa8968ef96c5c67905de2d5408972",
+      "sha256": "514cff86510b1c34202c17b0de83ee0fad6962ea7853b041a5001ba6480cbfa0",
       "effect": "adds"
     },
     {

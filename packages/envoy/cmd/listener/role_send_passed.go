@@ -37,6 +37,9 @@ func (s *roleSend) passedRequest(r *http.Request) (roleCaller, native.RoleSendRe
 	if err != nil {
 		return caller, native.RoleSendRequest{}, err
 	}
+	if token, proved := brokerCaller(r); proved && token.Session == "" && caller.Kind == native.RoleCallerSession {
+		caller.Scope = publicScope(native.RoleUnverified)
+	}
 	name, err := contracts.RoleClaimOf(s.role)
 	if err != nil {
 		return caller, native.RoleSendRequest{}, err

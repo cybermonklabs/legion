@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	copyHeader = "Envoy-Role-Copy"
-	endLead    = time.Hour
+	copyHeader                 = "Envoy-Role-Copy"
+	authenticatedSessionHeader = "Envoy-Role-Authenticated-Session"
+	endLead                    = time.Hour
 )
 
 type waitingRolePublication struct {
@@ -39,19 +40,28 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 				options.Logger.Error("a copy cannot be read", "error", err)
 				return "", err
 			}
-			waiting := waitingRolePublication{Mentions: record.Mentions}
-			if record.From.Kind == rolelease.CallerSession {
-				waiting.Session = record.From.Session
-			}
+			waiting := waitingOfCopy(c, record)
 			note, err := json.Marshal(waiting)
 			return string(note), err
 		},
 	}
 }
 
-func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
-	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
+func waitingOfCopy(c rolemailbox.Copy, record rolelease.CopyRecord) waitingRolePublication {
+	waiting := waitingRolePublication{Mentions: record.Mentions}
+	if session := c.Meta[authenticatedSessionHeader]; session != "" && record.From.Kind == rolelease.CallerSession && session == record.From.Session {
+		waiting.Session = session
+	}
+	return waiting
+}
+
+func copyMeta(m message) (map[string]string, error) {
+	text, err := rolelease.EncodeCopy(m.record)
+	meta := map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}
+	if m.authenticatedSession != "" {
+		meta[authenticatedSessionHeader] = m.authenticatedSession
+	}
+	return meta, err
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
@@ -81,7 +91,7 @@ func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (role
 	if err != nil {
 		return rolemailbox.Copy{}, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(m.id)}, Meta: meta, Body: m.body}, err
 }
 

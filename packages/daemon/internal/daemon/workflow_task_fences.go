@@ -203,7 +203,7 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, c supervise.Claim,
 		if err != nil || root == nil {
 			return err
 		}
-		why, err := workflow.RetroWakeStands(ctx, tx, *root, w.clockNow(), d.RetroCloseAt, d.RetroWakeBinding)
+		why, err := workflow.RetroWakeStands(ctx, tx, *root, w.clockNow(), d.RetroCloseAt, d.RetroWakeBinding, d.RetroWakeCopyUntil)
 		stands = why == ""
 		return err
 	}); err != nil {

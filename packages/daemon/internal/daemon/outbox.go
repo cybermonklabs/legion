@@ -4458,7 +4458,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 			work.ResumeSession, work.RetroCloseAt = held.Session, *payload.RetroCloseAt
-			work.RetroWakeBinding = payload.RetroWakeBinding
+			work.RetroWakeBinding, work.RetroWakeCopyUntil = payload.RetroWakeBinding, payload.RetroWakeCopyUntil
 		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
@@ -6085,7 +6085,7 @@ func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, paylo
 		why = fmt.Sprintf("the root's architect serves run %d", current)
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		why, err = workflow.RetroWakeStands(ctx, tx, issue, r.now(), payload.RetroCloseAt, payload.RetroWakeBinding)
+		why, err = workflow.RetroWakeStands(ctx, tx, issue, r.now(), payload.RetroCloseAt, payload.RetroWakeBinding, payload.RetroWakeCopyUntil)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the wake of row %d of %s stands: %w", row.ID, issue.Key, err)

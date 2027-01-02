@@ -400,17 +400,24 @@ func TreeTakesLegacyRetroWake(ctx context.Context, tx pgx.Tx, tree string, now t
 	return takes, nil
 }
 
-func NativeRetroWakeStatus(ctx context.Context, tx pgx.Tx, tree string, now, closedAt time.Time, binding, publisher string, publication bool) (launch string, pending bool, err error) {
+type NativeRetroPublication struct {
+	Session  string
+	At       time.Time
+	Retained bool
+	Until    *time.Time
+}
+
+func NativeRetroWakeStatus(ctx context.Context, tx pgx.Tx, tree string, now, closedAt time.Time, binding string, publication NativeRetroPublication) (launch string, pending bool, err error) {
 	err = tx.QueryRow(ctx, `select binding_id::text, not wakes from (
-		select binding_id, pending, active or coalesce((ended is not null or $6)
+		select binding_id, pending, active or coalesce((ended is not null or $7)
 			and expires > $2::timestamptz, false) as wakes
-		from (`+pods.NativeRetroLaunchesSQL("$1")+`) launches
-		where closed and closed_at = $3 and latest
+		from (`+pods.NativeRetroLaunchesSQL("$1")+`) launch
+		where closed and closed_at = $3
 		  and ($4 = '' or binding_id::text = $4)
-		  and ($5 = '' or session = $5 and not exists (select 1 from task_agent_launches previous
-		      where previous.issue = $1 and previous.session = $5 and previous.binding_id <> launches.binding_id))
+		  and ($5 = '' or session = $5 and `+pods.NativeRetroPublicationMatchesSQL("launch", "$1", "$6::timestamptz")+`)
+		  and ($8::timestamptz is null or greatest($8::timestamptz, copy_until) > $2::timestamptz)
 		) current_launch where wakes or pending order by wakes desc, binding_id limit 1`,
-		tree, now, closedAt, binding, publisher, publication).Scan(&launch, &pending)
+		tree, now, closedAt, binding, publication.Session, publication.At, publication.Retained, publication.Until).Scan(&launch, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -418,14 +425,6 @@ func NativeRetroWakeStatus(ctx context.Context, tx pgx.Tx, tree string, now, clo
 		return "", false, fmt.Errorf("read whether the root architect of tree %s takes a generated retro's wake: %w", tree, err)
 	}
 	return launch, pending, nil
-}
-
-func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
-	var takes bool
-	if err := tx.QueryRow(ctx, `select `+pods.RetroWakeHoldsSQL("$1", "$2::timestamptz"), tree, now).Scan(&takes); err != nil {
-		return false, fmt.Errorf("read whether the root architect of tree %s takes a retro's wake: %w", tree, err)
-	}
-	return takes, nil
 }
 
 func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error) {

@@ -131,6 +131,32 @@ func TestARoleWakeCarriesOnlyTheStoredAuthenticatedPublication(t *testing.T) {
 	}
 }
 
+func TestASweepWakesForBothProvenAndOlderCopiesOfOneRole(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	cfg := *d.delivery
+	role := legionclaim.RoleToken("infra", "INFRA-304", "architect")
+	const sender = "ses_finding_sender"
+	var first uint64
+	for _, arm := range []struct {
+		text   string
+		sender string
+	}{{"finding with proof", sender}, {"older finding", ""}} {
+		kept, err := keepRoleMessage(cfg, role, listenerCopy(role, sender, arm.text), bus.Keep{AuthenticatedSender: arm.sender})
+		if err != nil || kept.sequence == 0 {
+			t.Fatalf("store %s: %v", arm.text, err)
+		}
+		if first == 0 {
+			first = kept.sequence
+		}
+	}
+	wakes := reportWakes(t, d)
+	raiseKeptRoleWake(testwait.Context(t), cfg, role, []keptLaneWait{{lane: keptLane{role: role}, from: first}})
+	if kept, all := roleWakeCounts(t, client.Conn, wakes, role); kept != 2 || all != 2 {
+		t.Fatalf("a mixed lane produced %d wakes, %d kept; want one for each authority", all, kept)
+	}
+}
+
 func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) (kept, all int) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {

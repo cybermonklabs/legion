@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -683,6 +684,40 @@ func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
 	if got.Agent != "" || got.Obligation != want {
 		t.Fatalf("kept start = %+v, want no admission agent and original obligation %+v", got, want)
 	}
+}
+
+func TestARetainedRetroWakeCanResumeTheOriginalOwnerUntilItsFirstWorkingTurn(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := rootClaim()
+	c.State, c.Session = StateQueued, session
+	h.token = c.Token
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	now := h.deps.Clock.Now()
+	start := StartWork{Generation: 1, ResumeSession: session, RetroCloseAt: now,
+		RetroWakeBinding: "4f5d8c1e-0000-4000-8000-000000000001", RetroWakeCopyUntil: now.Add(time.Hour)}
+	h.deps.RetroWakeHolds = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+		return c.Session == session && d.RetroWakeBinding == start.RetroWakeBinding &&
+			d.RetroCloseAt != nil && d.RetroCloseAt.Equal(start.RetroCloseAt) && d.RetroWakeCopyUntil.Equal(start.RetroWakeCopyUntil), nil
+	}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(h.store.load(c.Token))
+	h.must(RequestRetry{Claim: c.Token, Row: 1, Start: start})
+	h.wantStarts(c.Token, 1)
+	h.restart()
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: c.Token, NoWork: true})
+	if got := h.store.load(c.Token); got.Session != start.ResumeSession || got.Start != start {
+		t.Fatalf("a restart and a turn without work lost the original wake: session %q, start %+v", got.Session, got.Start)
+	}
+	h.must(StreamTurnEnd{Claim: c.Token})
+	h.must(StreamTurnStart{Claim: c.Token})
+	if got := h.store.load(c.Token); got.Start != (StartWork{}) {
+		t.Fatalf("a working turn did not consume the original wake: %+v", got.Start)
+	}
+	h.wantStarts(c.Token, 1)
 }
 
 func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {

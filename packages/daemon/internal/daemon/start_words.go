@@ -39,8 +39,8 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 		Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: payload.RoundNamed,
 		LookID:   payload.LookID,
 		RetroRun: supervise.RetroRun(payload.RetroRun), RetroCloseAt: payload.RetroCloseAt, Agent: payload.Agent,
-		RetroWakeBinding: payload.RetroWakeBinding,
-		ID:               id, Row: row, Reason: wakeReason(payload.WakeKind, payload.WakeDetail), NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID}
+		RetroWakeBinding: payload.RetroWakeBinding, RetroWakeCopyUntil: payload.RetroWakeCopyUntil,
+		ID: id, Row: row, Reason: wakeReason(payload.WakeKind, payload.WakeDetail), NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID}
 	if payload.CheckLook > 0 {
 		task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 	}

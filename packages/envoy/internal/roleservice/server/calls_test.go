@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -30,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
@@ -296,10 +300,11 @@ func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},
 		})
 		require.Equal(t, rolelease.Caller{
-			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
+			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, SessionProved: true, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
 		}, caller)
 		return caller.Principal
 	}
+
 	readOnly := named("ACME")
 	readOnly.ReadOnly = true
 	one := principal("ses_a", named("ACME"))
@@ -309,6 +314,87 @@ func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 		"another person": behind("person:hopper@example.com", named("ACME")), "other projects": named("ACME", "CORE"), "a read-only sign-in": readOnly,
 	} {
 		require.NotEqual(t, one, principal("ses_a", other), what)
+	}
+}
+func TestOnlyAProvedSessionCanGiveARoleServiceWakeProof(t *testing.T) {
+	t.Parallel()
+	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
+		shifts.Options.PassEvery = 100 * time.Millisecond
+	})
+	const wakeSubject = "notifications.legion.infra.wake"
+	events, err := s.admin.SubscribeSync(wakeSubject)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = events.Unsubscribe() })
+	require.NoError(t, s.admin.Flush())
+
+	const listenerID = "listener-a"
+	ceiling := behind("listener:"+listenerID, everyProject())
+	contextID, err := native.ListenerContextID(listenerID, ceiling)
+	require.NoError(t, err)
+	listener := newCaller(t, s.url, native.RoleCallerListener, listenerID, contextID)
+	scope := named("INFRA")
+	session := newSession(t, s.url, sender, scope)
+	send := func(t *testing.T, n int, authority native.RoleRequestAuthority) native.RoleSendRequest {
+		t.Helper()
+		role := fmt.Sprintf("legion-infra-infra-%d-architect", n)
+		request := sendOf(t, fmt.Sprintf("publish.proof-%d", n), scope, map[string]any{"topic": "notifications.role." + role})
+		request.Role, request.Authority = role, authority
+		return request
+	}
+
+	request := send(t, 1, native.RoleRequestAuthority{Scope: &scope})
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(encoded(t, request), &fields))
+	delete(fields, "authority")
+	body, err := json.Marshal(fields)
+	require.NoError(t, err)
+	refused, err := session.ask(t, body)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleSendRefusalForbiddenCaller, refused.Reason)
+	js, err := s.admin.JetStream()
+	require.NoError(t, err)
+	mail, err := js.StreamInfo(native.RoleMailboxStream)
+	require.NoError(t, err)
+	require.Zero(t, mail.State.Msgs, "a send with no authority stored a copy")
+	_, err = js.GetLastMsg(bus.Stream, wakeSubject)
+	require.ErrorIs(t, err, nats.ErrMsgNotFound, "a send with no authority emitted a wake")
+
+	delegated := func(scope native.CanonicalScope) native.RoleRequestAuthority {
+		return native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &native.VerifiedDelegatedCaller{
+			Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope,
+		}}
+	}
+	directOIDC := behind("oidc:issuer:workload", scope)
+	for i, row := range []struct {
+		name      string
+		from      *caller
+		authority native.RoleRequestAuthority
+		wantProof bool
+	}{
+		{"unverified listener caller", listener, delegated(public(native.RoleUnverified)), false},
+		{"OIDC principal without a session", listener, delegated(public("oidc:person@example.com")), false},
+		{"broker session passed by a listener", listener, delegated(scope), true},
+		{"broker session on its own service subject", newSession(t, s.url, sender, directOIDC), native.RoleRequestAuthority{Scope: &directOIDC}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := send(t, i+2, row.authority)
+			answer := row.from.send(t, request)
+			require.Equal(t, native.RoleSendOutcomeStored, answer.Outcome, "%+v", answer)
+			message, err := events.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err, "the stored copy did not wake the role")
+			var envelope contracts.Envelope
+			require.NoError(t, json.Unmarshal(message.Data, &envelope))
+			var wake listenerwire.LegionWakeReport
+			require.NoError(t, json.Unmarshal([]byte(envelope.Payload), &wake))
+			require.True(t, wake.Kept)
+			require.Equal(t, request.Role, wake.Role)
+			if !row.wantProof {
+				require.Nil(t, wake.Publication, "a caller without a verified session supplied wake authority")
+				return
+			}
+			require.NotNil(t, wake.Publication, "the wake lost the verified sender of the stored copy")
+			require.Equal(t, sender, wake.Publication.Session)
+		})
 	}
 }
 

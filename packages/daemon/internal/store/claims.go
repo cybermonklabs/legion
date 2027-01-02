@@ -81,7 +81,8 @@ const claimColumnsTail = `, c.session,
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch, d.retro_close_at, coalesce(d.retro_wake_binding::text, ''), coalesce(c.native_task_start_binding::text, '')`
+	d.answered_failures, d.task_launch, d.retro_close_at, coalesce(d.retro_wake_binding::text, ''), d.retro_wake_copy_until,
+	coalesce(c.native_task_start_binding::text, '')`
 
 const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -467,7 +468,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 	}
 	resume := storedStartObligation{StartObligation: c.Start.Obligation, ResumeSession: c.Start.ResumeSession,
-		RetroCloseAt: c.Start.RetroCloseAt, RetroWakeBinding: c.Start.RetroWakeBinding}
+		RetroCloseAt: c.Start.RetroCloseAt, RetroWakeBinding: c.Start.RetroWakeBinding, RetroWakeCopyUntil: c.Start.RetroWakeCopyUntil}
 	startObligation := []byte("{}")
 	if resume.StartObligation != (supervise.StartObligation{}) && !resume.StartObligation.Valid() {
 		return false, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
@@ -1448,10 +1449,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
 		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason,
-		answered_failures, task_launch, retro_close_at, retro_wake_binding)
+		answered_failures, task_launch, retro_close_at, retro_wake_binding, retro_wake_copy_until)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46, $47, nullif($48::text, '')::uuid)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46, $47, nullif($48::text, '')::uuid, $49)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1476,7 +1477,8 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 				and coalesce((pending_task_deliveries.answered_failures->>'told')::boolean, false)
 			then coalesce(excluded.answered_failures, pending_task_deliveries.answered_failures) || '{"told": true}'::jsonb
 			else excluded.answered_failures end,
-		task_launch = excluded.task_launch, retro_close_at = excluded.retro_close_at, retro_wake_binding = excluded.retro_wake_binding`,
+		task_launch = excluded.task_launch, retro_close_at = excluded.retro_close_at, retro_wake_binding = excluded.retro_wake_binding,
+		retro_wake_copy_until = excluded.retro_wake_copy_until`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
@@ -1484,6 +1486,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
 		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, answered, taskLaunch, d.RetroCloseAt, d.RetroWakeBinding,
+		instant(d.RetroWakeCopyUntil),
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1700,7 +1703,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		answeredFailures                                     []byte
 		ownerStep                                            []byte
 		taskLaunch                                           *storedTaskLaunch
-		retroCloseAt                                         *time.Time
+		retroCloseAt, retroWakeCopyUntil                     *time.Time
 		retroWakeBinding                                     string
 		sessionAgent                                         string
 		roleEntries                                          []byte
@@ -1747,7 +1750,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &retroCloseAt, &retroWakeBinding,
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &retroCloseAt, &retroWakeBinding, &retroWakeCopyUntil,
 		&c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
 		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1850,7 +1853,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
 	}
 	c.Start.Obligation, c.Start.ResumeSession, c.Start.RetroCloseAt = savedStart.StartObligation, savedStart.ResumeSession, savedStart.RetroCloseAt
-	c.Start.RetroWakeBinding = savedStart.RetroWakeBinding
+	c.Start.RetroWakeBinding, c.Start.RetroWakeCopyUntil = savedStart.RetroWakeBinding, savedStart.RetroWakeCopyUntil
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
 	}
@@ -1943,7 +1946,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			Branch:                  branch,
 			WaitID:                  waitID,
 		}
-		c.Pending.RetroCloseAt, c.Pending.RetroWakeBinding = retroCloseAt, retroWakeBinding
+		c.Pending.RetroCloseAt, c.Pending.RetroWakeBinding, c.Pending.RetroWakeCopyUntil = retroCloseAt, retroWakeBinding, orZero(retroWakeCopyUntil)
 		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
 			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
 			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
@@ -2185,9 +2188,10 @@ func shimRecordOf(column []byte, id string) (supervise.ShimRecord, error) {
 
 type storedStartObligation struct {
 	supervise.StartObligation
-	ResumeSession    string    `json:"resumeSession,omitempty"`
-	RetroCloseAt     time.Time `json:"retroCloseAt,omitzero"`
-	RetroWakeBinding string    `json:"retroWakeBinding,omitempty"`
+	ResumeSession      string    `json:"resumeSession,omitempty"`
+	RetroCloseAt       time.Time `json:"retroCloseAt,omitzero"`
+	RetroWakeBinding   string    `json:"retroWakeBinding,omitempty"`
+	RetroWakeCopyUntil time.Time `json:"retroWakeCopyUntil,omitzero"`
 }
 
 func instant(t time.Time) *time.Time {

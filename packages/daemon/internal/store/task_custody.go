@@ -590,8 +590,6 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
-// The claim relinquishes its process before a release can prove its exit. The launch
-// still holds the process identity after that release or a daemon restart.
 func queueNativeRetroExitCheck(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token, old storedClaim) error {
 	_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select $6, l.issue, jsonb_build_object('bindingID', l.binding_id, 'generation', l.process_generation), 0, now(), ''
@@ -1406,20 +1404,18 @@ func KeepNativeRetroPublication(ctx context.Context, tx pgx.Tx, issue, session s
 	var matched, extended bool
 	err := tx.QueryRow(ctx, `with exact as materialized (
 		select binding_id from (`+pods.NativeRetroLaunchesSQL("$1")+`) launch
-		where launch.closed and closed_at = $2 and launch.session = $3 and launch.latest and ended is null
+		where launch.closed and closed_at = $2 and launch.session = $3
 		  and (observed is null or $4::timestamptz <= observed)
-		  and not exists (select 1 from task_agent_launches old where old.issue = $1
-		      and old.session = launch.session and old.binding_id <> launch.binding_id)
-		  and not exists (select 1 from native_retros_at_close prior where prior.issue = $1
-		      and prior.attempt = launch.attempt and prior.closed_at < $2)
+		  and `+pods.NativeRetroPublicationMatchesSQL("launch", "$1", "$4::timestamptz")+`
 	), saved as (
 		update task_agent_launches l set retro_finding_until = $5, retro_finding_close_at = $2
 		from exact where l.binding_id = exact.binding_id and (select count(*) from exact) = 1
-		  and (l.retro_finding_close_at is null or (l.retro_finding_close_at = $2 and l.retro_finding_until < $5))
+		  and (l.retro_finding_close_at is null or l.retro_finding_close_at < $2
+		    or (l.retro_finding_close_at = $2 and l.retro_finding_until < $5))
 		returning l.binding_id
 	)
 	select (select count(*) from exact join task_agent_launches l using (binding_id)
-		where l.retro_finding_close_at is null or l.retro_finding_close_at = $2) = 1,
+		where l.retro_finding_close_at is null or l.retro_finding_close_at <= $2) = 1,
 		exists (select 1 from saved)`, issue, closedAt, session, at, until).Scan(&matched, &extended)
 	if err != nil || !matched || !extended {
 		return matched, err

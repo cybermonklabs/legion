@@ -115,7 +115,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil || !decision.Store {
 		return decision, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
@@ -155,10 +155,11 @@ func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m
 	f, err := e.read(ctx, group, role, false)
 	if err == nil {
 		var publications map[string]*listenerwire.KeptRolePublication
-		if listenerwire.CanCarryKeptPublication(role.Key()) && m.record.From.Kind == rolelease.CallerSession {
+		if listenerwire.CanCarryKeptPublication(role.Key()) {
 			if copy, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id)); err == nil {
-				note := waitingRolePublication{Session: m.record.From.Session}
-				publications = map[string]*listenerwire.KeptRolePublication{m.id: note.proof(m.id, copy.First)}
+				if record, err := copyRecord(copy); err == nil {
+					publications = map[string]*listenerwire.KeptRolePublication{m.id: waitingOfCopy(copy, record).proof(m.id, copy.First)}
+				}
 			}
 		}
 		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}}, publications)

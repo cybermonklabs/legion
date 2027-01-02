@@ -53,10 +53,14 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20270102004629,
 	path:       daemon + "/internal/store/migrations/20270102004629_native_retros_at_close.up.sql",
-	fileSHA256: "1cf1f3f94fe1ea412530def834d0f8c7b98690fe90d4d4150ad9433f1fe5de08",
+	fileSHA256: "3afcabb581a7523fdf97c92357e3c04cb674004c021fe9a10bbb7163b8cf7f5c",
 	previous: []string{"aa881450abce7e482aaa936ea63b1462a85ec31d", "328134a6d8647e883f0ed6560cbe0c73fed35528", "6c48533f6a292e43454aba4c2e46f4f546e9518e",
 		"a9f26de29089836a77baa2267f76c4c1cb16a728", "42f3fd732fbc027913c1fac3ba204dd153ce5044", "cb63b8edc4037a45c270577834f0541ec3c795d9",
-		"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d"},
+		"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d",
+		"7619cffb7ccfd258874ec5cdca616029a103a19e", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974",
+		"1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab",
+		"05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
+		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424"},
 	findings: []string{
 		"FOREIGN KEY public.native_retros_at_close REFERENCES public.issues (key)",
 		"CREATE TRIGGER native_retros_at_close_tree_fence ON public.native_retros_at_close",
@@ -64,7 +68,7 @@ var acceptedMigrations = []acceptedMigration{{
 	},
 	reason: "the earlier releases never insert into the new table. Its foreign key does not prevent deleting an issue; the cascade only removes its new association. " +
 		"The two triggers call legion_tree_fence, which writes no row and accepts that cascade. The truncate trigger applies only to the new table. " +
-		"The reversal drops the association and removes only queued retrospective wake, exit and expiry work, not any issue, launch or report.",
+		"The reversal drops the association and removes only retrospective wake, exit and expiry work and its stored deadlines, not any issue, launch or report.",
 }}
 
 type recordMatch struct {

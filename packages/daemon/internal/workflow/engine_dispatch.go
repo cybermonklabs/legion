@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
@@ -124,8 +125,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
-	// A listing can report the same done status at the revision of a later task change.
-	// That revision is not evidence of another close.
 	sameListedClose := taskClose && fact.Listed && !fact.StatusChanged && fact.Parent == "" && issue.VerifiedClosedRoot() &&
 		max(fact.CancelledCloseSeq, fact.FoldedCloseSeq) <= issue.LastDispatchSeq
 	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil && !sameListedClose {
@@ -215,6 +214,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		if fact.Status == record.DoneStatus && closedAgain {
+			if verifiedTaskRootClose {
+				return intake.Result{}, store.QueueNativeRetroExpiry(ctx, tx, issue.Key)
+			}
 			return intake.Result{}, nil
 		}
 		left := *issue
@@ -257,7 +259,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...)
+		if err := e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...); err != nil {
+			return intake.Result{}, err
+		}
+		if verifiedTaskRootClose {
+			return intake.Result{}, store.QueueNativeRetroExpiry(ctx, tx, issue.Key)
+		}
+		return intake.Result{}, nil
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)

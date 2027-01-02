@@ -1436,11 +1436,17 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if fact.RetroCloseAt != nil && fact.RetroWakeUntil != nil {
 		return e.endArchitectAfterNativeRetros(ctx, tx, *issue, *fact.RetroCloseAt, *fact.RetroWakeUntil)
 	}
-	if fact.RetroCloseAt != nil && fact.RetrosEnded != nil {
-		return e.endArchitectAfterNativeRetros(ctx, tx, *issue, *fact.RetroCloseAt, fact.RetrosEnded.Add(pods.RetroWakeWindow))
-	}
 	if !issue.Lingers() {
 		return intake.Result{}, nil
+	}
+	if issue.VerifiedClosedRoot() {
+		var nativeHeld bool
+		if err := tx.QueryRow(ctx, `select `+pods.NativeRetroPodHoldsSQL("$1", "$2::timestamptz"), issue.Key, e.now()).Scan(&nativeHeld); err != nil {
+			return intake.Result{}, err
+		}
+		if nativeHeld {
+			return intake.Result{}, wait.Errorf("tree %s still has a generated retrospective or a live finding window", issue.Tree)
+		}
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
 		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)

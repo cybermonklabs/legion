@@ -35,27 +35,17 @@ func secondsInterval(d time.Duration) string {
 	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
 }
 
-func RetroWakeHoldsSQL(root, now string) string {
-	return `(` + LegacyRetroWakeHoldsSQL(root, now) + ` or ` + nativeRetroWakeHoldsSQL(root, now) + `)`
-}
-
 func LegacyRetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from retro_lifecycles r
 		where r.tree = ` + root + ` and r.opened_at is not null
 		  and (r.ended_at is null or r.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
-func nativeRetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from (` + NativeRetroLaunchesSQL(root) + `) launch
-		where launch.closed and launch.latest and (launch.active or launch.pending
-		    or launch.expires > ` + now + `))`
-}
-
 func NativeRetroPodHoldsSQL(root, now string) string {
-	return `(` + LegacyRetroWakeHoldsSQL(root, now) + ` or exists (
+	return `exists (
 		select 1 from (` + NativeRetroLaunchesSQL(root) + `) launch
 		where launch.closed and (launch.active or launch.pending or launch.expires > ` + now + `
-		    or (launch.ended is null and launch.observed > ` + now + ` - ` + string(retroWakeInterval) + `))))`
+		    or (launch.ended is null and launch.observed > ` + now + ` - ` + string(retroWakeInterval) + `)))`
 }
 
 // NativeRetroLaunchesSQL returns the bound processes of the current verified Close.
@@ -63,13 +53,13 @@ func NativeRetroLaunchesSQL(root string) string {
 	latest := `not exists (select 1 from task_agent_launches newer
 		where newer.issue = l.issue and newer.attempt = l.attempt and newer.launch > l.launch)`
 	return `select r.closed_at, retro_root.generation, l.attempt, l.binding_id, l.session, l.retro_exited_at as ended,
-		    ` + latest + ` as latest,
 		    l.retro_exit_observed_at as observed, coalesce((` + nativeRetroProcessHeld + `), false) and
 		        l.ended_at is null and l.retro_exited_at is null and l.retro_exit_observed_at is null as active,
 		    l.retro_exited_at is null and l.retro_exit_observed_at is null and l.ended_at is null and
 		        (` + nativeRetroProcessHeld + `) is not true as pending,
 		    coalesce(l.retro_exited_at + ` + string(retroWakeInterval) + `,
-		        case when l.retro_finding_close_at = r.closed_at and (` + latest + `) then l.retro_finding_until end) as expires,
+		        case when l.retro_finding_close_at = r.closed_at then l.retro_finding_until end) as expires,
+		    case when l.retro_finding_close_at = r.closed_at then l.retro_finding_until end as copy_until,
 		    (retro_root.status = 'done' and retro_root.dispatch_status = 'done' and retro_root.stopped_by = '') as closed
 		from native_retros_at_close r
 		join issues retro_root on retro_root.key = r.issue and retro_root.closed_on_checks_at = r.closed_at
@@ -80,6 +70,7 @@ func NativeRetroLaunchesSQL(root string) string {
 		left join claims worker on worker.token = l.claim_token and worker.issue = retro_root.key and worker.tree = retro_root.tree
 		where retro_root.key = ` + root + ` and retro_root.key = retro_root.tree and retro_root.parent is null
 		  and l.session <> '' and l.process_locator is not null and l.process_generation > 0
+		  and (` + latest + `)
 		  and not exists (select 1 from tree_lifecycles t
 			where t.tree = retro_root.key and t.project = lower(retro_root.project) and t.cleanup_started)
 		  and (l.retro_exited_at is not null or l.retro_exit_observed_at is not null or (l.ended_at is null and (
@@ -87,6 +78,18 @@ func NativeRetroLaunchesSQL(root string) string {
 		       or exists (select 1 from outbox owed where owed.issue = l.issue and owed.kind = '` + workerevent.NativeRetroExitCheckKind + `'
 		           and owed.payload->>'bindingID' = l.binding_id::text
 		           and owed.payload->>'generation' = l.process_generation::text))))`
+}
+
+// NativeRetroPublicationMatchesSQL keeps a publication on its side of a session's launch boundary.
+func NativeRetroPublicationMatchesSQL(launch, root, publishedAt string) string {
+	return `not exists (select 1 from task_agent_launches previous
+		where previous.issue = ` + root + ` and previous.session = ` + launch + `.session
+		  and previous.binding_id <> ` + launch + `.binding_id
+		  and coalesce(previous.retro_exited_at, previous.retro_exit_observed_at, previous.execution_ended_at,
+		      previous.ended_at, 'infinity'::timestamptz) >= ` + publishedAt + `)
+		and not exists (select 1 from native_retros_at_close prior
+		  where prior.issue = ` + root + ` and prior.attempt = ` + launch + `.attempt
+		    and prior.closed_at < ` + launch + `.closed_at and ` + publishedAt + ` < ` + launch + `.closed_at)`
 }
 
 const nativeRetroProcessHeld = `worker.session = l.session and worker.generation = l.process_generation
