@@ -8761,6 +8761,21 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after start --reuse-copy exited $RC: $(cat "$tmp/out")"
 pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a complete copy on the run's database, and only then starts the listener, reads ENVOY_NOTIFICATIONS and scales Dispatch up; once Dispatch serves it runs loadgen seed-finish and waits for it before it says the copy is ready; it runs no loadgen copy that writes copy.json"
 
+reuse_up "$tmp/root-reuse-packed"
+gzip -n9c "$reuse_file" >"$tmp/copy.json.gz"
+run_cluster start --namespace "$ns" --reuse-copy "$tmp/copy.json.gz" --private-projects none --public-projects "$public_projects"
+# shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
+if ((RC != 0)) || ! grep -qE -- '-copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks"; then
+  fail "start --reuse-copy did not read a compressed copy.json: $(cat "$tmp/out")"
+fi
+run_cluster down --namespace "$ns"
+head -c 40 "$tmp/copy.json.gz" >"$tmp/cut.json.gz"
+run_cluster start --namespace "$ns" --reuse-copy "$tmp/cut.json.gz" --private-projects none --public-projects "$public_projects"
+if ((RC == 0)) || ! grep -q "cut.json.gz' could not be uncompressed" "$tmp/out"; then
+  fail "start --reuse-copy went on with half a compressed copy.json: $(cat "$tmp/out")"
+fi
+pass "start --reuse-copy reads a compressed copy.json, and refuses a broken one"
+
 reuse_up "$tmp/root-reuse-image"
 jq '.image_migrated = true | .ready_at = "2026-12-01T06:00:00Z" | .source = {kind: "seed"}' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"

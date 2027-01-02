@@ -2883,7 +2883,7 @@ parse() {
   [ -n "${OPT[namespace]:-}" ] || die "$CMD: --namespace is required: name the copy's namespace (there is no default; a Legion pod's own namespace is builds)"
   valid namespace "${OPT[namespace]}" || die "$CMD: --namespace '${OPT[namespace]}' is not a namespace name"
   NS=${OPT[namespace]}
-  for flag in mix phase-mix; do
+  for flag in mix phase-mix reuse-copy; do
     [[ ${OPT[$flag]:-} != *.gz ]] || OPT[$flag]=$(load_file_unpack "$flag" "${OPT[$flag]}") || exit 1
   done
 }
@@ -8679,8 +8679,8 @@ mix_schema_check() {
     die "$cmd: --share '${OPT[share]}' is not a number above 0 and at most 1"
 }
 
-# Writes a load file that run-job compressed out again, under the name and with the bytes it had, so that
-# a run's records hold the SHA-256 of the file that its caller named.
+# Writes a load file that run-job compressed, or a compressed record of a copy, out again, under the name
+# and with the bytes it had, so that a run's records hold the SHA-256 of the file that its caller named.
 load_file_unpack() {
   local flag=$1 file=$2 out
   [ -f "$file" ] || die "$CMD: --$flag '$file' is not a file"
