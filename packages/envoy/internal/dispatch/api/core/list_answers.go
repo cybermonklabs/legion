@@ -70,7 +70,8 @@ func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool
 }
 
 // AnswerTagNotModified is AnswerNotModified for a tag that a write takes back in If-Match, so that
-// each reader is sent the tag itself.
+// each reader is sent the tag itself. A layer that cuts an answer asks it after the handler named the
+// type of the whole answer, and a 304 has no body to name one for.
 func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
 	var matches bool
@@ -82,6 +83,7 @@ func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) b
 	if !matches {
 		return false
 	}
+	w.Header().Del("Content-Type")
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }

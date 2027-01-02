@@ -435,6 +435,14 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 }
 
+func requireNotModified(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.RequireTaken(t, what, response, http.StatusNotModified)
+	if named := response.Header().Values("Content-Type"); len(named) > 0 || response.Body.Len() > 0 {
+		t.Errorf("%s: the 304 names the type %q and has %d bytes of body, want neither", what, named, response.Body.Len())
+	}
+}
+
 func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
 	t.Parallel()
 	rig := newOriginRig(t, testserver.TestServerOptions{})
@@ -450,7 +458,7 @@ func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
 		requireOrigins(t, what, open, []string{agentOfOpen}, nil)
 		if tag := open.Header().Get("ETag"); tag != "" {
 			tags[read.path] = tag
-			apitest.RequireTaken(t, what+" by its tag", outsider.send(t, read.path, tag), http.StatusNotModified)
+			requireNotModified(t, what+" by its tag", outsider.send(t, read.path, tag))
 		}
 	}
 	if len(tags) == 0 {
@@ -466,12 +474,12 @@ func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
 			continue
 		}
 		requireOrigins(t, what, hidden, []string{agentOfOpen}, []string{agentOfOpen})
-		apitest.RequireTaken(t, what+", then by the cut answer's", outsider.send(t, path, hidden.Header().Get("ETag")), http.StatusNotModified)
+		requireNotModified(t, what+", then by the cut answer's", outsider.send(t, path, hidden.Header().Get("ETag")))
 	}
 	apitest.SeedExec(t, rig.Database, "the agent is of the open project alone again",
 		`delete from session_projects where session_id = $1 and project_key = $2`, agentOfOpen, apitest.PrivateTestProject)
 	for path, tag := range tags {
-		apitest.RequireTaken(t, outsider.name+" reads "+path+" by its first tag once the agent is shown again", outsider.send(t, path, tag), http.StatusNotModified)
+		requireNotModified(t, outsider.name+" reads "+path+" by its first tag once the agent is shown again", outsider.send(t, path, tag))
 	}
 }
 
