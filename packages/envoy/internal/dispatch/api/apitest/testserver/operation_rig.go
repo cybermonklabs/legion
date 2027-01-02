@@ -175,7 +175,7 @@ func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
 	const carries, restores = "/issues/{key}/result-carries", "/artifacts/{id}/restores"
 	bindings = []routing.Binding{
 		routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
-			operation.Huma.Path, operation.Policy.ProjectOf = carries, routing.ProjectPathIssue
+			operation.Huma.Path, operation.Policy.ProjectOf, operation.Policy.KeptAnswer = carries, routing.ProjectPathIssue, routing.KeptCheck
 		}), Paints, hooks),
 		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = restores, routing.ProjectPathArtifact
