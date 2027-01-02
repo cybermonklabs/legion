@@ -15,8 +15,8 @@
     "name": {
       "description": "null until a sign-in gives a name.",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     }
   },
