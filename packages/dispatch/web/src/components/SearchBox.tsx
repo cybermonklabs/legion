@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { PaletteScope, SearchField } from "@legion/design/ui";
+import { PaletteScope, SearchField, type SearchFieldPlace } from "@legion/design/ui";
 import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
 import { CONTROL, type ControlSize } from "./control-names";
@@ -26,15 +26,13 @@ export interface SearchBoxProps {
   readonly value: string;
 }
 
-type SearchBoxPlace = { readonly inBar: true } | { readonly hint?: never; readonly inBar?: false };
-
 export function SearchBox({
   beside = false,
   combobox,
   "data-testid": testId,
   hidden,
   hint,
-  inBar = false,
+  inRow = false,
   label,
   maxLength = SEARCH_QUERY_MAX,
   onBlur,
@@ -44,7 +42,7 @@ export function SearchBox({
   ref,
   size = "comfortable",
   value,
-}: SearchBoxProps & SearchBoxPlace): ReactNode {
+}: SearchBoxProps & SearchFieldPlace): ReactNode {
   const tooltips = useTooltips();
   const drives =
     combobox === undefined
@@ -73,7 +71,7 @@ export function SearchBox({
     <PaletteScope name={tooltips ? null : "page"}>
       <SearchField
         {...field}
-        {...(inBar ? { hint, inRow: true as const } : { inRow: false as const })}
+        {...(inRow ? { hint, inRow: true as const } : { inRow: false as const })}
         beside={beside}
         hidden={hidden}
         label={label}

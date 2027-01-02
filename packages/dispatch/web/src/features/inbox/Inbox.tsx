@@ -711,7 +711,7 @@ function InboxBody({
         <SearchBox
           beside
           hint="f"
-          inBar
+          inRow
           label="Search asks"
           // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes
           // whole is still cut to what the address and the list agree on (`typeQuery`).

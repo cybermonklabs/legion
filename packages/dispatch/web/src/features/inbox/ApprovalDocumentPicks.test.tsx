@@ -178,7 +178,7 @@ test("picking an older version names its number, and picking the shown one names
 test("a document with no version draws no picker", () => {
   const view = render(<VersionControl onPick={() => {}} shown={1} versions={[]} />);
   try {
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   } finally {
     view.unmount();
   }

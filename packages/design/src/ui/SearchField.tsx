@@ -3,7 +3,7 @@ import { APP_FLOOR_OFF, BAR_FACE, type BarSize } from "./control-size";
 import { Kbd } from "./Kbd";
 import { usePaletteMark } from "./PaletteScope";
 
-type SearchFieldPlace =
+export type SearchFieldPlace =
   | { readonly hint?: never; readonly inRow?: false }
   | { readonly hint?: string | undefined; readonly inRow: true };
 
@@ -29,7 +29,7 @@ export type SearchFieldProps = Omit<
 
 export const SEARCH_HINT_ROOM = "pr-8";
 
-const ROW_SIDES: Readonly<Record<BarSize, string>> = {
+export const SEARCH_ROW_SIDES: Readonly<Record<BarSize, string>> = {
   comfortable: "px-3",
   compact: "px-2",
   toolbar: "px-2",
@@ -59,7 +59,7 @@ export function SearchField({
           {...palette}
           aria-keyshortcuts={hint}
           aria-label={label}
-          className={`${ROW_INPUT} ${ROW_SIDES[size]} ${hint === undefined ? "" : SEARCH_HINT_ROOM}`}
+          className={`${ROW_INPUT} ${SEARCH_ROW_SIDES[size]} ${hint === undefined ? "" : SEARCH_HINT_ROOM}`}
           type="search"
         />
         {hint === undefined ? null : (
