@@ -2,9 +2,11 @@ package agentrun_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,6 +62,27 @@ func (r *rig) joinsTexts() {
 		}
 		return joins{program}
 	}
+}
+
+type renames struct {
+	agentrun.Program
+	sentAt func(conversation string) (map[string]string, error)
+}
+
+func (p renames) SentAt(conversation string) (map[string]string, error) {
+	return p.sentAt(conversation)
+}
+
+func (r *rig) namesRowsAlone() {
+	r.joinsTexts()
+	r.agent.Bare = true
+	r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
+	r.readsRows(r.agent.SentAt)
+}
+
+func (r *rig) readsRows(sentAt func(conversation string) (map[string]string, error)) {
+	wrap := r.wrap
+	r.wrap = func(program agentrun.Program) agentrun.Program { return renames{wrap(program), sentAt} }
 }
 
 func message(delivery, text, writer string, at int64) string {
@@ -274,13 +297,13 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 }
 
 func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
-	for name, joins := range map[string]bool{"with a block for each": false, "in one text with it": true} {
+	for name, writes := range map[string]func(*rig){
+		"with a block for each": func(*rig) {}, "in one text with it": (*rig).joinsTexts, "in one text whose row alone is named": (*rig).namesRowsAlone,
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := withJobs(t)
-				if joins {
-					r.joinsTexts()
-				}
+				writes(r)
 				r.launch()
 				r.stoppedTurn()
 				pass(time.Minute)
@@ -295,6 +318,91 @@ func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestACursorSaysWhichMessageComesAgainUnderANewID(t *testing.T) {
+	type rows = map[string]string
+	for name, tc := range map[string]struct {
+		named bool
+		reads func(rows) (rows, error)
+		looks int
+		known []string
+	}{
+		"its row has the launcher's ID":    {false, func(sent rows) (rows, error) { return sent, nil }, 1, []string{"m-2", "m-3"}},
+		"its row has no ID":                {false, func(rows) (rows, error) { return nil, nil }, 1, nil},
+		"the journal does not know the ID": {false, func(sent rows) (rows, error) { return elsewhere(sent), nil }, 1, nil},
+		"the rows cannot be read":          {false, func(sent rows) (rows, error) { return sent, errors.New("no database") }, 1, nil},
+		"the program names the ID too":     {true, func(sent rows) (rows, error) { return elsewhere(sent), nil }, 0, []string{"m-1", "m-2", "m-3", "m-4"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				looks := 0
+				r := rewinding(t)
+				r.joinsTexts()
+				r.agent.Bare = !tc.named
+				r.readsRows(func(conversation string) (rows, error) {
+					looks++
+					sent, err := r.agent.SentAt(conversation)
+					if err != nil {
+						return nil, err
+					}
+					return tc.reads(sent)
+				})
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do m-3." {
+						return turn.Reply("OK")
+					}
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					turn.ShowAnswer()
+					return agentruntest.Outcome{}
+				}
+				var want []string
+				went := func(delivery, writer string, send func()) {
+					text, at := "Do "+delivery+".", time.Now().UnixMilli()
+					if !slices.Contains(tc.known, delivery) {
+						delivery, writer, at = "", "", 0
+					}
+					want = append(want, message(delivery, text, writer, at))
+					send()
+					pass(time.Second)
+				}
+				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				went("m-1", ana, func() { a.prompt("m-1", "Do m-1.") })
+				went("m-2", ana, func() { a.prompt("m-2", "Do m-2.") })
+				went("m-3", ben, func() { b.prompt("m-3", "Do m-3.") })
+				went("m-4", ana, func() { a.steer("m-4", "Do m-4.", legionacp.OutcomeInjected) })
+				pass(time.Minute)
+				r.dies()
+				again := r.viewAs(ana, "write")
+				wantLines(t, again.messages(), want...)
+				if looks != tc.looks {
+					t.Errorf("the launcher looked %d times into the conversation, want %d", looks, tc.looks)
+				}
+				again.earlier()
+				again.mu.Lock()
+				for _, message := range []string{"m-2", "m-3"} {
+					if named := again.cursors[message] != ""; named != slices.Contains(tc.known, message) {
+						t.Errorf("a cursor names %s: %t", message, named)
+					}
+				}
+				again.mu.Unlock()
+				if len(tc.known) > 0 {
+					again.gets(again.takesBack("m-2"), rewound)
+					again.isTakenBack("m-2", "m-3")
+				}
+			})
+		})
+	}
+}
+
+func elsewhere(sent map[string]string) map[string]string {
+	moved := map[string]string{}
+	for cursor, id := range sent {
+		moved[cursor] = "elsewhere/" + id
+	}
+	return moved
 }
 
 func TestAMessageOfNoKnownWriterKeepsTheTimeThatTheProgramGivesIt(t *testing.T) {

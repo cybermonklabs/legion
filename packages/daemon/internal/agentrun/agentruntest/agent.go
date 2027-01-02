@@ -32,7 +32,7 @@ const Model = "claude-scripted-1"
 // into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
 // one during a turn that the agent started itself too, as Oh My Pi does. With Joins, session/load sends each
 // message as Oh My Pi does: its texts as one, under a new ID, and in the _meta of the update the ID that the client gave
-// it and the time at which it came into the conversation.
+// it and the time at which it came into the conversation. With Bare too, that _meta is missing, as with an older Oh My Pi.
 // Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
@@ -69,6 +69,7 @@ type Agent struct {
 	Unshown   bool
 	Keeps     bool
 	Joins     bool
+	Bare      bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
@@ -703,10 +704,11 @@ func (l *live) sendAgain(message string, at time.Time, texts ...string) (id stri
 		return message
 	}
 	id = uuid.NewString()
-	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{
-		"sessionId": l.store.conversation, "update": chunk(id, strings.Join(texts, "\n\n")),
-		"_meta": map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()},
-	}})
+	params := map[string]any{"sessionId": l.store.conversation, "update": chunk(id, strings.Join(texts, "\n\n"))}
+	if !l.agent.Bare {
+		params["_meta"] = map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
+	}
+	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": params})
 	return id
 }
 
