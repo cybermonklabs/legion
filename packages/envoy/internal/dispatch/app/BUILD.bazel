@@ -9,6 +9,7 @@ go_library(
         "bridge_testhooks.go",
         "compose.go",
         "compose_testhooks.go",
+        "declared.go",
         "huma.go",
         "modules.go",
         "modules_testhooks.go",
@@ -22,7 +23,9 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
@@ -38,6 +41,7 @@ go_test(
     srcs = [
         "absent_fields_test.go",
         "call_test.go",
+        "declared_test.go",
         "document_members_test.go",
         "huma_test.go",
         "main_test.go",
@@ -71,6 +75,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/app/humadoc/humadoctest",
         "//packages/envoy/internal/dispatch/app/scratch/scratchhandlers",
