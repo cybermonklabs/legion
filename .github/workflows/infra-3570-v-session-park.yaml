@@ -12,7 +12,9 @@ env:
   SUBJECT_COMMIT: 51055468762ade51d2ccb2a872490cdb01d00979
   NATIVE_COMMIT: d181c4b3117b6a40fc850313f63a70bca60cdbc4
   DISPATCH_COMMIT: aae479c36e378de8f49f2828a982e0969b8785bb
-  MAIN_PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
+  CORE_PARTS: isolated-projects,topology,session-park
+  HELD_PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
+  MAIN_PARTS: isolated-projects,topology,worker-label-removal,session-park,descendant-notices,held-child-notice,write-cutoff-connected,agents-exit,retitle-parked-move
   CONTROLLER_PARTS: protected-park-refused,controller-event-withheld,former-controller-write
   SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
   BOTH_TESTS: '^TestVSessionParkTrial(Controller)?$'
@@ -112,12 +114,12 @@ jobs:
       - name: Run the subject's daemon against Dispatch at the Dispatch commit
         run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS" "$BOTH_TESTS"
       - name: Run the control, the native daemon with the child notice held
-        run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
+        run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
       - name: Run planted fault 1 on the subject's daemon
         run: |
           set -euo pipefail
           bash "$TRIAL" daemon a-fault-1 "$SUBJECT_COMMIT" "$RT/a-fault-1" common "$PWD/tests/census/infra-3570/v-session-park/faults/1.patch"
-          bash "$TRIAL" run a-fault-1 a-fault-1 a-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
+          bash "$TRIAL" run a-fault-1 a-fault-1 a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
       - name: Judge
         if: always()
         run: bash "$TRIAL" verdict a-treatment a-control-native a-fault-1
@@ -162,14 +164,28 @@ jobs:
           set -euo pipefail
           faults=$PWD/tests/census/infra-3570/v-session-park/faults
           bash "$TRIAL" daemon b-fault-1 "$GITHUB_SHA" "$RT/b-fault-1" common "$faults/1.patch"
-          bash "$TRIAL" run b-fault-1 b-fault-1 b-dispatch "$SURVIVOR" "$MAIN_PARTS" '^TestVSessionParkTrial$'
+          bash "$TRIAL" run b-fault-1 b-fault-1 b-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
           bash "$TRIAL" daemon b-fault-10 "$GITHUB_SHA" "$RT/b-fault-10" full "$faults/10.patch"
           bash "$TRIAL" run b-fault-10 b-fault-10 b-dispatch 'fault:controller-event-withheld:rechecked against the new controller' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
           bash "$TRIAL" dispatch b-dispatch-11 "$GITHUB_SHA" "$RT/b-fault-11" "$faults/11.patch"
           bash "$TRIAL" run b-fault-11 b-head b-dispatch-11 'fault:former-controller-write:former controller was taken' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
+      - name: Run planted faults 2, 3, 6 and 7 and the late detached writer at the job's commit
+        run: |
+          set -euo pipefail
+          faults=$PWD/tests/census/infra-3570/v-session-park/faults
+          late='fault:write-cutoff-connected:more than 10s after commitment'
+          PARK_TRIAL_PLANT_LATE_WRITE=1 bash "$TRIAL" run b-late-writer b-head b-dispatch "$late" "$CORE_PARTS,write-cutoff-connected" '^TestVSessionParkTrial$'
+          bash "$TRIAL" daemon b-fault-2 "$GITHUB_SHA" "$RT/b-fault-2" common "$faults/2.patch"
+          bash "$TRIAL" run b-fault-2 b-fault-2 b-dispatch 'fault:agents-exit:original process survives' "$CORE_PARTS,agents-exit" '^TestVSessionParkTrial$'
+          bash "$TRIAL" daemon b-fault-3 "$GITHUB_SHA" "$RT/b-fault-3" common "$faults/3.patch"
+          bash "$TRIAL" run b-fault-3 b-fault-3 b-dispatch "$late" "$CORE_PARTS,write-cutoff-connected" '^TestVSessionParkTrial$'
+          for n in 6 7; do
+            bash "$TRIAL" daemon "b-fault-$n" "$GITHUB_SHA" "$RT/b-fault-$n" common "$faults/$n.patch"
+            bash "$TRIAL" run "b-fault-$n" "b-fault-$n" b-dispatch 'fault:retitle-parked-move:changed the stop' "$CORE_PARTS,retitle-parked-move" '^TestVSessionParkTrial$'
+          done
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

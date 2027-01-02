@@ -198,7 +198,9 @@ func TestVSessionParkTrialController(t *testing.T) {
 		return b.proven(daemonSession, key, true, http.MethodPut, publishPrefix+key+"/controller", map[string]any{
 			"session": session, "status_session": session, "revision": revision, "actor": map[string]any{"kind": "session", "id": daemonSession}})
 	}
-	readController := func(key string) vspAnswer { return b.person(http.MethodGet, "/api/v2/projects/"+key+"/controller", nil) }
+	readController := func(key string) vspAnswer {
+		return b.person(http.MethodGet, "/api/v2/projects/"+key+"/controller", nil)
+	}
 
 	published := publish(project, &controllerA, 1)
 	publishedOpen := publish(open, &controllerA, 1)

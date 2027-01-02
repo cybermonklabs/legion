@@ -675,10 +675,20 @@ func TestVSessionParkTrial(t *testing.T) {
 				"daemon_records": map[string]vspStopRow{root: c.stopRow(root), child: c.stopRow(child)}})
 	}
 
-	tr.hold(child)
+	signed := &provenSessionsRun{stepRecordsRig: r.stepRecordsRig, say: t.Logf}
+	if wants("worker-label-removal") {
+		vspWorkerLabelRemoval(c, ev, signed, root, implementer, agents)
+	}
+	var writer *vspWriter
+	if wants("write-cutoff-connected") {
+		writer = vspStartWriter(c, signed, r.newSession("writer"), c.createIssue(p1, "", "The independent writer's own issue"), implementer.token)
+		vspWait(10*time.Second, func() bool { writes, _ := writer.snapshot(); return len(writes) >= 3 })
+	}
+	if wants("held-child-notice") {
+		tr.hold(child)
+	}
 	session := r.newSession("parker")
 	authority := vspAuthority(c, session, root, child, p1)
-	signed := &provenSessionsRun{stepRecordsRig: r.stepRecordsRig, say: t.Logf}
 	var status int
 	var answer []byte
 	var expected int64
@@ -741,6 +751,15 @@ func TestVSessionParkTrial(t *testing.T) {
 
 	if wants("held-child-notice") {
 		vspHeldChildNotice(c, ev, root, child, park.Seq, committed, agents)
+	}
+	if writer != nil {
+		vspWriteCutoff(c, ev, writer, committed)
+	}
+	if wants("agents-exit") {
+		vspAgentsExit(c, ev, agents, committed)
+	}
+	if wants("retitle-parked-move") {
+		vspRetitleParkedMove(c, ev, signed, session, root, child, grandchild)
 	}
 }
 
