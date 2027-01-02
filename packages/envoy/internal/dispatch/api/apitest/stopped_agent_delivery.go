@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +15,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 const (
@@ -27,12 +29,15 @@ const (
 	UnstartedRole = "legion-test-test-1-reviewer"
 )
 
-// hand-off subject it publishes it on (listenerwire.LegionHandoffSubject). While refuseSends is set
+// stoppedAgentListener is an Envoy on which StoppedAgent and StoppedNewest are stopped and their daemon takes
+// what goes to them, unless NotAnswering. Everybody else is gone. A role's publish is kept for the role, but for
+// HandedOffRole's, which goes to StoppedNewest.
 type stoppedAgentListener struct {
-	*httptest.Server
-	RefuseSends        atomic.Bool
-	StoreSends         atomic.Bool
-	NotAnswering       atomic.Bool
+	*envoytest.Envoy
+	RefuseSends  atomic.Bool
+	StoreSends   atomic.Bool
+	NotAnswering atomic.Bool
+	// WritesFalse has the answer for a role write its false field, and not leave it out.
 	WritesFalse        atomic.Bool
 	RolesDown          atomic.Bool
 	HolderUnresponsive atomic.Bool
@@ -47,126 +52,94 @@ type stoppedAgentListener struct {
 
 func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 	t.Helper()
-	listener := &stoppedAgentListener{}
-	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/v1/legion/"):
-			t.Errorf("Dispatch asked the listener %s %s: it reads none of the listener's Legion routes", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			refusal := map[string]any{"error": contracts.NoLiveSession + " " + id, "state": "gone"}
-			if id == StoppedAgent || id == StoppedNewest {
-				listener.says(refusal, "handoff")
-			}
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(refusal)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") && listener.RolesDown.Load():
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"service starting"}`))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-			if holder := listener.RoleHolder.Load(); holder != nil {
-				state := "live"
-				if listener.HolderUnresponsive.Load() {
-					state = "unresponsive"
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"role": role, "holder": *holder, "holder_state": state, "title": "planner " + *holder,
-					"capabilities": []string{"aside", "btw", "steer"},
-				})
-				return
-			}
-			refusal := map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"}
-			listener.says(refusal, "answering")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(refusal)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode listener send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			listener.mu.Lock()
-			defer listener.mu.Unlock()
-			listener.sends = append(listener.sends, input.TargetSession)
-			count := len(listener.sends)
-			if listener.RefuseSends.Load() {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + input.TargetSession + `"}`))
-				return
-			}
-			if listener.StoreSends.Load() {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"event_id": "stored-" + strconv.Itoa(count), "recipient": input.TargetSession,
-					"recipient_state": "gone", "state": "stopped",
-				})
-				return
-			}
-			listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", input.TargetSession))
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"event_id": "handed-off-" + strconv.Itoa(count), "recipient": input.TargetSession,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode listener publish: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			listener.mu.Lock()
-			defer listener.mu.Unlock()
-			listener.publishes = append(listener.publishes, input)
-			count := len(listener.publishes)
-			topic, _ := input["topic"].(string)
-			name, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
-			claim, err := contracts.RoleClaimOf(name)
-			if !isRole || err != nil {
-				t.Errorf("read the role of the publish on %q: %v", topic, err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			switch {
-			case listener.PublishAnswer.Load() == http.StatusOK:
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"event_id": "delivered-" + strconv.Itoa(count), "topic": topic, "holder": "woken", "holder_state": "live",
-				})
-			case listener.PublishAnswer.Load() == http.StatusNotFound:
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no holder for role ` + claim.Key +
-					`","reason":"unclaimed","claim_revision":0}`))
-			case claim.Key == HandedOffRole && !listener.NotAnswering.Load():
-				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", StoppedNewest))
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": StoppedNewest,
-				})
-			default:
-				w.WriteHeader(http.StatusAccepted)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"event_id": "kept-" + strconv.Itoa(count), "topic": topic, "kept": true,
-					"kept_reason": "unclaimed", "kept_until": 1793003600000,
-				})
-			}
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
+	listener := &stoppedAgentListener{Envoy: envoytest.New(t)}
+	listener.Anyone(func(id string) envoytest.Session {
+		return envoytest.Session{
+			ID: id, Unrecorded: true, Probe: listenerwire.ResolvedGone,
+			HandsOff: (id == StoppedAgent || id == StoppedNewest) && !listener.NotAnswering.Load(),
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	})
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		switch {
+		case call.Ask == envoytest.AskRole && listener.RolesDown.Load():
+			return envoytest.Unavailable("service starting")
+		case !call.Sends():
+			return nil
+		}
+		listener.mu.Lock()
+		defer listener.mu.Unlock()
+		listener.sends = append(listener.sends, call.Send.Session)
+		switch {
+		case listener.RefuseSends.Load():
+			return envoytest.NoSession(call.Send.Session)
+		case listener.StoreSends.Load():
+			return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
+		}
+		listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", call.Send.Session))
+		return nil
+	})
+	listener.AnswerEachRole(func(w http.ResponseWriter, r *http.Request) {
+		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
+		holder := listener.RoleHolder.Load()
+		if holder == nil {
+			refusal := map[string]any{"error": "no holder for role " + role, "reason": roleholder.Unclaimed}
+			if answering := !listener.NotAnswering.Load(); answering || listener.WritesFalse.Load() {
+				refusal["answering"] = answering
+			}
+			envoytest.WriteJSON(w, http.StatusNotFound, refusal)
+			return
+		}
+		state := listenerwire.ResolvedLive
+		if listener.HolderUnresponsive.Load() {
+			state = listenerwire.ResolvedUnresponsive
+		}
+		envoytest.WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
+			Role: role, Holder: *holder, HolderState: listenerwire.SessionState(state), Title: "planner " + *holder,
+			Capabilities: []string{"aside", "btw", "steer"},
+		})
+	})
+	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) { listener.publish(t, w, r) })
 	return listener
 }
 
-func (l *stoppedAgentListener) says(refusal map[string]any, field string) {
+func (l *stoppedAgentListener) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	var input map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		t.Errorf("decode a publish for a role: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.publishes = append(l.publishes, input)
+	count := len(l.publishes)
+	topic, _ := input["topic"].(string)
+	name, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+	claim, err := contracts.RoleClaimOf(name)
+	if !isRole || err != nil {
+		t.Errorf("read the role of the publish on %q: %v", topic, err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	switch {
-	case !l.NotAnswering.Load():
-		refusal[field] = true
-	case l.WritesFalse.Load():
-		refusal[field] = false
+	case l.PublishAnswer.Load() == http.StatusOK:
+		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
+			"event_id": "delivered-" + strconv.Itoa(count), "topic": topic, "holder": "woken", "holder_state": "live",
+		})
+	case l.PublishAnswer.Load() == http.StatusNotFound:
+		envoytest.WriteJSON(w, http.StatusNotFound, map[string]any{
+			"error": "no holder for role " + claim.Key, "reason": "unclaimed", "claim_revision": 0,
+		})
+	case claim.Key == HandedOffRole && !l.NotAnswering.Load():
+		l.handoffs = append(l.handoffs, listenerwire.LegionHandoffSubject("test", StoppedNewest))
+		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
+			"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": StoppedNewest,
+		})
+	default:
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"event_id": "kept-" + strconv.Itoa(count), "topic": topic, "kept": true,
+			"kept_reason": "unclaimed", "kept_until": 1793003600000,
+		})
 	}
 }
 

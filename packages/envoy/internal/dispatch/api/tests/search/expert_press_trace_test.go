@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -313,21 +313,21 @@ type expertPressRig struct {
 	handler   http.Handler
 	documents *docs.Service
 	cookie    *http.Cookie
-	sends     *apitest.BroadcastListener
+	listener  *envoytest.Envoy
 	sendTrace expertPressRequestTrace
 
 	wantStatements map[string]int
 	wantRoundTrips map[string]int
 }
 
-func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
+func newExpertPressRig(t *testing.T, database *store.Store, sessions []envoytest.Session) *expertPressRig {
 	t.Helper()
-	rig := &expertPressRig{database: database}
-	listener, sends := apitest.NewBroadcastListener(t, sessionsJSON, rig.sendTrace.listenerRequestReceived)
-	rig.sends = sends
+	rig := &expertPressRig{database: database, listener: envoytest.New(t, sessions...)}
+	rig.listener.Before(rig.sendTrace.sendBegins)
+	rig.listener.Landed(rig.sendTrace.sendLands)
 	tracer := expertPressTracer{}
-	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
-	generation, err := sessions.EnsureSession(t.Context(), apitest.SignedInLogin)
+	signIns := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	generation, err := signIns.EnsureSession(t.Context(), apitest.SignedInLogin)
 	if err != nil {
 		t.Fatalf("establish cookie session: %v", err)
 	}
@@ -341,8 +341,8 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	rig.handler, _, deps, served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    database,
 		Tracer:   tracer,
-		Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions},
-		EnvoyURL: listener.URL,
+		Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: signIns},
+		EnvoyURL: rig.listener.URL,
 		Settle:   xidFixtureSettlesNothing,
 		Relay:    true,
 	})
@@ -408,9 +408,6 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	observeListener := tc.name == expertPressSendName
 	if observeListener {
 		trace = &rig.sendTrace
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-			GetConn: trace.listenerRequestStarted, GotFirstResponseByte: trace.listenerFirstByte,
-		})
 	}
 	request = request.WithContext(context.WithValue(ctx, expertPressTraceKey{}, trace))
 	response := httptest.NewRecorder()
@@ -470,22 +467,22 @@ func (rig *expertPressRig) sendWithCapability(t *testing.T, sessionID, capabilit
 	if attempt.Attempt != 1 || attempt.SessionID != wantSession || attempt.State != wantState {
 		t.Errorf("response attempt=%d session=%q state=%q, want 1 %q %s", attempt.Attempt, attempt.SessionID, attempt.State, wantSession, wantState)
 	}
-	if got := rig.sends.Targets(); !apitest.EqualStrings(got, []string{sessionID}) {
-		t.Fatalf("fake listener sends=%v, want [%s]", got, sessionID)
+	if got := rig.listener.Targets(); !apitest.EqualStrings(got, []string{sessionID}) {
+		t.Fatalf("sends to the sessions %v, want [%s]", got, sessionID)
 	}
 	var attempts, sent int
 	err := rig.database.Pool.QueryRow(t.Context(), `
 		select count(*), count(*) filter (
 			where attempt = 1 and state = 'sent' and session_id = $2 and envelope_id = $3)
 		from message_deliveries where message_id = $1
-	`, message.ID, sessionID, "envelope-"+sessionID).Scan(&attempts, &sent)
+	`, message.ID, sessionID, rig.listener.Sends()[0].EventID).Scan(&attempts, &sent)
 	if err != nil {
 		t.Fatalf("read stored Send attempts: %v", err)
 	}
 	if attempts != 1 || sent != 1 {
-		t.Fatalf("stored Send attempts=%d sent_to_fake=%d, want 1 and 1", attempts, sent)
+		t.Fatalf("stored Send attempts=%d sent=%d, want 1 and 1", attempts, sent)
 	}
-	t.Logf("response attempt=1 state=%s; stored state=sent target=%s fake_send_posts=1", attempt.State, sessionID)
+	t.Logf("response attempt=1 state=%s; stored state=sent target=%s", attempt.State, sessionID)
 	return response
 }
 
@@ -503,10 +500,10 @@ type expertPressTraceKey struct{}
 type expertPressSpanKind string
 
 const (
-	expertPressQuery             expertPressSpanKind = "db_query"
-	expertPressBatch             expertPressSpanKind = "db_batch"
-	expertPressAcquire           expertPressSpanKind = "db_pool_acquire"
-	expertPressListenerFirstByte expertPressSpanKind = "fake_listener_client_to_first_byte"
+	expertPressQuery        expertPressSpanKind = "db_query"
+	expertPressBatch        expertPressSpanKind = "db_batch"
+	expertPressAcquire      expertPressSpanKind = "db_pool_acquire"
+	expertPressListenerSend expertPressSpanKind = "stand_in_send"
 )
 
 type expertPressEvent struct {
@@ -520,10 +517,9 @@ type expertPressEvent struct {
 
 type expertPressRequestTrace struct {
 	apitest.StatementCounter
-	mu           sync.Mutex
-	events       []expertPressEvent
-	listenerFrom time.Time
-	listenerName string
+	mu       sync.Mutex
+	events   []expertPressEvent
+	sendFrom time.Time
 }
 
 type expertPressTracer struct{}
@@ -607,32 +603,22 @@ func (span expertPressSpan) Record(kind expertPressSpanKind, sql string, conn *p
 	})
 }
 
-func (trace *expertPressRequestTrace) listenerRequestStarted(_ string) {
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	trace.listenerFrom = time.Now()
-	trace.listenerName = ""
+func (trace *expertPressRequestTrace) sendBegins(_ context.Context, call envoytest.Call) error {
+	if call.Ask == envoytest.AskResolve {
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		trace.sendFrom = time.Now()
+	}
+	return nil
 }
 
-func (trace *expertPressRequestTrace) listenerRequestReceived(_ http.ResponseWriter, r *http.Request) bool {
+func (trace *expertPressRequestTrace) sendLands(_ context.Context, send envoytest.Send) error {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	if !trace.listenerFrom.IsZero() {
-		trace.listenerName = r.Method + " " + r.URL.Path
-	}
-	return false
-}
-
-func (trace *expertPressRequestTrace) listenerFirstByte() {
-	now := time.Now()
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	if start := trace.listenerFrom; !start.IsZero() {
-		trace.events = append(trace.events, expertPressEvent{
-			kind: expertPressListenerFirstByte, sql: trace.listenerName, start: start, elapsed: now.Sub(start),
-		})
-		trace.listenerFrom = time.Time{}
-	}
+	trace.events = append(trace.events, expertPressEvent{
+		kind: expertPressListenerSend, sql: "send to " + send.Session, start: trace.sendFrom, elapsed: time.Since(trace.sendFrom),
+	})
+	return nil
 }
 
 func (trace *expertPressRequestTrace) roundTrips() int {
@@ -666,8 +652,8 @@ func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, r
 	for _, event := range trace.events {
 		offset := event.start.Sub(started)
 		switch {
-		case event.kind == expertPressListenerFirstByte:
-			t.Logf("%s offset=%s elapsed=%s request=%q", event.kind, offset, event.elapsed, event.sql)
+		case event.kind == expertPressListenerSend:
+			t.Logf("%s offset=%s elapsed=%s %s", event.kind, offset, event.elapsed, event.sql)
 		case event.sql != "":
 			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d sql=%q", event.kind, offset, event.elapsed, event.failed,
 				event.pid, strings.Join(strings.Fields(event.sql), " "))
@@ -689,7 +675,7 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 		if event.failed {
 			continue
 		}
-		if event.kind == expertPressListenerFirstByte && event.sql == "POST /v1/messages/send" {
+		if event.kind == expertPressListenerSend {
 			sawSend = true
 		}
 		if event.kind != expertPressQuery {
@@ -706,5 +692,5 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 			return
 		}
 	}
-	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
+	t.Log("first_attempt_client_bounds unavailable: pending route lookup, send or settlement commit marker not found")
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -145,9 +145,15 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	hold, release := apitest.HeldReply(t)
 	defer release()
 	arrived := make(chan struct{}, 2)
-	rig.Listener.Mu.Lock()
-	rig.Listener.SendHold, rig.Listener.SendArrived = hold, arrived
-	rig.Listener.Mu.Unlock()
+	rig.Listener.Landed(func(ctx context.Context, _ envoytest.Send) error {
+		arrived <- struct{}{}
+		select {
+		case <-hold:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	if err := api.ServerResumeDefinitionForTest(rig.Served, ctx, defined.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}

@@ -7,17 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
@@ -33,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type RouteTour struct {
@@ -52,8 +46,7 @@ type RouteTour struct {
 	Served                      *api.ServerForTest
 	register                    RegisterServer
 	Routes                      map[string]core.ApiRouteForTest
-	Listener                    *apitest.FakeListener
-	MoveRegistrations           *sync.Map
+	Listener                    *envoytest.Envoy
 	AgentStream                 *agentstream.Memory
 	Github                      *apitest.TourGitHub
 	Secrets                     *apitest.TourSecretsBroker
@@ -195,9 +188,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 
 func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
 	t.Helper()
-	fakeURL, listener := NewFakeListener(t, nil, nil)
-	moveRegistrations := &sync.Map{}
-	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
+	listener := NewTourEnvoy(t)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(github.Serve)})
 	secrets := apitest.NewTourSecretsBroker(t)
@@ -233,7 +224,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
-		EnvoyURL:                 listenerURL,
+		EnvoyURL:                 listener.URL,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
 		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
@@ -262,7 +253,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
 		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, register: register, Routes: tourRouteIndex(served),
-		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
 		PersonToken:    PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson),
@@ -441,43 +432,26 @@ func (tour *RouteTour) WritePlan(t *testing.T, issue apitest.TourIssue, plan str
 	return apitest.DecodeBody[model.PlanRecord](t, written)
 }
 
-func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync.Map) string {
+// NewTourEnvoy is an Envoy on which the tour's recipient and the two hidden sessions of the sight tests are
+// live, and in no list of sessions.
+func NewTourEnvoy(t *testing.T) *envoytest.Envoy {
 	t.Helper()
-	target, err := url.Parse(upstream)
-	if err != nil {
-		t.Fatalf("read the fake listener's URL: %v", err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	recipients := `[{"session_id":"` + apitest.TourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
-		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
-		`","dir":"` + SightHiddenSessionFolder + `","machine_id":"` + SightHiddenSessionMachine + `","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
-		`","title":"` + SightHiddenAgentTitle + `","dir":"` + SightHiddenAgentFolder + `","machine_id":"` + SightHiddenAgentMachine + `","roles":[],"capabilities":["aside","btw","steer"]}]`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
-			registration, live := moveRegistrations.Load(strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-			if !live {
-				http.NotFound(w, r)
-				return
-			}
-			core.WriteJSON(w, http.StatusOK, registration)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var sent struct {
-				TargetSession string `json:"target_session"`
-			}
-			reached := apitest.TourRecipient
-			if err := json.NewDecoder(r.Body).Decode(&sent); err == nil && slices.Contains([]string{apitest.SightHiddenSession, SightHiddenAgentSession}, sent.TargetSession) {
-				reached = sent.TargetSession
-			}
-			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": reached})
+	listener := envoytest.New(t)
+	listener.Anyone(func(id string) envoytest.Session {
+		session := envoytest.Live(id, "", "aside", "btw", "steer")
+		switch id {
+		case apitest.TourRecipient:
+			session.Title, session.Dir, session.MachineID = "tour recipient", "/w/tour", "m1"
+		case apitest.SightHiddenSession:
+			session.Title, session.Dir, session.MachineID = SightHiddenSessionTitle, SightHiddenSessionFolder, SightHiddenSessionMachine
+		case SightHiddenAgentSession:
+			session.Title, session.Dir, session.MachineID = SightHiddenAgentTitle, SightHiddenAgentFolder, SightHiddenAgentMachine
 		default:
-			forward.ServeHTTP(w, r)
+			return envoytest.Session{}
 		}
-	}))
-	testcleanup.Add(t, server.Close)
-	return server.URL
+		return session
+	})
+	return listener
 }
 
 func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {

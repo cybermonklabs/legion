@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
@@ -21,16 +20,14 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 		oldForm = "notifications.dispatch.issue.TEST-1.>"
 		newForm = "notifications.dispatch.issue.TEST.TEST-1.>"
 	)
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
+	listener := envoytest.New(t, envoytest.Live("old-form", ""), envoytest.Live("new-form", ""))
+	listener.FollowEach(map[string][]string{
 		"old-form":      {oldForm},
 		"new-form":      {newForm},
 		"other-issue":   {"notifications.dispatch.issue.TEST.TEST-2.>"},
 		"wrong-project": {"notifications.dispatch.issue.OTHER.TEST-1.>"},
-	}, []map[string]any{
-		{"session_id": "old-form", "last_seen": 1800000000000},
-		{"session_id": "new-form", "last_seen": 1800000000001},
 	})
-	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
 
 	response := httptest.NewRecorder()
 	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)

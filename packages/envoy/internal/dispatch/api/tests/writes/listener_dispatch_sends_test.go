@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,9 +45,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -114,9 +118,44 @@ func (s *sendWatch) Answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
+// storedSends is Dispatch's own publisher, which counts the sends to a session that the stream took.
+type storedSends struct {
+	*envoybus.Publisher
+	count atomic.Int32
+}
+
+func newStoredSends(t *testing.T, natsURL string) *storedSends {
+	t.Helper()
+	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{natsURL}, testnats.SeedOnly(""), natsgrant.DispatchPublisherReplyPrefix("test-dispatch"), envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher of sends: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	return &storedSends{Publisher: publisher}
+}
+
+func (s *storedSends) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	ack, err := s.Publisher.PublishStoredAck(ctx, subject, item, id)
+	if err == nil {
+		s.count.Add(1)
+	}
+	return ack, err
+}
+
+func (s *storedSends) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, send listenerwire.DirectSend, epoch string) (envoybus.StoredAck, error) {
+	ack, err := s.Publisher.PublishDirectSend(ctx, subject, item, id, send, epoch)
+	if err == nil {
+		s.count.Add(1)
+	}
+	return ack, err
+}
+
 type dispatchSendRig struct {
-	server   *listenerservertest.Server
+	server *listenerservertest.Server
+	// sends are the sends for a role, which Dispatch asks of the listener, and stored those to a session.
 	sends    *sendWatch
+	stored   *storedSends
+	sessions dispatchenvoy.SessionsClient
 	url      string
 	database *store.Store
 	dispatch http.Handler
@@ -124,11 +163,14 @@ type dispatchSendRig struct {
 
 func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t, options...)
+	server := listenerservertest.Start(t, append(options, listenerservertest.WithDispatchEndpoints())...)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
-	rig := &dispatchSendRig{server: server, sends: sends, url: front.URL, database: migratedDispatchDatabase(t)}
+	rig := &dispatchSendRig{
+		server: server, sends: sends, stored: newStoredSends(t, server.NATSURL()), sessions: server.DispatchSessions(t),
+		url: front.URL, database: migratedDispatchDatabase(t),
+	}
 	tokenFile := server.AccountTokenFile(t)
 	rig.dispatch = rig.dispatchMux(t, nil, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile = tokenFile
@@ -170,6 +212,9 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 	}
 	if rig.server != nil {
 		input.AgentPublisher = rig.server.Publisher(t)
+		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, rig.sessions, rig.stored)
+		}
 	}
 	if clk != nil {
 		input.Clock = clk
@@ -418,8 +463,8 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	if frames := planner.Heard(t, []string{"Please take this one."})["Please take this one."]; len(frames) == 0 {
 		t.Fatalf("no frame %s received carries the comment's body", planner.ID)
 	}
-	if sent := rig.sends.Answered(); len(sent) != 1 {
-		t.Fatalf("Dispatch made %d sends for one mention, want one: %+v", len(sent), sent)
+	if sent := rig.stored.count.Load(); sent != 1 {
+		t.Fatalf("Dispatch made %d sends for one mention, want one", sent)
 	}
 }
 
@@ -452,8 +497,8 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 		}
 	}
 	rig.awaitBroadcastDeliveries(t, created.ID)
-	if sent := rig.sends.Answered(); len(sent) != 2 {
-		t.Fatalf("Dispatch made %d sends for a broadcast to two sessions, want one to each: %+v", len(sent), sent)
+	if sent := rig.stored.count.Load(); sent != 2 {
+		t.Fatalf("Dispatch made %d sends for a broadcast to two sessions, want one to each", sent)
 	}
 }
 
@@ -1171,6 +1216,54 @@ func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
+// directReceiver is the stand-in's endpoints for a session that takes receipts of direct Sends.
+type directReceiver struct {
+	dispatchenvoy.SessionsClient
+	receiver listenerwire.DirectSendReceiver
+}
+
+func (r directReceiver) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
+	answer, err := r.SessionsClient.Resolve(ctx, request, limitPassed)
+	if err == nil && request.DirectSend != nil {
+		answer.DirectSend = &r.receiver
+	}
+	return answer, err
+}
+
+// enrolledSends keeps where the stream stored Dispatch's direct Send, and runs recorded once Dispatch has
+// recorded the Send's origin.
+type enrolledSends struct {
+	*storedSends
+	streamID, session, epoch string
+	recorded                 func(ctx context.Context, eventID string)
+	mu                       sync.Mutex
+	sends                    []listenerservertest.DirectSend
+}
+
+func (s *enrolledSends) RecordDirectSendOrigin(ctx context.Context, attempt envoybus.DirectSendAttempt, publication envoybus.DirectSendPublication, ack envoybus.StoredAck) error {
+	err := s.Publisher.RecordDirectSendOrigin(ctx, attempt, publication, ack)
+	s.mu.Lock()
+	s.sends = append(s.sends, listenerservertest.DirectSend{
+		Session: s.session, MessageID: attempt.Message, Attempt: attempt.Attempt,
+		StreamID: s.streamID, Sequence: ack.Sequence, EventID: publication.EventID, Epoch: s.epoch,
+	})
+	s.mu.Unlock()
+	if err == nil && s.recorded != nil {
+		s.recorded(ctx, publication.EventID)
+	}
+	return err
+}
+
+func (s *enrolledSends) stored(t *testing.T) listenerservertest.DirectSend {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sends) != 1 {
+		t.Fatalf("the stream took the direct Sends %+v, want one", s.sends)
+	}
+	return s.sends[0]
+}
+
 func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	t.Helper()
 	const sessionID = "s1"
@@ -1178,65 +1271,31 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	ctx := testwait.Context(t)
 	sends := listenerservertest.StartDirectSends(t)
-	var enrolled struct {
-		sync.Mutex
-		send    listenerservertest.DirectSend
-		request listenerwire.SendRequest
-	}
-	live := true
-	reads := apitest.SessionListenerHandler(t, &live, &[]map[string]any{})
 	publication := make(chan string, 1)
 	settle := make(chan struct{})
 	var settledOnce sync.Once
 	unhold := func() { settledOnce.Do(func() { close(settle) }) }
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			reads(w, r)
-			return
-		}
-		var send listenerwire.SendRequest
-		if err := json.NewDecoder(r.Body).Decode(&send); err != nil || send.DirectSend == nil || send.TargetSession != sessionID {
-			t.Errorf("Dispatch's Send names no direct Send to %s: %+v (%v)", sessionID, send, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		item := contracts.AgentSendEnvelope(sessionID, send.IdempotencyKey, contracts.Message{Source: send.Source, Text: send.Message, Payload: send.Payload})
-		sequence, duplicate, err := sends.Publish(r.Context(), item, *send.DirectSend, epoch)
-		if err != nil || duplicate || sequence == 0 {
-			t.Errorf("store the Send: sequence %d, duplicate %t, %v", sequence, duplicate, err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		stored := listenerservertest.DirectSend{
-			Session: sessionID, MessageID: send.DirectSend.MessageID, Attempt: send.DirectSend.Attempt,
-			StreamID: sends.StreamID(), Sequence: sequence, EventID: item.EventID, Epoch: epoch,
-		}
-		if err := sends.RecordOrigin(r.Context(), stored); err != nil {
-			t.Errorf("record the Send origin: %v", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		enrolled.Lock()
-		enrolled.send, enrolled.request = stored, send
-		enrolled.Unlock()
-		if row.holdSettlement {
-			publication <- item.EventID
+	listener := envoytest.New(t, envoytest.Live(sessionID, "Receiver", rigCapabilities...))
+	enrolled := &enrolledSends{storedSends: newStoredSends(t, testnats.URL(t)), streamID: sends.StreamID(), session: sessionID, epoch: epoch}
+	if row.holdSettlement {
+		enrolled.recorded = func(ctx context.Context, eventID string) {
+			publication <- eventID
 			select {
 			case <-settle:
-			case <-r.Context().Done():
-				return
+			case <-ctx.Done():
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"event_id":%q,"recipient":%q,"state":"connected"}`, item.EventID, sessionID)
-	}))
-	t.Cleanup(listener.Close)
+	}
 	t.Cleanup(unhold)
 	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
+	receiver := directReceiver{listener.Sessions(nil), listenerwire.DirectSendReceiver{StreamID: sends.StreamID(), Epoch: epoch}}
 	accepts := heldToTheGiveUp(t)
 	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *api.DepsInput) {
 		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), apitest.TestEnvoyAccountTokenFile(t, listener.URL)
 		input.EnvoyCallDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, receiver, enrolled)
+		}
 	})
 	database := dispatch.database
 
@@ -1251,7 +1310,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	var envelopeID string
 	if row.holdSettlement {
 		wantState = "pending"
-		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
+		envelopeID = testwait.Receive(t, "the stream to store the Send, and Dispatch to record its origin", publication)
 	} else {
 		try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
 		if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
@@ -1303,19 +1362,21 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
 	}
 
-	enrolled.Lock()
-	stored, request := enrolled.send, enrolled.request
-	enrolled.Unlock()
+	stored, asked := enrolled.stored(t), listener.Each(envoytest.AskResolve)
 	if stored.EventID != envelopeID {
-		t.Fatalf("the listener enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
+		t.Fatalf("Dispatch enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
 	}
-	if request.Source != "dispatch" || request.Message != body || request.IdempotencyKey != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
-		*request.DirectSend != (listenerwire.DirectSend{MessageID: message.ID, Attempt: 1}) {
-		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
-			request, *request.DirectSend, body, message.ID, message.ID)
+	if len(asked) != 1 || asked[0].Send.Direct == nil {
+		t.Fatalf("Dispatch asked Envoy of the Send as %v, want one question that names the direct Send", asked)
 	}
-	// encoding/json takes a key in any case and the listener does not, so the keys are compared.
-	payload := core.DerefForTest(request.Payload)
+	request := asked[0].Send
+	if request.Source != "dispatch" || request.Text != body || request.Key != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
+		*request.Direct != (listenerwire.DirectSend{MessageID: message.ID, Attempt: 1}) {
+		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one that Envoy takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
+			request, *request.Direct, body, message.ID, message.ID)
+	}
+	// encoding/json takes a key in any case and a session does not, so the keys are compared.
+	payload := request.Payload
 	var frame, delivery map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 		t.Fatalf("decode the payload of Dispatch's Send %s: %v", payload, err)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -39,7 +40,7 @@ func broadcastCount(t *testing.T, handler http.Handler) int {
 // twice.
 func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -80,7 +81,7 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 		t.Fatalf("the broadcast list holds %d broadcasts, want the one send", listed)
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, original.ID)
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("listener sends = %v, want one frame per recipient", got)
 	}
 	if messages := apitest.CountMessages(t, database); messages != 2 {
@@ -93,11 +94,12 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(w http.ResponseWriter, _ *http.Request) bool {
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(context.Context, envoytest.Call) error {
 		if down.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			return envoytest.Unavailable("no listener answers")
 		}
-		return down.Load()
+		return nil
 	})
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	send := func(key string) *httptest.ResponseRecorder {
@@ -137,8 +139,9 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	reading := make(chan struct{})
 	release, releaseReads := apitest.HeldUntilReleased(t)
 	var reads atomic.Int32
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("") {
 			switch reads.Add(1) {
 			case 1:
 				<-release
@@ -147,7 +150,7 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 				<-release
 			}
 		}
-		return false
+		return nil
 	})
 	clock := clocktest.Held()
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
@@ -181,7 +184,7 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 		t.Fatalf("the database holds %d messages, want one per recipient", messages)
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, id)
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("listener sends = %v, want one frame per recipient", got)
 	}
 }
@@ -200,7 +203,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	t.Parallel()
 	const body = "Status before the deploy?"
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
-	listener, sends := apitest.NewBroadcastListener(t, broadcastSessionsJSON(t, requested))
+	listener := envoytest.New(t, broadcastSessions(requested)...)
 	lapsed, lapse := lapsedStore(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: lapsed, EnvoyURL: listener.URL,
@@ -291,7 +294,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		settled := settledStates()
 		return settled, apitest.EqualStrings(settled, want)
 	})
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "reviewer", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "reviewer", "tester"}) {
 		t.Fatalf("listener sends = %v, want the planner's first frame and one each for the two owed", got)
 	}
 	if messages := apitest.CountMessages(t, database); messages != len(requested) {

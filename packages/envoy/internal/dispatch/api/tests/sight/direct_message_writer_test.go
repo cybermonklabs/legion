@@ -546,9 +546,7 @@ func TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt(t *testing.T) {
 	tour, f, member, outsider, visible := d.tour, d.f, d.member, d.outsider, d.visible
 	serve, post, deliver, setVisibility := d.serve, d.post, d.deliver, d.setVisibility
 
-	tour.Listener.Mu.Lock()
-	tour.Listener.Successors = map[string][]string{visibleAgent: {apitest.SightHiddenSession}}
-	tour.Listener.Mu.Unlock()
+	tour.Listener.Replace(visibleAgent, "", apitest.SightHiddenSession)
 	const failedWord = "hiddenwordten"
 	beforeFailing := apitest.EventHead(t, f.Rig.Database)
 	failing := post(outsider, visibleAgent, "Does this arrive?", "")

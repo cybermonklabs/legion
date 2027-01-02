@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -54,32 +54,53 @@ const (
 	sendUnreachable = "unreachable"
 )
 
+// writersListener is an Envoy that knows every session, lists those that it was made with, and keeps each publish
+// for a role. It ends the sends to a session as answerSends says.
 type writersListener struct {
-	mu           sync.Mutex
-	sessions     []string
-	modes        map[string]string
-	capabilities map[string][]string
-	successors   map[string][]string
-	roleHolders  map[string]string
-	url          string
+	*envoytest.Envoy
+	mu    sync.Mutex
+	modes map[string]string
+}
+
+func writersSession(id string) envoytest.Session {
+	return envoytest.Live(id, "Title of "+id, "aside", "btw", "steer")
 }
 
 func newWritersListener(t *testing.T, sessions ...string) *writersListener {
 	t.Helper()
-	listener := &writersListener{
-		sessions: sessions, modes: map[string]string{}, capabilities: map[string][]string{}, successors: map[string][]string{},
-		roleHolders: map[string]string{},
+	listener := &writersListener{Envoy: envoytest.New(t), modes: map[string]string{}}
+	for _, session := range sessions {
+		listener.Set(writersSession(session))
 	}
-	server := httptest.NewServer(http.HandlerFunc(listener.Serve))
-	testcleanup.Add(t, server.Close)
-	listener.url = server.URL
+	listener.Anyone(writersSession)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
+		}
+		listener.mu.Lock()
+		defer listener.mu.Unlock()
+		switch listener.modes[call.Send.Session] {
+		case sendStored:
+			return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
+		case sendRefused:
+			return envoytest.Refused("the session's host refused the frame")
+		case sendUnreachable:
+			return envoytest.Unavailable("the listener is restarting")
+		}
+		return nil
+	})
+	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
+		var input listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"event_id": "kept-" + input.IdempotencyKey, "topic": input.Topic, "kept": true, "kept_reason": "unclaimed",
+			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
+		})
+	})
 	return listener
-}
-
-func (l *writersListener) holdRole(role, session string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.roleHolders[role] = session
 }
 
 func (l *writersListener) answerSends(session, mode string) {
@@ -88,103 +109,8 @@ func (l *writersListener) answerSends(session, mode string) {
 	l.modes[session] = mode
 }
 
-func (l *writersListener) Replace(previous, successor string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.successors[previous] = append(l.successors[previous], successor)
-}
-
 func (l *writersListener) advertise(session string, capabilities ...string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.capabilities[session] = capabilities
-}
-
-func (l *writersListener) Serve(w http.ResponseWriter, r *http.Request) {
-	row := func(id string) map[string]any {
-		l.mu.Lock()
-		capabilities, narrowed := l.capabilities[id]
-		l.mu.Unlock()
-		if !narrowed {
-			capabilities = []string{"aside", "btw", "steer"}
-		}
-		return apitest.LiveRow(id, apitest.FakeSession{Title: "Title of " + id, Capabilities: capabilities})
-	}
-	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-		rows := make([]map[string]any, 0, len(l.sessions))
-		for _, session := range l.sessions {
-			rows = append(rows, row(session))
-		}
-		_ = json.NewEncoder(w).Encode(rows)
-	case r.Method == http.MethodGet && readsSuccessors && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
-		l.mu.Lock()
-		successors := append([]string{}, l.successors[successorsOf]...)
-		l.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "successors": successors})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-		_ = json.NewEncoder(w).Encode(row(strings.TrimPrefix(r.URL.Path, "/v1/registry/")))
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-		l.mu.Lock()
-		holder := l.roleHolders[role]
-		l.mu.Unlock()
-		if holder == "" {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(listenerwire.RoleHolder{
-			Role: role, Holder: holder, HolderState: envoy.StateLive, Title: "Title of " + holder,
-			Capabilities: []string{"aside", "btw", "steer"},
-		})
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
-		var input listenerwire.PublishRequest
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": "kept-" + input.IdempotencyKey, "topic": input.Topic, "kept": true, "kept_reason": "unclaimed",
-			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
-		})
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
-		_, _ = w.Write([]byte(`[]`))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		var request struct {
-			TargetSession  string `json:"target_session"`
-			IdempotencyKey string `json:"idempotency_key"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		l.mu.Lock()
-		mode := l.modes[request.TargetSession]
-		l.mu.Unlock()
-		answer := map[string]any{
-			"event_id": "envelope-" + request.IdempotencyKey, "recipient": request.TargetSession,
-			"recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
-		}
-		switch mode {
-		case sendStored:
-			answer["state"], answer["last_seen"] = envoy.SendStateStopped, apitest.StoppedLastSeen
-		case sendRefused:
-			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"error":"the session's host refused the frame"}`))
-			return
-		case sendUnreachable:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"the listener is restarting"}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	default:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not found"}`))
-	}
+	l.Set(envoytest.Live(session, "Title of "+session, capabilities...))
 }
 
 // answersReader is a reader of a session's answers. sinceAgo, where set, is the window's start of
@@ -265,7 +191,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	envoyURL := options.envoyURL
 	if envoyURL == "" {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
-		envoyURL = rig.listener.url
+		envoyURL = rig.listener.URL
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
@@ -1200,7 +1126,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.checkListing(t, "the relay, finding the attempt already settled", post, true)
 	})...)
 	rows = append(rows, perKindRows("the session's error, then its successor's reply", func(t *testing.T, rig *writersRig, kind string) {
-		rig.listener.Replace(rig.session, apitest.AnswersOther)
+		rig.listener.Replace(rig.session, "", apitest.AnswersOther)
 		post := rig.pendingPost(t, kind)
 		rig.checkListing(t, "the post's own write", post, true)
 		rig.replyTo(t, post, rig.session, sessionError)
@@ -1213,7 +1139,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.checkListing(t, "the relay, finding the attempt already settled", post, true)
 	})...)
 	rows = append(rows, perKindRows("the successor's reply to the session's sent attempt", func(t *testing.T, rig *writersRig, kind string) {
-		rig.listener.Replace(rig.session, apitest.AnswersOther)
+		rig.listener.Replace(rig.session, "", apitest.AnswersOther)
 		post := rig.pendingPost(t, kind)
 		rig.checkListing(t, "the post's own write", post, true)
 		rig.runOutbox(t, "the relay to send the post", rig.settled(t, post.id))
@@ -1623,7 +1549,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the relay to keep the role's copy", rig.settled(t, comment.id))
 			rig.requireAttempts(t, comment.id, model.DeliveryStateQueued)
 			rig.checkListing(t, "the relay's kept settlement", comment, false)
-			rig.listener.holdRole(role, rig.session)
+			rig.listener.Hold(role, rig.session)
 			rig.replyTo(t, comment, rig.session, map[string]any{"error": "No migration tool on this host.", "target": "role:" + role})
 			if failed := rig.Count(t, `
 				select count(*) from comment_deliveries
@@ -1865,7 +1791,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.Check(t, "the relay's settlements")
 			rig.requireListedBy(t, holder, comment, false)
 			rig.requireListedBy(t, other, comment, true)
-			rig.listener.holdRole(role, rig.session)
+			rig.listener.Hold(role, rig.session)
 			rig.replyTo(t, comment, rig.session, map[string]any{"body": "Reviewed: one nit.", "target": "role:" + role})
 			if taken := attempt("role:" + role); taken != "sent "+rig.session {
 				t.Fatalf("the role's attempt after its holder's reply is %q, want it sent to %s", taken, rig.session)

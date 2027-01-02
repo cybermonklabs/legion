@@ -3,12 +3,12 @@
 package access_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,13 +16,12 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -131,7 +130,8 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	const current = "first-sessions-current-proof"
 	for _, row := range []struct {
 		name, proof, hash, principal, code string
-		status, registryStatus             int
+		status                             int
+		unanswered, unregistered           bool
 		keyless                            bool
 	}{
 		{name: "another session on the same key", proof: "second-sessions-proof", hash: apitest.MoveProofHash(current), code: "NOT_AUTHOR", status: 403},
@@ -142,37 +142,26 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 		{name: "keyless person", proof: current, keyless: true, code: "NOT_AUTHOR", status: 403},
 		{name: "keyless service", proof: current, principal: "service:build-runner", keyless: true, code: "SESSION_MOVE_NON_PERSON", status: 403},
 		{name: "unsupported principal", proof: current, principal: "oidc:build-runner", keyless: true, code: "NOT_AUTHOR", status: 403},
-		{name: "unanswered leader read", proof: current, registryStatus: 503, code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "no live registration", proof: current, registryStatus: 404, code: "NOT_AUTHOR", status: 403},
+		{name: "unanswered leader read", proof: current, unanswered: true, code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "no live registration", proof: current, unregistered: true, code: "NOT_AUTHOR", status: 403},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			box := testserver.NewBrokerCaller(t)
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession ||
-					r.URL.Query().Get("view") != "live-move-registration" {
-					http.NotFound(w, r)
-					return
-				}
-				if r.Header.Get("Authorization") != "Bearer "+apitest.TestEnvoyAccountToken {
-					http.Error(w, "only Dispatch's account reads a move's evidence", http.StatusUnauthorized)
-					return
-				}
-				if row.registryStatus != 0 {
-					http.Error(w, "no live registration evidence", row.registryStatus)
-					return
-				}
-				principal := row.principal
-				if principal == "" {
-					principal = "person:" + apitest.BrokerTestPerson
-				}
-				info := map[string]string{"session_id": apitest.BrokerTestSession, "registration_principal": principal, "proof_hash": row.hash}
-				if !row.keyless {
-					info["key_thumbprint"] = box.Jkt
-				}
-				core.WriteJSON(w, http.StatusOK, info)
-			}))
-			testcleanup.Add(t, listener.Close)
+			registration := listenerwire.LiveMoveRegistration{
+				SessionID: apitest.BrokerTestSession, RegistrationPrincipal: cmp.Or(row.principal, "person:"+apitest.BrokerTestPerson), ProofHash: row.hash,
+			}
+			if !row.keyless {
+				registration.KeyThumbprint = box.Jkt
+			}
+			session := envoytest.Live(apitest.BrokerTestSession, "the box's session")
+			if !row.unregistered {
+				session.LiveMove = &registration
+			}
+			listener := envoytest.New(t, session)
+			if row.unanswered {
+				listener.Before(func(context.Context, envoytest.Call) error { return envoytest.Unavailable("no responders") })
+			}
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -203,7 +192,9 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, principal, stoppedPerson, label, code string
 		stoppedNonPerson, stoppedUnsupported               bool
-		status, registryStatus, stoppedStatus              int
+		stoppedEmpty                                       bool
+		status                                             int
+		unanswered                                         string
 	}{
 		{name: "matching live owner", state: "live", principal: "person:Marin@Example.Com", label: "MARIN", status: 200},
 		{name: "different live owner", state: "live", principal: "person:marin@example.com", label: "robin", code: "NOT_AUTHOR", status: 403},
@@ -225,55 +216,37 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 		{name: "unsupported stopped principal", stoppedUnsupported: true, label: "marin", code: "NOT_AUTHOR", status: 403},
 		{name: "ambiguous stopped person and unsupported principal", stoppedPerson: "marin@example.com", stoppedUnsupported: true, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "ambiguous stopped service and unsupported principal", stoppedNonPerson: true, stoppedUnsupported: true, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "empty stopped answer", stoppedStatus: 200, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "transient live read", registryStatus: 503, stoppedUnsupported: true, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "transient stopped read", stoppedStatus: 503, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "empty stopped answer", stoppedEmpty: true, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "transient live read", unanswered: listenerwire.ResolveReadLiveMove, stoppedUnsupported: true, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "transient stopped read", unanswered: listenerwire.ResolveReadStoppedMove, label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "stopped service flag and person conflict", stoppedNonPerson: true, stoppedPerson: "marin@example.com", label: "marin", code: "ENVOY_UNAVAILABLE", status: 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const destination = "019a0000-1234-7000-8000-000000000003"
 			const former = "019a0000-1234-7000-8000-000000000004"
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession {
-					http.NotFound(w, r)
-					return
+			session := envoytest.Live(apitest.BrokerTestSession, "the moving session")
+			if tc.state == "live" && tc.principal != "" {
+				session.LiveMove = &listenerwire.LiveMoveRegistration{SessionID: session.ID, RegistrationPrincipal: tc.principal}
+			} else if tc.stoppedEmpty || tc.stoppedPerson != "" || tc.stoppedNonPerson || tc.stoppedUnsupported {
+				session.StoppedOwner = &listenerwire.StoppedMoveOwner{
+					SessionID: session.ID, Person: tc.stoppedPerson, NonPerson: tc.stoppedNonPerson, Unsupported: tc.stoppedUnsupported,
 				}
-				if r.URL.Query().Get("view") == "stopped-move-owner" {
-					if tc.state == "live" && tc.principal != "" || tc.registryStatus != 0 {
-						t.Error("only a not-found live read may use the stopped owner's view")
+			}
+			listener := envoytest.New(t, session)
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				switch call.Read {
+				case tc.unanswered:
+					return envoytest.Unavailable("no responders")
+				case listenerwire.ResolveReadStoppedMove:
+					if session.LiveMove != nil || tc.unanswered == listenerwire.ResolveReadLiveMove {
+						t.Error("only a not-found live read may ask for the stopped owner")
 					}
-					if tc.stoppedStatus == http.StatusServiceUnavailable {
-						http.Error(w, "known registration read did not answer", tc.stoppedStatus)
-						return
-					}
-					if tc.stoppedStatus == 0 && tc.stoppedPerson == "" && !tc.stoppedNonPerson && !tc.stoppedUnsupported {
-						http.NotFound(w, r)
-						return
-					}
-					core.WriteJSON(w, http.StatusOK, map[string]any{
-						"session_id": apitest.BrokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
-						"unsupported": tc.stoppedUnsupported,
-					})
-					return
+				case listenerwire.ResolveReadLiveMove:
+				default:
+					t.Errorf("assignment asked Envoy %s, and not for the live move registration", call)
 				}
-				if r.URL.Query().Get("view") != "live-move-registration" {
-					t.Error("assignment did not ask for the live move registration view")
-					http.NotFound(w, r)
-					return
-				}
-				if tc.registryStatus != 0 {
-					http.Error(w, "session read did not answer", tc.registryStatus)
-					return
-				}
-				if tc.state != "live" || tc.principal == "" {
-					http.NotFound(w, r)
-					return
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
-					"session_id": apitest.BrokerTestSession, "registration_principal": tc.principal,
-				})
-			}))
-			testcleanup.Add(t, listener.Close)
+				return nil
+			})
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -312,58 +285,47 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	listener := httptest.NewUnstartedServer(nil)
-	testcleanup.Add(t, listener.Close)
+	session := envoytest.Live(apitest.BrokerTestSession, "the moving session")
+	session.LiveMove = &listenerwire.LiveMoveRegistration{SessionID: session.ID, RegistrationPrincipal: "person:marin@example.com"}
+	listener := envoytest.New(t, session)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: "http://" + listener.Listener.Addr().String(), Oidc: issuer.Verifier(t),
+		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t),
 		SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
 	const destination = "019a0000-1234-7000-8000-000000000003"
 	const reserved = "019a0000-1234-7000-8000-000000000004"
 	var lookups atomic.Int32
-	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != "live-move-registration" {
-			http.NotFound(w, r)
-			return
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Read != listenerwire.ResolveReadLiveMove || lookups.Add(1) != 1 {
+			t.Errorf("Envoy was asked %s, and a recorded move should not need another lookup", call)
+			return envoytest.Unavailable("no responders")
 		}
-		if lookups.Add(1) != 1 {
-			t.Error("a recorded move should not need a listener lookup")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		tx, err := rig.Database.Pool.Begin(r.Context())
+		tx, err := rig.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return err
 		}
-		defer func() { _ = tx.Rollback(r.Context()) }()
+		defer func() { _ = tx.Rollback(ctx) }()
 		var locked bool
-		err = tx.QueryRow(r.Context(), `select pg_try_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`,
+		err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`,
 			apitest.BrokerTestSession).Scan(&locked)
 		if err != nil || !locked {
-			t.Errorf("cannot take the move lock during the listener lookup: locked=%t, err=%v", locked, err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			t.Errorf("cannot take the move lock during the lookup: locked=%t, err=%v", locked, err)
+			return envoytest.Unavailable("no responders")
 		}
-		if _, err := tx.Exec(r.Context(), `
+		if _, err := tx.Exec(ctx, `
 			insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 			values ($1, 'robin@example.com', 'box', $2, clock_timestamp() + interval '15 minutes')`,
 			apitest.BrokerTestSession, reserved); err != nil {
 			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return err
 		}
-		if err := tx.Commit(r.Context()); err != nil {
+		if err := tx.Commit(ctx); err != nil {
 			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return err
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": apitest.BrokerTestSession, "registration_principal": "person:marin@example.com",
-		})
+		return nil
 	})
-	listener.Start()
 
 	assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
 		map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
@@ -591,16 +553,9 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	t.Parallel()
 	caller := testserver.NewBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession {
-			http.NotFound(w, r)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": caller.Jkt,
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	session := envoytest.Live(apitest.BrokerTestSession, "the box's session")
+	session.LiveMove = &listenerwire.LiveMoveRegistration{SessionID: session.ID, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: caller.Jkt}
+	listener := envoytest.New(t, session)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	const token = "box-session-with-no-consumers"
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -637,18 +592,11 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession ||
-					r.URL.Query().Get("view") != "live-move-registration" {
-					http.NotFound(w, r)
-					return
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
-					"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": row.registered,
-					"proof_hash": apitest.MoveProofHash(proof),
-				})
-			}))
-			testcleanup.Add(t, listener.Close)
+			session := envoytest.Live(apitest.BrokerTestSession, "the box's session")
+			session.LiveMove = &listenerwire.LiveMoveRegistration{
+				SessionID: session.ID, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: row.registered, ProofHash: apitest.MoveProofHash(proof),
+			}
+			listener := envoytest.New(t, session)
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -689,33 +637,13 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		consumePth = "/api/v2/session-moves/consume"
 		proof      = "the-boxs-registration-proof"
 	)
-	var sourceLive atomic.Bool
-	var registered sync.Map
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, isRegistry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-		if !isRegistry || r.Method != http.MethodGet || id != sourceID && id != otherID {
-			http.NotFound(w, r)
-			return
-		}
-		state := "unresponsive"
-		if id == otherID || sourceLive.Load() {
-			state = "live"
-		}
-		key, _ := registered.Load(id)
-		thumbprint, _ := key.(string)
-		answer := map[string]string{"session_id": id, "state": state}
-		if r.URL.Query().Get("view") == "live-move-registration" {
-			if state != "live" {
-				http.NotFound(w, r)
-				return
-			}
-			delete(answer, "state")
-			answer["registration_principal"] = "person:" + apitest.BrokerTestPerson
-			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, apitest.MoveProofHash(proof)
-		}
-		core.WriteJSON(w, http.StatusOK, answer)
-	}))
-	testcleanup.Add(t, listener.Close)
+	now := time.Now()
+	listener := envoytest.New(t, envoytest.Away(sourceID, "the source", now.Add(-10*time.Minute)), envoytest.Live(otherID, "the other"))
+	registered := func(id, thumbprint string) {
+		listener.SetLiveMove(id, listenerwire.LiveMoveRegistration{
+			SessionID: id, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson, KeyThumbprint: thumbprint, ProofHash: apitest.MoveProofHash(proof),
+		})
+	}
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -741,8 +669,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		return actorOn(testserver.NewBrokerCaller(t), key, session, person, machine, pod, sandboxUID)
 	}
 	boxKey, otherBoxKey, podKey := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
-	registered.Store(sourceID, boxKey.Jkt)
-	registered.Store(otherID, otherBoxKey.Jkt)
+	registered(otherID, otherBoxKey.Jkt)
 	box := actorOn(boxKey, "box-session", sourceID, "alice", boxMachine, false, "")
 	samePod := actorOn(podKey, "pod-under-the-same-id", sourceID, "alice", "", true, sandbox)
 	siblingPod := actor("sibling-pod-under-the-same-id", sourceID, "alice", "", true, "")
@@ -777,7 +704,8 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	if response := box(http.MethodPost, reservePth, map[string]string{}); response.Code != http.StatusBadRequest {
 		t.Errorf("a reservation naming no Sandbox uid answered %d %s, want 400", response.Code, response.Body.String())
 	}
-	sourceLive.Store(true)
+	listener.Set(envoytest.Live(sourceID, "the source"))
+	registered(sourceID, boxKey.Jkt)
 	for name, caller := range map[string]writer{"a pod's token under the same id": samePod, "a person token of no box": machineless} {
 		if response := caller(http.MethodPost, reservePth, reserve); response.Code != http.StatusForbidden {
 			t.Fatalf("%s reserved a move: %d %s, want 403", name, response.Code, response.Body.String())
@@ -844,7 +772,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	apitest.RequireRefused(t, watch(thirdBox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
 	sameAssignment("after the next reservation expired unconsumed")
 
-	registered.Store(sourceID, podKey.Jkt)
+	registered(sourceID, podKey.Jkt)
 	if response := box(http.MethodPost, reservePth, reserveOn("019a0000-1234-7000-8000-000000000007")); response.Code != http.StatusForbidden ||
 		!strings.Contains(response.Body.String(), "current Envoy registration") {
 		t.Errorf("the box's old token after the takeover reserved a move: %d %s, want 403 naming the registration's key", response.Code, response.Body.String())
@@ -906,17 +834,9 @@ func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
 		person        = "alice@example.com"
 	)
 	issuer := apitest.NewServiceTokenIssuer(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != listenerwire.StoppedMoveRegistrationView {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(listenerwire.StoppedMoveRegistration{
-			SessionID: apitest.BrokerTestSession, Principal: "service:" + legacyAccount, KeyThumbprint: "old-key",
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	stopped := envoytest.Stopped(apitest.BrokerTestSession, "the legacy session", time.Now().Add(-time.Minute))
+	stopped.StoppedRegistration = &listenerwire.StoppedMoveRegistration{SessionID: stopped.ID, Principal: "service:" + legacyAccount, KeyThumbprint: "old-key"}
+	listener := envoytest.New(t, stopped)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL:             listener.URL,

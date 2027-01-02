@@ -3,14 +3,15 @@
 package access_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 type workedAgent struct {
@@ -37,18 +38,15 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		{name: "wrote a document of the private project outside its issues", session: "ses_document_0001", issues: []string{public}, projectDocument: private},
 		{name: "changed a setting of the private project", session: "ses_setting_0001", issues: []string{public}, projectSetting: private},
 	}
-	var listed []map[string]any
+	seen, listener := time.Now(), envoytest.New(t)
 	for index, agent := range worked {
 		if !agent.ended {
-			listed = append(listed, map[string]any{"session_id": agent.session, "title": agent.name, "machine_id": "example-machine", "last_seen": 100 + index})
+			session := envoytest.Live(agent.session, agent.name).SeenAt(seen.Add(time.Duration(index-len(worked)) * time.Second))
+			session.MachineID = "example-machine"
+			listener.Set(session)
 		}
 	}
-	answer, err := json.Marshal(listed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, _ := apitest.SessionsListener(t, string(answer))
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, member, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, agentsPerson, "full", "")
 	issues := map[string]string{public: rig.Issue(t, public, "Public work", nil), private: rig.Issue(t, private, "Private work", nil)}

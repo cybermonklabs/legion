@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -296,12 +296,10 @@ const callerRosterService = "roster-reader"
 
 var CallerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
-var callerReadsSessions = strings.TrimSuffix(apitest.DriveSessionsJSON, "]") + `,{"session_id":"` + callerSentSession +
-	`","title":"The session of the broadcast","roles":[],"capabilities":["btw"],"state":"live","last_seen":1763600000000}]`
-
 func CallerReadsListener(t *testing.T) string {
 	t.Helper()
-	return testserver.DriveListener(t, callerReadsSessions, map[string][]string{apitest.DriveSession: {
+	sessions := []envoytest.Session{apitest.DriveSessionNamed(apitest.DriveSession), envoytest.Live(callerSentSession, "The session of the broadcast", "btw")}
+	return testserver.DriveListener(t, sessions, map[string][]string{apitest.DriveSession: {
 		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
 }
 
@@ -406,8 +404,7 @@ func ArmSideBySidePauses(t *testing.T, handler http.Handler, targets []string) {
 func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
 	database := storetest.Open(t)
-	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
-	moveRegistrations := &sync.Map{}
+	listener := testserver.NewTourEnvoy(t)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
@@ -417,7 +414,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
+		Envoy:         listener.URL,
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
@@ -442,7 +439,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	}
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
-		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
 		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),

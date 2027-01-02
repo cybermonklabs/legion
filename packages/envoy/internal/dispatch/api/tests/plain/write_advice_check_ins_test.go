@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,15 +123,7 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 	for _, name := range []string{"newest reminder", "another session", "before the latest person write", "another issue", "previous recipient", "moved away and back"} {
 		t.Run(name, func(t *testing.T) {
 			clock := clocktest.New(time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC))
-			var gone atomic.Bool
-			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{Clock: clock}, func(w http.ResponseWriter, r *http.Request) bool {
-				if !gone.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+session {
-					return false
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + session + `"}`))
-				return true
-			})
+			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{Clock: clock})
 			f.Credit(t, apitest.AnswersActor(session))
 			path := "/api/v2/issues/" + f.Issue
 			if name == "previous recipient" {
@@ -196,7 +187,7 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 			case "another issue":
 				post(secondIssue, session, "Posted again on the separate issue.", "", 2)
 			case "previous recipient":
-				gone.Store(true)
+				f.Listener.Forget(session)
 				f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/claim", map[string]any{}, other)
 				view := apitest.DecodeBody[struct {
 					CheckIn struct {

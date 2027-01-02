@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -225,26 +225,25 @@ func (r *rulesRig) assertPull(number int, key string, closes bool) {
 	}
 }
 
-func registry(t *testing.T, state string) *envoy.Client {
+func registry(t *testing.T, state string) envoy.Directory {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if state == "" || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/holder" || r.URL.Query().Get("include") != "unresponsive" {
-			t.Errorf("unexpected registry request: %s %s", r.Method, r.URL)
-			w.WriteHeader(http.StatusNotFound)
-			return
+	listener := envoytest.New(t)
+	switch state {
+	case envoy.StateLive:
+		listener.Set(envoytest.Live("holder", "Holder"))
+	case envoy.StateUnresponsive:
+		listener.Set(envoytest.Away("holder", "Holder", time.Now().Add(-10*time.Minute)))
+	}
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if state == "" || !call.LooksUp("holder") {
+			t.Errorf("unexpected question of Envoy: %s", call)
 		}
 		if state == "unavailable" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			return envoytest.Unavailable("the listener is away")
 		}
-		if state == envoy.StateGone {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		encodeFixture(t, w, map[string]string{"session_id": "holder", "state": state})
-	}))
-	t.Cleanup(s.Close)
-	return envoy.New(s.URL)
+		return nil
+	})
+	return listener.Direct()
 }
 
 func must(t *testing.T, err error) {

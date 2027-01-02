@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,9 +186,7 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	message := rig.Message(t, role, "ses_role_a", "Is the cache warm?")
 	comment := rig.Mention(t, role, "ses_role_a", "Is the queue drained?")
 	rig.Listener.Claim(role, "ses_role_b", true)
-	rig.Listener.Mu.Lock()
-	rig.Listener.Silent = true
-	rig.Listener.Mu.Unlock()
+	rig.Listener.Silence()
 
 	for what, response := range map[string]*httptest.ResponseRecorder{
 		"the message": rig.ReplyMessage(t, message, "ses_role_b", map[string]any{"body": "Warm."}, false),
@@ -208,7 +207,7 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	deps := api.ServerDepsForTest(served)
 	deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
@@ -371,7 +370,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		message := rig.Direct(t, replaced, "Is the index rebuilt?")
 		mention := rig.MentionOf(t, "session:"+replaced, replaced, "Is the backfill done?")
 		rig.Listener.Replace(replaced, successor)
-		rig.Listener.Hold()
+		rig.Listener.Undecided(true)
 
 		read := func() *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
@@ -391,7 +390,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
 		}
 
-		rig.Listener.Release()
+		rig.Listener.Undecided(false)
 		if response := read(); response.Code != http.StatusOK {
 			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
@@ -414,7 +413,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database}
 	personToken := func(person string) func(string) ciphertoken.Introspection {
 		return func(jkt string) ciphertoken.Introspection {
@@ -491,7 +490,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Controller request list")
 	rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database, Issue: fixture.Issue}
 	const role, original, current = "legion-brk-controller", "ses_role_original", "ses_role_replacement"
@@ -747,12 +746,8 @@ func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, rep
 // the first session's stored title, never by the title of the session that replied.
 func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAnswersFixtureWith(t, nil, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions/"+apitest.AnswersSession+"/successors" {
-			return false
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": apitest.AnswersSession, "successors": []string{apitest.AnswersOther}})
-		return true
+	f := testserver.NewAnswersFixtureWith(t, nil, nil, func(listener *envoytest.Envoy) {
+		listener.Replace(apitest.AnswersSession, "", apitest.AnswersOther)
 	})
 	const failedTitle, successorTitle = "Migration runner", "Migration runner's successor"
 	for session, title := range map[string]string{apitest.AnswersSession: failedTitle, apitest.AnswersOther: successorTitle} {

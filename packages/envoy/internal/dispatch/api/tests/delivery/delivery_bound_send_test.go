@@ -4,74 +4,41 @@ package delivery_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// resumeListener is an Envoy whose session s1 holds the role reviewer.
 type resumeListener struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	sends  []apitest.ResumeSend
+	*envoytest.Envoy
+	forgotten int
 }
 
 func startResumeListener(t *testing.T) *resumeListener {
 	t.Helper()
-	listener := &resumeListener{}
-	listener.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		const session = `{"session_id":"s1","title":"planner","roles":["reviewer"],"capabilities":["btw","aside","steer"]}`
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_, _ = w.Write([]byte(session))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["btw","aside","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + session + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-				Urgency        string `json:"urgency"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode a send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			listener.mu.Lock()
-			listener.sends = append(listener.sends, apitest.ResumeSend{
-				Key: request.IdempotencyKey, Target: request.TargetSession, Urgency: request.Urgency,
-			})
-			listener.mu.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"resume-envelope","recipient":"` + request.TargetSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, listener.server.Close)
+	session := envoytest.Live("s1", "planner", "btw", "aside", "steer")
+	session.Roles = []string{"reviewer"}
+	listener := &resumeListener{Envoy: envoytest.New(t, session)}
+	listener.Hold("reviewer", "s1")
 	return listener
 }
 
 func (l *resumeListener) Answered() []apitest.ResumeSend {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.sends)
+	sends := []apitest.ResumeSend{}
+	for _, send := range l.Sends()[l.forgotten:] {
+		sends = append(sends, apitest.ResumeSend{Key: send.Key, Target: send.Session, Urgency: send.Urgency})
+	}
+	return sends
 }
 
-func (l *resumeListener) forget() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sends = nil
-}
+func (l *resumeListener) forget() { l.forgotten = len(l.Sends()) }
 
 func strandStoredAttempt(t *testing.T, database *store.Store, table, column, id, claimed, created string) {
 	t.Helper()
@@ -89,13 +56,13 @@ func strandStoredAttempt(t *testing.T, database *store.Store, table, column, id,
 // (message_deliveries.urgency, migration 0158), and the send that takes the attempt reads it
 // from there. The relay therefore carries no urgency of its own - it is handed the intent and
 // the attempt's number and nothing else - and a stranded urgent message it takes still reaches
-// the listener as urgent, not as a plain steer. The delivery sweep sends nothing at all now
+// its session as urgent, not as a plain steer. The delivery sweep sends nothing at all now
 // (settleOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
 // W6), so what this row drives is that relay.
 func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.server.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stranded and urgent", "before")
 	stranded := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Stranded, and urgent", "target": "session:s1", "delivery": "steer", "urgency": "high",
@@ -122,7 +89,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.server.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Urgent retries", "before")
 	urgent := func(body string) model.Message {
 		t.Helper()

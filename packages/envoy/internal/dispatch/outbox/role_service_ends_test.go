@@ -119,7 +119,7 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 		sends = sender(rig)
 	}
 	seedIssue(t, rig.database, relayIssue, nil)
-	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.url, func(input *api.DepsInput) {
+	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.URL, func(input *api.DepsInput) {
 		input.RoleSender = sends
 	})
 	rig.handler = handler

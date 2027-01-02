@@ -5,10 +5,7 @@ package testserver
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type DriveGitHub struct {
@@ -149,67 +146,9 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]string) string {
+func DriveListener(t *testing.T, sessions []envoytest.Session, interests map[string][]string) string {
 	t.Helper()
-	var sent sync.Mutex
-	sends := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		subject := r.URL.Query().Get("subject")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			var rows []map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
-				t.Errorf("decode the drive's sessions: %v", err)
-			}
-			if ids := r.URL.Query().Get("ids"); ids != "" {
-				asked := strings.Split(ids, ",")
-				rows = slices.DeleteFunc(rows, func(row map[string]json.RawMessage) bool {
-					return !slices.Contains(asked, strings.Trim(string(row["session_id"]), `"`))
-				})
-			}
-			core.WriteJSON(w, http.StatusOK, rows)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
-			rows := make([]map[string]any, 0, len(interests))
-			for _, session := range slices.Sorted(maps.Keys(interests)) {
-				topics := interests[session]
-				if subject != "" {
-					if topics = apitest.ListenerTopicsMatching(topics, subject); len(topics) == 0 {
-						continue
-					}
-				}
-				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
-			}
-			core.WriteJSON(w, http.StatusOK, rows)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/interests/"):
-			session := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
-			topics, ok := interests[session]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			if subject != "" {
-				topics = apitest.ListenerTopicsMatching(topics, subject)
-			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode a send to the drive's listener: %v", err)
-			}
-			sent.Lock()
-			sends++
-			envelope := sends
-			sent.Unlock()
-			fmt.Fprintf(w, `{"event_id":"envelope-%d","recipient":%q,"state":"connected"}`, envelope, request.TargetSession)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"the drive's listener serves no ` + r.Method + ` ` + r.URL.Path + `"}`))
-		}
-	}))
-	testcleanup.Add(t, server.Close)
-	return server.URL
+	listener := envoytest.New(t, sessions...)
+	listener.FollowEach(interests)
+	return listener.URL
 }

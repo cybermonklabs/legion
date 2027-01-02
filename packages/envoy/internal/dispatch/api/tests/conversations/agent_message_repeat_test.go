@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime/pprof"
@@ -23,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -71,7 +70,7 @@ func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, ses
 // is: it is only not replayed.
 func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Status?", "delivery": "btw",
@@ -79,29 +78,30 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	if keyless.Code != http.StatusCreated || apitest.Replayed(keyless) {
 		t.Fatalf("a keyless send: status=%d body=%s, want 201", keyless.Code, keyless.Body.String())
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want the keyless send's one", got)
 	}
 }
 
-func holdFirstAgentDelivery(t *testing.T) (*httptest.Server, *apitest.BroadcastListener, <-chan struct{}, func()) {
+func holdFirstAgentDelivery(t *testing.T) (*envoytest.Envoy, <-chan struct{}, func()) {
 	t.Helper()
 	sending := make(chan struct{})
 	release, releaseSend := apitest.HeldUntilReleased(t)
 	var held atomic.Bool
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && held.CompareAndSwap(false, true) {
+	listener := envoytest.New(t, apitest.AgentSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Sends() && held.CompareAndSwap(false, true) {
 			close(sending)
 			<-release
 		}
-		return false
+		return nil
 	})
-	return listener, sends, sending, releaseSend
+	return listener, sending, releaseSend
 }
 
 func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
 	t.Parallel()
-	listener, _, sending, releaseSend := holdFirstAgentDelivery(t)
+	listener, sending, releaseSend := holdFirstAgentDelivery(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	const v1Path = "/api/v1/agents/s1/messages"
 	const v2Path = "/api/v2/agents/s1/messages"
@@ -177,7 +177,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 // message the first request made, with its deliveries, and the session is handed it once.
 func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	send := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -209,7 +209,7 @@ func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {
 	if messages := apitest.CountMessages(t, database); messages != 1 {
 		t.Fatalf("the database holds %d messages, want the one send", messages)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 }
@@ -223,30 +223,19 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	held := make(chan struct{})
 	release := make(chan struct{})
 	cut := make(chan struct{})
-	beside, besideCut := make(chan struct{}), make(chan struct{})
 	var holding atomic.Bool
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/beside" {
-			close(beside)
-			<-r.Context().Done()
-			close(besideCut)
-			return true
+	listener := envoytest.New(t, apitest.AgentSessions...)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.Sends() || !holding.CompareAndSwap(false, true) {
+			return nil
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || !holding.CompareAndSwap(false, true) {
-			return false
-		}
-		data, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read the held send: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(data))
 		close(held)
 		select {
 		case <-release:
-			return false
-		case <-r.Context().Done():
+			return nil
+		case <-ctx.Done():
 			close(cut)
-			return true
+			return ctx.Err()
 		}
 	})
 	lifetime, shutDown := context.WithCancel(t.Context())
@@ -266,25 +255,8 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the send to reach the listener", held)
-	cutWithTheLifetime, err := http.NewRequestWithContext(lifetime, http.MethodGet, listener.URL+"/beside", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() {
-		response, err := listener.Client().Do(cutWithTheLifetime)
-		if err == nil {
-			err = response.Body.Close()
-		}
-		ended <- err
-	}()
-	testwait.Receive(t, "the request beside the send to reach the listener", beside)
 	shutDown()
-	if err := testwait.Receive(t, "the request beside the send to end with the lifetime", ended); !errors.Is(err, context.Canceled) {
-		t.Fatalf("the request beside the send ended with %v, want it cut by the signal", err)
-	}
-	testwait.Receive(t, "the listener's report that the signal cut the request beside the send", besideCut)
-	testwait.Until(t, "the server's relay to wait for the listener's answer of the send in flight at shutdown", func() (string, bool) {
+	testwait.Until(t, "the server's relay to wait for Envoy's answer of the send in flight at shutdown", func() (string, bool) {
 		select {
 		case <-cut:
 			t.Fatal("the signal cut the send that the listener still held")
@@ -292,8 +264,8 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
 		default:
 		}
-		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener.URL, "envoy.(*Client).Send("), "\n\n")
-		return sending, strings.Contains(sending, " [select") && strings.Contains(sending, "(*persistConn).roundTrip(")
+		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener.URL, "envoy.(*Direct).Send("), "\n\n")
+		return sending, strings.Contains(sending, " [select")
 	})
 	close(release)
 	created := testwait.Receive(t, "the answer of the send in flight at shutdown", answered)
@@ -323,7 +295,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 		again.Deliveries[0].State != "sent" {
 		t.Fatalf("the retry answered %#v, want message %s with its one sent attempt", again, messageID)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want the one send and no second", got)
 	}
 	if attempts := testserver.MessageAttempts(t, database, messageID); len(attempts) != 1 {
@@ -346,7 +318,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // again, so no step of the run waits on a timer of the server's.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true})
 	(*api.ServerRequestKeyLeaseForTest(served)) = apitest.PastTheRun
 	ctx := context.Background()
@@ -400,7 +372,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt", attempts)
 		}
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 }
@@ -410,7 +382,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 // its answer, and the page's retry under the key is answered the message, sending nothing again.
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends, sending, releaseSend := holdFirstAgentDelivery(t)
+	listener, sending, releaseSend := holdFirstAgentDelivery(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	input := map[string]any{"body": "Deploy now.", "delivery": "steer"}
@@ -450,7 +422,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	if got := apitest.DecodeBody[model.Message](t, retry); got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].State != "sent" {
 		t.Fatalf("the retry answered %#v, want message %s with its one sent attempt", got, id)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 }
@@ -468,7 +440,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 // in the run that comes, and the lease is over once the test back-dates it by more than that.
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	lease := apitest.RunLeft(t)
 	(*api.ServerRequestKeyLeaseForTest(served)) = lease
@@ -482,7 +454,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	if inFlight := retry(); inFlight.Code != http.StatusConflict {
 		t.Fatalf("a retry inside the lease: status=%d body=%s, want 409 %s", inFlight.Code, inFlight.Body.String(), contracts.IdempotencyKeyInFlight)
 	}
-	if got := sends.Targets(); len(got) != 0 {
+	if got := listener.Targets(); len(got) != 0 {
 		t.Fatalf("a retry inside the lease sent %v, want nothing", got)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
@@ -502,7 +474,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	if settled := testserver.SettledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
 		t.Fatalf("the retry's attempt settled %#v, want it sent to s1", settled)
 	}
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{id + ":aside"}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{id + ":aside"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
 	}
 	if again := apitest.DecodeBody[model.Message](t, retry()); len(again.Deliveries) != 1 {
@@ -511,7 +483,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	if messages := apitest.CountMessages(t, database); messages != 1 {
 		t.Fatalf("the database holds %d messages, want the one", messages)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 }
@@ -534,7 +506,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 		"an attempt stranded before resolving": "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			lapsed, lapse := lapsedStore(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: lapsed, EnvoyURL: listener.URL})
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
@@ -552,7 +524,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			if len(inFlight.Deliveries) != 1 || inFlight.Deliveries[0].State != "pending" {
 				t.Fatalf("a retry beside a live claim answered %#v, want the one pending attempt", inFlight.Deliveries)
 			}
-			if got := sends.Targets(); len(got) != 0 {
+			if got := listener.Targets(); len(got) != 0 {
 				t.Fatalf("a retry beside a live claim sent %v, want nothing: its sender may still be sending", got)
 			}
 
@@ -570,7 +542,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			if settled := testserver.SettledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
 				t.Fatalf("the resumed attempt settled %#v, want it sent to s1", settled)
 			}
-			if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{id + ":steer"}) {
+			if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{id + ":steer"}) {
 				t.Fatalf("listener sends = %v, want attempt 1 once, under its own key", keys)
 			}
 		})
@@ -588,14 +560,14 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	calls := &apitest.ListenerCalls{}
 	calls.On(clock)
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, _ *http.Request) bool {
+	listener := envoytest.New(t, apitest.AgentSessions...)
+	listener.Around(calls.Took)
+	listener.Before(func(context.Context, envoytest.Call) error {
 		if !down.Load() {
-			return false
+			return nil
 		}
-		defer calls.Took()()
 		asked.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return envoytest.Unavailable("no listener answers")
 	})
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	input := map[string]any{"body": "Status?", "delivery": "btw"}
@@ -634,7 +606,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		settled.Error == nil || !strings.HasPrefix(*settled.Error, "envoy listener: ") {
 		t.Fatalf("the retry's attempt settled %#v, want it failed on the listener", settled)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want the original's one", got)
 	}
 }
@@ -643,7 +615,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 // recovery point roll back together, and the repeat that holds the key makes the send instead.
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
 		Login: "alice", Key: "slow", Pattern: agentMessagePattern,
@@ -666,7 +638,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if messages := apitest.CountMessages(t, database); messages != 0 {
 		t.Fatalf("the database holds %d messages, want none", messages)
 	}
-	if got := sends.Targets(); len(got) != 0 {
+	if got := listener.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 	var recovery *string
@@ -680,7 +652,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 // flight and never made twice. A request that committed nothing has its key deleted instead.
 func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
 	apitest.CommitKeyedDelivery(t, database, id, "btw")
@@ -701,7 +673,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	if messages := apitest.CountMessages(t, database); messages != 1 {
 		t.Fatalf("the database holds %d messages, want the one", messages)
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 

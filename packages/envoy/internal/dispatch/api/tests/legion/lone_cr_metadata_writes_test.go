@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
-	live := true
-	sends := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sends)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	options := testserver.ArchitectureAppOptions(t, &apitest.FakeGitHubApp{Installations: map[string]string{"acme/widgets": "read"}})
 	options.EnvoyURL = listener.URL
 	rig := testserver.NewBrokerTokenRigOn(t, options)

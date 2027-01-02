@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -37,32 +37,7 @@ func settledCommentDeliveriesOn(
 
 func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 	t.Parallel()
-	capabilities := []string{"btw", "steer"}
-	sent := []map[string]any{}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"session_id": "s1", "title": "planner", "capabilities": capabilities,
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{
-				"session_id": "s1", "title": "planner", "capabilities": capabilities,
-			}})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode mention send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sent = append(sent, input)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention mode", "before")
 
@@ -83,6 +58,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 		settled[0].Delivery != "btw" || settled[0].State != "sent" {
 		t.Fatalf("btw mode delivery = %#v", settled)
 	}
+	sent := listener.Sends()
 	if len(sent) != 2 {
 		t.Fatalf("mention sends = %#v, want default and btw sends", sent)
 	}
@@ -91,13 +67,13 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 			Mode string `json:"mode"`
 		} `json:"delivery"`
 	}
-	if err := json.Unmarshal([]byte(sent[1]["payload"].(string)), &frame); err != nil {
+	if err := json.Unmarshal([]byte(sent[1].Payload), &frame); err != nil {
 		t.Fatalf("decode BTW frame: %v", err)
 	}
 	if frame.Delivery.Mode != "btw" {
 		t.Fatalf("BTW frame mode = %q, want btw", frame.Delivery.Mode)
 	}
-	capabilities = []string{"btw"}
+	listener.Set(envoytest.Live("s1", "planner", "btw"))
 	unadvertisedSteer := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Unavailable steer mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 	}))
@@ -107,7 +83,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 		t.Fatalf("unadvertised steer result = %#v", settled)
 	}
 
-	capabilities = nil
+	listener.Set(envoytest.Live("s1", "planner"))
 	unadvertised := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Unavailable BTW mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}))
@@ -120,20 +96,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 
 func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention reply", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -192,32 +155,7 @@ func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 
 func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 	t.Parallel()
-	live := true
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1" {
-			if live {
-				_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["steer"]}`))
-			} else {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
-			}
-			return
-		}
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
-			if live {
-				_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`))
-			} else {
-				_, _ = w.Write([]byte(`[]`))
-			}
-			return
-		}
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention error reply", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -259,73 +197,19 @@ func decodeMentionedThread(t *testing.T, response *httptest.ResponseRecorder) me
 // comment with several mentions has the Retry name the one it is for.
 //
 // "no live session" is what a listener take-over answers too, so the first mention, of s1 while
-// the listener holds no record of it, is tried again through the take-over window before its
+// Envoy holds no record of it, is tried again through the take-over window before its
 // attempt settles failed: the server runs on a fake clock that the wait for that attempt moves
 // through each backoff of the window (settledCommentDeliveriesOn), and the stand-in counts every
 // call it serves, so no move cuts one short. Every other request is answered at once, with the
-// fake standing still. What the stand-in answers is moved under its lock, since a request may be
-// reading it.
+// fake standing still.
 func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	t.Parallel()
-	var listenerState struct {
-		sync.Mutex
-		live       bool
-		roleHolder string
-	}
-	listenerState.roleHolder = "s1"
 	clock := clocktest.New(time.Now())
 	var calls apitest.ListenerCalls
 	calls.On(clock)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		listenerState.Lock()
-		live, roleHolder := listenerState.live, listenerState.roleHolder
-		listenerState.Unlock()
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			if !live || (session != "s1" && session != "s2") {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + session + `"}`))
-				return
-			}
-			title := "planner"
-			if session == "s2" {
-				title = "reviewer"
-			}
-			_, _ = w.Write([]byte(`{"session_id":"` + session + `","title":"` + title + `","capabilities":["btw","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			if live {
-				_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]},{"session_id":"s2","title":"reviewer","capabilities":["btw","steer"]}]`))
-			} else {
-				_, _ = w.Write([]byte(`[]`))
-			}
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			if roleHolder == "" {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no holder for role reviewer"}`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": "reviewer", "holder": roleHolder, "title": "reviewer", "capabilities": []string{"btw", "steer"},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			if err := json.NewDecoder(r.Body).Decode(new(map[string]any)); err != nil {
-				t.Errorf("decode retry send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, _ = w.Write([]byte(`{"event_id":"retry-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	answer := func(live bool, roleHolder string) {
-		listenerState.Lock()
-		defer listenerState.Unlock()
-		listenerState.live, listenerState.roleHolder = live, roleHolder
-	}
+	listener := envoytest.New(t)
+	listener.Around(calls.Took)
+	planner, reviewer := envoytest.Live("s1", "planner", "btw", "steer"), envoytest.Live("s2", "reviewer", "btw", "steer")
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention retry", "before")
 	single := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -334,7 +218,8 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	if settled := settledCommentDeliveriesOn(t, database, single.ID, clock, &calls); len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("initial retry candidate = %#v", settled)
 	}
-	answer(true, "s1")
+	listener.Set(planner, reviewer)
+	listener.Hold("reviewer", "s1")
 	humanRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+single.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if humanRetry.Code != http.StatusCreated {
 		t.Fatalf("human retry: status=%d body=%s", humanRetry.Code, humanRetry.Body.String())
@@ -374,7 +259,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		"body": "Retry current role holder.", "mentions": []map[string]any{{"target": "role:reviewer"}},
 	}))
 	testserver.SettledCommentDeliveries(t, database, role.ID)
-	answer(true, "s2")
+	listener.Hold("reviewer", "s2")
 	roleRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if roleRetry.Code != http.StatusCreated {
 		t.Fatalf("role retry: status=%d body=%s", roleRetry.Code, roleRetry.Body.String())
@@ -382,7 +267,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	if attempt := apitest.DecodeBody[apitest.CommentDeliveryRead](t, roleRetry); attempt.SessionID == nil || *attempt.SessionID != "s2" || attempt.State != "sent" {
 		t.Fatalf("role retry attempt = %#v", attempt)
 	}
-	answer(true, "")
+	listener.Hold("reviewer", "")
 	noHolderRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if noHolderRetry.Code != http.StatusCreated {
 		t.Fatalf("no-holder retry: status=%d body=%s", noHolderRetry.Code, noHolderRetry.Body.String())
@@ -395,20 +280,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 
 func TestCommentMentionReadProjectionIncludesReplyChain(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"projection-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention projection", "before")
 	root := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -434,22 +306,7 @@ func TestCommentMentionReadProjectionIncludesReplyChain(t *testing.T) {
 
 func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 	t.Parallel()
-	roleLookups := 0
-	sends := 0
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			roleLookups++
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder for role reviewer"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			sends++
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Missing role holder", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
@@ -461,6 +318,7 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		"body": "No holder should remain unresolved.", "mentions": []map[string]any{{"target": "role:reviewer"}},
 	}))
 	settled := testserver.SettledCommentDeliveries(t, database, created.ID)
+	roleLookups, sends := listener.Calls(envoytest.AskRole, ""), len(listener.Sends())
 	if roleLookups != 1 || sends != 0 || len(created.Mentions) != 1 || created.Mentions[0].SessionID != nil ||
 		len(settled) != 1 || settled[0].SessionID != nil || settled[0].State != "failed" {
 		t.Fatalf("missing-holder mention = lookups:%d sends:%d comment:%#v attempts:%#v, want one unresolved failed attempt",
@@ -479,10 +337,7 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 // own ask_id.
 func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask thread callback", "before")
 	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -560,26 +415,11 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	clock := clocktest.Held()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": role, "holder": "s1", "title": "planner", "capabilities": []string{"btw", "steer"},
-			})
-		case r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-		case r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
+	for _, role := range []string{"reviewer", "auditor", "moved-1", "moved-2"} {
+		listener.Hold(role, "s1")
+	}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Route moves mid-resolution", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -682,29 +522,13 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	}
 }
 
-// A comment the write is going to refuse costs the Envoy listener nothing. Its mentions are
+// A comment the write is going to refuse costs Envoy nothing. Its mentions are
 // resolved before the transaction opens - one lookup each - so an owner that does not exist, or
 // a suggestion on a closed issue (which still takes every other comment), has to be found first,
-// from the pool, or every doomed request wakes the listener once per mention it names.
+// from the pool, or every doomed request asks Envoy once per mention it names.
 func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 	t.Parallel()
-	lookups := 0
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
-		`{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lookups++
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s2":
-			apitest.WriteSessionRecord(t, w, sessions, "s2")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "tester", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused before the listener", "before")
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -718,7 +542,7 @@ func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 			{"target": "session:s1"}, {"target": "session:s2"},
 		},
 	}
-	lookups = 0
+	before := len(listener.Asked())
 
 	missing := apitest.PostMentionedComment(t, handler, "TEST-404", mentions)
 	if missing.Code != http.StatusNotFound {
@@ -732,8 +556,8 @@ func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 	if closed.Code != http.StatusConflict || !strings.Contains(closed.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("suggestion on a closed issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if lookups != 0 {
-		t.Fatalf("the listener answered %d lookups, want none for a missing owner and a closed issue's suggestion", lookups)
+	if asked := listener.Asked()[before:]; len(asked) != 0 {
+		t.Fatalf("Envoy was asked %q, want nothing for a missing owner and a closed issue's suggestion", asked)
 	}
 }
 
@@ -750,48 +574,32 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
 	replied := 0
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			var frame struct {
-				Delivery struct {
-					Attempt   int    `json:"attempt"`
-					CommentID string `json:"comment_id"`
-					Target    string `json:"target"`
-				} `json:"delivery"`
-			}
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode mention delivery frame: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
-				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
-				"target": frame.Delivery.Target, "body": "Answered before the send returned.",
-			})
-			if reply.Code != http.StatusCreated {
-				t.Errorf("reply from inside the mention send: status=%d body=%s", reply.Code, reply.Body.String())
-			}
-			replied++
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskStore {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		var frame struct {
+			Delivery struct {
+				Attempt   int    `json:"attempt"`
+				CommentID string `json:"comment_id"`
+				Target    string `json:"target"`
+			} `json:"delivery"`
+		}
+		if err := json.Unmarshal([]byte(call.Send.Payload), &frame); err != nil {
+			t.Errorf("decode mention delivery frame: %v", err)
+			return err
+		}
+		reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
+			"target": frame.Delivery.Target, "body": "Answered before the send returned.",
+		})
+		if reply.Code != http.StatusCreated {
+			t.Errorf("reply from inside the mention send: status=%d body=%s", reply.Code, reply.Body.String())
+		}
+		replied++
+		return nil
+	})
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention answered mid-send", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{

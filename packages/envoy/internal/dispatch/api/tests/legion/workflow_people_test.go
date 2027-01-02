@@ -4,12 +4,9 @@ package legion_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -642,16 +640,8 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
-			var authorityReads atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasPrefix(r.URL.Path, "/v1/roles/") ||
-					(strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors")) {
-					authorityReads.Add(1)
-				}
-				listener.Serve(w, r)
-			}))
-			t.Cleanup(server.Close)
-			brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: server.URL, Relay: route == "successor"})
+			authorityReads := func() int { return len(listener.Each(envoytest.AskRole)) + len(listener.Each(envoytest.AskSuccessors)) }
+			brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: route == "successor"})
 			issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Snapshot reply custody", "before")
 			rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database, Issue: issue.Key}
 			const original, receiver, other = "ses_snapshot_original", "ses_snapshot_receiving", "ses_snapshot_other"
@@ -683,7 +673,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 				return brokered.Serve(caller.Presenting(t, method, path, token, body))
 			}
 			path := "/api/v2/issues/" + issue.Key + "/workflow"
-			before := authorityReads.Load()
+			before := authorityReads()
 			for _, who := range []string{other, receiver, original} {
 				read := apitest.WantStatus(t, "read the workflow snapshot", request(who, http.MethodGet, path, nil), http.StatusOK)
 				snapshot := apitest.DecodeBody[apitest.PeopleSnapshotRead](t, read)
@@ -696,8 +686,8 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 					t.Errorf("%s visible to %s = %t, want %t from the committed delivery attempt", message.ID, who, seen, want)
 				}
 			}
-			if after := authorityReads.Load(); after != before {
-				t.Errorf("snapshot performed %d listener authority reads, want zero", after-before)
+			if after := authorityReads(); after != before {
+				t.Errorf("the snapshot asked Envoy %d times who holds a role or replaced a session, want none", after-before)
 			}
 			reply := func(who string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -707,8 +697,8 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 			}
 			apitest.WantStatus(t, "refuse an unrelated delivery reply", reply(other), http.StatusForbidden)
 			apitest.WantStatus(t, "the existing reply route accepts the rightful session", reply(receiver), http.StatusCreated)
-			if after := authorityReads.Load(); after <= before {
-				t.Error("the reply control made no listener authority read")
+			if after := authorityReads(); after <= before {
+				t.Error("the reply control did not ask Envoy who holds the role or replaced the session")
 			}
 		})
 	}
@@ -810,39 +800,18 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 	const role, former, current = "moved-workflow-role", "ses_kept_old_holder", "ses_kept_new_holder"
 	listener := apitest.NewRoleRouteListener(t)
 	listener.Claim(role, former, true)
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			listener.Serve(w, r)
-			return
-		}
-		var send struct {
-			Session string `json:"target_session"`
-			Role    string `json:"role"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&send); err != nil || send.Session != former {
-			t.Errorf("delivery send = %+v, %v, want the resolved session %s", send, err, former)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if send.Role == "" {
-			core.WriteJSON(w, http.StatusOK, map[string]any{
-				"event_id": "direct-to-former", "recipient": former, "state": "connected",
-			})
-			return
-		}
-		if send.Role != role {
-			t.Errorf("role send targets %q, want %q", send.Role, role)
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	listener.AnswerRoleSend(func(w http.ResponseWriter, _ *http.Request) {
+		sends := listener.Sends()
+		if send := sends[len(sends)-1]; send.Session != former || send.Role != role {
+			t.Errorf("the send for a role names %s of %s, want the resolved session %s of %s", send.Session, send.Role, former, role)
 		}
 		listener.Claim(role, current, true)
-		core.WriteJSON(w, http.StatusAccepted, map[string]any{
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
 			"event_id": "kept-for-role", "recipient": former, "holder": current, "kept": true,
 			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
 		})
-	}))
-	t.Cleanup(endpoint.Close)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: endpoint.URL, Relay: true})
+	})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Notice pin on a moved role", "before")
 	post := func(target, wantState string) string {
 		t.Helper()

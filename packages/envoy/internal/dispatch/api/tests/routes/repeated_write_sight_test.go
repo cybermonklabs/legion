@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -631,7 +632,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 
 func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")

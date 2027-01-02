@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,14 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,15 +43,14 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
 	tries := &takeOverTries{clock: clock}
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1" {
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("s1") {
 			tries.Took()
 		}
-		listener.Serve(w, r)
-	}))
-	testcleanup.Add(t, front.Close)
+		return nil
+	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	return listener, tries, handler, database
 }
@@ -126,7 +123,7 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 		t.Fatalf("route the issue to s1: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 
-	listener.Play(apitest.TakeOverAnswer{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
+	listener.Play(apitest.TakeOverAnswer{Step: apitest.TakeOverRead, Answer: apitest.Failing(envoytest.Unavailable("service starting"))})
 	created := apitest.DecodeMentionedComment(t, tries.Answer(t, apitest.PostMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	})))
@@ -142,7 +139,7 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 	}
 	mentionSends := 0
 	for _, send := range listener.Published() {
-		if send.Target == "s1" {
+		if send.Session == "s1" {
 			mentionSends++
 		}
 	}
@@ -196,19 +193,16 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	calls.On(clock)
 	var mu sync.Mutex
 	var reads []string
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+	listener := envoytest.New(t)
+	listener.Around(calls.Took)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("") {
 			mu.Lock()
-			reads = append(reads, session)
-			mu.Unlock()
-			apitest.WriteSessionRecordAt(t, w, `[]`, session, clock.Now())
-			return
+			defer mu.Unlock()
+			reads = append(reads, call.Sessions...)
 		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer listener.Close()
+		return nil
+	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
@@ -275,13 +269,13 @@ func receivedDuringTakeOver(
 	for field, value := range input {
 		body[field] = value
 	}
-	listener.Play(apitest.TakeOverAnswer{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusServiceUnavailable, `{"error":"service starting"}`)})
+	listener.Play(apitest.TakeOverAnswer{Step: apitest.TakeOverRead, Answer: apitest.Failing(envoytest.Unavailable("service starting"))})
 	created := apitest.DecodeMentionedComment(t, tries.Answer(t, apitest.PostMentionedCommentInBackground(t, handler, issueKey, body)))
 
 	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.Calls)
 
 	for _, send := range listener.Published() {
-		if send.Target == "s1" {
+		if send.Session == "s1" {
 			mentionSends++
 		}
 	}
@@ -412,26 +406,17 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	calls.On(clock)
 	var mu sync.Mutex
 	var sends []string
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&request)
-			mu.Lock()
-			sends = append(sends, request.IdempotencyKey)
-			mu.Unlock()
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Around(calls.Took)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		sends = append(sends, call.Send.Key)
+		return envoytest.NoSession("s1")
+	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})

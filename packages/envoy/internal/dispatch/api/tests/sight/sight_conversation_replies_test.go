@@ -177,7 +177,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
+		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	outsider := &conversationOwner{login: apitest.SightOutsider, session: "session-that-the-outsider-asks"}
@@ -687,7 +687,7 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
+		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	const asked = "session-that-a-hidden-one-replaces"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -43,7 +44,7 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 
 func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "CAP", "Body bounds", "before")
 	edited := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "before the edit"}, "alice")

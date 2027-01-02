@@ -60,10 +60,7 @@ func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID
 // carries the block, and the comment is indexed by the same transaction.
 func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A callback reply to an owed comment", "before")
 	body := "Can this ship?\n\nOr should it wait?"
@@ -101,10 +98,7 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 // block, and the message is indexed by the same transaction.
 func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A session reply to an owed message", "before")
 	body := "Ship tonight?\n\nOr tomorrow?"

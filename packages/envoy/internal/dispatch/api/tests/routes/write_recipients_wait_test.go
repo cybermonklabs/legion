@@ -138,7 +138,7 @@ func TestWriteRecipientsWaitOnceForAListenerThatNeverAnswers(t *testing.T) {
 	deadline := f.observeRecipientDeadline(t)
 	f.mu.Lock()
 	f.observeInterests = func(ctx context.Context) { deadline.question(t, ctx) }
-	f.holdInterests = func(r *http.Request) { silentUntil(r.Context()) }
+	f.holdInterests = func(ctx context.Context, _ string) { silentUntil(ctx) }
 	f.mu.Unlock()
 	audience := f.commentWhile(t, "Sent while the listener is silent.")
 	if audience.Known {
@@ -189,14 +189,13 @@ func TestWriteRecipientsAskForTheirSubjectsTogether(t *testing.T) {
 	f.write(t, "/api/v1/issues/"+f.issue+"/asks", map[string]any{"question": "Which subject should be read only once?"}, false)
 	both := make(chan struct{})
 	arrived := map[string]bool{}
-	f.mu.Lock()
-	f.subjects = nil
-	f.interests = map[string][]string{
+	f.follow(map[string][]string{
 		"follows-old":     {"notifications.dispatch.issue." + f.issue + ".>"},
 		"follows-project": {"notifications.dispatch.issue.RECIP." + f.issue + ".>"},
-	}
-	f.holdInterests = func(r *http.Request) {
-		subject := r.URL.Query().Get("subject")
+	})
+	f.mu.Lock()
+	f.subjects = nil
+	f.holdInterests = func(ctx context.Context, subject string) {
 		f.mu.Lock()
 		if !arrived[subject] {
 			arrived[subject] = true
@@ -207,7 +206,7 @@ func TestWriteRecipientsAskForTheirSubjectsTogether(t *testing.T) {
 		f.mu.Unlock()
 		select {
 		case <-both:
-		case <-r.Context().Done():
+		case <-ctx.Done():
 		}
 	}
 	f.mu.Unlock()

@@ -106,9 +106,9 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 		}
 	})
 	silent := time.Now().Add(-contracts.IssueClaimUnresponsiveGrace / 2)
-	for state, seen := range map[string]time.Time{envoy.StateLive: time.Now(), envoy.StateUnresponsive: silent} {
+	for state, seen := range map[string]time.Time{envoy.StateLive: {}, envoy.StateUnresponsive: silent} {
 		w.listener.set(func(l *reasonListener) {
-			l.states = map[string]reasonState{apitest.SightHiddenSession: {state: state, seen: seen}}
+			l.seen = map[string]time.Time{apitest.SightHiddenSession: seen}
 		})
 		w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, full, sentence string) {
 			want := full
@@ -126,7 +126,7 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 	w.heldBy(t, daemon)
 	w.listener.set(func(l *reasonListener) {
 		l.titles[daemon] = "the daemon"
-		l.states = map[string]reasonState{daemon: {state: envoy.StateLive, seen: time.Now()}}
+		l.seen = nil
 	})
 	w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, _, sentence string) {
 		if told != strings.HasPrefix(sentence, "session "+daemon) || !told && !strings.HasPrefix(sentence, "system dispatch claimed this issue at ") {

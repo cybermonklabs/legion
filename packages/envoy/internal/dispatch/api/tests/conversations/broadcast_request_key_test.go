@@ -7,18 +7,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testwait"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheRequestKeyOfABroadcastHoldsItsRecipientsProjects: a broadcast takes the projects of the sessions that it goes to,
@@ -37,7 +36,7 @@ func TestTheRequestKeyOfABroadcastHoldsItsRecipientsProjects(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+			listener := envoytest.New(t, apitest.BroadcastSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 			for session, project := range test.stored {
 				if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
@@ -78,12 +77,13 @@ func TestARepeatPastTheLeaseWaitsForTheBroadcastItRepeats(t *testing.T) {
 	reading := make(chan struct{})
 	release, releaseRead := apitest.HeldUntilReleased(t)
 	var reads atomic.Int32
-	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") && reads.Add(1) == 1 {
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("") && reads.Add(1) == 1 {
 			close(reading)
 			<-release
 		}
-		return false
+		return nil
 	})
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	send := func() (<-chan *httptest.ResponseRecorder, func()) {
@@ -144,7 +144,7 @@ func TestARepeatPastTheLeaseWaitsForTheBroadcastItRepeats(t *testing.T) {
 		t.Fatalf("%d broadcasts and %d messages are stored, want one broadcast with a message for each recipient", listed, messages)
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, id)
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("listener sends = %v, want one for each recipient", got)
 	}
 }

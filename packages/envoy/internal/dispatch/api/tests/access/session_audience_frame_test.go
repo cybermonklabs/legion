@@ -7,17 +7,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,13 +26,8 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	t.Parallel()
 	const subscriber = "frame-subscriber@example.com"
 	const named = "frame-named@example.com"
-	const sessions = `[
-		{"session_id":"s1","title":"limited","capabilities":["btw","aside","steer"],"last_seen":300},
-		{"session_id":"s2","title":"full","capabilities":["btw","aside","steer"],"last_seen":200},
-		{"session_id":"s3","title":"unbound","capabilities":["btw","aside","steer"],"last_seen":100}
-	]`
 	type deliveredFrame struct {
-		Target  string `json:"target_session"`
+		Target  string
 		Payload struct {
 			Event struct {
 				Type    string `json:"type"`
@@ -41,36 +35,10 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 					ThreadLogins []string `json:"thread_logins"`
 				} `json:"payload"`
 			} `json:"event"`
-		} `json:"payload"`
+		}
 	}
-	var mu sync.Mutex
-	var deliveries []deliveredFrame
-	listener, _ := apitest.NewBroadcastListener(t, sessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		var frame deliveredFrame
-		var request struct {
-			Target  string `json:"target_session"`
-			Payload string `json:"payload"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode session delivery request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return true
-		}
-		frame.Target = request.Target
-		if err := json.Unmarshal([]byte(request.Payload), &frame.Payload); err != nil {
-			t.Errorf("decode the event frame: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return true
-		}
-		mu.Lock()
-		deliveries = append(deliveries, frame)
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"event_id":"envelope-` + frame.Target + `","recipient":"` + frame.Target + `"}`))
-		return true
-	})
+	modes := []string{"btw", "aside", "steer"}
+	listener := envoytest.New(t, envoytest.Live("s1", "limited", modes...), envoytest.Live("s2", "full", modes...), envoytest.Live("s3", "unbound", modes...))
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.RelayBesideServing(t, f.Handler)
 	for _, login := range []string{subscriber, named} {
@@ -110,13 +78,18 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			apitest.NamedPersonStatus(t, "send the "+kind+" reply", f.Send(t, http.MethodPost, path, input, apitest.AccessOwner), http.StatusCreated)
 		}
 	}
-	testwait.Until(t, "the six targeted session frames to arrive", func() (int, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(deliveries), len(deliveries) >= 6
+	sends := testwait.Until(t, "the six targeted session frames to arrive", func() ([]envoytest.Send, bool) {
+		sends := listener.Sends()
+		return sends, len(sends) >= 6
 	})
-	mu.Lock()
-	defer mu.Unlock()
+	var deliveries []deliveredFrame
+	for _, send := range sends {
+		frame := deliveredFrame{Target: send.Session}
+		if err := json.Unmarshal([]byte(send.Payload), &frame.Payload); err != nil {
+			t.Fatalf("decode the event frame for %s: %v", send.Session, err)
+		}
+		deliveries = append(deliveries, frame)
+	}
 	for _, kind := range []string{"comment", "message"} {
 		for _, session := range []string{"s1", "s2", "s3"} {
 			at := slices.IndexFunc(deliveries, func(frame deliveredFrame) bool {
@@ -143,7 +116,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	listener, received := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	const subscriber = "deadline-subscriber@example.com"
 	testserver.SeedMember(t, f.Database, f.Deps, subscriber, "full", "")
@@ -199,8 +172,8 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 	if err != nil {
 		t.Fatalf("relay the intent whose audience read crosses the send bound: %v", err)
 	}
-	if sends := received.Sent(); len(sends) != 0 {
-		t.Errorf("the listener received %d send request(s) after audience preparation crossed the 72-hour bound, want none: %+v", len(sends), sends)
+	if sends := listener.Sends(); len(sends) != 0 {
+		t.Errorf("Envoy took %d send request(s) after audience preparation crossed the 72-hour bound, want none: %+v", len(sends), sends)
 	}
 	if !outcome.Settled || outcome.State != model.IntentFailed || outcome.Retry {
 		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", outcome)

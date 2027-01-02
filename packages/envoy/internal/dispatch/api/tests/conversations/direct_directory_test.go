@@ -3,7 +3,7 @@
 package conversations_test
 
 import (
-	"io"
+	"context"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,9 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
@@ -33,17 +30,14 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
 	var reads atomic.Int64
-	sessions := &apitest.EnvoySessions{Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
-		defer listener.Calls.Took()()
-		if reads.Add(1) == 1 {
-			return listenerwire.ResolvedSession{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.LooksUp("s1") && reads.Add(1) == 1 {
+			return envoytest.Unavailable("unexpected EOF")
 		}
-		return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedLive, Title: "planner", Capabilities: []string{"steer"}}, nil
-	}}
-	publisher := &apitest.EnvoyPublisher{}
+		return nil
+	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
-		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
 
@@ -58,8 +52,8 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	if len(settled) != 1 || settled[0].State != "sent" {
 		t.Errorf("the mention settled as %+v, want one attempt that is sent", settled)
 	}
-	if stored, routed := publisher.Stored(), listener.Published(); len(routed) != 0 || len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
-		t.Errorf("the stream stored %+v, and the listener's route took %+v, want the message once on the stream", stored, routed)
+	if stored := listener.Sends(); len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
+		t.Errorf("the stream stored %+v, want the message once", stored)
 	}
 }
 
@@ -68,24 +62,11 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 	listener := apitest.StartTakeOverListener(t)
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
-	var refused atomic.Int64
-	sessions := &apitest.EnvoySessions{
-		Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
-			return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedLive, Capabilities: []string{"steer"}}, nil
-		},
-		Resolved: func(request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
-			defer listener.Calls.Took()()
-			if request.Project != nil && *request.Project == "TEST" && request.SessionID == "s2" {
-				refused.Add(1)
-				return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, nil
-			}
-			return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeConnected}, nil
-		},
-	}
-	publisher := &apitest.EnvoyPublisher{}
+	outsider := envoytest.Live("s2", "outsider", "steer")
+	outsider.Projects = []string{"OTHER"}
+	listener.Set(outsider)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
-		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A private issue", "before")
 	if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'TEST'`); err != nil {
@@ -102,43 +83,27 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 			t.Errorf("the mention of the session without the project ended with %v, want outside_projects", attempt.Error)
 		}
 	}
-	if want := map[string]string{"session:s1": "sent", "session:s2": "failed"}; !maps.Equal(ended, want) || refused.Load() != 1 {
-		t.Errorf("the mentions ended %v after %d refusals, want %v after one", ended, refused.Load(), want)
+	refused := listener.Envoy.Calls(envoytest.AskResolve, "s2")
+	if want := map[string]string{"session:s1": "sent", "session:s2": "failed"}; !maps.Equal(ended, want) || refused != 1 {
+		t.Errorf("the mentions ended %v after %d questions of the session without the project, want %v after one", ended, refused, want)
 	}
-	if stored := publisher.Stored(); len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
+	if stored := listener.Sends(); len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
 		t.Errorf("the stream stored %+v, want the comment for the session with the project alone", stored)
 	}
 }
 
 func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 	t.Parallel()
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	var topic string
 	const live, silent, unrecorded = "follows-live", "follows-silent", "follows-unrecorded"
 	now := time.Now()
-	ages := map[string]time.Duration{live: time.Minute, silent: 10 * time.Minute}
-	sessions := &apitest.EnvoySessions{
-		Following: func(subject string) []listenerwire.InterestRow {
-			rows := []listenerwire.InterestRow{}
-			if len(apitest.ListenerTopicsMatching([]string{topic}, subject)) == 0 {
-				return rows
-			}
-			for _, id := range []string{live, silent, unrecorded} {
-				rows = append(rows, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: []string{topic}, UpdatedAt: now.Add(-time.Hour).UnixMilli()}})
-			}
-			return rows
-		},
-		Recorded: func(sessionID string) []presence.PresenceEntry {
-			age, held := ages[sessionID]
-			if !held {
-				return nil
-			}
-			return []presence.PresenceEntry{{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: sessionID, Title: "the title of " + sessionID}}}
-		},
-	}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, EnvoyDirectory: testserver.Direct(sessions, nil)})
+	listener := envoytest.New(t, envoytest.Live(live, "the title of "+live).SeenAt(now.Add(-time.Minute)),
+		envoytest.Away(silent, "the title of "+silent, now.Add(-10*time.Minute)))
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
-	topic = contracts.LegacyDispatchIssueSubject(key, ">")
+	for _, session := range []string{live, silent, unrecorded} {
+		listener.Follow(session, contracts.LegacyDispatchIssueSubject(key, ">"))
+	}
+	before := len(listener.Asked())
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -154,7 +119,7 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 	if !slices.Equal(rows, want) {
 		t.Errorf("the list shows %+v, want %+v", rows, want)
 	}
-	asked := slices.DeleteFunc(sessions.Asked(), func(question string) bool {
+	asked := slices.DeleteFunc(listener.Asked()[before:], func(question string) bool {
 		return question == "follows "+contracts.LegacyDispatchIssueSubject(key, "marker") || question == "follows "+contracts.DispatchIssueSubject("TEST", key, "marker")
 	})
 	if only := []string{"present " + live + "," + silent + "," + unrecorded}; !slices.Equal(asked, only) {

@@ -135,7 +135,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)
 			id := test.write(t, handler, database, issue)
@@ -146,9 +146,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			testserver.AwaitIntentsSettled(t, database, id)
 
 			var copies []string
-			for _, sent := range listener.SentTo("s2") {
-				payload, _ := sent["payload"].(string)
-				copies = append(copies, payload)
+			for _, sent := range listener.SendsTo("s2") {
+				copies = append(copies, sent.Payload)
 			}
 			for _, queued := range publishedBy(t, deps) {
 				copies = append(copies, queued.Payload)

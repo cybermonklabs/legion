@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,8 +12,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,20 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"older","title":"worker","last_seen":100,"port":1,"topics":["t"]},{"session_id":"b","title":"planner","last_seen":200},{"session_id":"a","title":"reviewer","last_seen":200}]`))
-	}))
-	defer listener.Close()
+	seen := time.Now().Add(-time.Minute)
+	listener := envoytest.New(t, envoytest.Live("older", "worker").SeenAt(seen.Add(-time.Second)), envoytest.Live("b", "planner").SeenAt(seen), envoytest.Live("a", "reviewer").SeenAt(seen))
+	listener.Follow("older", "t")
 
 	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -59,17 +58,15 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
+// GET /api/v1/agents carries the machine label of a session, beside its
 // host, which stays where its process runs, and leaves the key out for a session with none, which
 // the Agents page lists under its host.
 func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
-	}))
-	defer listener.Close()
+	pod, box := envoytest.Live("pod", "planner"), envoytest.Live("box", "reviewer").SeenAt(time.Now().Add(-time.Second))
+	pod.MachineID, pod.Host, pod.MachineLabel = "example-listener", "example-pod-a", "example-devpods"
+	box.MachineID, box.Host = "example-hub", "example-box"
+	listener := envoytest.New(t, pod, box)
 
 	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -87,18 +84,17 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// Each agents list says which sessions the listener knows by their records alone, both the list whose
-// read fetched the listener's answer and a later one that reads the stored copy of it.
+// Each agents list says which sessions Envoy knows by their records alone, both the list whose
+// read fetched Envoy's answer and a later one that reads the stored copy of it.
 func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
 	t.Parallel()
-	listenerURL, calls := apitest.SessionsListener(t, `[
-		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
-		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
-	]`)
+	registered := envoytest.Away("registered", "reviewer", time.Now().Add(-10*time.Minute))
+	registered.MachineID = "box-b"
+	listener := envoytest.New(t, envoytest.Unregistered("recorded", "planner", time.Now().Add(-time.Minute)), registered)
 	var database *store.Store
 	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
 		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+			Store: database, EnvoyURL: listener.URL, Clock: clocktest.Held(),
 		})
 		database = opened
 		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
@@ -114,21 +110,18 @@ func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T)
 			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
 		}
 	}
-	if asked := calls.Load(); asked != 1 {
-		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
+	if asked := listener.Calls(envoytest.AskEverySession, ""); asked != 1 {
+		t.Fatalf("the two servers asked Envoy for its sessions %d times, want 1", asked)
 	}
 }
 
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[
-			{"session_id":"planner","title":"Planner","dir":"/w/planner","machine_id":"host-a","roles":["planner"],"capabilities":["btw"],"last_seen":200},
-			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100},
-			{"session_id":"worker","title":"Worker","dir":"/w/worker","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":50}
-		]`))
-	}))
-	defer listener.Close()
+	seen := time.Now()
+	planner := envoytest.Session{ID: "planner", Title: "Planner", Dir: "/w/planner", MachineID: "host-a", Roles: []string{"planner"}, Capabilities: []string{"btw"}, Probe: listenerwire.ResolvedLive}
+	reviewer := envoytest.Session{ID: "reviewer", Title: "Reviewer", Dir: "/w/reviewer", MachineID: "host-b", Probe: listenerwire.ResolvedLive}
+	worker := envoytest.Session{ID: "worker", Title: "Worker", Dir: "/w/worker", MachineID: "host-b", Probe: listenerwire.ResolvedLive}
+	listener := envoytest.New(t, planner.SeenAt(seen), reviewer.SeenAt(seen.Add(-time.Second)), worker.SeenAt(seen.Add(-2*time.Second)))
 
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -188,13 +181,11 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 
 func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := apitest.SessionsListener(t, `[
-		{"session_id":"c","title":"c","last_seen":300},
-		{"session_id":"a","title":"a","last_seen":500},
-		{"session_id":"e","title":"e","last_seen":100},
-		{"session_id":"b","title":"b","last_seen":200},
-		{"session_id":"d","title":"d","last_seen":400}
-	]`)
+	seen := time.Now().Add(-time.Minute)
+	listener := envoytest.New(t)
+	for oldest, id := range []string{"e", "b", "c", "d", "a"} {
+		listener.Set(envoytest.Live(id, id).SeenAt(seen.Add(time.Duration(oldest) * time.Second)))
+	}
 	sent := &storetest.SentStatements{}
 	database := storetest.SentStore(t, storetest.Open(t), sent)
 	for _, statement := range []string{
@@ -213,7 +204,7 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 			t.Fatalf("seed the agents' asks and events: %v", err)
 		}
 	}
-	handler := testserver.AgentsHandlerWithStore(t, listenerURL, database)
+	handler := testserver.AgentsHandlerWithStore(t, listener.URL, database)
 
 	type agent struct {
 		SessionID    string `json:"session_id"`
@@ -283,10 +274,7 @@ func TestARosterAnswersNoSessionForAnIDItDoesNotList(t *testing.T) {
 // deployment's shared token does not hold.
 func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","last_seen":100,"capabilities":["aside","btw"]}]`))
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw"))
 	handler := testserver.AgentsHandler(t, listener.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
@@ -313,7 +301,7 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
 	for name, envoyURL := range map[string]func(t *testing.T) string{
-		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
+		"no answer":    func(t *testing.T) string { return envoytest.Down(t).URL },
 		"unconfigured": func(*testing.T) string { return "" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -388,67 +376,53 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	}
 }
 
-// A listener that refuses its session list with words of its own answers every agents list 503
+// An Envoy that gives no list of sessions has every agents list answer 503
 // ENVOY_UNAVAILABLE in Dispatch's own words, and is asked once within the silence window: the
-// second list answers the kept failure without asking again. The listener client's error carries
-// the listener's words; they reach neither the answer nor the API's own log, whose line of the
+// second list answers the kept failure without asking again. The error of the failed read carries
+// words of its own; they reach neither the answer nor the API's own log, whose line of the
 // conversion names the code, the operation and the error's structured fields. A list after the
-// window asking the listener again is the cache's own rule (issue_route_status_cache_test.go). The
+// window asking Envoy again is the cache's own rule (issue_route_status_cache_test.go). The
 // window is pastTheRun, so it never closes during the run however slow the machine's second list
 // is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
-	refusal, err := json.Marshal(map[string]string{"error": canary})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lookups atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		lookups.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(refusal)
-	}))
-	testcleanup.Add(t, listener.Close)
-	_, err = envoy.New(listener.URL).Sessions(t.Context())
-	apitest.RequireCarries(t, "the listener client's session list", err, canary)
+	listener := envoytest.New(t)
+	listener.Before(func(context.Context, envoytest.Call) error { return envoytest.Unavailable(canary) })
+	_, err := listener.Direct().Sessions(t.Context())
+	apitest.RequireCarries(t, "the list of sessions from Envoy", err, canary)
 	var logs logtest.Buffer
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(),
 		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
-	before := lookups.Load()
+	before := listener.Calls(envoytest.AskEverySession, "")
 
 	for read := 1; read <= 2; read++ {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 		body := response.Body.String()
 		if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
-			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", read, response.Code, body)
+			t.Fatalf("agents list %d with no answer from Envoy: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", read, response.Code, body)
 		}
 	}
-	if calls := lookups.Load() - before; calls != 1 {
-		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
+	if calls := listener.Calls(envoytest.AskEverySession, "") - before; calls != 1 {
+		t.Fatalf("two agents lists inside the silence window asked Envoy for its sessions %d times, want 1", calls)
 	}
 	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
 // Every read the cache serves shares one session list and its two orders, so agents lists, their
-// pages and issue reads running together leave them as they were: no list sorts one, cuts one or
-// fills in a host in place (the race detector catches the write itself), and each list still comes
-// out newest first with the machine_id standing in for a missing host. The listener sends the sessions oldest first, so the
-// sorted order is the reverse of the cached one.
+// pages and issue reads running together leave them as they were: no list sorts or cuts one
+// in place (the race detector catches the write itself), and each list still comes
+// out newest first with the machine_id standing in for a missing host. The shared list is in the order of the ids, oldest
+// first, so the sorted order is its reverse.
 func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt(t *testing.T) {
 	t.Parallel()
-	listenerURL, calls := apitest.SessionsListener(t, `[
-		{"session_id":"a","title":"oldest","machine_id":"box-a","roles":["sre"],"last_seen":100},
-		{"session_id":"b","title":"middle","machine_id":"box-b","host":"host-b","last_seen":200},
-		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
-	]`)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	seen := time.Now()
+	oldest := envoytest.Session{ID: "a", Title: "oldest", MachineID: "box-a", Roles: []string{"sre"}, Probe: listenerwire.ResolvedLive}
+	middle := envoytest.Session{ID: "b", Title: "middle", MachineID: "box-b", Host: "host-b", Probe: listenerwire.ResolvedLive}
+	newest := envoytest.Session{ID: "c", Title: "newest", MachineID: "box-c", Probe: listenerwire.ResolvedLive}
+	listener := envoytest.New(t, oldest.SeenAt(seen.Add(-2*time.Second)), middle.SeenAt(seen.Add(-time.Second)), newest.SeenAt(seen))
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
@@ -535,11 +509,11 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 	for index, session := range cached {
 		sent[index] = agentRow{session.SessionID, session.Host}
 	}
-	if wantSent := []agentRow{{"a", ""}, {"b", "host-b"}, {"c", ""}}; !reflect.DeepEqual(sent, wantSent) {
-		t.Fatalf("the cached session list is %v after the reads, want the listener's own %v", sent, wantSent)
+	if wantSent := []agentRow{{"a", "box-a"}, {"b", "host-b"}, {"c", "box-c"}}; !reflect.DeepEqual(sent, wantSent) {
+		t.Fatalf("the cached session list is %v after the reads, want the list that Envoy gave %v", sent, wantSent)
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("%d agents lists and %d issue reads inside the TTL made %d listener calls, want 1", readers, readers, got)
+	if got := listener.Calls(envoytest.AskEverySession, ""); got != 1 {
+		t.Fatalf("%d agents lists and %d issue reads inside the TTL asked Envoy for its sessions %d times, want 1", readers, readers, got)
 	}
 }
 
@@ -591,12 +565,12 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 // failure.
 func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := apitest.SessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
+	listener := envoytest.New(t, envoytest.Live("ses-live", "worker"))
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
-	api.RegisterForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
+	api.RegisterForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: listener.Direct()})
 
 	for read := 1; read <= 2; read++ {
 		if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-live"}) {
@@ -605,35 +579,30 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	}
 }
 
-// A listener refilling its list answered the read, and said the list will be back: the Agents
-// read says so with its own code and the listener's Retry-After (5, the listener's own, when it
-// sent none), never an empty list. Any other 503 is still the listener being unavailable.
+// An Envoy that is refilling its list says that the list will be back: the Agents read says so with its
+// own code and the time that Envoy gave (1 where that is under a second), never an empty list. Any other
+// failure is still Envoy being unavailable.
 //
-// Each case takes a database of its own, because the listener's answer is stored for every
-// server process to read (route_roster) and the two cases run different listeners: sharing one
+// Each case takes a database of its own, because Envoy's answer is stored for every
+// server process to read (route_roster) and the cases run different ones: sharing one
 // database would serve the second case the first one's stored silence, with its Retry-After.
 func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
-	for retryAfter, want := range map[string]string{"7": "7", "": "5"} {
-		database := storetest.Open(t)
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			testserver.AnswerListRefilling(w, retryAfter)
-		}))
-		testcleanup.Add(t, listener.Close)
-		handler := testserver.AgentsHandlerWithStore(t, listener.URL, database)
+	failing := func(failure error) string {
+		listener := envoytest.New(t)
+		listener.Before(func(context.Context, envoytest.Call) error { return failure })
+		return listener.URL
+	}
+	for after, want := range map[time.Duration]string{7 * time.Second: "7", 0: "1"} {
+		handler := testserver.AgentsHandler(t, failing(envoytest.Refilling(after)))
 		for _, path := range []string{"/api/v1/agents", "/api/v2/agents"} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), path, response, want)
 		}
 	}
 
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "1")
-		core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
-	}))
-	testcleanup.Add(t, plain.Close)
-	response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, failing(envoytest.Unavailable("service starting"))), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+		t.Fatalf("an outage that is no refill: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())
 	}
 }

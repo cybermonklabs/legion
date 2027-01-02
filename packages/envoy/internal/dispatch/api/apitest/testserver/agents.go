@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -30,21 +29,12 @@ func AgentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       envoy.New(envoyURL),
+		Envoy:       DirectoryAt(t, envoyURL),
 	}
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	return mux
-}
-
-func AnswerListRefilling(w http.ResponseWriter, retryAfter string) {
-	if retryAfter != "" {
-		w.Header().Set("Retry-After", retryAfter)
-	}
-	core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling",
-	})
 }
 
 func RequireEnvoyRefilling(t *testing.T, table []core.ApiRouteForTest, route string, response *httptest.ResponseRecorder, retryAfter string) {

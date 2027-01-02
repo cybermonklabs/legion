@@ -157,6 +157,9 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 	}
 	handler, background := relayAPI(t, d.store, dispatch.broker, dispatch.listener.url, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher, input.RoleSender = told.ListenerToken, client, sender
+		input.EnvoyDirectory = func(roleRoutes *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(roleRoutes, nil, nil)
+		}
 	})
 	dispatch.handler = handler
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})

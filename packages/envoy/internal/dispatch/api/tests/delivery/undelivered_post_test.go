@@ -4,9 +4,7 @@ package delivery_test
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 const (
@@ -34,14 +33,9 @@ const (
 )
 
 func holds(session string, capabilities ...string) http.HandlerFunc {
-	held := readAsBeforeSession{title: "Holder", capabilities: capabilities}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if id, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/"); registry {
-			_ = json.NewEncoder(w).Encode(apitest.ReadAsBeforeLiveRow(id, held.title, held.capabilities))
-			return
-		}
+	return func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role": servedRole, "holder": session, "title": held.title, "capabilities": capabilities,
+			"role": servedRole, "holder": session, "title": "Holder", "capabilities": capabilities,
 			"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen,
 		})
 	}
@@ -63,31 +57,26 @@ type postRig struct {
 	database *store.Store
 	server   *api.ServerForTest
 	issue    string
-	listener string
+	listener *envoytest.Envoy
 	during   func()
 }
 
 func newPostRig(t *testing.T) *postRig {
 	t.Helper()
-	rig := &postRig{}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder for role ` + servedRole + `","reason":"unclaimed","answering":true}`))
-			return
-		}
+	rig := &postRig{listener: envoytest.New(t)}
+	rig.listener.AnswerEachRole(func(w http.ResponseWriter, _ *http.Request) {
+		envoytest.WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + servedRole, Reason: roleholder.Unclaimed, Answering: true})
+	})
+	rig.listener.AnswerPublish(func(w http.ResponseWriter, _ *http.Request) {
 		if rig.during != nil {
 			rig.during()
 		}
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
 			"event_id": keptEnvelope, "kept": true, "kept_until": apitest.ReadAsBeforeLastSeen,
 		})
-	}))
-	testcleanup.Add(t, listener.Close)
-	rig.listener = listener.URL
+	})
 	var deps core.Deps
-	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
+	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: rig.listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -425,19 +414,15 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var refuses atomic.Bool
-				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch {
-					case r.Method == http.MethodGet:
-						holds(roleHolder, "steer")(w, r)
-					case refuses.Load():
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` does not advertise steer"}`))
-					default:
-						_, _ = io.Copy(io.Discard, r.Body)
-						<-r.Context().Done()
+				listener := envoytest.New(t)
+				listener.AnswerEachRole(holds(roleHolder, "steer"))
+				listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) {
+					if refuses.Load() {
+						envoytest.WriteJSON(w, http.StatusForbidden, listenerwire.APIError{Error: "session " + roleHolder + " does not advertise steer"})
+						return
 					}
-				}))
-				testcleanup.Add(t, listener.Close)
+					<-r.Context().Done()
+				})
 				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second})
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message for a role", "before")
 				s := testserver.DirectServer(deps)

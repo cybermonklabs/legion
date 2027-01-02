@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var whatIsNoGate = map[string][]string{
@@ -162,16 +162,9 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		person                          = "bob"
 		approver, delegated, controller = "an-approve-only-token", "a-delegated-token", "controller"
 	)
-	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		listed := `[]`
-		if r.URL.Path == "/v1/sessions" {
-			listed = `[{"session_id":"ses-of-a-pod","title":"In a pod","roles":["legion-` + strings.ToLower(apitest.PrivateTestProject) + `-tester"],"last_seen":100}]`
-		}
-		_, _ = w.Write([]byte(listed))
-	}))
-	testcleanup.Add(t, envoy.Close)
+	listener := envoytest.New(t, apitest.StatesSession("ses-of-a-pod", "legion-"+strings.ToLower(apitest.PrivateTestProject)+"-tester"))
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Metrics: metrics.New(), Tracer: gates, EnvoyURL: envoy.URL, PushPublicKey: apitest.PushTestPublicKey,
+		Metrics: metrics.New(), Tracer: gates, EnvoyURL: listener.URL, PushPublicKey: apitest.PushTestPublicKey,
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve,
 	}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)

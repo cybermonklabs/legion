@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,19 +51,18 @@ func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store)
 
 func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
-	session := func(id, role string) string {
-		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"capabilities":["btw"],"last_seen":200,"topics":["notifications.dispatch.issue.>","notifications.dispatch.document.>"]}`, id, id, role)
-	}
 	ids := []string{againLeaves, againStays, againTwice, againUnplaced}
-	listed := []string{session(againLeaves, `"`+againRole+`"`), session(againStays, `"`+againRole+`"`), session(againTwice, ``), session(againUnplaced, ``)}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if id, one := strings.CutPrefix(r.URL.Path, "/v1/registry/"); one {
-			_, _ = io.WriteString(w, listed[slices.Index(ids, id)])
-			return
+	listener := envoytest.New(t)
+	for _, id := range ids {
+		var roles []string
+		if id == againLeaves || id == againStays {
+			roles = []string{againRole}
 		}
-		_, _ = io.WriteString(w, `[`+strings.Join(listed, ",")+`]`)
-	}))
-	testcleanup.Add(t, listener.Close)
+		session := listedSession(id, "title of "+id, roles...)
+		session.Capabilities = []string{"btw"}
+		listener.Set(session)
+		listener.Follow(id, "notifications.dispatch.issue.>", "notifications.dispatch.document.>")
+	}
 	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
@@ -329,13 +327,12 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	t.Parallel()
 	const own, used, ended, never = "session-in-own-pod", "session-that-used-HIDDEN", "session-of-HIDDEN-ended", "session-never"
 	listed := []string{apitest.SightHiddenSession, own, used}
-	rows := make([]string, len(listed))
+	listener := envoytest.New(t)
 	bindings := map[string]podview.Binding{}
-	for index, id := range listed {
-		rows[index] = fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[],"last_seen":200}`, id, id)
+	for _, id := range listed {
+		listener.Set(listedSession(id, "title of "+id))
 		bindings[id] = podview.Binding{Pod: "pod-of-" + id, Owner: apitest.SightOutsider}
 	}
-	listener := agentPodTestServer(t, `[`+strings.Join(rows, ",")+`]`)
 	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
@@ -382,7 +379,8 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			listener := agentPodTestServer(t, `[{"session_id":"`+inPod+`","machine_id":"example-listener","last_seen":200,"topics":["notifications.dispatch.issue.>"]}]`)
+			listener := envoytest.New(t, listedSession(inPod, ""))
+			listener.Follow(inPod, "notifications.dispatch.issue.>")
 			reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: map[string]podview.Binding{inPod: {Pod: "a-pod", Owner: apitest.SightRestricted}}}}
 			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
 			if tc.storedOwner != "" {
@@ -450,12 +448,12 @@ func TestUnreadNamesPodWhereAListedSessionWasNotAskedFor(t *testing.T) {
 
 func TestTheAgentsListReadsThePodsOfItsPageAlone(t *testing.T) {
 	t.Parallel()
-	var sessions []map[string]any
+	var sessions []envoytest.Session
 	var ids []string
 	bindings := map[string]podview.Binding{}
 	for index := range contracts.KnownSessionsMax {
 		id := fmt.Sprintf("ses-many-%03d", index)
-		ids, sessions = append(ids, id), append(sessions, apitest.StatesSession(id, apitest.StatesSeen))
+		ids, sessions = append(ids, id), append(sessions, apitest.StatesSession(id))
 		bindings[id] = podview.Binding{Pod: "pod-of-" + id}
 	}
 	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}

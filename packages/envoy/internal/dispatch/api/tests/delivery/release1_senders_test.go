@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -125,7 +126,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	statements := &storetest.StatementArgsRecorder{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: statements,
@@ -221,7 +222,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		relayedKeys = append(relayedKeys, model.MessageIdempotencyKey(reply, "steer"), model.MessageIdempotencyKey(reply, mirrorMode))
 	}
 	slices.Sort(relayedKeys)
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, relayedKeys) {
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, relayedKeys) {
 		t.Errorf("the listener was sent %v, want each reply's comment intent and message intent relayed once, %v", keys, relayedKeys)
 	}
 

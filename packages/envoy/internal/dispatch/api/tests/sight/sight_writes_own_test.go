@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
@@ -135,7 +136,9 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	answer.Person, answer.Session, answer.Machine, answer.Projects = person, boxSession, "box@project.iam.gserviceaccount.com", []string{apitest.SightSeen}
 	w.tour.BrokerSays(boxToken, answer)
 	const proof = "the registration proof of the walk"
-	w.tour.MoveRegistrations.Store(boxSession, map[string]string{"session_id": boxSession, "registration_principal": "person:" + person, "key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof)})
+	w.tour.Listener.SetLiveMove(boxSession, listenerwire.LiveMoveRegistration{
+		SessionID: boxSession, RegistrationPrincipal: "person:" + person, KeyThumbprint: box.Jkt, ProofHash: apitest.MoveProofHash(proof),
+	})
 	boxed := writer
 	boxed.agent = &testserver.TourCaller{Token: boxToken, Broker: box}
 	send(boxed, "a move of the own box session", post, "/api/v2/session-moves", "/api/v2/session-moves", map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof}, false)

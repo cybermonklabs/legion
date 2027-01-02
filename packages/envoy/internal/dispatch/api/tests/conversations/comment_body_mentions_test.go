@@ -37,8 +37,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 		{"a word typed straight after a mention's address", "[@Bob](dispatch://agent/s1)hello"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, sends := apitest.PartyListener(t)
-			defer listener.Close()
+			listener := apitest.PartyListener(t)
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Body mention", "before")
 
@@ -58,8 +57,8 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 				attempts[0].Delivery != "btw" {
 				t.Fatalf("%s: body delivery = %#v, want one sent btw attempt of session:s1", tc.name, attempts)
 			}
-			if len(sends()) != 1 {
-				t.Fatalf("%s: sends = %#v, want one", tc.name, sends())
+			if len(listener.Sends()) != 1 {
+				t.Fatalf("%s: sends = %#v, want one", tc.name, listener.Sends())
 			}
 		})
 	}
@@ -69,8 +68,7 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 // the set, so the comment is delivered once and nothing is refused.
 func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeated party", "before")
 
@@ -83,8 +81,8 @@ func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	if attempts := testserver.SettledCommentDeliveries(t, database, created.ID); len(attempts) != 1 {
 		t.Fatalf("repeated party deliveries = %#v, want one", attempts)
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends = %#v, want one", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends = %#v, want one", listener.Sends())
 	}
 }
 
@@ -92,8 +90,7 @@ func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 // a target" refusal, which is about an array that repeats one of its own.
 func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Array and body", "before")
 
@@ -102,17 +99,16 @@ func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	attempts := testserver.SettledCommentDeliveries(t, database, created.ID)
-	if len(created.Mentions) != 1 || len(attempts) != 1 || len(sends()) != 1 {
+	if len(created.Mentions) != 1 || len(attempts) != 1 || len(listener.Sends()) != 1 {
 		t.Fatalf("array and body = %#v / %#v / %#v, want one of each",
-			created.Mentions, attempts, sends())
+			created.Mentions, attempts, listener.Sends())
 	}
 }
 
 // A person does not count toward the cap either: ten delivering parties and a person is ten.
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Person and the cap", "before")
 
@@ -136,8 +132,7 @@ func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 // server's side of that - `delivery requires mentions` in validateCommentMentions - stands here.
 func TestCommentPartySetRefusals(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party refusals", "before")
 
@@ -192,8 +187,8 @@ func TestCommentPartySetRefusals(t *testing.T) {
 			if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 0 {
 				t.Fatalf("%s: the issue holds %d comments, want none", tc.name, rows)
 			}
-			if len(sends()) != 0 {
-				t.Fatalf("%s: sends = %#v, want none", tc.name, sends())
+			if len(listener.Sends()) != 0 {
+				t.Fatalf("%s: sends = %#v, want none", tc.name, listener.Sends())
 			}
 		})
 	}
@@ -225,16 +220,15 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 // committed.
 func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited mention", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Nobody yet.",
 	}))
-	if len(sends()) != 0 {
-		t.Fatalf("sends before the edit = %#v, want none", sends())
+	if len(listener.Sends()) != 0 {
+		t.Fatalf("sends before the edit = %#v, want none", listener.Sends())
 	}
 	body := "[planner](dispatch://agent/s1) please look."
 	read := editMentionedComment(t, handler, created.ID, body)
@@ -258,8 +252,8 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 	if len(attempts) != 1 || attempts[0].Target != "session:s1" || attempts[0].State != "sent" {
 		t.Fatalf("the edited comment's attempts = %#v, want one sent attempt of session:s1", attempts)
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends after the edit = %#v, want the relay's one send of the mention the edit added", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends after the edit = %#v, want the relay's one send of the mention the edit added", listener.Sends())
 	}
 }
 
@@ -269,8 +263,7 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 // resolved and nothing is sent for any of them.
 func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Party in code", "before")
 
@@ -293,8 +286,8 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 			}
 		})
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends = %#v, want none", sends())
+	if len(listener.Sends()) != 0 {
+		t.Fatalf("sends = %#v, want none", listener.Sends())
 	}
 }
 
@@ -302,8 +295,7 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 // decides nothing but its own delivery, and the worded link is the ordinary mention it always was.
 func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Code and prose", "before")
 
@@ -317,8 +309,8 @@ func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	if len(attempts) != 1 || attempts[0].Target != "session:s1" || attempts[0].State != "sent" {
 		t.Fatalf("code and prose deliveries = %#v, want one sent attempt of session:s1", attempts)
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends = %#v, want one", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends = %#v, want one", listener.Sends())
 	}
 }
 
@@ -464,8 +456,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 // Person mentions never enter the session delivery machinery, even with a delivery mode.
 func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two people", "before")
 
@@ -477,7 +468,7 @@ func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	if len(created.Mentions) != 0 || len(created.Deliveries) != 0 {
 		t.Fatalf("two people = %#v / %#v, want neither delivered to", created.Mentions, created.Deliveries)
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends = %#v, want none", sends())
+	if len(listener.Sends()) != 0 {
+		t.Fatalf("sends = %#v, want none", listener.Sends())
 	}
 }

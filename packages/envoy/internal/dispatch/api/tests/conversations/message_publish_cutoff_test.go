@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,12 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) model.Message {
@@ -48,64 +46,35 @@ func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, en
 	return p(ctx, envelope)
 }
 
-type listenerSendBody struct {
-	TargetSession  string          `json:"target_session"`
-	Source         string          `json:"source"`
-	Message        string          `json:"message"`
-	Payload        *string         `json:"payload"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	Urgency        string          `json:"urgency"`
-	ExpectsReply   json.RawMessage `json:"expects_reply"`
-}
-
-func (body listenerSendBody) envelope() (contracts.Envelope, error) {
-	expectsReply, err := listenerwire.ParseExpectsReply(body.ExpectsReply)
-	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("the send's expects_reply %s: %w", body.ExpectsReply, err)
-	}
-	return contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
-		Source: body.Source, Text: body.Message, Payload: body.Payload, Urgency: body.Urgency, ExpectsReply: expectsReply,
-	}), nil
-}
-
-func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) contracts.Envelope {
-	t.Helper()
-	want, err := body.envelope()
-	if err != nil {
-		t.Fatal(err)
-	}
+// storedBy is the envelope that Envoy stores for send, with the ids and the times of got.
+func storedBy(send envoytest.Send, got contracts.Envelope) contracts.Envelope {
+	want := contracts.AgentSendEnvelope(send.Session, send.Key, contracts.Message{
+		Source: send.Source, Text: send.Text, Payload: &send.Payload, Urgency: send.Urgency, ExpectsReply: send.ExpectsReply,
+	})
 	want.EventID, want.SourceEventID, want.IssuedAt, want.TraceID = got.EventID, got.SourceEventID, got.IssuedAt, got.TraceID
 	return want
 }
 
-func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listenerSendBody) {
+// sendFindsNoSessionListener is an Envoy on which s1 is live when it is looked up, and no session when a send
+// asks for it.
+func sendFindsNoSessionListener(t *testing.T) (listener *envoytest.Envoy, asked func() []envoytest.Send) {
 	t.Helper()
 	var mu sync.Mutex
-	var sends []listenerSendBody
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var body listenerSendBody
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode the listener send: %v", err)
-			}
-			mu.Lock()
-			sends = append(sends, body)
-			mu.Unlock()
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session s1","state":"gone"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
+	var sends []envoytest.Send
+	listener = envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener, func() []listenerSendBody {
 		mu.Lock()
 		defer mu.Unlock()
-		return append([]listenerSendBody(nil), sends...)
+		sends = append(sends, *call.Send)
+		return envoytest.NoSession("s1")
+	})
+	return listener, func() []envoytest.Send {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sends)
 	}
 }
 
@@ -142,7 +111,7 @@ func newQueuedPublishRig(t *testing.T, takeover time.Duration, stored bool, unan
 	t.Helper()
 	rig := &queuedPublishRig{clock: clocktest.Held()}
 	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: apitest.StoppedAndLive(t).Url, Clock: rig.clock, TakeoverWindow: takeover,
+		EnvoyURL: apitest.StoppedAndLive(t).URL, Clock: rig.clock, TakeoverWindow: takeover,
 		AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			rig.published = append(rig.published, envelope)
 			if try := len(rig.published) - 1; try < len(unanswered) {
@@ -448,7 +417,7 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 		{name: "the envelope cannot be built", target: "ghost", left: time.Minute, blank: true,
 			failure: notQueuedForGhost + "payload_summary is required"},
 		{name: "the limit passes before the publish", target: "ghost", left: time.Minute, late: true, failure: "no live session ghost"},
-		{name: "the limit passes between the listener's send and the publish", target: "s1", left: time.Minute, late: true, sends: 1,
+		{name: "the limit passes between the send and the publish", target: "s1", left: time.Minute, late: true, sends: 1,
 			failure: "no live session s1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -516,7 +485,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			released, releasePublish := apitest.HeldUntilReleased(t)
 			defer releasePublish()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow, Relay: true,
+				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow, Relay: true,
 				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					publishing <- envelope
 					<-released
@@ -535,7 +504,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			}()
 
 			envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
-			frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+			frame := decodeDeliveryFrame(t, envelope.Payload)
 			messageID := frame.Event.Payload.ID
 			if row.renewed {
 				if _, err := database.Pool.Exec(t.Context(), `

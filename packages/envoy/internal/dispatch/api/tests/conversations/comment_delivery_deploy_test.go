@@ -3,9 +3,7 @@
 package conversations_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
@@ -13,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -24,28 +23,16 @@ type deployedMention struct {
 	comment  string
 }
 
-func handPreviousBuildsFrame(t *testing.T, listenerURL, session, body, key string) {
+func handPreviousBuildsFrame(t *testing.T, listener *apitest.MentionListener, session, body, key string) {
 	t.Helper()
-	encoded, err := json.Marshal(map[string]string{
-		"target_session": session, "source": "dispatch", "message": body, "idempotency_key": key,
-	})
-	if err != nil {
-		t.Fatalf("encode the previous build's send: %v", err)
-	}
-	response, err := http.Post(listenerURL+"/v1/messages/send", "application/json", bytes.NewReader(encoded))
-	if err != nil {
+	if _, err := listener.Direct().Send(t.Context(), envoy.SendInput{TargetSession: session, Message: body, IdempotencyKey: key}); err != nil {
 		t.Fatalf("the previous build's send: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the previous build's send: status=%d, want 200", response.StatusCode)
 	}
 }
 
 func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMention {
 	t.Helper()
-	listener, state := apitest.NewMentionListener(t)
-	state.DropRepeats()
+	listener := apitest.NewMentionListener(t)
 	stopping, stop := context.WithCancel(t.Context())
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Lifetime: stopping,
@@ -59,7 +46,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	if !unclaimedPending(t, database, comment.ID, "session:s1") {
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
-	handPreviousBuildsFrame(t, listener.URL, "s1", body, comment.ID+":session:s1:steer")
+	handPreviousBuildsFrame(t, listener, "s1", body, comment.ID+":session:s1:steer")
 	ageAttempts(t, database, comment.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
@@ -70,7 +57,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 		testserver.WaitBackgroundOf(t, deployed)
 	})
 	return deployedMention{
-		database: database, listener: state, comment: comment.ID,
+		database: database, listener: listener, comment: comment.ID,
 	}
 }
 

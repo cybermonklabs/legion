@@ -98,11 +98,9 @@ func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 	}
 	tell(interests)
 	drop(http.StatusAccepted, "once the served world is told of it")
-	recorder.Tour.Listener.Mu.Lock()
-	if kept := recorder.Tour.Listener.Interests[session]; !slices.Equal(kept, interests.Interests.Topics) {
+	if kept := recorder.Tour.Listener.Following(session); !slices.Equal(kept, interests.Interests.Topics) {
 		t.Errorf("the recorder's session listens to %q once the served world dropped its own, want %q", kept, interests.Interests.Topics)
 	}
-	recorder.Tour.Listener.Mu.Unlock()
 
 	login := func(set *apitest.TourSecretsBroker) string {
 		record := "tour-record-" + uuid.NewString()

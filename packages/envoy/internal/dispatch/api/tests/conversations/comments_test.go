@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -23,28 +23,7 @@ import (
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	sent := []map[string]any{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode listener delivery: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sent = append(sent, input)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Comment mentions", "before")
 
@@ -82,12 +61,9 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 		settled[0].Target != "session:s1" || settled[0].State != "sent" {
 		t.Fatalf("settled deliveries = %#v, want one sent session:s1 attempt", settled)
 	}
+	sent := listener.Sends()
 	if len(sent) != 1 {
-		t.Fatalf("listener sends = %#v, want exactly one mention delivery", sent)
-	}
-	frame, ok := sent[0]["payload"].(string)
-	if !ok {
-		t.Fatalf("listener payload = %#v, want JSON frame", sent[0])
+		t.Fatalf("sends = %#v, want exactly one mention delivery", sent)
 	}
 	var delivered struct {
 		Event struct {
@@ -108,7 +84,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 			Target  string `json:"target"`
 		} `json:"delivery"`
 	}
-	if err := json.Unmarshal([]byte(frame), &delivered); err != nil {
+	if err := json.Unmarshal([]byte(sent[0].Payload), &delivered); err != nil {
 		t.Fatalf("decode mention delivery frame: %v", err)
 	}
 	if delivered.Event.Type != "comment.created" || delivered.Event.Payload.ID != created.ID ||

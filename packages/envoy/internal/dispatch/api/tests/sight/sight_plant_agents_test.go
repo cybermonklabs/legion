@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -36,17 +36,17 @@ const (
 	sightAskedSigns      = "session-that-the-outsider-asked-and-that-signs"
 )
 
+func sightSessionOf(id, title, folder, machine string) envoytest.Session {
+	session := envoytest.Live(id, title, "aside", "btw", "steer")
+	session.Dir, session.MachineID = folder, machine
+	return session
+}
+
 func (p sightPlanter) plantAgents() {
 	p.t.Helper()
 	p.f.HiddenAgent = sightAgentOf(p.t, p.tour, testserver.SightHiddenAgentSession, apitest.SightControl, apitest.SightHidden)
 	p.f.SeenAgent = sightAgentOf(p.t, p.tour, testserver.SightSeenAgentSession, apitest.SightControl, apitest.SightSeen)
-	p.tour.Listener.Mu.Lock()
-	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle,
-		"dir": testserver.SightHiddenAgentFolder, "machine_id": testserver.SightHiddenAgentMachine, "roles": []string{},
-		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
-	})
-	p.tour.Listener.Mu.Unlock()
+	p.tour.Listener.Set(sightSessionOf(testserver.SightHiddenAgentSession, testserver.SightHiddenAgentTitle, testserver.SightHiddenAgentFolder, testserver.SightHiddenAgentMachine))
 	p.f.Plant("planted90sessiontitle", "the title of the session of the member's agent in HIDDEN", "the listener's session list")
 	p.f.Plant("planted90sessionfolder", "the folder of the member's agent in HIDDEN", "the listener's session list")
 	p.f.Plant("planted90sessionmachine", "the machine of the member's agent in HIDDEN", "the listener's session list")
@@ -210,14 +210,9 @@ func (p sightPlanter) plantAskedOfHidden() {
 	title := "An agent that was asked." + p.f.Plant("planted125title", "the title of the session of a hidden agent that the outsider asked", "the listener's session list")
 	p.f.Plant("planted125folder", "the folder of a hidden agent that the outsider asked", "the listener's session list")
 	p.f.Plant("planted125machine", "the machine of a hidden agent that the outsider asked", "the listener's session list")
-	p.tour.Listener.Mu.Lock()
 	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
-		p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-			"session_id": session, "title": title, "dir": "/w/planted125folder", "machine_id": "planted125machine", "roles": []string{},
-			"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
-		})
+		p.tour.Listener.Set(sightSessionOf(session, title, "/w/planted125folder", "planted125machine"))
 	}
-	p.tour.Listener.Mu.Unlock()
 	failure := "It does not take it." + p.f.Plant("planted125error", "why a question of the outsider's side did not reach a hidden agent", "message_deliveries and events, message.delivery")
 	asker := sightAgentOf(p.t, p.tour, "session-of-outsider-that-asks", apitest.SightOutsider, apitest.SightHidden)
 	p.silent.asker = &asker

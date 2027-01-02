@@ -5,11 +5,8 @@ package testserver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -24,73 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.RewriteListener) {
+func NewRewriteListener(t *testing.T, capabilities ...string) *apitest.RewriteListener {
 	t.Helper()
-	listener := &apitest.RewriteListener{Capabilities: capabilities, State: "live"}
-	upstream, _ := NewFakeListener(t, nil, nil)
-	target, err := url.Parse(upstream)
-	if err != nil {
-		t.Fatalf("read the fake listener's URL: %v", err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			if strings.TrimPrefix(r.URL.Path, "/v1/registry/") != apitest.AskWriter {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			listener.Mu.Lock()
-			state, hold := listener.State, listener.LookupHold
-			if hold != nil {
-				listener.LookupsHeld++
-			}
-			listener.Mu.Unlock()
-			if hold != nil {
-				select {
-				case <-hold:
-				case <-r.Context().Done():
-				}
-				listener.Mu.Lock()
-				listener.LookupsHeld--
-				listener.Mu.Unlock()
-			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{
-				"session_id": apitest.AskWriter, "state": state, "machine_id": "m1", "host": "m1",
-				"capabilities": listener.Capabilities, "roles": []string{},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			listener.Mu.Lock()
-			listener.Sends = append(listener.Sends, body)
-			count := len(listener.Sends)
-			hold, arrived := listener.SendHold, listener.SendArrived
-			listener.Mu.Unlock()
-			if arrived != nil {
-				arrived <- struct{}{}
-			}
-			if hold != nil {
-				select {
-				case <-hold:
-				case <-r.Context().Done():
-				}
-			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
-		default:
-			forward.ServeHTTP(w, r)
-		}
-	}))
-	testcleanup.Add(t, server.Close)
-	return server.URL, listener
+	writer := envoytest.Live(apitest.AskWriter, "", capabilities...)
+	writer.MachineID, writer.Host = "m1", "m1"
+	return &apitest.RewriteListener{Envoy: envoytest.New(t, writer)}
 }
 
 type RewriteRig struct {
@@ -116,7 +59,7 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`}},
 	)
 	stand := modeltest.New(t, rules...)
-	listenerURL, listener := NewRewriteListener(t, capabilities...)
+	listener := NewRewriteListener(t, capabilities...)
 	group := apitest.StandInModel(stand.URL)
 	if options.Deployment != "" {
 		group.Model.ID = options.Deployment
@@ -140,13 +83,12 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 	lifetime, endLifetime := context.WithCancel(t.Context())
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
+		EnvoyURL:      listener.URL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
 		TestHooks:       options.TestHooks,
 		Lifetime:        lifetime,
 		DocsTestOptions: options.DocsTestOptions,
 		Metrics:         options.Metrics, Tracer: options.Tracer,
-		EnvoyDirectory: options.EnvoyDirectory,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, EndLifetime: endLifetime, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key

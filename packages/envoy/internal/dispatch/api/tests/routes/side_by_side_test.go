@@ -14,7 +14,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -340,9 +339,8 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	setting := callerfixture.CallerServer{Hooks: of.Hooks, IssueCreateScope: of.IssueCreateScope, Public: of.Public}
 	var options testserver.TestServerOptions
 	if of.Writes {
-		listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
-		world.Listener, world.Moves = listener, &sync.Map{}
-		fakes.Envoy = testserver.TourDeliveryListener(t, listenerURL, world.Moves)
+		world.Listener = testserver.NewTourEnvoy(t)
+		fakes.Envoy = world.Listener.URL
 		options = callerfixture.CallerWritesOptions(t, setting, fakes, database, of.AppKey)
 	} else {
 		fakes.Envoy = callerfixture.CallerReadsListener(t)

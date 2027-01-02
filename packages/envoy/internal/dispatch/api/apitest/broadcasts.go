@@ -3,82 +3,15 @@
 package apitest
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sort"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-type BroadcastListener struct {
-	sync.Mutex
-	Sends []struct{ Target, key, Body string }
-}
-
-func NewBroadcastListener(
-	t *testing.T, sessionsJSON string, intercepts ...func(http.ResponseWriter, *http.Request) bool,
-) (*httptest.Server, *BroadcastListener) {
-	t.Helper()
-	return NewBroadcastListenerOn(t, sessionsJSON, time.Now, intercepts...)
-}
-
-func NewBroadcastListenerOn(
-	t *testing.T, sessionsJSON string, now func() time.Time, intercepts ...func(http.ResponseWriter, *http.Request) bool,
-) (*httptest.Server, *BroadcastListener) {
-	t.Helper()
-	state := &BroadcastListener{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, intercept := range intercepts {
-			if intercept(w, r) {
-				return
-			}
-		}
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			WriteSessionRecordAt(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessionsJSON))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-				Message        string `json:"message"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode broadcast send: %v", err)
-			}
-			state.Lock()
-			state.Sends = append(state.Sends, struct{ Target, key, Body string }{
-				request.TargetSession, request.IdempotencyKey, request.Message,
-			})
-			state.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"envelope-` + request.TargetSession + `","recipient":"` + request.TargetSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, server.Close)
-	return server, state
-}
-
-func (l *BroadcastListener) Targets() []string {
-	l.Lock()
-	defer l.Unlock()
-	targets := make([]string, 0, len(l.Sends))
-	for _, send := range l.Sends {
-		targets = append(targets, send.Target)
-	}
-	sort.Strings(targets)
-	return targets
-}
 
 func PostBroadcast(t *testing.T, handler http.Handler, input map[string]any, login string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -106,11 +39,11 @@ type BroadcastResponse struct {
 	} `json:"excluded"`
 }
 
-const BroadcastSessions = `[
-	{"session_id":"planner","title":"Planner","capabilities":["btw","steer"],"last_seen":300},
-	{"session_id":"tester","title":"Tester","capabilities":["btw","steer"],"last_seen":200},
-	{"session_id":"reviewer","title":"Reviewer","capabilities":["aside"],"last_seen":100}
-]`
+var BroadcastSessions = []envoytest.Session{
+	envoytest.Live("planner", "Planner", "btw", "steer"),
+	envoytest.Live("tester", "Tester", "btw", "steer"),
+	envoytest.Live("reviewer", "Reviewer", "aside"),
+}
 
 func EqualStrings(got, want []string) bool {
 	if len(got) != len(want) {

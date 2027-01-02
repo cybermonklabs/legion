@@ -3,138 +3,67 @@
 package apitest
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// RoleRouteListener is an Envoy on which every session that it is asked about is live, but for one that Claim
+// says is not.
 type RoleRouteListener struct {
-	Mu         sync.Mutex
-	Holders    map[string]string
-	Lapsed     map[string]bool
+	*envoytest.Envoy
+	silent     atomic.Bool
+	mu         sync.Mutex
 	successors map[string][]string
-	principals map[string]string
-	Silent     bool
-	pending    bool
-	Server     *httptest.Server
+}
+
+func roleRouteSession(id string) envoytest.Session {
+	return envoytest.Live(id, id, "btw", "steer", "aside")
 }
 
 func NewRoleRouteListener(t *testing.T) *RoleRouteListener {
 	t.Helper()
-	listener := &RoleRouteListener{Holders: map[string]string{}, Lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
-	listener.Server = httptest.NewServer(http.HandlerFunc(listener.Serve))
-	testcleanup.Add(t, listener.Server.Close)
+	listener := &RoleRouteListener{Envoy: envoytest.New(t), successors: map[string][]string{}}
+	listener.Anyone(roleRouteSession)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if listener.silent.Load() && (call.Ask == envoytest.AskRole || call.Ask == envoytest.AskSuccessors) {
+			return envoytest.Unavailable("envoy: the message bus did not answer: timeout")
+		}
+		return nil
+	})
 	return listener
 }
 
 func (l *RoleRouteListener) Claim(role, session string, live bool) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.Holders[role] = session
-	l.Lapsed[session] = !live
+	row := roleRouteSession(session)
+	if !live {
+		row = envoytest.Away(session, session, time.Now().Add(-10*time.Minute), row.Capabilities...)
+	}
+	l.Set(row)
+	l.Hold(role, session)
 }
 
-func (l *RoleRouteListener) Replace(previous, successor string) {
-	l.ReplaceAs(previous, successor, "")
-}
+// Replace names successor as one more session that replaced previous.
+func (l *RoleRouteListener) Replace(previous, successor string) { l.ReplaceAs(previous, successor, "") }
 
+// ReplaceAs is Replace where the last registration of previous was principal's.
 func (l *RoleRouteListener) ReplaceAs(previous, successor, principal string) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.successors[previous] = append(l.successors[previous], successor)
-	l.principals[previous] = principal
+	l.Envoy.Replace(previous, principal, l.successors[previous]...)
 }
 
-func (l *RoleRouteListener) Silence() {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.Silent = true
-}
-
-func (l *RoleRouteListener) Hold() {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.pending = true
-}
-
-func (l *RoleRouteListener) Release() {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.pending = false
-}
-
-func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	record := func(session string) map[string]any {
-		state := "live"
-		if l.Lapsed[session] {
-			state = "unresponsive"
-		}
-		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state}
-	}
-	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
-	readsSuccessors = readsSuccessors && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/")
-	switch {
-	case (readsSuccessors || r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/")) && l.Silent:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer: timeout"}`))
-	case readsSuccessors && l.pending:
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "successors": []string{}, "read_pending": true})
-	case readsSuccessors:
-		successors := append([]string{}, l.successors[successorsOf]...)
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "principal": l.principals[successorsOf], "successors": successors})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-		holder, claimed := l.Holders[role]
-		switch {
-		case !claimed:
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
-		case l.Lapsed[holder]:
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": "role " + role + " holder " + holder + " is unresponsive", "reason": "holder_lapsed",
-				"holder": holder, "holder_state": "unresponsive", "claim_released": false,
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": role, "holder": holder, "title": holder, "capabilities": []string{"btw", "steer", "aside"}, "holder_state": "live",
-			})
-		}
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-		_ = json.NewEncoder(w).Encode(record(strings.TrimPrefix(r.URL.Path, "/v1/registry/")))
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-		rows := []map[string]any{}
-		for session := range l.Lapsed {
-			rows = append(rows, record(session))
-		}
-		_ = json.NewEncoder(w).Encode(rows)
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
-		_, _ = w.Write([]byte(`[]`))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		var input struct {
-			TargetSession  string `json:"target_session"`
-			IdempotencyKey string `json:"idempotency_key"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": "envelope-" + input.IdempotencyKey, "recipient": input.TargetSession, "state": "connected",
-		})
-	default:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not found"}`))
-	}
-}
+// Silence ends each answer about who holds a role and who replaced a session.
+func (l *RoleRouteListener) Silence() { l.silent.Store(true) }
 
 func ReplyRefused(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()

@@ -5,8 +5,6 @@ package apitest
 import (
 	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 func ReadDecoded[T any](t *testing.T, handler http.Handler, target string) T {
@@ -18,12 +16,6 @@ func ReadDecoded[T any](t *testing.T, handler http.Handler, target string) T {
 	return DecodeBody[T](t, response)
 }
 
+// ReadAsBeforeLastSeen is the time that the listener names in its answers about roles, and when a stopped session
+// was last seen.
 const ReadAsBeforeLastSeen = 1762000000000
-
-func ReadAsBeforeLiveRow(id, title string, capabilities []string) map[string]any {
-	return map[string]any{
-		"session_id": id, "title": title, "machine_id": "m1", "host": "m1",
-		"capabilities": capabilities, "topics": []string{}, "roles": []string{},
-		"last_seen": ReadAsBeforeLastSeen, "state": envoy.StateLive,
-	}
-}

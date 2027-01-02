@@ -3,7 +3,7 @@
 package rest_test
 
 import (
-	"io"
+	"context"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -11,41 +11,34 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type sideQuestionRig struct {
 	*testserver.RewriteRig
-	clock     *clocktest.Fake
-	start     time.Time
-	publisher *apitest.EnvoyPublisher
-	logs      *logtest.Recorder
-	tries     atomic.Int64
+	clock *clocktest.Fake
+	start time.Time
+	logs  *logtest.Recorder
+	tries atomic.Int64
 }
 
-func newSideQuestionRig(t *testing.T, resolve func(try int64, request listenerwire.SendsResolveRequest) (string, error)) *sideQuestionRig {
+func newSideQuestionRig(t *testing.T, answer func(try int64) error) *sideQuestionRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Second)
-	rig := &sideQuestionRig{clock: clocktest.New(start), start: start, publisher: &apitest.EnvoyPublisher{}, logs: &logtest.Recorder{}}
-	sessions := &apitest.EnvoySessions{
-		Found: func(session string) (listenerwire.ResolvedSession, error) {
-			return listenerwire.ResolvedSession{SessionID: session, State: listenerwire.ResolvedLive, Capabilities: []string{"btw"}}, nil
-		},
-		Resolved: func(request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
-			outcome, err := resolve(rig.tries.Add(1), request)
-			return listenerwire.SendsResolveAnswer{Outcome: outcome}, err
-		},
-	}
-	rig.RewriteRig = testserver.NewRewriteRigWith(t, []string{"btw"}, apitest.RewriteRigOptions{
-		Clock: rig.clock, Logger: slog.New(rig.logs), EnvoyDirectory: testserver.Direct(sessions, rig.publisher),
+	rig := &sideQuestionRig{clock: clocktest.New(start), start: start, logs: &logtest.Recorder{}}
+	rig.RewriteRig = testserver.NewRewriteRigWith(t, []string{"btw"}, apitest.RewriteRigOptions{Clock: rig.clock, Logger: slog.New(rig.logs)})
+	rig.Listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
+		}
+		return answer(rig.tries.Add(1))
 	})
 	return rig
 }
@@ -102,20 +95,20 @@ func (rig *sideQuestionRig) requireEnd(t *testing.T, id string, want ...[2]strin
 	if ends := rig.ends(); !slices.Equal(ends, want) {
 		t.Errorf("the question's end was told as %v, want %v", ends, want)
 	}
-	if stored := rig.publisher.Stored(); len(stored) != 0 {
+	if stored := rig.Listener.Sends(); len(stored) != 0 {
 		t.Errorf("the stream stored %+v, want no question", stored)
 	}
 }
 
-var errEnvoyAway = &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
+var errEnvoyAway = envoytest.Unavailable("the bus is away")
 
 func TestAWaitingSideQuestionIsSentAgain(t *testing.T) {
 	t.Parallel()
-	rig := newSideQuestionRig(t, func(try int64, _ listenerwire.SendsResolveRequest) (string, error) {
+	rig := newSideQuestionRig(t, func(try int64) error {
 		if try < 3 {
-			return "", errEnvoyAway
+			return errEnvoyAway
 		}
-		return listenerwire.DispatchOutcomeConnected, nil
+		return nil
 	})
 	id := rig.define(t, rig.ask())
 	if agent := rig.AgentOf(id); agent.State != graphkit.DefinitionAgentWaitingForTest || rig.tries.Load() != 1 {
@@ -139,8 +132,8 @@ func TestAWaitingSideQuestionIsSentAgain(t *testing.T) {
 		t.Fatalf("have the other process give the question back: %v", err)
 	}
 	rig.moveTo(t, 7*time.Second)
-	testwait.Until(t, "the question to be stored", func() (int, bool) { return len(rig.publisher.Stored()), len(rig.publisher.Stored()) == 1 })
-	if stored := rig.publisher.Stored()[0]; stored.Subject != "notifications.dispatch.agent.RWD."+apitest.AskWriter {
+	testwait.Until(t, "the question to be stored", func() (int, bool) { return len(rig.Listener.Sends()), len(rig.Listener.Sends()) == 1 })
+	if stored := rig.Listener.Sends()[0]; stored.Subject != "notifications.dispatch.agent.RWD."+apitest.AskWriter {
 		t.Errorf("the question is stored on %s, want the writer's subject for the definition's project", stored.Subject)
 	}
 	if agent, ends := rig.AgentOf(id), rig.ends(); agent.State != graphkit.DefinitionAgentWaitingForTest || len(ends) != 0 {
@@ -150,7 +143,7 @@ func TestAWaitingSideQuestionIsSentAgain(t *testing.T) {
 
 func TestASideQuestionThatNobodyTakesEndsOnceWithItsWait(t *testing.T) {
 	t.Parallel()
-	rig := newSideQuestionRig(t, func(int64, listenerwire.SendsResolveRequest) (string, error) { return "", errEnvoyAway })
+	rig := newSideQuestionRig(t, func(int64) error { return errEnvoyAway })
 	id := rig.define(t, rig.ask())
 	rig.clock.AwaitArmedAt(t, "the wait before the second try", rig.start.Add(time.Second))
 	rig.clock.Set(rig.start.Add(core.SideQuestionWaitForTest))
@@ -167,12 +160,10 @@ func TestASideQuestionThatNobodyTakesEndsOnceWithItsWait(t *testing.T) {
 
 func TestAPrivateSideQuestionEndsForASessionWithoutTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newSideQuestionRig(t, func(_ int64, request listenerwire.SendsResolveRequest) (string, error) {
-		if request.Project == nil || *request.Project != "RWD" {
-			return listenerwire.DispatchOutcomeConnected, nil
-		}
-		return listenerwire.DispatchOutcomeOutsideProjects, nil
-	})
+	rig := newSideQuestionRig(t, func(int64) error { return nil })
+	writer := envoytest.Live(apitest.AskWriter, "the asker", "btw")
+	writer.Projects = []string{"OTHER"}
+	rig.Listener.Set(writer)
 	ask := rig.ask()
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'RWD'`); err != nil {
 		t.Fatalf("make the project private: %v", err)

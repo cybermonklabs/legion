@@ -6,14 +6,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -39,24 +37,8 @@ import (
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
-		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},` +
-			`{"session_id":"s2","title":"reviewer","capabilities":["steer"]}]`
 		clock := clocktest.Held()
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s2":
-				apitest.WriteSessionRecordAt(t, w, sessions, "s2", clock.Now())
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-				_, _ = w.Write([]byte(sessions))
-			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-				_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer listener.Close()
+		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "reviewer", "steer"))
 		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -77,23 +59,9 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	})
 
 	t.Run("role and direct mention share a session", func(t *testing.T) {
-		const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 		clock := clocktest.Held()
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-				apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-				_, _ = w.Write([]byte(sessions))
-			case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-				_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
-			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-				_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer listener.Close()
+		listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+		listener.Hold("reviewer", "s1")
 		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -144,49 +112,29 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	var handler http.Handler
 	answerTheSend := false
 	replies := []int{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			if answerTheSend {
-				var request struct {
-					Payload string `json:"payload"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Errorf("decode mention send: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				var frame struct {
-					Delivery struct {
-						Attempt   int    `json:"attempt"`
-						CommentID string `json:"comment_id"`
-						Target    string `json:"target"`
-					} `json:"delivery"`
-				}
-				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-					t.Errorf("decode mention delivery frame: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
-					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
-					"target": frame.Delivery.Target, "body": "Answered before the retry's send returned.",
-				})
-				replies = append(replies, reply.Code)
-			}
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskStore || !answerTheSend {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		var frame struct {
+			Delivery struct {
+				Attempt   int    `json:"attempt"`
+				CommentID string `json:"comment_id"`
+				Target    string `json:"target"`
+			} `json:"delivery"`
+		}
+		if err := json.Unmarshal([]byte(call.Send.Payload), &frame); err != nil {
+			t.Errorf("decode mention delivery frame: %v", err)
+			return err
+		}
+		reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
+			"target": frame.Delivery.Target, "body": "Answered before the retry's send returned.",
+		})
+		replies = append(replies, reply.Code)
+		return nil
+	})
 	var served *api.ServerForTest
 	var database *store.Store
 	handler, database, _, served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clocktest.Held()})
@@ -251,26 +199,11 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 //
 // A client that gives up strands no attempt, since a request's own send outlives its connection. So
 // the row a dead sender leaves is written here directly, and nothing in this process sends attempt
-// 2: the listener takes the one send of the comment's creation, which the row checks once the
+// 2: Envoy takes the one send of the comment's creation, which the row checks once the
 // session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
-	var sends atomic.Int32
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			sends.Add(1)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention stranded after its send", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -298,8 +231,8 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	if row := apitest.CommentAttemptRow(t, database, comment.ID, "session:s1", 2); !strings.HasPrefix(row, "sent//") || strings.HasPrefix(row, "sent///") {
 		t.Fatalf("attempt 2 = %q, want the answer recorded against it", row)
 	}
-	if sent := sends.Load(); sent != 1 {
-		t.Fatalf("the listener took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
+	if sent := len(listener.Sends()); sent != 1 {
+		t.Fatalf("Envoy took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
 	}
 }
 
@@ -314,7 +247,7 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 				listener.AddSession(session, apitest.FakeSession{Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true})
 			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
+				EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention answered between two tries", "before")
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -331,8 +264,8 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 			if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, target, 1); receipts != want {
 				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q; another sender claimed the attempt: %t", receipts, want, row.taken)
 			}
-			if sent := listener.SentTo(session); len(sent) != row.sends {
-				t.Fatalf("the listener took %d sends, want %d", len(sent), row.sends)
+			if sent := listener.SendsTo(session); len(sent) != row.sends {
+				t.Fatalf("Envoy took %d sends, want %d", len(sent), row.sends)
 			}
 		})
 	}
@@ -352,7 +285,7 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 		mentioned: {Title: "a mentioned session", Capabilities: apitest.QueuedModes},
 		targeted:  {Title: "a targeted session", Capabilities: apitest.QueuedModes},
 	})
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "SETTLE", "A settle states its session", "before")
 
 	t.Run("comment mention", func(t *testing.T) {
@@ -517,43 +450,31 @@ func TestAReplyToADeliveredAttemptLeavesItsClaimAndItsReceipt(t *testing.T) {
 	}
 }
 
-func newAnsweringListener(t *testing.T, sent func(postID, target string, attempt int)) *httptest.Server {
+func newAnsweringListener(t *testing.T, sent func(postID, target string, attempt int)) *envoytest.Envoy {
 	t.Helper()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-			}
-			var frame struct {
-				Event struct {
-					Payload struct {
-						ID string `json:"id"`
-					} `json:"payload"`
-				} `json:"event"`
-				Delivery struct {
-					Attempt   int    `json:"attempt"`
-					CommentID string `json:"comment_id"`
-					Target    string `json:"target"`
-				} `json:"delivery"`
-			}
-			if err := errors.Join(json.NewDecoder(r.Body).Decode(&request), json.Unmarshal([]byte(request.Payload), &frame)); err != nil {
-				t.Errorf("decode the send: %v", err)
-			}
-			sent(cmp.Or(frame.Delivery.CommentID, frame.Event.Payload.ID), frame.Delivery.Target, frame.Delivery.Attempt)
-			_, _ = w.Write([]byte(`{"event_id":"sent-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskStore {
+			return nil
 		}
-	}))
-	t.Cleanup(listener.Close)
+		var frame struct {
+			Event struct {
+				Payload struct {
+					ID string `json:"id"`
+				} `json:"payload"`
+			} `json:"event"`
+			Delivery struct {
+				Attempt   int    `json:"attempt"`
+				CommentID string `json:"comment_id"`
+				Target    string `json:"target"`
+			} `json:"delivery"`
+		}
+		if err := json.Unmarshal([]byte(call.Send.Payload), &frame); err != nil {
+			t.Errorf("decode the send: %v", err)
+		}
+		sent(cmp.Or(frame.Delivery.CommentID, frame.Event.Payload.ID), frame.Delivery.Target, frame.Delivery.Attempt)
+		return nil
+	})
 	return listener
 }
 

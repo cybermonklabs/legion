@@ -17,8 +17,7 @@ import (
 // program's words, so its frame names the program; a post that the person edited names the person.
 func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited posts", "before")
 	program := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
@@ -46,11 +45,11 @@ func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	last := func(t *testing.T, id string) post {
 		t.Helper()
 		var found post
-		for _, sent := range sends() {
+		for _, sent := range listener.Sends() {
 			var frame struct {
 				Event post `json:"event"`
 			}
-			if err := json.Unmarshal([]byte(sent["payload"].(string)), &frame); err != nil {
+			if err := json.Unmarshal([]byte(sent.Payload), &frame); err != nil {
 				t.Fatal(err)
 			}
 			if frame.Event.Payload.ID == id {

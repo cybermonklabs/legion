@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,15 +86,7 @@ func TestATakeoverKeepsTheCheckInsDueTime(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			var gone atomic.Bool
-			f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-				if !gone.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.AnswersSession {
-					return false
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + apitest.AnswersSession + `"}`))
-				return true
-			})
+			f := newCheckInFixture(t)
 			f.claim(t, f.Issue, apitest.AnswersSession)
 			view := f.turnOn(t, f.thread(t, "Report here every two hours."), test.named, "bob")
 			before := len(f.changes(t))
@@ -105,7 +96,7 @@ func TestATakeoverKeepsTheCheckInsDueTime(t *testing.T) {
 				requireStatus(t, "alice forces the claim to "+test.taker, apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/claim",
 					map[string]any{"actor": apitest.AnswersActor(test.taker), "force": true}, token), http.StatusOK, "")
 			} else {
-				gone.Store(true)
+				f.Listener.Forget(apitest.AnswersSession)
 				f.claim(t, f.Issue, test.taker)
 			}
 			got := f.issueCheckIn(t, f.Issue, view.ThreadID)

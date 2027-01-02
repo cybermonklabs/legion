@@ -14,11 +14,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -78,12 +78,10 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 
 func requestedUnsubscribe(t *testing.T) (w *testserver.AtCommitWorld, key string, request int64) {
 	t.Helper()
-	listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
-	w = newAtCommitWorld(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	listener := envoytest.New(t)
+	w = newAtCommitWorld(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	key, _ = w.Issue(t)
-	listener.Mu.Lock()
-	listener.Interests[atCommitNamed] = []string{"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"}
-	listener.Mu.Unlock()
+	listener.Follow(atCommitNamed, "notifications.dispatch.issue."+key, "notifications.dispatch.issue."+key+".>")
 	since := w.Since(t)
 	w.Must(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
 	return w, key, w.Written(t, "subscription.remove_requested", since)
@@ -706,10 +704,13 @@ func atCommitCreditMentioned(edit bool) func(t *testing.T) testserver.AtCommitCa
 // The stand-in listener refuses every send to atCommitRefused.
 func atCommitEditAfterMention(leaver, state string) func(t *testing.T) testserver.AtCommitCase {
 	return func(t *testing.T) testserver.AtCommitCase {
-		listener, sends := apitest.NewMentionListener(t)
-		sends.Mu.Lock()
-		sends.Refused[apitest.AtCommitRefused] = struct{}{}
-		sends.Mu.Unlock()
+		listener := apitest.NewMentionListener(t)
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if call.Ask == envoytest.AskResolve && call.About(apitest.AtCommitRefused) {
+				return envoytest.Refused("the session takes no message")
+			}
+			return nil
+		})
 		w := newAtCommitWorld(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 		key, _ := w.Issue(t)
 		comments := "/api/v1/issues/" + key + "/comments"

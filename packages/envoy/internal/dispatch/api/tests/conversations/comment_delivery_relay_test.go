@@ -55,9 +55,9 @@ func claimedPending(t *testing.T, database *store.Store, commentID, target strin
 func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, state := apitest.NewMentionListenerOn(t, clock.Now)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
-	release := state.Hold("s1", "s2", "s3")
+	release := listener.HoldSends("s1", "s2", "s3")
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentions after the answer", "before")
 
@@ -76,7 +76,7 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 		}
 	}
 	for range 3 {
-		state.AwaitSend(t)
+		listener.AwaitSend(t)
 	}
 
 	release()
@@ -98,16 +98,16 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, state := apitest.NewMentionListenerOn(t, clock.Now)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, Relay: true})
-	release := state.Hold("s1")
+	release := listener.HoldSends("s1")
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
 
 	first := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "first", "mentions": []map[string]any{{"target": "role:reviewer"}},
 	}))
-	if session := state.AwaitSend(t); session != "s1" {
+	if session := listener.AwaitSend(t); session != "s1" {
 		t.Fatalf("the first send went to %s, want s1", session)
 	}
 	second := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -116,15 +116,15 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	if !claimedPending(t, database, second.ID, "session:s1") {
 		t.Fatal("the second comment's attempt is not held while the first's send to the same session is still held")
 	}
-	if sent := state.Sent(); len(sent) != 1 {
+	if sent := listener.Sends(); len(sent) != 1 {
 		t.Fatalf("sends while the first was still held = %#v, want the first alone", sent)
 	}
 
 	release()
 	testserver.SettledCommentDeliveries(t, database, first.ID)
 	testserver.SettledCommentDeliveries(t, database, second.ID)
-	if sent := state.Sent(); len(sent) != 2 || !sent[0].Is("s1", "first") ||
-		!sent[1].Is("s1", "second") {
+	if sent := listener.Sends(); len(sent) != 2 || sent[0].Session != "s1" || sent[0].Text != "first" ||
+		sent[1].Session != "s1" || sent[1].Text != "second" {
 		t.Fatalf("sends = %#v, want first then second, both to s1", sent)
 	}
 }
@@ -141,11 +141,11 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, state := apitest.NewMentionListenerOn(t, clock.Now)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clock,
 	})
-	release := state.Hold("s1")
+	release := listener.HoldSends("s1")
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A slow recipient", "before")
 
@@ -156,7 +156,7 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 		"body": "For the other one.", "mentions": []map[string]any{{"target": "session:s2"}},
 	}))
 	testserver.RunRelayBeside(t, served)
-	state.AwaitSend(t)
+	listener.AwaitSend(t)
 	if settled := testserver.WaitForCommentDeliveries(t, database, other.ID, "the other recipient's attempt sent", apitest.AllSent); settled[0].SessionID == nil ||
 		*settled[0].SessionID != "s2" {
 		t.Fatalf("the other recipient's attempt = %#v, want it sent to s2", settled)
@@ -230,12 +230,12 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 // a held clock would never end (awaitRelayOutcome, dispatch://INFRA-7343).
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
 	t.Parallel()
-	listener, state := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Clock: clock.Real(), Relay: true,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A retried mention", "before")
-	reached, release := state.Stall("s1")
+	reached, release := listener.Stall("s1")
 	defer release()
 
 	apitest.PostMentionOfS1(t, handler, issue.Key, "first")
@@ -284,7 +284,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	if !oneCommit {
 		t.Fatal("the overtaken attempt's receipt was not committed with the settle that moved it out of pending")
 	}
-	if sent := state.Sent(); len(sent) != 2 || sent[0].Body != "first" || sent[1].Body != "retried" {
+	if sent := listener.Sends(); len(sent) != 2 || sent[0].Text != "first" || sent[1].Text != "retried" {
 		t.Fatalf("sends = %#v, want the first comment's copy, stalled at the listener, and the Retry's one copy of the retried comment", sent)
 	}
 }

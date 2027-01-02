@@ -5,12 +5,12 @@ package conversations_test
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 // A role's name can give a project in three places: before the dot of a claim, in a Legion role, and by the issue that a Legion
@@ -23,9 +23,10 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 	hidden := []string{"legion-hidden-tester", "HIDDEN.reviewer", "SEEN.legion-hidden-tester", "HIDDEN.legion-seen-tester",
 		"legion-seen-hidden-7-tester", "legion-hidden-seen-7-tester"}
 	every := slices.Concat(visible, hidden)
-	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","roles":["`+
-		strings.Join(every, `","`)+`"],"last_seen":200}]`)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+	holder := envoytest.Live(session, "seen")
+	holder.MachineID, holder.Roles = "example-listener", every
+	listener := envoytest.New(t, holder)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL}), func(f *testserver.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	type agent struct {

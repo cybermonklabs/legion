@@ -3,51 +3,30 @@
 package conversations_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"sync"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 func TestCommentMentionExpectsReplyFollowsTheComment(t *testing.T) {
 	t.Parallel()
-	const session = `{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"],"last_seen":200}`
-	var guard sync.Mutex
-	sends := map[string]string{}
-	envelopes := 0
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_, _ = w.Write([]byte(session))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + session + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input struct {
-				Message      string          `json:"message"`
-				ExpectsReply json.RawMessage `json:"expects_reply"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			guard.Lock()
-			sends[input.Message] = string(input.ExpectsReply)
-			envelopes++
-			id := envelopes
-			guard.Unlock()
-			_, _ = fmt.Fprintf(w, `{"event_id":"mention-envelope-%d","recipient":"s1"}`, id)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention receipts", "before")
 	mention := []map[string]any{{"target": "session:s1"}}
+	sendOf := func(body string) (envoytest.Send, bool) {
+		sends := listener.Sends()
+		at := slices.IndexFunc(sends, func(send envoytest.Send) bool { return send.Text == body })
+		if at < 0 {
+			return envoytest.Send{}, false
+		}
+		return sends[at], true
+	}
 	post := func(body string, input map[string]any) string {
 		t.Helper()
 		input["body"], input["mentions"] = body, mention
@@ -55,10 +34,8 @@ func TestCommentMentionExpectsReplyFollowsTheComment(t *testing.T) {
 		if len(created.Deliveries) != 1 || created.Deliveries[0].State != "pending" {
 			t.Fatalf("deliveries of %q = %#v, want one pending delivery", body, created.Deliveries)
 		}
-		apitest.WaitUntil(t, fmt.Sprintf("the mention send of %q to reach the listener", body), func() bool {
-			guard.Lock()
-			defer guard.Unlock()
-			_, sent := sends[body]
+		apitest.WaitUntil(t, fmt.Sprintf("the mention send of %q to reach Envoy", body), func() bool {
+			_, sent := sendOf(body)
 			return sent
 		})
 		return created.ID
@@ -73,25 +50,23 @@ func TestCommentMentionExpectsReplyFollowsTheComment(t *testing.T) {
 	const interrupting = "Stop the deploy."
 	post(interrupting, map[string]any{"delivery": "btw"})
 
-	guard.Lock()
-	defer guard.Unlock()
 	for _, tc := range []struct {
 		name string
 		body string
-		want string
+		want contracts.ExpectsReply
 	}{
-		{name: "a plain comment wants nothing back", body: plain, want: ""},
-		{name: "a reply in a thread invites one", body: threaded, want: `"optional"`},
-		{name: "a comment under an ask invites one", body: underAsk, want: `"optional"`},
-		{name: "a btw waits on one", body: interrupting, want: `"required"`},
+		{name: "a plain comment wants nothing back", body: plain, want: contracts.ExpectsReplyUnset},
+		{name: "a reply in a thread invites one", body: threaded, want: contracts.ExpectsReplyOptional},
+		{name: "a comment under an ask invites one", body: underAsk, want: contracts.ExpectsReplyOptional},
+		{name: "a btw waits on one", body: interrupting, want: contracts.ExpectsReplyRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, sent := sends[tc.body]
+			got, sent := sendOf(tc.body)
 			if !sent {
-				t.Fatalf("the listener was sent no delivery of %q", tc.body)
+				t.Fatalf("Envoy was sent no delivery of %q", tc.body)
 			}
-			if got != tc.want {
-				t.Fatalf("expects_reply of %q = %s, want %s", tc.body, got, tc.want)
+			if got.ExpectsReply != tc.want {
+				t.Fatalf("expects_reply of %q = %q, want %q", tc.body, got.ExpectsReply, tc.want)
 			}
 		})
 	}

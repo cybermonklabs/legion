@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -88,6 +90,9 @@ func relayAPI(
 	for _, option := range options {
 		option(&input)
 	}
+	if stand, found := envoytest.At(listener); found && input.EnvoyDirectory == nil {
+		input.EnvoyDirectory = stand.Directory(input.Clock)
+	}
 	input.RolesAtService = input.RoleSender != nil
 	apiDeps, err := api.NewDeps(input)
 	if err != nil {
@@ -119,7 +124,7 @@ func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.D
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, relayIssue, nil)
-	handler, background := relayAPI(t, database, broker, listener.url, options...)
+	handler, background := relayAPI(t, database, broker, listener.URL, options...)
 	return &relayRig{
 		database: database, broker: broker, handler: handler, relay: background.RelayIntent, background: background,
 		listener: listener, published: &lanePublisher{lanes: listener.lanes},
@@ -625,12 +630,13 @@ const (
 	answersMaybeStored = "maybe stored"
 )
 
-// standInLastSeen is the last registration the stand-in listener names for every session.
-const standInLastSeen = 1762000000000
+// standInKeptUntil is when the stand-in listener keeps a message of a role until.
+const standInKeptUntil = 1762000000000
 
-// standInListener is a stand-in Envoy listener, answering as the real one words its answers
-// (cmd/listener/api.go): each session it knows is live and advertises every mode, each role's
-// holder is whom holders names, and each send is answered as the session is set to answer
+// standInListener is a stand-in for Envoy (envoytest), which answers Dispatch's questions of a
+// session itself, and its questions of a role and the sends for one as the listener words its
+// answers (cmd/listener/api.go): each session it knows is live and advertises every mode, each
+// role's holder is whom holders names, and each send ends as the session is set to answer
 // (answers). A send stores its message on the session's agent subject (agentLanes) under
 // agent.<session>.<idempotency key>, a repeat answered duplicate. A send marked with a role whose
 // claim names another session is kept on the role's lane, which hands it to that holder, and
@@ -638,7 +644,7 @@ const standInLastSeen = 1762000000000
 // under a key the test holds (hold) is recorded as it arrives and answered once the hold is
 // released.
 type standInListener struct {
-	url   string
+	*envoytest.Envoy
 	lanes *agentLanes
 
 	mu          sync.Mutex
@@ -648,7 +654,9 @@ type standInListener struct {
 	roleOutages map[string]bool
 	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
 	// when the test releases it.
-	held      map[string]chan struct{}
+	held map[string]chan struct{}
+	// arrived is the place in sends of each send that waits on a hold, by its envelope's id.
+	arrived   map[string]int
 	sends     []standInSend
 	envelopes int
 
@@ -665,22 +673,11 @@ const (
 	standInNoAnswer = "no answer"
 )
 
-// faulty answers a read with the fault that the test set for it, where it set one.
-func (l *standInListener) faulty(w http.ResponseWriter, nobody string) bool {
+func (l *standInListener) fault() string {
 	if l.faultOf == nil {
-		return false
+		return ""
 	}
-	switch l.faultOf() {
-	case standInNobody:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(nobody))
-		return true
-	case standInNoAnswer:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"service starting"}`))
-		return true
-	}
-	return false
+	return l.faultOf()
 }
 
 func (l *standInListener) modesOf(session string) []string {
@@ -726,93 +723,151 @@ func (s standInSend) String() string {
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
 	l := &standInListener{
+		Envoy: envoytest.New(t),
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{}, moves: map[string]uint64{},
-		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
+		roleOutages: map[string]bool{}, held: map[string]chan struct{}{}, arrived: map[string]int{},
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			l.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			l.mu.Lock()
-			rows := []map[string]any{}
-			for _, id := range slices.Sorted(maps.Keys(l.answers)) {
-				rows = append(rows, standInSessionRow(id))
-			}
-			l.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(rows)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
-			l.writeRole(w, strings.TrimPrefix(r.URL.Path, "/v1/roles/"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			l.writeSend(t, w, r)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
-			l.writePublish(t, w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
+	l.Anyone(l.session)
+	l.EachList(func(context.Context, int) ([]envoytest.Session, error) {
+		l.mu.Lock()
+		ids := slices.Sorted(maps.Keys(l.answers))
+		l.mu.Unlock()
+		sessions := make([]envoytest.Session, len(ids))
+		for i, id := range ids {
+			sessions[i] = l.session(id)
 		}
-	}))
-	t.Cleanup(server.Close)
-	l.url = server.URL
+		return sessions, nil
+	})
+	l.Before(l.before)
+	l.Landed(l.landed)
+	l.AnswerEachRole(l.writeRole)
+	l.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) { l.writeRoleSend(t, w, r) })
+	l.AnswerPublish(func(w http.ResponseWriter, r *http.Request) { l.writePublish(t, w, r) })
 	return l
 }
 
-// standInSessionRow is a running session's registry entry, as GET /v1/sessions and GET
-// /v1/registry/<id> answer it.
-func standInSessionRow(id string) map[string]any {
-	return map[string]any{
-		"session_id": id, "title": id, "machine_id": "m1", "host": "m1",
-		"capabilities": []string{"steer", "btw", "aside"}, "topics": []string{}, "roles": []string{},
-		"last_seen": standInLastSeen, "state": dispatchenvoy.StateLive,
-	}
-}
-
-// writeRegistry answers GET /v1/registry/<id>: a known session's entry, and the listener's 404
-// for any other.
-func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
-	if l.faulty(w, `{"error":"no live session `+id+`","state":"gone"}`) {
-		return
-	}
+// session is a running session as Envoy knows it, and an empty one for a session it does not know.
+func (l *standInListener) session(id string) envoytest.Session {
 	l.mu.Lock()
 	_, known := l.answers[id]
 	l.mu.Unlock()
-	if !known {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
+	if !known || l.fault() == standInNobody {
+		return envoytest.Session{}
+	}
+	session := envoytest.Live(id, id, l.modesOf(id)...)
+	session.MachineID, session.Host = "m1", "m1"
+	return session
+}
+
+// before ends a call of Dispatch's that the stand-in is set to fail. A send under a key the test holds
+// is recorded as it arrives and waits until the hold is released or its request ends.
+func (l *standInListener) before(ctx context.Context, call envoytest.Call) error {
+	if call.LooksUp("") && l.fault() == standInNoAnswer {
+		return envoytest.Unavailable("service starting")
+	}
+	if call.Ask != envoytest.AskResolve && call.Ask != envoytest.AskStore {
+		return nil
+	}
+	taken := standInSend{session: call.Send.Session, key: call.Send.Key, attempt: attemptOfFrame(call.Send.Payload)}
+	if call.Ask == envoytest.AskStore {
+		if l.answerOf(taken.session) == answersMaybeStored {
+			taken.answered = sendMaybeStored
+			l.settle(call.Send.EventID, taken)
+			return envoytest.Unacknowledged()
+		}
+		return nil
+	}
+	if gate := l.gateOf(taken.key); gate != nil {
+		arrived := l.arrive(taken)
+		l.mu.Lock()
+		l.arrived[call.Send.EventID] = arrived
+		l.mu.Unlock()
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	switch l.answerOf(taken.session) {
+	case answersModeRefused:
+		taken.answered = sendModeRefused
+		l.settle(call.Send.EventID, taken)
+		return envoytest.Refused("session " + taken.session + " does not advertise steer")
+	case answersOutage:
+		taken.answered = sendOutage
+		l.settle(call.Send.EventID, taken)
+		return envoytest.Unavailable("service starting")
+	}
+	return nil
+}
+
+// landed stores a send to a session on its lane, and records it before Dispatch learns of it.
+func (l *standInListener) landed(_ context.Context, send envoytest.Send) error {
+	if send.Role != "" {
+		return nil
+	}
+	taken := standInSend{session: send.Session, key: send.Key, attempt: attemptOfFrame(send.Payload), answered: sendStored}
+	if l.lanes.store(send.Session, contracts.AgentSendDedupeKey(send.Session, send.Key), sendOf(send.Key), "") {
+		taken.answered = sendDuplicate
+	}
+	l.settle(send.EventID, taken)
+	return nil
+}
+
+func (l *standInListener) answerOf(session string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.answers[session]
+}
+
+// settle records what became of a send, in the place of its arrival where the test held it.
+func (l *standInListener) settle(envelope string, taken standInSend) {
+	l.mu.Lock()
+	arrived, held := l.arrived[envelope]
+	delete(l.arrived, envelope)
+	l.mu.Unlock()
+	if held {
+		l.recordAt(arrived, taken)
 		return
 	}
-	row := standInSessionRow(id)
-	row["capabilities"] = l.modesOf(id)
-	_ = json.NewEncoder(w).Encode(row)
+	l.record(taken)
+}
+
+// attemptOfFrame is the attempt that the frame payload names, 0 for a payload that is no frame.
+func attemptOfFrame(payload string) int {
+	var frame struct {
+		Delivery struct {
+			Attempt int `json:"attempt"`
+		} `json:"delivery"`
+	}
+	_ = json.Unmarshal([]byte(payload), &frame)
+	return frame.Delivery.Attempt
 }
 
 // writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
 // session claims, and 503 "service starting" for one failRoleLookup set down - a listener that is
 // not up, which is a transport failure the relay retries, leaving the attempt named by no session.
-func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
-	if l.faulty(w, `{"error":"no holder for role `+role+`","reason":"unclaimed"}`) {
-		return
-	}
+func (l *standInListener) writeRole(w http.ResponseWriter, r *http.Request) {
+	role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
 	l.mu.Lock()
 	holder, held := l.holders[role]
 	epoch := 1 + l.moves[role]
 	down := l.roleOutages[role]
 	l.mu.Unlock()
-	if down {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+	fault := l.fault()
+	switch {
+	case down, fault == standInNoAnswer:
+		envoytest.WriteJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting"})
+		return
+	case !held, fault == standInNobody:
+		envoytest.WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + role, Reason: roleholder.Unclaimed})
 		return
 	}
-	if !held {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no holder for role ` + role + `","reason":"unclaimed"}`))
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	envoytest.WriteJSON(w, http.StatusOK, map[string]any{
 		"role": role, "holder": holder, "title": holder, "capabilities": l.modesOf(holder),
-		"holder_state": dispatchenvoy.StateLive, "last_seen": standInLastSeen, "holder_epoch": epoch,
+		"holder_state": dispatchenvoy.StateLive, "last_seen": time.Now().UnixMilli(), "holder_epoch": epoch,
 	})
 }
 
@@ -824,11 +879,11 @@ func (l *standInListener) failRoleLookup(role string) {
 	l.roleOutages[role] = true
 }
 
-// writeSend answers POST /v1/messages/send as its target session is set to answer. A send under a
-// key the test holds is recorded as it arrives, waits until the hold is released or its request
-// ends, and is then answered as any other, its answer taking the place of its arrival in the
-// record.
-func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
+// writeRoleSend answers POST /v1/messages/send of a send for a role as its target session is set to
+// answer. A send under a key the test holds is recorded as it arrives, waits until the hold is released
+// or its request ends, and is then answered as any other, its answer taking the place of its arrival in
+// the record.
+func (l *standInListener) writeRoleSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
 		t.Errorf("decode a send at the stand-in listener: %v", err)
@@ -837,15 +892,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	}
 	taken := standInSend{session: send.TargetSession, role: send.Role, key: send.IdempotencyKey}
 	if send.Payload != nil {
-		var frame struct {
-			Delivery struct {
-				Attempt int `json:"attempt"`
-			} `json:"delivery"`
-		}
-		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
-			t.Errorf("decode the frame of a send at the stand-in listener: %v", err)
-		}
-		taken.attempt = frame.Delivery.Attempt
+		taken.attempt = attemptOfFrame(*send.Payload)
 	}
 	record := l.record
 	if gate := l.gateOf(send.IdempotencyKey); gate != nil {
@@ -883,14 +930,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
 		})
 		return
-	case send.Role != "" && held && holder != send.TargetSession:
+	case held && holder != send.TargetSession:
 		l.lanes.store(holder, contracts.AgentSendDedupeKey(holder, send.IdempotencyKey), sendOf(send.IdempotencyKey), "")
 		taken.answered = sendKeptPrefix + holder
 		record(taken)
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event_id": "kept-" + envelope, "recipient": send.TargetSession, "holder": holder,
-			"kept": true, "kept_until": standInLastSeen,
+			"kept": true, "kept_until": standInKeptUntil,
 		})
 		return
 	}
@@ -930,7 +977,7 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	})
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"event_id": envelope, "topic": publish.Topic, "kept": true, "kept_reason": "unclaimed", "kept_until": standInLastSeen,
+		"event_id": envelope, "topic": publish.Topic, "kept": true, "kept_reason": "unclaimed", "kept_until": standInKeptUntil,
 	})
 }
 

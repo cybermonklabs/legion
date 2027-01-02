@@ -13,12 +13,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,11 +28,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// atListener is rig's Dispatch after DISPATCH_ROLE_DELIVERY has gone to listener, with the listener at url.
-func (rig *roleSendRig) atListener(t *testing.T, url string) *api.ServerForTest {
+// atListener is rig's Dispatch after DISPATCH_ROLE_DELIVERY has gone to listener, with listener for its Envoy.
+func (rig *roleSendRig) atListener(t *testing.T, listener *envoytest.Envoy) *api.ServerForTest {
 	t.Helper()
 	deps := *api.ServerDepsForTest(rig.server)
-	deps.Envoy = envoy.New(url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))
+	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 	deps.RoleSender, deps.RolesAtService = nil, false
 	return testserver.DirectServer(deps)
 }
@@ -73,7 +75,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					post := rig.seed(t, kind)
 					if row.listenerBefore {
 						rig.reads.set(readGetsNoAnswer)
-						requireRelayed(t, rig.atListener(t, rig.reads.url), post.ID)
+						requireRelayed(t, rig.atListener(t, rig.reads.Envoy), post.ID)
 						if intent := testserver.IntentOfPost(t, rig.database, post.ID); intent.AttemptCount != 1 || intent.State != model.IntentPending {
 							t.Fatalf("after the listener's try the intent is %+v, want it pending with one try", intent)
 						}
@@ -127,7 +129,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 						left: row.after, next: {title: "Next", capabilities: []string{"steer"}},
 					}, map[string]string{servedRole: next})
-					requireRelayed(t, rig.atListener(t, listener.url), post.ID)
+					requireRelayed(t, rig.atListener(t, listener.Envoy), post.ID)
 					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.session != left {
 						t.Errorf("the attempt is %+v, want it failed, naming %s", got, left)
 					}
@@ -175,7 +177,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 						left: row.after, next: {title: "Next", capabilities: []string{"steer"}},
 					}, map[string]string{servedRole: next})
-					requireRelayed(t, rig.atListener(t, listener.url), post.ID)
+					requireRelayed(t, rig.atListener(t, listener.Envoy), post.ID)
 					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != next {
 						t.Errorf("the attempt is %+v, want it sent to %s, which holds the role now", got, next)
 					}
@@ -335,7 +337,7 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 			rig.reads.set(readFails)
 			rig.stopDuringASend(t, post)
 
-			listener := rig.atListener(t, rig.reads.url)
+			listener := rig.atListener(t, rig.reads.Envoy)
 			running, stop := context.WithCancel(t.Context())
 			defer stop()
 			gate.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { stop() })
@@ -379,7 +381,7 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
 				t.Parallel()
 				rig := newRoleSendRig(t)
-				listener := rig.atListener(t, rig.reads.url)
+				listener := rig.atListener(t, rig.reads.Envoy)
 				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, row.target).Post
 				rig.reads.set(row.read)
 

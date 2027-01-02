@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -297,7 +298,7 @@ func TestBadCarriedIDsAreRefused(t *testing.T) {
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, _ := apitest.NewBroadcastListenerOn(t, apitest.BroadcastSessions, clock.Now)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message blocks", "before")
 	cited := "dispatch://" + issue.Key

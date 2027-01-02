@@ -4,13 +4,11 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -58,8 +57,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	)
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody, readOthersOnIssue, readOthersDirect}
 	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
-	var ended atomic.Bool
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, publicOnly, &ended).URL})
+	listener, ended := agentsListener(t, agents), false
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
 	issues := map[string]string{
@@ -141,7 +140,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	checkEverywhere := func(t *testing.T, privateReader string, ofPublic, ofPrivate []string) {
 		t.Helper()
-		wantAgentsFound(t, callers, agents, conversations, ended.Load(), privateReader, ofPublic, ofPrivate)
+		wantAgentsFound(t, callers, agents, conversations, ended, privateReader, ofPublic, ofPrivate)
 	}
 
 	t.Run("before an agent of the public project uses the private one", func(t *testing.T) {
@@ -212,7 +211,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	t.Run("after a first use that could not be recorded", func(t *testing.T) {
 		checkEverywhere(t, "the member", ofPublic, ofPrivate)
 	})
-	ended.Store(true)
+	listener.Forget(agents...)
+	ended = true
 	testserver.ExpireStoredRoster(t, rig.Served)
 	t.Run("once the agents ended", func(t *testing.T) {
 		checkEverywhere(t, "the member", ofPublic, ofPrivate)
@@ -240,8 +240,8 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 		namedOne   = "ses_e_named_after_one_loss"
 	)
 	agents := []string{publicOnly, lostAll, lostOne, namedAll, namedOne}
-	var ended atomic.Bool
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, publicOnly, &ended).URL})
+	listener, ended := agentsListener(t, agents), false
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, heir, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
@@ -290,10 +290,11 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 	}
 	check := func(t *testing.T, privateReader string) {
 		t.Helper()
-		wantAgentsFound(t, callers, agents, conversations, ended.Load(), privateReader, []string{publicOnly}, agents)
+		wantAgentsFound(t, callers, agents, conversations, ended, privateReader, []string{publicOnly}, agents)
 	}
 	t.Run("after their first use", func(t *testing.T) { check(t, "the member") })
-	ended.Store(true)
+	listener.Forget(agents...)
+	ended = true
 	testserver.ExpireStoredRoster(t, rig.Served)
 	t.Run("once the agents ended", func(t *testing.T) { check(t, "the member") })
 	apitest.AccessWrite(t, rig.Database, "give the private project to its heir", func(tx pgx.Tx) error {
@@ -303,33 +304,19 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 	t.Run("once the member gave the private project away", func(t *testing.T) { check(t, "the heir") })
 }
 
-func agentsListener(t *testing.T, agents []string, recipient string, ended *atomic.Bool) *httptest.Server {
+func agentsListener(t *testing.T, agents []string) *envoytest.Envoy {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sessions := []map[string]any{}
-		if !ended.Load() {
-			for _, agent := range agents {
-				sessions = append(sessions, map[string]any{"session_id": agent, "title": agent, "machine_id": "example-listener", "last_seen": 200,
-					"roles": []string{}, "capabilities": []string{"btw"}})
-			}
-		}
-		roster, err := json.Marshal(sessions)
-		if err != nil {
-			t.Error(err)
-		}
-		switch {
-		case r.URL.Path == "/v1/sessions":
-			_, _ = w.Write(roster)
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, string(roster), strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"` + recipient + `"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := envoytest.New(t)
+	setAgents(listener, agents)
 	return listener
+}
+
+func setAgents(listener *envoytest.Envoy, agents []string) {
+	for _, agent := range agents {
+		session := envoytest.Live(agent, agent, "btw")
+		session.MachineID = "example-listener"
+		listener.Set(session)
+	}
 }
 
 type listedAgent struct {
@@ -651,8 +638,8 @@ func TestAnAgentThatReadAPrivateProjectOnceStaysHiddenOnceItCameBack(t *testing.
 		agent, other     = "ses_a_read_once", "ses_b_public_only"
 	)
 	agents := []string{agent, other}
-	var ended atomic.Bool
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, other, &ended).URL})
+	listener, ended := agentsListener(t, agents), false
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}
@@ -681,15 +668,17 @@ func TestAnAgentThatReadAPrivateProjectOnceStaysHiddenOnceItCameBack(t *testing.
 	}
 	check := func(t *testing.T) {
 		t.Helper()
-		wantAgentsFound(t, callers, agents, conversations, ended.Load(), "the member", []string{other}, agents)
+		wantAgentsFound(t, callers, agents, conversations, ended, "the member", []string{other}, agents)
 	}
 	read(other, apitest.BrokerTestProject)
 	read(agent, apitest.PrivateTestProject)
 	t.Run("after its one read", check)
-	ended.Store(true)
+	listener.Forget(agents...)
+	ended = true
 	testserver.ExpireStoredRoster(t, rig.Served)
 	t.Run("once it ended", check)
-	ended.Store(false)
+	setAgents(listener, agents)
+	ended = false
 	testserver.ExpireStoredRoster(t, rig.Served)
 	read(agent, apitest.BrokerTestProject)
 	t.Run("once it came back with a login of the public project", check)

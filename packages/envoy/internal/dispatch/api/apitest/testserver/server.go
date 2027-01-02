@@ -189,13 +189,15 @@ type TestServerOptions struct {
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
 	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
-	RecipientsByLookup     bool
-	DocumentClock          clock.Clock
-	Identity               identity.Identity
-	IdentityCache          *identity.Cache
-	IdentityCacheOff       bool
-	EnvoyURL               string
-	EnvoyDirectory         func(*envoy.Client) envoy.Directory
+	RecipientsByLookup bool
+	DocumentClock      clock.Clock
+	Identity           identity.Identity
+	IdentityCache      *identity.Cache
+	IdentityCacheOff   bool
+	EnvoyURL           string
+	EnvoyDirectory     func(*envoy.Client) envoy.Directory
+	// SessionsAtListener is a server at DISPATCH_SESSION_DELIVERY=listener, which asks EnvoyURL of sessions.
+	SessionsAtListener     bool
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -398,7 +400,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
-		EnvoyDirectory:         options.EnvoyDirectory,
+		EnvoyDirectory:         directoryOf(t, options, serverClock),
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),

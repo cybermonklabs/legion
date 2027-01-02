@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -49,12 +48,11 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 		Kind: agentloop.AnthropicMessages, BaseURL: stand.URL,
 		Token: func(context.Context) (string, error) { return "stand-in", nil },
 	}, ID: testModelName, Effort: "off"}}
-	listenerURL, _ := testserver.NewRewriteListener(t)
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks:     hooks,
 		TestModels:    map[string]reviewer.Model{testModelName: candidate},
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
+		EnvoyURL:      testserver.NewRewriteListener(t).URL, EnvoyTimeout: 2 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TMH", "Test model issue", "The store holds the held texts.\n").Key
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{

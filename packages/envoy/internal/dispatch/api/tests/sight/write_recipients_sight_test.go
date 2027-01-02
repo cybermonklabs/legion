@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -48,8 +49,11 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	w := &recipientWorld{roles: &apitest.HeldRoles{}, statements: &apitest.PoolStatements{}}
 	w.roles.Hold(roleOfHidden, agentOfHidden)
 	w.roles.Hold(roleHeld, agentOfHidden)
-	listener := httptest.NewServer(http.HandlerFunc(w.listen))
-	testcleanup.Add(t, listener.Close)
+	listener := envoytest.New(t, envoytest.Live(agentOfHidden, "The title of "+agentOfHidden, "btw"), envoytest.Live(agentOfSeen, "The title of "+agentOfSeen, "btw", "steer"))
+	for _, session := range []string{agentOfHidden, agentOfSeen} {
+		listener.Follow(session, "notifications.dispatch.issue.>")
+	}
+	listener.AnswerEachRole(w.roleHolder)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: w.roles, Sessions: w.roles}, ids)
@@ -64,59 +68,20 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	return w
 }
 
-func (w *recipientWorld) listen(response http.ResponseWriter, r *http.Request) {
-	answer := func(status int, body any) {
-		response.WriteHeader(status)
-		_ = json.NewEncoder(response).Encode(body)
-	}
-	known := []string{agentOfHidden, agentOfSeen}
-	record := func(session string) map[string]any {
-		capabilities := []string{"btw"}
-		if session == agentOfSeen {
-			capabilities = append(capabilities, "steer")
-		}
-		return map[string]any{"session_id": session, "title": "The title of " + session, "roles": []string{}, "capabilities": capabilities,
-			"state": "live", "last_seen": time.Now().UnixMilli()}
-	}
-	if session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/"); found {
-		if !slices.Contains(known, session) {
-			answer(http.StatusNotFound, map[string]any{"error": "no live session " + session})
-			return
-		}
-		answer(http.StatusOK, record(session))
+func (w *recipientWorld) roleHolder(response http.ResponseWriter, r *http.Request) {
+	role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
+	holder := w.roles.Of(role)
+	if holder == "" {
+		envoytest.WriteJSON(response, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + role, Reason: roleholder.Unclaimed})
 		return
 	}
-	if role, found := strings.CutPrefix(r.URL.Path, "/v1/roles/"); found {
-		holder := w.roles.Of(role)
-		if holder == "" {
-			answer(http.StatusNotFound, map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
-			return
-		}
-		held := record(holder)
-		held["role"], held["holder"], held["holder_state"] = role, holder, "live"
-		answer(http.StatusOK, held)
-		return
+	capabilities := []string{"btw"}
+	if holder == agentOfSeen {
+		capabilities = append(capabilities, "steer")
 	}
-	switch r.Method + " " + r.URL.Path {
-	case "GET /v1/sessions":
-		answer(http.StatusOK, []map[string]any{record(agentOfHidden), record(agentOfSeen)})
-	case "GET /v1/interests/":
-		rows := []map[string]any{}
-		if topics := apitest.ListenerTopicsMatching([]string{"notifications.dispatch.issue.>"}, r.URL.Query().Get("subject")); len(topics) != 0 {
-			for _, session := range known {
-				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
-			}
-		}
-		answer(http.StatusOK, rows)
-	case "POST /v1/messages/send":
-		var send struct {
-			TargetSession string `json:"target_session"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&send)
-		answer(http.StatusOK, map[string]any{"event_id": "envelope-for-" + send.TargetSession, "recipient": send.TargetSession})
-	default:
-		answer(http.StatusNotFound, map[string]any{"error": "not found"})
-	}
+	envoytest.WriteJSON(response, http.StatusOK, listenerwire.RoleHolder{
+		Role: role, Holder: holder, HolderState: listenerwire.ResolvedLive, Title: "The title of " + holder, Capabilities: capabilities,
+	})
 }
 
 func (w *recipientWorld) commented(t *testing.T, login, route, key string, targets ...string) *httptest.ResponseRecorder {

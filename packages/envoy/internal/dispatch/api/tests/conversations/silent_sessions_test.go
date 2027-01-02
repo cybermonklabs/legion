@@ -3,44 +3,44 @@
 package conversations_test
 
 import (
+	"context"
 	"fmt"
-	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func silentSessions(count int) (ids []string, rows string) {
-	records := make([]string, count)
-	for index := range records {
-		ids = append(ids, fmt.Sprintf("silent-%03d", index))
-		records[index] = fmt.Sprintf(`{"session_id":%q,"title":"Silent %03d","capabilities":["btw","steer"],"state":"stopped","last_seen":100}`, ids[index], index)
+func silentSessions(count int) (ids []string, rows []envoytest.Session) {
+	for index := range count {
+		id := fmt.Sprintf("silent-%03d", index)
+		ids = append(ids, id)
+		rows = append(rows, envoytest.Stopped(id, fmt.Sprintf("Silent %03d", index), time.UnixMilli(100), "btw", "steer"))
 	}
-	return ids, "[" + strings.Join(records, ",") + "]"
+	return ids, rows
 }
 
-func heldUntilEveryReadArrives(t *testing.T, reads int) (hold func(http.ResponseWriter, *http.Request) bool, arrived *atomic.Int32) {
+func heldUntilEveryReadArrives(t *testing.T, reads int) (hold func(context.Context, envoytest.Call) error, arrived *atomic.Int32) {
 	t.Helper()
-	giveUp := testwait.Context(t)
+	ctx := testwait.Context(t)
 	arrived = &atomic.Int32{}
 	all := make(chan struct{})
-	return func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			return false
+	return func(asked context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskRead {
+			return nil
 		}
 		if arrived.Add(1) == int32(reads) {
 			close(all)
 		}
 		select {
 		case <-all:
-			return false
-		case <-giveUp.Done():
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return true
-		case <-r.Context().Done():
-			return true
+			return nil
+		case <-ctx.Done():
+			return envoytest.Unavailable("some reads never came")
+		case <-asked.Done():
+			return asked.Err()
 		}
 	}, arrived
 }

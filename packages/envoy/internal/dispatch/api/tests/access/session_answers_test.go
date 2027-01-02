@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,9 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) *testserver.AnswersFixture {
+func newAnswersFixtureOn(t *testing.T, c clock.Clock, prepare ...func(*envoytest.Envoy)) *testserver.AnswersFixture {
 	t.Helper()
-	return testserver.NewAnswersFixtureWith(t, c, nil, intercepts...)
+	return testserver.NewAnswersFixtureWith(t, c, nil, prepare...)
 }
 
 // inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
@@ -374,14 +374,14 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // direct Send, a message on the issue routed to the session that names the session as its target,
 // the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
 // holds on the issue and a person's reply in its thread, which takes its root's target, the same
-// two on no issue, and the session's commands. The stand-in listener's role lookup names the
+// two on no issue, and the session's commands. The stand-in's role lookup names the
 // session as the role's live holder, so each send to the role resolves to it. No route stores a
 // message on no issue for a role, and the event log takes no event of one, so those two messages
 // and their attempts are written in SQL. Each command keeps the outcome main lists: the one the
 // session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
 // receipt alone), and not_known for one still running whose only reply is the notice that it runs,
-// one accepted with no reply, and one the listener only stored (queued) and the session never
-// accepted. A direct Send that the unavailable listener has not taken is marked while its delivery is
+// one accepted with no reply, and one the stream only holds (queued) and the session never
+// accepted. A direct Send that the unavailable Envoy has not taken is marked while its delivery is
 // still pending; it is sent as the web app sends it, which waits for no delivery, since the
 // server's wait ends on its clock and the clock stands still here. A message on the routed issue
 // that names no target, one on an issue the session claims, a person's reply to a message the
@@ -393,25 +393,22 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	var storeOnly, unavailable atomic.Bool
 	const role = "reviewer"
-	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		switch {
-		case unavailable.Load():
-			http.Error(w, `{"error":"the listener is restarting"}`, http.StatusServiceUnavailable)
-		case storeOnly.Load():
-			_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
-		default:
-			return false
-		}
-		return true
-	}, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
-			return false
-		}
-		_, _ = w.Write([]byte(`{"role":"` + role + `","holder":"` + apitest.AnswersSession + `","title":"Answers","capabilities":["aside","btw","steer"]}`))
-		return true
+	f := newAnswersFixtureOn(t, nil, func(listener *envoytest.Envoy) {
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if !call.Sends() {
+				return nil
+			}
+			if unavailable.Load() {
+				return envoytest.Unavailable("no responders")
+			}
+			if storeOnly.Load() {
+				listener.Set(envoytest.Stopped(apitest.AnswersSession, "Answers", time.Now().Add(-time.Minute), "aside", "btw", "steer"))
+			} else {
+				listener.Set(envoytest.Live(apitest.AnswersSession, "Answers", "aside", "btw", "steer"))
+			}
+			return nil
+		})
+		listener.Hold(role, apitest.AnswersSession)
 	})
 	f.Route(t, "session:"+apitest.AnswersSession)
 	type targetedCase struct {
@@ -534,9 +531,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(context.Background(), `
 		select state from message_deliveries where message_id = $1 and attempt = 1
 	`, stored).Scan(&storedState); err != nil || storedState != model.DeliveryStateQueued {
-		t.Fatalf("the command the listener only stored has attempt 1 in state %q (%v), want %s", storedState, err, model.DeliveryStateQueued)
+		t.Fatalf("the command that the stream only holds has attempt 1 in state %q (%v), want %s", storedState, err, model.DeliveryStateQueued)
 	}
-	cases["a command the listener only stored"] = targetedCase{ID: stored, Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
+	cases["a command that the stream only holds"] = targetedCase{ID: stored, Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
 
 	routed := f.Message(t, map[string]any{"body": "Ship it today."}, "alice")
 	cases["a message on the routed issue with no target"] = targetedCase{ID: routed}
@@ -595,10 +592,10 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	response := httptest.NewRecorder()
 	f.Handler.ServeHTTP(response, send)
 	if response.Code != http.StatusCreated {
-		t.Fatalf("send a message no listener takes: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("send a message nobody takes: status=%d body=%s", response.Code, response.Body.String())
 	}
 	undelivered := apitest.DecodeBody[model.Message](t, response).ID
-	cases["a direct Send no listener took yet"] = targetedCase{ID: undelivered, Targeted: true}
+	cases["a direct Send that nobody took yet"] = targetedCase{ID: undelivered, Targeted: true}
 	requirePending := func(when string) {
 		t.Helper()
 		var delivery, intent string
@@ -607,7 +604,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			join delivery_intents i on i.post_id = d.message_id and i.attempt = d.attempt
 			where d.message_id = $1
 		`, undelivered).Scan(&delivery, &intent); err != nil || delivery != model.DeliveryStatePending || intent != model.IntentPending {
-			t.Fatalf("%s, the message no listener took has its delivery %q and its intent %q (%v), want both pending", when, delivery, intent, err)
+			t.Fatalf("%s, the message that nobody took has its delivery %q and its intent %q (%v), want both pending", when, delivery, intent, err)
 		}
 	}
 	requirePending("before the reads")
@@ -1498,9 +1495,7 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 // follows names nothing.
 func TestAPostsOwnWriteListsItsPendingMentionFromItsCommit(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, `[
-		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200}
-	]`)
+	listener := envoytest.New(t, envoytest.Live(apitest.AnswersSession, "Answers", "aside", "btw", "steer"))
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", "Session answers", "The issue's spec.")
 	f := &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: "Session answers"}
