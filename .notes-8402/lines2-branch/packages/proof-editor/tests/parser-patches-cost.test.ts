@@ -198,13 +198,16 @@ test("micromark: twice the text or the containers move about twice the events", 
 
 test("micromark: a paragraph of 640 KB with a sign in every twentieth word moves twice the events of one of 320 KB", async () => {
   const proof = await headlessProof();
-  const words = "amber river stones carry quiet lanterns through the early market while a".split(" ");
+  const words = "amber river stones carry quiet lanterns through the early market while a".split(
+    " "
+  );
   const signs = ["[a]", "b[0]", "c_d", "_e", "2*3", "* f", "**g h**", "`i_j`"];
   const paragraph = (size: number) => {
     const parts: string[] = [];
     let length = 0;
     for (let at = 0; length < size; at++) {
-      const part = (at % 20 === 5 ? signs[((at - 5) / 20) % signs.length] : words[at % words.length]) ?? "";
+      const part =
+        (at % 20 === 5 ? signs[((at - 5) / 20) % signs.length] : words[at % words.length]) ?? "";
       parts.push(part);
       length += part.length + 1;
     }
