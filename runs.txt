@@ -1,5 +1,15 @@
-**Still running at this head, f91ba5ddd16b, on the remote route:** 251 web, command, contract, docs, type and lint targets; 22 Go targets; 22 browser shards; and the picture comparison `//packages/dispatch:e2e_visual`. Their results come here when they end.
+**Passed on this head, in the pod:** @@POD@@
 
-**Passed on this head, in the pod:** the three type checks of the web app, the format, the generators (they change no file), the daemon's tests of the acceptance guidance, and 427 web tests near the files solved by hand.
+**Passed on the heads before it, on the remote route.** Each head holds the one above it. What ran again is what the next join or repair reaches.
 
-**On the two heads before it:** at `292efc1fe976`, 151 of 152 browser shards and 249 of 251 web and command targets passed; at `222e123aee01`, 9 of 10 browser shards and 24 of 25 Go targets. Two command tests, one browser test and one fixture failed and are repaired. The last is `steps.e2e.ts:911` in shard 1070, where the fold "Referenced by (1)" did not open after a tap: the same shard passed in six earlier runs, and it runs again here.
+|Commit|What ran|Result|
+|---|---|---|
+|`f91ba5ddd16b`|251 web, command, contract, docs, type and lint targets|250 passed. `//packages/pi-legion:bun_test` failed and is repaired|
+|`f91ba5ddd16b`|22 browser shards|20 passed. Shards 1010 and 2004 passed in the next run|
+|`f91ba5ddd16b`|73 Go targets|68 passed. The five others are below|
+|`8e33e5c32b1a`|32 browser and design shards|All passed|
+|`9104f5397d5e`|The picture comparison `//packages/dispatch:e2e_visual`, with 26 new pictures|Passed. Each new picture differs from the old one by the words alone|
+|`9104f5397d5e`|`artifacts_test_shard_2`, `asks_test_shard_1` and `asks_test_shard_2`|Passed. They had run out of time beside other tests|
+|`a744452f2fb6`|@@E2E@@|@@E2ER@@|
+|`a744452f2fb6`|The two checks of the API documents, `merge-bot-check_test` and `dispatch_issue_rls_previous_test`|@@GO@@|
+@@LAST@@
