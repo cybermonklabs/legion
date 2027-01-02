@@ -195,7 +195,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			  select case $5
 			           when 'comment' then (select body from comments where id::text = $3)
 			           when 'message' then (select body from messages where id::text = $3)
-			           when 'ask' then (select question || ' ' || ask_search_suffix(options, answer) from asks where id::text = $3)
+			           when 'ask' then (select a.question || ' ' || ask_search_suffix(a.options, v.answer) from asks a join ask_answers v on v.ask_id = a.id where a.id::text = $3)
 			         end as body)
 			select coalesce(bool_or(e.embedded_at <= $2), false),
 			       coalesce((select edited_at > $2 from comments where id::text = $3), false)

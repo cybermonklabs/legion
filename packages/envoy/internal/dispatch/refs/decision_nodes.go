@@ -70,8 +70,8 @@ type TypedSources struct {
 }
 
 type ShownAsk struct {
-	ID              string
-	Named, Answered bool
+	ID       string
+	Answered bool
 }
 
 type heldNode struct {
@@ -170,12 +170,10 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 			if !shows || !ask.Answered {
 				continue
 			}
-			if ask.Named {
-				if facts.askParents == nil {
-					facts.askParents = map[string]string{}
-				}
-				facts.askParents[reading.id] = ask.ID
+			if facts.askParents == nil {
+				facts.askParents = map[string]string{}
 			}
+			facts.askParents[reading.id] = ask.ID
 		}
 		facts.types[reading.id] = graphstore.TypeReading
 		facts.readings = append(facts.readings, reading.id)
@@ -311,7 +309,6 @@ func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, block
 	rows, err := q.Query(ctx, `
 		select k.block_id, k.id::text from asks k
 		where k.block_artifact_id = $1 and k.block_id = any($2::text[])
-		  and k.node_kind is not null and k.node_address is not null
 	`, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks of the ask blocks of %s: %w", artifactID, err)

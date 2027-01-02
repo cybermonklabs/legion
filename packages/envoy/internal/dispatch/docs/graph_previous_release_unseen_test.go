@@ -12,7 +12,6 @@ import (
 func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -27,6 +26,8 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
+
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
@@ -71,7 +72,6 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, seeder := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -86,6 +86,8 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
+
 	drainBlockIndex(t, seeder, "seed")
 	takeTheStoreOff(t, database)
 	if _, err := database.Pool.Exec(ctx, `delete from block_index_event_cursors`); err != nil {

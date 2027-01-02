@@ -39,7 +39,7 @@ func (w goingWorld) answered(t *testing.T, asked *httptest.ResponseRecorder) str
 	t.Helper()
 	id := apitest.DecodeBody[struct{ ID string }](t, asked).ID
 	testwait.Until(t, "the answer's end", func() (int, bool) {
-		ended := w.count(t, `select count(*) from going_events where request_id = $1::uuid and name = 'end'`, id)
+		ended := w.count(t, `select count(*) from going_request_parts where request_id = $1 and name = 'end'`, id)
 		return ended, ended == 1
 	})
 	return id

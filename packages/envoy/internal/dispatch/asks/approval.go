@@ -109,7 +109,7 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 		return Ask{}, nil, err
 	}
 	if err := u.queueOpen(ctx, "renew", id, `
-		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = 'open'
+		update asks set question = $2, approval = $3, edited_at = $4 where id = $1
 	`, next.ask.Question, approval, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
@@ -139,7 +139,7 @@ func HandBack(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, w
 	if err := u.queueOpen(ctx, "hand back", id, `
 		update asks a
 		set approval = $2, handed_back_reply_id = (select lr.id from (`+rows.NewestReply+`) lr)
-		where a.id = $1 and `+rows.RowOpenOf(`a`)+`
+		where a.id = $1
 	`, approval); err != nil {
 		return Ask{}, nil, err
 	}

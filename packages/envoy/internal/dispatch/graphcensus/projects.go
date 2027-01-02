@@ -134,13 +134,11 @@ const (
 	classOrphaned = "orphaned"
 )
 
-var orphanKindList = func() string {
-	kinds := make([]string, len(objectKinds))
-	for index, kind := range objectKinds {
-		kinds[index] = kind.kind
-	}
-	return store.QuoteLiterals(kinds)
-}()
+var orphanKindList = store.QuoteLiterals([]string{
+	graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
+})
+
+var graphAloneKindList = store.QuoteLiterals([]string{graphstore.KindAsk, graphstore.KindComment})
 
 func ownLiveStatement(node, rowID, ownerKey string) string {
 	noCreateEvent := `not exists (
@@ -160,6 +158,7 @@ func ownLiveStatement(node, rowID, ownerKey string) string {
 
 var rowClass = `case
 		when scoped.past_bound then null
+		when n.id is null and scoped.kind in (` + graphAloneKindList + `) then null
 		when n.id is null then '` + classMissing + `'
 		when n.project_key is not null and n.project_key is distinct from scoped.project then '` + classDiffers + `'
 		when scoped.kind in (` + orphanKindList + `) and n.state = '` + graphstore.StateGone + `' and not scoped.retired then '` + classGone + `'
@@ -268,7 +267,7 @@ func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]stri
 		switch {
 		case class == classOrphaned:
 			line += orphanedCure
-		case class == classDiffers:
+		case class == classDiffers || kind == graphstore.KindAsk:
 			line += differsCure
 		case refused:
 			line += refusedCure

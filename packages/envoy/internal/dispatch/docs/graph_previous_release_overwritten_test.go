@@ -15,7 +15,6 @@ import (
 func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -29,6 +28,8 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
+
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {

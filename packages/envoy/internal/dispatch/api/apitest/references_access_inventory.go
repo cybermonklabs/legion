@@ -65,8 +65,8 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			select 'issue_links/' || jsonb_build_array(issue_key, kind, target_key)::text,
 			       jsonb_build_object('created_at', created_at) from issue_links
 			union all
-			select 'ask_followers/' || jsonb_build_array(ask_id, session_id)::text,
-			       jsonb_build_object('since', since) from ask_followers
+			select 'ask_follows/' || jsonb_build_array(ask_id, session_id)::text,
+			       jsonb_build_object('since', since) from ask_follows
 			union all
 			select 'architecture_snapshots/' || jsonb_build_array(project_key, commit)::text,
 			       jsonb_build_object('imported_at', imported_at) from architecture_snapshots

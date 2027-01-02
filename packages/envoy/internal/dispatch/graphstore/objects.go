@@ -147,16 +147,6 @@ func scanScope(row pgx.Row) (project string, parties []string, err error) {
 	return project, parties, nil
 }
 
-func CommentScopeOf(ctx context.Context, q store.Queryer, commentID string, issueKey, artifactID *string) (stored bool, project string, parties []string, err error) {
-	var projectKey, session *string
-	if err := q.QueryRow(ctx, `select (select node_kind is not null from comments where id = $3), `+scopeRead,
-		issueKey, artifactID, commentID).Scan(&stored, &projectKey, &session); err != nil {
-		return false, "", nil, fmt.Errorf("read whether the comment %s names its node, and the project of what it belongs to: %w", commentID, err)
-	}
-	project, parties = rowScope(projectKey, session)
-	return stored, project, parties, nil
-}
-
 const scopeRead = `coalesce((select project_key from issues where key = $1), a.project_key), a.session_id
 		from (select 1) as one
 		left join artifacts a on a.id = $2::uuid`
