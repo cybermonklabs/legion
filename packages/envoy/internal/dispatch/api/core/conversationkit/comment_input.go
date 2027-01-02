@@ -56,6 +56,9 @@ func MentionedInBody(ctx context.Context, body []text.Located) []text.Located {
 	return slices.DeleteFunc(body, func(located text.Located) bool { return located.Kind != "person" })
 }
 
+// ErrTooManyMentions refuses a comment to more sessions and roles than one comment goes to.
+var ErrTooManyMentions = core.Errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
+
 func ValidateCommentMentions(input core.CommentInput, body []text.Located) (string, threads.Parties, error) {
 	parties, err := commentPartiesOf(input, body)
 	if err != nil {
@@ -68,7 +71,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 		return "", threads.Parties{}, nil
 	}
 	if len(parties.Targets) > contracts.MaxCommentMentions {
-		return "", threads.Parties{}, core.Errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
+		return "", threads.Parties{}, ErrTooManyMentions
 	}
 	delivery := "steer"
 	if input.Delivery != nil {

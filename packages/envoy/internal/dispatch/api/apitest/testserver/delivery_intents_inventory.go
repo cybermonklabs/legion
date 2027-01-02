@@ -135,7 +135,7 @@ func (rig *InventoryRig) VersionRows(version string) []apitest.InventoryRow {
 			rows = append(rows, apitest.InventoryRow{
 				Name:    fmt.Sprintf("a comment on %s mentioning %s (%s)", owner.name, target, version),
 				Routes:  []string{"POST /api/" + version + owner.pattern},
-				Prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner),
+				Prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner, nil),
 				Status:  http.StatusCreated,
 			})
 		}
@@ -147,7 +147,7 @@ func (rig *InventoryRig) VersionRows(version string) []apitest.InventoryRow {
 		},
 		apitest.InventoryRow{
 			Name: "a message to a session on the agents route (" + version + ")", Routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
-			Prepare: rig.SessionPost("/api/" + version + "/agents/s-alpha/messages"), Status: http.StatusCreated,
+			Prepare: rig.SessionPost("/api/"+version+"/agents/s-alpha/messages", nil), Status: http.StatusCreated,
 		},
 		apitest.InventoryRow{
 			Name: "a message to a role on the issue route (" + version + ")", Routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
@@ -174,13 +174,13 @@ func writtenPostID(t *testing.T, what string, response *httptest.ResponseRecorde
 	}](t, response).ID
 }
 
-func (rig *InventoryRig) CommentCreate(path, target, owner string) func(*testing.T) apitest.InventoryWrite {
+func (rig *InventoryRig) CommentCreate(path, target, owner string, named map[string]any) func(*testing.T) apitest.InventoryWrite {
 	return func(t *testing.T) apitest.InventoryWrite {
 		body := apitest.InventoryBody("An inventory comment with a mention")
 		return apitest.InventoryWrite{
 			Send: func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-					map[string]any{"body": body, "mentions": []map[string]any{{"target": target}}}, "alice")
+					apitest.WithFields(map[string]any{"body": body, "mentions": []map[string]any{{"target": target}}}, named), "alice")
 			},
 			Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
 				comment := writtenPostID(t, "the comment's create", response, http.StatusCreated)
@@ -216,13 +216,13 @@ func (rig *InventoryRig) commentEdit(version string) func(*testing.T) apitest.In
 	}
 }
 
-func (rig *InventoryRig) SessionPost(path string) func(*testing.T) apitest.InventoryWrite {
+func (rig *InventoryRig) SessionPost(path string, named map[string]any) func(*testing.T) apitest.InventoryWrite {
 	return func(t *testing.T) apitest.InventoryWrite {
 		body := apitest.InventoryBody("An inventory post to a session")
 		return apitest.InventoryWrite{
 			Send: func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-					map[string]any{"body": body, "delivery": "steer"}, "alice")
+					apitest.WithFields(map[string]any{"body": body, "delivery": "steer"}, named), "alice")
 			},
 			Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
 				post := writtenPostID(t, "the post's create", response, http.StatusCreated)
