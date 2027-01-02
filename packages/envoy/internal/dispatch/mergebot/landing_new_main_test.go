@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -404,6 +405,8 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			t.Fatalf("calls = %v; want no read of #2 while its wait runs", g.calls[from:])
 		}
 		moveMergeCallEndsBack(t, r, 16)
+		later := time.Now().Add(time.Minute)
+		r.b.Now = func() time.Time { return later }
 		g.fail[2] = true
 		r.step(t)
 		if got := g.merges(); !slices.Equal(got, []string{all[0], all[1], all[1]}) {
@@ -424,6 +427,8 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		g.fail[2] = true
 		r.step(t)
 		moveMergeCallEndsBack(t, r, 16)
+		later := time.Now().Add(time.Minute)
+		r.b.Now = func() time.Time { return later }
 		r.step(t)
 		requireLanded(t, r, g, all[0], all[1], all[1], all[2], all[3])
 	})

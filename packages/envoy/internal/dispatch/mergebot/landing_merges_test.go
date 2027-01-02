@@ -271,6 +271,7 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].PostedAt.IsZero() || !rows[0].Layers[0].DirectPending {
 			t.Fatalf("setup: the journal does not hold one unanswered direct call: rows=%+v err=%v", rows, err)
 		}
+		moveMergeCallsBack(t, r, 16)
 		return r, g, rows[0], rows[0].PostedAt.Add(30*time.Second + 10*time.Second + mergewindow.GitHubClockSkew)
 	}
 	t.Run("the first call lands late", func(t *testing.T) {
