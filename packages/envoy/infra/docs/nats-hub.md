@@ -908,6 +908,83 @@ Until then it cuts there over the connections that it has.
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
 
+### The ends at a sign-in service
+
+Three settings have the broker also read the signed list of what has ended at a sign-in service.
+It then cuts the connections of each token, credential, sign-in, person and service on that list within 10 seconds, as above, and refuses the next sign-in by one of them.
+Each request names the five kinds that the login supports: `token`, `credential`, `signin`, `person` and `service`.
+The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
+Without these settings it reads no list, and no sign-in rests on one.
+They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
+
+- `BROKER_NATS_SIGNIN_LIST_URL`, the `https` address of the service.
+  Plain `http` is for a loopback address alone, such as `127.0.0.1`, and not for the name `localhost`.
+
+- `BROKER_NATS_SIGNIN_LIST_SOURCE`, the name that the service signs its list with.
+  It stays the same when the service is restored, and has 512 bytes at most.
+
+- `BROKER_NATS_SIGNIN_LIST_KEYS`, each key that may sign the list, as `<key id>=<public key>`, parted by commas or spaces.
+  The public key is the unpadded base64url of an Ed25519 key's 32 bytes.
+
+With them, `broker_nats_callout_decisions_total` has two more reasons for a refusal:
+
+- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
+
+- `signin_list_not_current`: no session gets in, since the list does not count.
+  Services sign in all the same.
+
+A session that gets in is out again ten minutes after the last confirmation at the latest.
+
+The list does not count for one of these reasons, and the log says which:
+
+| Why | How it ends |
+| --- | --- |
+| No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
+| No confirmation for ten minutes, also because the list has an end of a kind that this release does not know | with the next confirmation, which for such a kind needs a release that knows it |
+| Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in. Where the list also has an end of a kind that this release does not know, that needs a release that knows it |
+| The list is at a lower number than the service had signed before, has another entry at a number that it had signed, or has begun another history | only by somebody who looks at the service |
+| A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
+
+The service writes an end of an unknown kind only by a fault of its own, and such an end is no stop by itself.
+The broker applies the other ends of that reply, logs and counts the unknown ones at once, and keeps the time of the last confirmation.
+A release that knows the kind goes on from the place that was applied last.
+
+For the last two reasons, no good reply, no new history, no restart and no other broker ends the stop.
+Until then the broker applies no new end of a list that has gone back, has another entry at a number that the service had signed, or has begun another history.
+There is one limit: a kind that this release does not know, of the changed entry or of an entry before it in a read of the whole list, can hide the contradiction until a release that knows the kind runs, and the broker then applies the known ends of that reply.
+An end is for good, and the command takes none back, so an end of such a list would stay also where the list was wrong.
+No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
+Until you have run the command, end such an account yourself with `POST /v1/nats/ends`, which ends a pod, a Google service account or an AWS role.
+Find out whether the service was restored from a backup.
+If it was, complete the restore first: the former primary no longer answers, the service has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
+Where you set the new key, and also where the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
+
+```sh
+envoy-broker clear-signin-doubt <source>
+```
+
+The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
+The command prints the source, the reason, the time of the stop, the last number that was applied and each number that the service had signed beyond it.
+It exits 1 and changes nothing where the source has no such stop.
+It deletes the source's rows in `signin_list_positions` and `signin_list_seen`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
+Each end that the list has named stays ended, also one that the list has lost.
+If the reply at fault comes again, the list stays closed, and the log says so again.
+Before a broker has applied a first reply, only `signin_list_seen` can hold such a stop, and the command then deletes whatever the service had signed.
+One limit remains until then: a reply that contradicts itself in another way, such as with one entry ID two times, leaves no row.
+The log and the counter tell of it and nobody gets in, but a broker that starts again does not know of it, and lets sessions in once the list is right.
+
+Three series tell how the list is read:
+
+- `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
+  Alert where it is a minute old.
+
+- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back, contradicted itself or begun another history.
+  A broker that finds such a stop in the database, as at its start, counts it too.
+  Alert on each: the log says why, and whether somebody has to look at the service.
+
+- `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
+  Alert on each: their connections stay, and ten minutes after the last confirmation no session gets in until a release that knows the kind runs.
+
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
@@ -918,6 +995,8 @@ Three more tables stand beside them, and nothing uses them yet.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
 `login_contacts` is for the addresses at which a copy of the login has asked the broker.
 `old_path` has one row, for the time at which the old mail path ends for every session.
+With [the list of a sign-in service](#the-ends-at-a-sign-in-service), `signin_list_positions` holds how far the login has applied it, and `signin_list_ends` each record that it has ended, for good.
+`signin_list_seen` holds each position that the list has named and that the login has not applied yet.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
@@ -927,7 +1006,7 @@ Unset, they stand in the broker's own database, and rows that are there stay.
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
   `search_path`, `default_transaction_isolation`, `jit` and `idle_in_transaction_session_timeout`:
-  `jit` with `off`, and the last with a minute unless the URL sets another time. The two pools that
+  `jit` with `off`, and the last with a minute unless the URL sets another time. The pools that
   serve logins also name `enable_seqscan`, with `off`. A pooler on the way has to pass all five.
 - **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
   `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`

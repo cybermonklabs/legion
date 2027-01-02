@@ -87,8 +87,8 @@ type Ended struct {
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
-// Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log
-// alone.
+// Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log, and
+// signinlist.Store.Sweep deletes the finished rows with the cause of its own.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
@@ -214,7 +214,7 @@ func (s Store) Looked(ctx context.Context, part string) error {
 }
 
 // Sweep deletes the rows of tokens and of paths that finished a day ago, the oldest first and at most
-// 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
+// 10,000. The broker's own row of another kind stays for ever: a restore of its database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`

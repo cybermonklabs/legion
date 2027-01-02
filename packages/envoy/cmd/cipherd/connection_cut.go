@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -104,6 +105,8 @@ type cutLooks struct {
 	unheld       string
 	listsFailing bool
 	endsFailing  bool
+	// begun is whether the last look asked a server at least about the open rows, or found none open.
+	begun bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -124,6 +127,7 @@ func (l *cutLooks) look(ctx context.Context) error {
 		return err
 	}
 	open = l.withoutUnknown(open)
+	l.begun = len(open) == 0
 	looks, listsErr := l.lists.OpenLooks(ctx)
 	if len(open)+len(looks) > 0 {
 		report, err := l.askAbout(ctx, open, l.inquiries(looks))
@@ -286,6 +290,7 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 	if err != nil {
 		return closer.Report{}, err
 	}
+	l.begun = l.begun || len(report.Unheld) < len(l.servers())
 	took := l.clock.Now().Sub(asked)
 	var finished []int64
 	counted, first := map[int64]bool{}, map[closer.State][]int64{}
@@ -389,6 +394,8 @@ type connectionCut struct {
 	looks   *cutLooks
 	closers []*closer.Closer
 	login   *loginDatabase
+	waits   *lookWaits
+	list    *signinlist.List
 }
 
 func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
@@ -396,7 +403,7 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
-	cut := &connectionCut{looks: looks, login: login}
+	cut := &connectionCut{looks: looks, login: login, waits: newLookWaits()}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
 	services := make([]string, len(cfg.Services))
 	for i, entry := range cfg.Services {
@@ -439,12 +446,17 @@ func (c *connectionCut) run(ctx context.Context) {
 		return
 	}
 	c.looks.label, _ = c.login.connectionLabel()
+	if c.list != nil {
+		holding.Go(func() { c.list.Run(ctx, c.waits.wait) })
+	}
 	on, failing := c.looks.clock, false
 	for {
 		next := on.Now().Add(lookEvery)
+		waiting := c.waits.take()
 		looking, cancel := on.WithTimeout(ctx, lookLate)
 		err := c.looks.look(looking)
 		cancel()
+		c.waits.settle(waiting, err == nil && c.looks.begun)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -454,7 +466,7 @@ func (c *connectionCut) run(ctx context.Context) {
 			slog.Info("broker: the NATS connections of ended rights are cut again")
 		}
 		failing = err != nil
-		if on.Sleep(ctx, next.Sub(on.Now())) != nil {
+		if c.waits.sleep(ctx, on, next.Sub(on.Now())) != nil {
 			return
 		}
 	}

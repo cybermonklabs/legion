@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -40,6 +41,8 @@ import (
 // in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
 // issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
 // session's token was traded for. Without it neither is asked about.
+// SignInList says what the sign-in service's list of ends says of the records of a login
+// (signinlist.Store.StandingTogether); without it no login rests on that list.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -51,6 +54,7 @@ type Deps struct {
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+	SignInList     func(ctx context.Context, records []signinlist.Record) (signinlist.Standing, error)
 	Now            func() time.Time
 	LoginDraw      func() float64
 	Clock          clock.Clock
@@ -208,6 +212,8 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
+	labelSignInEnded       = "signin_ended"
+	labelSignInListOld     = "signin_list_not_current"
 	labelPathNotHere       = "path_not_here"
 	labelNoAccount         = "no_account"
 )
@@ -459,6 +465,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // unless its pod or its account has ended (Deps.Ended). While that cannot be read every other
 // service is refused but the operator's; the connection-cut login gets in too then, since an
 // unread end would else keep ended connections. Both last a minute at most then (loginEnd).
+// With Deps.SignInList each of the two also rests on the sign-in service's list of ends
+// (onTheSignInList, endedOnTheSignInList).
 // While Deps.StreamsOperatorMade is true, every answer but the operator's and the topology
 // service's is the grant so decided less any stream create, update, delete or restore
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
@@ -474,8 +482,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
 // client refused for its credential costs the broker's
 // Postgres nothing. A session's answer is held to its deadline after each later step of its
-// decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
-// its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
+// decision that can wait: that read, the read of the sign-in service's list, the read of its path, and on
+// sessionpath.Native the store of its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
@@ -693,6 +701,10 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
+	decision, err = onTheSignInList(ctx, deps, req, answer, decision)
+	if err != nil {
+		return Decision{}, err
+	}
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
@@ -778,6 +790,11 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
 	}
 	records := serviceRecords(caller.Account.Address, caller.Pod)
+	listed, unlisted := endedOnTheSignInList(ctx, deps, records)
+	if listed {
+		return Decision{}, refuse(labelSignInEnded, "sign-in ended: the sign-in service has ended this account")
+	}
+	unread = errors.Join(unread, unlisted)
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
 		if err != nil {

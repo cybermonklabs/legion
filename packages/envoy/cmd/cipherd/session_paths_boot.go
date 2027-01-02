@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -177,7 +178,7 @@ func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping))
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping), signinlist.Store{Pool: p.store.Pool, Schema: p.store.Schema}.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:

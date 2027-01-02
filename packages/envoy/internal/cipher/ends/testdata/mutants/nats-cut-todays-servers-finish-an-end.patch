@@ -11,4 +11,4 @@
 +		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
  		clock: clock.Real(), metrics: newCutMetrics(registry),
  	}
- 	cut := &connectionCut{looks: looks, login: login}
+ 	cut := &connectionCut{looks: looks, login: login, waits: newLookWaits()}

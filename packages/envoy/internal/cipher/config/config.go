@@ -1154,7 +1154,8 @@ type Config struct {
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
-	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SIGNIN_LIST_URL,
+	// BROKER_NATS_SIGNIN_LIST_SOURCE, BROKER_NATS_SIGNIN_LIST_KEYS, BROKER_NATS_SESSION_PROFILES,
 	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
 	// BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
@@ -1404,6 +1405,14 @@ type Config struct {
 	// stands in both lists. With it, connections are cut on both sets and a cut is done once each server of
 	// both has answered. Without it, the new servers are not asked, what today's answer finishes no cut, and
 	// the start says so.
+	//
+	// BROKER_NATS_SIGNIN_LIST_URL is the https address of a sign-in service, or http on a loopback address, whose
+	// signed list of ends the broker reads: it cuts the connections of each record on that list and refuses the
+	// record's next sign-in, and no session gets in ten minutes after the service last confirmed the list.
+	// BROKER_NATS_SIGNIN_LIST_SOURCE is the name that the service signs its list with, which stays through a
+	// restore of the service. BROKER_NATS_SIGNIN_LIST_KEYS is each key that may sign it, parted by commas or
+	// spaces, each <key id>=<the unpadded base64url of an Ed25519 public key>. The broker refuses to start with
+	// one or two of the three, and without BROKER_NATS_SERVER_NAMES. Unset, it reads no list.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1673,6 +1682,7 @@ type NATSCallout struct {
 	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
+	SignInList                             SignInList
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3605,6 +3615,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSSignInList(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {

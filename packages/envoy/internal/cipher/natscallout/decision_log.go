@@ -95,7 +95,7 @@ func (a *answerer) line(req Request, user *jwt.UserClaims, decision Decision, re
 func undecided(refused *Refusal) bool {
 	switch refused.Label {
 	case labelBrokerUnreachable, labelHoldUncheckable, labelHoldUnknown, labelLoginDatabase, labelPathTryAgain,
-		labelBudget, labelWaitingBound, labelServiceFailed, labelDeadlinePassed, labelNotSent:
+		labelBudget, labelWaitingBound, labelServiceFailed, labelDeadlinePassed, labelNotSent, labelSignInListOld:
 		return true
 	case labelServiceToken:
 		return errors.Is(refused.Cause, oidc.ErrIssuerUnavailable)

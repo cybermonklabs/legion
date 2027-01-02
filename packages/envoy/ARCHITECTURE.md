@@ -580,6 +580,14 @@ The six share one module, which pins their dependency versions, and one image; t
   Three programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
   The library's Bazel target names each package that may contain it.
 
+- `signinclient` asks a sign-in authority which tokens, registrations and other records it has ended.
+  It verifies compact JSON Web Signatures with `alg` set to `EdDSA` and `typ` set to `sign-in-ends.v1+jws`.
+  The authority must keep its source name after a restore and must never reuse an entry ID.
+  If the changes do not fit in one reply, the authority reports a gap and the service reads a snapshot in pages.
+  The client keeps no state and reads no clock.
+  The service must save each end it applies and keep each verified position until it verifies the entry ID and applies all entries through that number.
+  The package comment explains which saved positions the service must check and when the service can reopen access.
+
 - `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
   To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.
   The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
@@ -6086,6 +6094,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Three more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
+  `signin_list_positions` holds how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` holds each record that such a list has ended (`internal/cipher/signinlist`).
+  `signin_list_seen` holds each position that such a list has named and that the login has not applied yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
@@ -6097,6 +6107,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`, and `BROKER_NATIVE_NATS_SERVER_NAMES` for a second set): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
   A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
+  The list of a sign-in service ends connections in the same time, where the login reads one (below).
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
@@ -6178,6 +6189,51 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
   An AWS role ends up to a time too, although its good tasks stay out until each has a newer token: a role's token names no task, so there is nothing smaller to end.
+
+- With `BROKER_NATS_SIGNIN_LIST_URL` the login also reads the signed list of what has ended at a sign-in service, and cuts the connections of it in the same way.
+  The package `signinends` reads the list, for each program that lets agents in by that service's word.
+  It imports nothing of the login, keeps no state and reads no clock, and it hands each checked reply over once and whole.
+  It asks through the service's own client, `signinclient`, which checks the signature of each reply and compares it with the highest position that the service has signed.
+  `signinlist.Open` opens the list for any program that has the login's database, from its settings alone, and `List.Run` reads it where the program also cuts.
+  One transaction stores the ends of a reply, their rows for the cut, the new position and the time of the request by the database's clock (`internal/cipher/signinlist`).
+  It stores them only while the stored position is still the one that the request named, so of several processes one stores a reply and the others drop it.
+  The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
+  Each process waits so for the ends that another one stored too, and its next look begins at once.
+  A hub of which no server can be reached therefore stops the requests of that process.
+  The service can have a process wait five seconds at most before its next request, since an end is to be cut within ten.
+  A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
+  That stop is stored, so it outlives a restart.
+  A reply that also has ends of an unknown kind has the known ones applied and is no stop, but neither the position nor the time of the last confirmation moves.
+  So sessions get in until ten minutes after that time, and a release that knows the kind goes on from the position.
+  Each request names the five kinds that the login supports (`signinlist.Kinds`): `token`, `credential`, `signin`, `person` and `service`.
+  The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
+  A token names its registration by other parts than the service and no binding, so an end of either would be stored, confirmed and find no connection.
+  The end of a person is stored under the address in lower case, as a connection's label has it, since the service writes the name with its capitals.
+  A list that has gone back, contradicts itself or has begun another history is in doubt, and no reply ends that stop.
+  Only an operator does, who has looked at the service and runs `envoy-broker clear-signin-doubt`.
+  A gap does not take the place of that stop, and an unknown kind ends no stop.
+  The command deletes the stored position, and a list without one lets nobody in until it is read whole and confirmed.
+  `signin_list_seen` keeps each position that the service has signed and that is not applied yet, from a gap, an unknown kind or the first page of the whole list.
+  It is stored before anything else of its reply, so a list that the service restored to an older backup is found also where the login had applied none of the lost entries, and after a restart.
+  The transaction that moves the applied position deletes the rows that it passes, and only where the read has found each of them in the list.
+  An entry that has another ID than the stored one of its number gets a row of its own, and two entries of one number are a stop for every process until the command, also where one of them is the applied position.
+  Two histories are such a stop too.
+  A reply that contradicts the applied position or one of those rows has none of its ends stored, since an end is for good and the command takes none back.
+  The command deletes those rows too.
+  Before the first applied position, a list that contradicts itself in another way, such as with one entry ID two times, leaves no row.
+  Nobody gets in by it, and the log and a counter tell of it, but a process that starts again does not know of it and takes the list once it is right.
+  The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
+  An entry that the database refuses puts the list in doubt too, since an end that cannot be stored must not be skipped.
+  The client gives no end of a reply that has an ID which is empty or has a zero byte, or a record's ID of more than 2,048 bytes.
+  Where the ID of an entry has more than 1,024 bytes, the other ends of its reply are applied all the same.
+  A doubt is stored and told before the ends of its reply, since these wait until the cut has reached a server of the hub.
+  An end is for good: its row stays when the service begins a new history.
+  The row that had its connections cut goes a day after it is finished (`signinlist.Store.Sweep`), found by its cause, while the broker's own rows of a credential or a binding stay.
+
+- A session's sign-in also rests on that list, where the login reads one.
+  It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation, less two seconds.
+  The login of a session that gets in ends with those ten minutes at the latest, so a session that nobody can end any more does not stay.
+  A service signs in by a platform's token, so it is refused where the list has ended its account, and does not need a confirmation.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
   Each set of servers has a closer of its own, since no server of one set passes a question on to the other.

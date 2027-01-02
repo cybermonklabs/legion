@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "signinends",
+    srcs = [
+        "client.go",
+        "signinends.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/signinends",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/signinclient"],
+)
+
+go_test(
+    name = "signinends_test",
+    size = "small",
+    srcs = ["signinends_test.go"],
+    deps = [
+        ":signinends",
+        "//packages/envoy/signinclient",
+        "//packages/envoy/signinends/signinendstest",
+        "@com_github_stretchr_testify//require",
+    ],
+)

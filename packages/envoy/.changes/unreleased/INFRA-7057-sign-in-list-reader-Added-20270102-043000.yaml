@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The NATS auth service can read the signed list of what has ended at a sign-in service. It then cuts the connections of each token, credential, sign-in, person and service on the list within 10 seconds, and refuses the next sign-in by one of them. These are the five kinds that the login supports. The end of a registration or of a binding comes as the ends of its sign-ins and credentials until it supports those two.
+  `BROKER_NATS_SIGNIN_LIST_URL`, `BROKER_NATS_SIGNIN_LIST_SOURCE` and `BROKER_NATS_SIGNIN_LIST_KEYS` turn it on together, beside `BROKER_NATS_SERVER_NAMES`. Without them nothing changes.
+  A list that has gone back, contradicts itself or has begun another history lets no session in until an operator who has looked at the service runs the new `envoy-broker clear-signin-doubt <source>`. Such a list gives no new end meanwhile.
+  An end of a kind that this release does not know is logged and counted at once. Sessions then get in until ten minutes after the last confirmation, and again once a release that knows the kind runs.
+  The Go package `signinends` reads the list for any program that lets agents in by that service's word.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-7057
