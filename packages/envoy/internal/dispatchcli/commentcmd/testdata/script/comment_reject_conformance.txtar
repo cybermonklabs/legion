@@ -1,0 +1,99 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=01a2d63d-0000-7000-8000-000000000009
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch PUT /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/state rejected.route
+fake-route dispatch GET /api/v2/artifacts/d0c0d0c0-5b3c-4e3a-98d2-2c78443dd280 document.route
+
+# leaf: comment reject help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment reject --help
+stdout 'comment reject ID'
+dispatch-exit 0 __complete comment reject --dr
+stdout --dry-run
+dispatch-exit 2 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280 --bogus
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 commnet reject cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'comment'
+dispatch-exit 2 comment reject dispatch://DSP-7/comment/cf89
+! stdout .
+stderr 'comment id cf89 must be a full uuid or a prefix of at least 8 hex characters'
+fake-idle dispatch
+
+# leaf: comment reject output,whole
+fake-mark dispatch
+dispatch-exit 0 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280
+cmp stdout rejected.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-count dispatch PUT /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/state 1
+fake-field dispatch PUT /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/state /state 1 '^rejected$'
+fake-field dispatch PUT /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/state /actor/id 1 '^01a2d63d-0000-7000-8000-000000000009$'
+
+# leaf: comment reject json
+dispatch-exit 0 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280 --json
+stdout '"artifact_id": ?"d0c0d0c0-5b3c-4e3a-98d2-2c78443dd280"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: comment reject fields
+dispatch-exit 0 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280 --fields id
+stdout 'cf893806-5b3c-4e3a-98d2-2c78443dd280'
+
+# leaf: comment reject refused-field
+fake-mark dispatch
+dispatch-exit 2 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280 --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: comment reject stderr
+fake-route dispatch PUT /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/state refused.route
+dispatch-exit 1 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'NOT_A_SUGGESTION'
+
+# leaf: comment reject old-forms
+fake-mark dispatch
+dispatch-exit 2 reject-suggestion --comment cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'dispatch comment reject'
+fake-idle dispatch
+
+# leaf: comment reject dry-run
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 comment reject cf893806-5b3c-4e3a-98d2-2c78443dd280 --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}/state": {"put": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"state": {}, "actor": {}}}}}}}}, "/api/v2/comments/{id}": {"get": {}}, "/api/v2/issues/{key}/comments": {"get": {}}, "/api/v2/issues/{key}": {"get": {}}, "/api/v2/artifacts/{id}": {"get": {}}}}
+
+-- rejected.route --
+[{"body_file": "rejected.json"}]
+
+-- rejected.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": null, "artifact_id": "d0c0d0c0-5b3c-4e3a-98d2-2c78443dd280", "body": "Say 72 hours.", "author": {"kind": "person", "id": "sami@theorem.dev"}, "write_recipients": {"known": true, "items": [], "event_ids": []}}
+
+-- document.route --
+[{"body_file": "document.json"}]
+
+-- document.json --
+{"id": "d0c0d0c0-5b3c-4e3a-98d2-2c78443dd280", "project": "DSP", "slug": "plan-md", "name": "plan.md", "issue_key": null, "session_id": null, "kind": "document", "latest_version": 3}
+
+-- rejected.txt --
+Rejected suggestion cf893806-5b3c-4e3a-98d2-2c78443dd280 on DSP/plan-md: it is out of the document, and its thread is resolved.
+Recipients: nobody.
+-- refused.route --
+[{"status": 409, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 409, "title": "Conflict", "code": "NOT_A_SUGGESTION", "detail": "comment is not a suggestion"}

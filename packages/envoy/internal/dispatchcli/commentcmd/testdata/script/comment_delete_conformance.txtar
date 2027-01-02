@@ -1,0 +1,110 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=01a2d63d-0000-7000-8000-000000000009
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 deleted.route
+fake-route dispatch GET /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 message.route
+
+# leaf: comment delete help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment delete --help
+stdout 'comment delete ID'
+dispatch-exit 0 __complete comment delete --dr
+stdout --dry-run
+dispatch-exit 2 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280 --bogus
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 commnet delete cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'comment'
+dispatch-exit 2 comment delete
+! stdout .
+stderr 'Give one ID'
+fake-idle dispatch
+
+# leaf: comment delete output,whole
+fake-mark dispatch
+dispatch-exit 0 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280
+cmp stdout deleted.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-count dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-field dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /actor/kind 1 '^session$'
+fake-field dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /actor/id 1 '^01a2d63d-0000-7000-8000-000000000009$'
+
+# leaf: comment delete output
+fake-mark dispatch
+dispatch-exit 0 comment delete dispatch://DSP-7/message/cf893806-5b3c-4e3a-98d2-2c78443dd280
+cmp stdout deleted.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-count dispatch GET /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-count dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 2
+fake-count dispatch DELETE /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 0
+
+# leaf: comment delete json
+dispatch-exit 0 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280 --json
+stdout '"issue_key": ?"DSP-7"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: comment delete fields
+dispatch-exit 0 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280 --fields deleted_at
+stdout '2027-01-02T10:00:00Z'
+
+# leaf: comment delete refused-field
+fake-mark dispatch
+dispatch-exit 2 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280 --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: comment delete stderr
+fake-route dispatch DELETE /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 contended.route
+dispatch-exit 1 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'DELETE_CONTENDED'
+stderr 'run the same dispatch comment delete command again'
+
+# leaf: comment delete old-forms
+fake-mark dispatch
+dispatch-exit 2 delete-comment --comment cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr 'dispatch comment delete'
+fake-idle dispatch
+
+# leaf: comment delete dry-run
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 comment delete cf893806-5b3c-4e3a-98d2-2c78443dd280 --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {}, "delete": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"actor": {}}}}}}}}, "/api/v2/issues/{key}/comments": {"get": {}}, "/api/v2/issues/{key}/messages": {"get": {}}, "/api/v2/messages/{id}": {"get": {"parameters": [{"in": "query", "name": "session"}]}}, "/api/v2/issues/{key}": {"get": {}}, "/api/v2/artifacts/{id}": {"get": {}}}}
+
+-- deleted.route --
+[{"body_file": "deleted.json"}]
+
+-- deleted.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": "DSP-7", "body": "", "deleted_at": "2027-01-02T10:00:00Z", "author": {"kind": "session", "id": "01a2d63d-0000-7000-8000-000000000009"}, "write_recipients": {"known": true, "items": [], "event_ids": []}}
+
+-- deleted.txt --
+Deleted comment cf893806-5b3c-4e3a-98d2-2c78443dd280 on DSP-7. No read of it gives its body again; the events of a reply's creation and of each edit of the reply written before the delete keep the preview of it they carried, and the document's events written before the delete keep the name an accepted suggestion gave its version.
+Written in the name of session 01a2d63d-0000-7000-8000-000000000009.
+Recipients: nobody.
+-- message.route --
+[{"body_file": "message.json"}]
+
+-- message.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": "DSP-7", "body": "The export runs at 01:00.", "replies": []}
+
+-- contended.route --
+[{"status": 409, "body_file": "contended.json"}]
+
+-- contended.json --
+{"type": "about:blank", "status": 409, "title": "Conflict", "code": "DELETE_CONTENDED", "detail": "another change holds the comment"}

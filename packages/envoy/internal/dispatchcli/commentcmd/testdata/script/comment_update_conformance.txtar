@@ -1,0 +1,129 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=01a2d63d-0000-7000-8000-000000000009
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 edited.route
+fake-route dispatch GET /api/v2/issues/DSP-7/messages messages.route
+fake-route dispatch GET /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 message.route
+
+# leaf: comment update help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 comment update --help
+stdout 'comment update ID'
+stdout '--body-file'
+dispatch-exit 0 __complete comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --bo
+stdout --body
+dispatch-exit 2 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --bogus
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 commnet update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'comment'
+dispatch-exit 2 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280
+! stdout .
+stderr '--body or --body-file is required'
+dispatch-exit 2 comment update dispatch://DSP-7/ask/cf893806 --body b
+! stdout .
+stderr 'or dispatch://KEY/message/'
+fake-idle dispatch
+
+# leaf: comment update output,whole
+fake-mark dispatch
+dispatch-exit 0 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body-file body.txt
+cmp stdout edited.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-count dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-field dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /body 1 '^Corrected:\n  the window is 72 hours\.  \n$'
+fake-field dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /actor/kind 1 '^session$'
+fake-field dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /actor/id 1 '^01a2d63d-0000-7000-8000-000000000009$'
+
+# leaf: comment update output
+fake-mark dispatch
+dispatch-exit 0 comment update dispatch://DSP-7/message/cf893806 --body 'Corrected: 02:00 UTC.'
+cmp stdout edited.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-count dispatch GET /api/v2/issues/DSP-7/messages 1
+fake-count dispatch GET /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-count dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 2
+fake-count dispatch PATCH /api/v2/messages/cf893806-5b3c-4e3a-98d2-2c78443dd280 0
+fake-field dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 /body 2 '^Corrected: 02:00 UTC\.$'
+
+# leaf: comment update json
+dispatch-exit 0 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --json
+stdout '"author": ?\{'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: comment update fields
+dispatch-exit 0 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --fields /author/id
+stdout '01a2d63d-0000-7000-8000-000000000009'
+
+# leaf: comment update refused-field
+fake-mark dispatch
+dispatch-exit 2 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: comment update stderr
+fake-route dispatch PATCH /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 refused.route
+dispatch-exit 1 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b
+! stdout .
+stderr 'NOT_AUTHOR'
+
+# leaf: comment update old-forms
+fake-mark dispatch
+dispatch-exit 2 edit-comment --comment cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b
+! stdout .
+stderr 'dispatch comment update'
+fake-idle dispatch
+
+# leaf: comment update dry-run
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+env DISPATCH_HOST=omp
+dispatch-exit 0 comment update cf893806-5b3c-4e3a-98d2-2c78443dd280 --body-file body.txt --dry-run
+stdout '"body": "Corrected:\\n  the window is 72 hours\.  \\n"'
+fake-idle dispatch
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {}, "patch": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "actor": {}}}}}}}}, "/api/v2/issues/{key}/comments": {"get": {}}, "/api/v2/issues/{key}/messages": {"get": {}}, "/api/v2/messages/{id}": {"get": {"parameters": [{"in": "query", "name": "session"}]}}, "/api/v2/issues/{key}": {"get": {}}, "/api/v2/artifacts/{id}": {"get": {}}}}
+
+-- body.txt --
+Corrected:
+  the window is 72 hours.  
+-- edited.route --
+[{"body_file": "edited.json"}]
+
+-- edited.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": "DSP-7", "body": "Corrected: 02:00 UTC.", "author": {"kind": "session", "id": "01a2d63d-0000-7000-8000-000000000009"}, "write_recipients": {"known": true, "items": [], "event_ids": []}}
+
+-- edited.txt --
+Edited comment cf893806-5b3c-4e3a-98d2-2c78443dd280 on DSP-7.
+Written in the name of session 01a2d63d-0000-7000-8000-000000000009.
+Recipients: nobody.
+-- messages.route --
+[{"body_file": "messages.json"}]
+
+-- messages.json --
+{"items": [{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": "DSP-7", "body": "The export runs at 01:00.", "replies": []}], "total": 1}
+
+-- message.route --
+[{"body_file": "message.json"}]
+
+-- message.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": "DSP-7", "body": "The export runs at 01:00.", "replies": []}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "NOT_AUTHOR", "detail": "only the writer may edit this comment"}
