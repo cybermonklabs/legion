@@ -1,0 +1,3 @@
+drop trigger verification_owe_pull_request_merges_insert on pull_request_heads;
+drop trigger verification_owe_pull_request_merges_update on pull_request_heads;
+drop trigger verification_owe_pull_request_merges_delete on pull_request_heads;
