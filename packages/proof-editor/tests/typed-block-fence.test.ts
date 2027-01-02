@@ -38,6 +38,9 @@ test.each([
   ["beside a word", callout(":::", "```\n::: a\n```")],
   ["of two colons", callout(":::", "```\n::\n```")],
   ["behind a line separator", callout(":::", "```\na\u2028:::\n```")],
-])("a typed block's fence stays short where a line of colons %s closes nothing", async (_, text) => {
-  await expectWrittenAsItStands(text);
-});
+])(
+  "a typed block's fence stays short where a line of colons %s closes nothing",
+  async (_, text) => {
+    await expectWrittenAsItStands(text);
+  }
+);

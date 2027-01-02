@@ -149,7 +149,6 @@ import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-host
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
-import { markEdgeSpaceHandlers } from "./mark-edge-spaces";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
@@ -693,7 +692,6 @@ async function theConstruction(
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
-          ...markEdgeSpaceHandlers,
           ...autolinkHandlers,
         },
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],

@@ -13,7 +13,6 @@ import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-import { markEdgeSpaceHandlers } from "./mark-edge-spaces.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -123,7 +122,6 @@ export async function createHeadlessProof(
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
         ...hardBreakHandlers,
-        ...markEdgeSpaceHandlers,
         ...autolinkHandlers,
       },
       join: [nonInterruptingSublistJoin],

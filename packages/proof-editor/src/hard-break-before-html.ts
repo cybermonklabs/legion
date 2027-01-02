@@ -2,6 +2,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { characterReferenceHandler, spellMarkEdges } from "./mark-edge-spaces.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -108,6 +109,7 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
+  spellMarkEdges(node);
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
 }
@@ -232,4 +234,5 @@ export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
+  characterReference: characterReferenceHandler,
 };

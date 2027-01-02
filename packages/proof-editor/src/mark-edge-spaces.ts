@@ -1,6 +1,5 @@
 import type { Handle } from "mdast-util-to-markdown";
 import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
-import { hardBreakHandlers } from "./hard-break-before-html.js";
 
 interface TreeNode {
   type: string;
@@ -68,33 +67,26 @@ function pieces({ node, first, last }: Leaf): TreeNode[] {
   ];
 }
 
-function spellEdges(parent: TreeNode): TreeNode {
-  if (parent.children === undefined) return parent;
+export function spellMarkEdges(parent: TreeNode): void {
+  if (parent.children === undefined) return;
   const leaves: Leaf[] = [];
   collectLeaves(parent.children, [], leaves);
   for (let index = 0; index <= leaves.length; index++) markEdges(leaves[index - 1], leaves[index]);
 
   const spelled = new Map<TreeNode, TreeNode[]>();
+  const changed = new Set<TreeNode>();
   for (const leaf of leaves) {
-    const endsLink = parent.type === "link" && leaf === leaves.at(-1) && textOf(leaf) !== "";
-    if (leaf.first || leaf.last || endsLink) spelled.set(leaf.node, pieces(leaf));
+    const endsLink =
+      parent.type === "link" && leaf === leaves.at(-1) && isSpace(textOf(leaf).slice(-1));
+    if (leaf.first || leaf.last || endsLink) {
+      spelled.set(leaf.node, pieces(leaf));
+      changed.add(leaf.runs.at(-1) ?? parent);
+    } else spellMarkEdges(leaf.node);
   }
-  const rebuild = (node: TreeNode): TreeNode[] => {
-    const replaced = spelled.get(node);
-    if (replaced !== undefined) return replaced;
-    if (!DELIMITED_BY_RUNS.has(node.type)) return [spellEdges(node)];
-    return [{ ...node, children: node.children?.flatMap(rebuild) }];
-  };
-  return { ...parent, children: parent.children.flatMap(rebuild) };
+  for (const node of changed)
+    node.children = node.children?.flatMap((child) => spelled.get(child) ?? [child]);
 }
 
-const rootHandler: Handle = (node, parent, state, info) =>
-  hardBreakHandlers.root(spellEdges(node), parent, state, info);
+const referenceHandler: Handle = (node: TreeNode) => `&#${String(node.value).codePointAt(0)};`;
 
-const referenceHandler: Handle = (node: TreeNode) =>
-  `&#${String(node.value).codePointAt(0)};`;
-
-export const markEdgeSpaceHandlers = {
-  root: rootHandler,
-  characterReference: Object.assign(referenceHandler, { peek: () => "&" }),
-};
+export const characterReferenceHandler = Object.assign(referenceHandler, { peek: () => "&" });
