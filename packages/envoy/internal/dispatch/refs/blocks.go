@@ -2412,7 +2412,7 @@ func blockFirstVersion(alias, artifact, block string) string {
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + version + ` - 1
+		select 1 from ` + store.RowByKeys(`document_indexed_versions`, `i`, store.Key{Column: `artifact_id`, Value: artifact}, store.Key{Column: `version`, Value: version + ` - 1`}) + `
 	))`
 }
 
@@ -2691,8 +2691,8 @@ func writeStatedBlock(alias string) string {
 // version known to hold a block that version deleted, which is the version a removed block's own
 // node belongs to (RemovedBlockNode) and the version a lens on it names it at (pinnedParentSQL).
 func indexedBelowSQL(artifact, version string) string {
-	return `(select max(indexed.version) from document_indexed_versions indexed
-		where indexed.artifact_id = ` + artifact + ` and indexed.version < ` + version + `)`
+	return `(select max(indexed.version) from (select (` + version + `)::integer as version offset 0) deleted_at
+		join document_indexed_versions indexed on indexed.artifact_id = ` + artifact + ` and indexed.version < deleted_at.version)`
 }
 
 // uniqueBlocks keeps the nodes of blocks (versionNodes.node), in order: the first block of each
