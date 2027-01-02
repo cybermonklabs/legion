@@ -655,7 +655,6 @@ approval question in their Dispatch Inbox.
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
 reads that event back by the number in the envelope's `event_id` (`dispatch-<id>`).
 It reads an issue event on the issue feed named by the message's subject.
-This includes a watched foreign issue's event that can invalidate the delivery rank decision.
 It reads a project update on Dispatch's global event log, which includes events of every owner.
 The daemon applies the stored event, not the delivered payload.
 A rank cue's `processed_events` id is `rank:<project>:dispatch-<n>`, where `<project>` is the daemon's own project.
@@ -2538,7 +2537,7 @@ steps before every other step, for its read-back
 - `read the Dispatch event back`: Dispatch did not answer, returned a non-2xx status or redirect,
   or returned an invalid event page.
   An empty global-log page also fails the read: it cannot establish whether a project update exists beyond the safe horizon.
-  An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
+  An empty issue-feed page confirms a miss instead.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
 

@@ -178,16 +178,32 @@ func TestAHiddenSourceEndsNoWorkOfAnotherProjectOnTheSameDatabase(t *testing.T) 
 
 func TestTheHourlyPassEndsTheWorkForASourceThatBecameHidden(t *testing.T) {
 	t.Parallel()
-	r := newHiddenSourceRig(t)
-	r.shown.Store(&sourceHidden)
-	queue := r.daemonOf(t, "LEGION")
-	queue.mu.Lock()
-	read := queue.room
-	queue.mu.Unlock()
-	if err := queue.readRoster(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name  string
+		ended bool
+	}{
+		{"the launch runs", false},
+		{"the launch ended, and nothing proved the end of its child processes", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHiddenSourceRig(t)
+			if row.ended {
+				if _, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`, r.launch.BindingID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.shown.Store(&sourceHidden)
+			queue := r.daemonOf(t, "LEGION")
+			queue.mu.Lock()
+			read := queue.room
+			queue.mu.Unlock()
+			if err := queue.readRoster(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			testwait.ReceiveWithin(t, taskCutoverObservation, "the hourly pass's read of the hidden source",
+				"no wake tells the daemon that a source became hidden, so the pass must read each source that its work is for", read)
+			r.assertEnded(t, "the hourly pass read the hidden source", true)
+		})
 	}
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the hourly pass's read of the hidden source",
-		"no wake tells the daemon that a source became hidden, so the pass must read each source that its work is for", read)
-	r.assertEnded(t, "the hourly pass read the hidden source", true)
 }

@@ -466,11 +466,8 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	return nil
 }
 
-// endHiddenSourceTasks ends this project's work for another project's issue that Dispatch does not show, as
-// the close of its grant would. The grant and the session stay, so the task starts again once Dispatch shows
-// the source. The database can also hold launches for the source that another project's daemon runs.
 func (w *workflowRuntime) endHiddenSourceTasks(ctx context.Context, source string) error {
-	launches, err := w.bootStore.ActiveTaskLaunches(ctx, source)
+	launches, err := w.bootStore.TaskSourceLaunches(ctx, source)
 	if err != nil {
 		return err
 	}

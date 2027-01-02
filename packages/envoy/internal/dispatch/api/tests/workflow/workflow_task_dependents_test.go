@@ -127,6 +127,11 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	original, containing, other := tour.Issue(t).Key, tour.Issue(t).Key, tour.Issue(t).Key
+	project := core.LegionProjectOfForTest(original)
+	source := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: original}, Daemon: testserver.OutageByItsDaemon(t, tour, project, nil).As}
+	source.SetPlan(t, apitest.GraphTask("work"))
+	testserver.SetDefaultRepository(t, tour.Handler, project, "acme/source")
+	holder := takeForAnotherProject(t, source, "work").Issue.Key
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
 	apitest.WantStatus(t, "the original project does not read the containing issue",
 		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
@@ -164,7 +169,7 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := testserver.DependencyEventAfter(t, tour, containing, delivery.FinalizedEventType, after)
-	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: core.LegionProjectOfForTest(original)})
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: project, holder: core.LegionProjectOfForTest(holder)})
 }
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {

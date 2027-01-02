@@ -18,6 +18,20 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+type outsideGrant struct {
+	testserver.TaskWorkflowRig
+	team, attempt string
+}
+
+func takeForAnotherProject(t *testing.T, source testserver.TaskWorkflowRig, task string) outsideGrant {
+	t.Helper()
+	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task+" for an issue of another project",
+		source.Call(t, http.MethodPost, "/tasks/"+task+"/take", holder.Daemon,
+			apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.Revision(t, task), "acme/source", "implementer")), http.StatusOK))
+	return outsideGrant{holder, team, taken.Attempt}
+}
+
 // A daemon that holds a task for another project's issue reads nothing of that project on the bus, so
 // each event of the source that can end or change the grant must wake the holder's own issue. Where
 // the source turned private the holder is told too, by a wake that names only the holder's issue.
@@ -40,19 +54,7 @@ func TestEachChangeOfAnOutsideSourceWakesTheIssueThatHoldsItsTask(t *testing.T) 
 			testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 			client := testserver.RunTaskDependencyOutbox(t, tour)
 
-			type grant struct {
-				testserver.TaskWorkflowRig
-				team, attempt string
-			}
-			take := func(task string) grant {
-				t.Helper()
-				holder, team := testserver.ActiveTaskTeam(t, tour)
-				taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task+" for an issue of another project",
-					source.Call(t, http.MethodPost, "/tasks/"+task+"/take", holder.Daemon,
-						apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.Revision(t, task), "acme/source", "implementer")), http.StatusOK))
-				return grant{holder, team, taken.Attempt}
-			}
-			requireWoken := func(event int64, own bool, holders ...grant) {
+			requireWoken := func(event int64, own bool, holders ...outsideGrant) {
 				t.Helper()
 				woken := map[string]string{}
 				if own {
@@ -95,7 +97,9 @@ func TestEachChangeOfAnOutsideSourceWakesTheIssueThatHoldsItsTask(t *testing.T) 
 				return released.ID, testserver.DependencyEventAfter(t, tour, source.Issue.Key, report.TaskChangedEvent, before)
 			}
 
-			ofDropped, ofClosed, ofFreed := take("dropped"), take("closed"), take("freed")
+			ofDropped := takeForAnotherProject(t, source, "dropped")
+			ofClosed := takeForAnotherProject(t, source, "closed")
+			ofFreed := takeForAnotherProject(t, source, "freed")
 			id, stopped := release("freed", "close", ofFreed.Daemon, map[string]any{"team_run": ofFreed.team, "attempt": ofFreed.attempt})
 			requireWoken(stopped, false, ofDropped, ofClosed, ofFreed)
 			_, opened := release("freed", "open", ofFreed.Daemon, map[string]any{"team_run": ofFreed.team, "release_id": id, "ended": []any{}})
@@ -126,9 +130,7 @@ func TestAStopFromAboveAndASettledCheckWakeTheIssueThatHoldsATask(t *testing.T) 
 	tour, project := source.RouteTour, core.LegionProjectOfForTest(source.Issue.Key)
 	source.SetPlan(t, apitest.GraphTask("work"))
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
-	holder, team := testserver.ActiveTaskTeam(t, tour)
-	apitest.WantStatus(t, "take the source's task for an issue of another project", source.Call(t, http.MethodPost, "/tasks/work/take", holder.Daemon,
-		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusOK)
+	holder := takeForAnotherProject(t, source, "work")
 	parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the source's parent",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": "The parent of the work", "labels": []string{"legion"}, "force": true,
@@ -147,4 +149,39 @@ func TestAStopFromAboveAndASettledCheckWakeTheIssueThatHoldsATask(t *testing.T) 
 	apitest.SetIssueStatus(t, source.Handler, parent.Key, "backlog")
 	stop := testserver.DependencyEventAfter(t, tour, source.Issue.Key, contracts.DispatchIssueStopped, before)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), stop, woken)
+}
+
+// The wake that an issue gets by an event of its blocker goes on that issue's own subject, which the daemon
+// of a holder in another project does not read. A task of the blocker is no task of the blocked issue, also
+// where both have the same key.
+func TestABlockersEventWakesTheIssueThatHoldsATaskOfTheBlockedIssue(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	tour, project := source.RouteTour, core.LegionProjectOfForTest(source.Issue.Key)
+	source.SetPlan(t, apitest.GraphTask("held"), apitest.GraphTask("work"))
+	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
+	blocker := testserver.TaskWorkflowRig{RouteTour: tour, Issue: tour.Issue(t)}
+	hidden := core.LegionProjectOfForTest(blocker.Issue.Key)
+	blocker.Daemon = testserver.OutageByItsDaemon(t, tour, hidden, nil).As
+	blocker.SetPlan(t, apitest.GraphTask("work"))
+
+	holder, former := takeForAnotherProject(t, source, "held"), takeForAnotherProject(t, source, "work")
+	closed := apitest.DecodeBody[struct {
+		ID string `json:"release_id"`
+	}](t, apitest.WantStatus(t, "close the grant of the former holder", source.Call(t, http.MethodPost, "/tasks/work/release/close", former.Daemon,
+		map[string]any{"team_run": former.team, "attempt": former.attempt}), http.StatusOK))
+	apitest.WantStatus(t, "give the task of the former holder back", source.Call(t, http.MethodPost, "/tasks/work/release/open", former.Daemon,
+		map[string]any{"team_run": former.team, "release_id": closed.ID, "ended": []any{}}), http.StatusOK)
+	apitest.ChangeIssue(t, source.Handler, source.Issue.Key, map[string]any{"needs_add": []string{blocker.Issue.Key}}, "alice")
+	makeSightProjectPrivate(t, tour, hidden)
+	apitest.WantStatus(t, "the holder's daemon reads the blocker", blocker.Call(t, http.MethodGet, "/workflow", holder.Daemon, nil), http.StatusNotFound)
+	client := testserver.RunTaskDependencyOutbox(t, tour)
+
+	before := apitest.EventHead(t, tour.Database)
+	blocker.Take(t, "work", uuid.NewString())
+	changed := testserver.DependencyEventAfter(t, tour, blocker.Issue.Key, report.TaskChangedEvent, before)
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), changed, map[string]string{
+		source.Issue.Key: project,
+		holder.Issue.Key: core.LegionProjectOfForTest(holder.Issue.Key),
+	})
 }

@@ -1594,8 +1594,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
-	var dependentIssues map[string][]taskDependentIssue
-	var grantTargets, joinedTargets map[int64][]taskDependentIssue
+	var grantTargets map[int64][]taskDependentIssue
+	dependentTargets := make(map[int64][]taskDependentIssue)
 	var dependencyErr error
 	db := deps.queryer()
 	if err := deps.lanes.statement(func() error {
@@ -1604,15 +1604,33 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if err != nil {
 			return err
 		}
+		var dependentIssues map[string][]taskDependentIssue
 		if len(dependencySources) != 0 {
 			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, db, slices.Sorted(maps.Keys(dependencySources)),
 				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
 		}
-		if dependencyErr == nil && len(sourceEvents) != 0 {
-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, sourceEvents)
-		}
+		var joinedTargets map[int64][]taskDependentIssue
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, db, finalized)
+		}
+		for _, event := range resolvable {
+			source, dependents, own := taskDependencySource(event.event, event.record)
+			if !dependents {
+				continue
+			}
+			id := event.event.ID
+			for _, target := range slices.Concat(dependentIssues[source], joinedTargets[id]) {
+				if target.issue == source && !own {
+					continue
+				}
+				dependentTargets[id] = append(dependentTargets[id], target)
+				if target.issue != source {
+					sourceEvents = append(sourceEvents, taskSourceEvent{id: id, source: target.issue})
+				}
+			}
+		}
+		if dependencyErr == nil && len(sourceEvents) != 0 {
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, sourceEvents)
 		}
 		notices.hideOrigins(ctx, deps)
 		return nil
@@ -1621,21 +1639,12 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
-		source, wakes := taskHolderSource(event.event, event.record)
+		_, wakes := taskHolderSource(event.event, event.record)
 		if wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
-				targets := slices.Clone(grantTargets[event.event.ID])
-				if _, dependents, own := taskDependencySource(event.event, event.record); dependents {
-					for _, target := range dependentIssues[source] {
-						if target.issue != source || own {
-							targets = append(targets, target)
-						}
-					}
-				}
-				targets = append(targets, joinedTargets[event.event.ID]...)
-				for _, target := range targets {
+				for _, target := range slices.Concat(grantTargets[event.event.ID], dependentTargets[event.event.ID]) {
 					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
@@ -1699,8 +1708,9 @@ type taskDependentIssue struct {
 	issue   string
 }
 
-// taskSourceEvent is an event of the issue source that changes its tasks (taskHolderSource). A plan
-// record has no issue of its own, so the source stands beside its id.
+// taskSourceEvent is an event that changes the tasks of the issue source (taskHolderSource). The event can
+// be of another issue that wakes source, and a plan record has no issue of its own, so the source stands
+// beside its id.
 type taskSourceEvent struct {
 	id     int64
 	source string
@@ -1715,6 +1725,10 @@ type taskSourceEvent struct {
 // and a change of a task wakes each open issue that has held it, since a release takes the holder out
 // of the slot before the event is sent. A private source wakes them too: the wake names the team's
 // issue and no other.
+//
+// An event of another issue that wakes the source (readTaskDependentIssues, readTaskJoinedWakeTargets) wakes
+// the source's current holders in other projects too, since the source's own wake goes to its own project.
+// It changes no task of the source, also where both issues have a task of the same key.
 //
 // The slot is read when the event is sent. A holder that another plan took out of it in the seconds
 // before is not found. Its daemon, if it still runs the task, learns of the event at its next hourly
@@ -1735,7 +1749,8 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, events []ta
 		join issues source on source.key = changed.source
 		join workflow_task_slots s on s.issue_key = source.key
 		cross join lateral (
-			select e.type = $3 and coalesce(e.payload->>'task' in (s.task_key, s.task_id), false) as task
+			select e.type = $3 and e.issue_key = source.key
+				and coalesce(e.payload->>'task' in (s.task_key, s.task_id), false) as task
 		) changes
 		cross join lateral (
 			select a.id, a.task->>'team_issue' as team_issue, a.team_project

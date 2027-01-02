@@ -10,8 +10,7 @@ import (
 
 // StopReachedEventType is the Dispatch event that tells this daemon a stop of another project's
 // issue reached one of its own. Dispatch writes it on the **recipient's** issue, so its key is of
-// this daemon's project and it arrives on the local path rather than through the foreign-issue
-// reader, which is a ranking watch and must not decide whether a stop is delivered.
+// this daemon's project and it arrives on the local path.
 //
 // The literal is spelled here because the daemon cannot import the producer's constant:
 // `contracts.DispatchIssueStopped` lives under `github.com/sjawhar/envoy/internal`, which Go's

@@ -377,7 +377,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
   It does not look for messages that the stream lost.
   Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
-  An attempt to open that consumer that fails can have made it all the same, so the next one that succeeds has the roster read too.
   That read repairs the state of issues; a wake report, a stored notice or a hand-off that the stream lost stays lost.
   It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
   What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
@@ -396,9 +395,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where it needs news of one, Dispatch sends that on the daemon's own subjects.
   A changed rank order stands on the `project.updated` of each project that it moves.
   An event that can end, stop or ready a task which a team of this project holds for another project's issue wakes the team's own issue.
+  So does an event of an issue that this other issue waits on.
   That wake names no source, so the daemon reads again each source that it tracks for the team, and each that Dispatch lists for it (`discoverOutsideGrants`, `internal/daemon/task_reconcile.go`).
   Dispatch's list leaves out a grant that was released or replaced, and a source that the daemon may not see. A closed grant stays in it.
-  No wake comes when a source becomes hidden, so the hourly pass also reads each source that an open launch of this project is for (`readRoster`).
+  No wake comes when a source becomes hidden, so the hourly pass also reads each source that a launch of this project is for, until the end of the launch and of its child processes is recorded (`readRoster`).
   A source's read that Dispatch answers with `ISSUE_NOT_FOUND` ends this project's work for it as the close of its grant does, and keeps the session (`endHiddenSourceTasks`); no other failed read ends anything.
 
 - The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.

@@ -1522,7 +1522,6 @@ func taskIssueHint(project, subject string, data []byte) (IssueHint, bool, error
 	return hint, true, err
 }
 
-// rereadEventTypes are the events of an issue at which the daemon reads the whole issue again.
 var rereadEventTypes = []string{report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed",
 	"issue.pull_request_attribution_changed", PullRequestFinalizedEventType}
 

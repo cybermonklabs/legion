@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch wakes an issue that holds a task for another project's issue also when an event of a third issue wakes that other issue.
+  - Such an event is of a blocker, of a child, of an issue that has a task which the other issue's plan needs, or of a merge that carried the other issue's pull request. Only the other issue was woken, on its own project's subjects.
+  - The wake names the holder's own issue, and neither of the two others.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-7181

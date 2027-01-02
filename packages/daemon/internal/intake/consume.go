@@ -346,7 +346,6 @@ func consumerDeleteSubject(name string) string {
 	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
-// ownProjectConsumers are the daemon's consumers, with each Dispatch filter held to the project.
 func ownProjectConsumers(project string) ([]natsgrant.DaemonConsumer, error) {
 	rows, err := natsgrant.DaemonConsumers(project)
 	for i := range rows {
