@@ -310,7 +310,7 @@ merge_window_readiness_check_runs observation | the newest report of each check 
 merge_window_readiness_policy_fences observation | each set of branch rules of a repository as GitHub last reported it, and when Dispatch stored that
 merge_window_reconcile_attempts duty | when the merge window last turned to each repository, so that each gets its turn
 merge_window_repairs duty | the pull requests whose merge facts have to be read again, and why
-merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
+merge_window_repositories observation | what the merge window last read of a repository: the branch and the commit that it followed so far, and the rules of that branch for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
 message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into comment_block_refs
@@ -488,7 +488,7 @@ workflow_task_import_continuations event | each older start of an agent that wen
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
 workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
-workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness, and of the default branch of each repository outside the merge window where it settles a joined delivery
+workflow_task_readiness_base_tips observation | the newest commit of a branch that Dispatch knows, and the last push to it: of each branch in the repositories that it watches for readiness or that the merge window reads, and of the default branch of each other repository where it settles a joined delivery. The commit is null while Dispatch does not know it
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
 workflow_task_return_refusals event | each refused request to return a task when no attempt can hold its saved answer | nearest workflow_task_take_requests: it requires an attempt to exist
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt

@@ -205,11 +205,11 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			}
 		}
 	}
-	base := g.base
-	bases := map[string]string{"main": base}
+	branch, base := g.branch, g.base
+	bases := map[string]string{branch: base}
 	branches := make(map[string]int, len(g.pulls))
 	for _, p := range g.pulls {
-		if first := branches[p.HeadRef]; p.HeadRef != "" && p.HeadRef != "main" && !p.Cross && (first == 0 || p.Number < first) {
+		if first := branches[p.HeadRef]; p.HeadRef != "" && p.HeadRef != branch && !p.Cross && (first == 0 || p.Number < first) {
 			branches[p.HeadRef] = p.Number
 			bases[p.HeadRef] = p.Head
 		}
@@ -249,12 +249,12 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			and h.repo=f.repo and h.number=f.number and h.head_sha=$3 and h.base_ref=$4 and h.state='open'`,
 			Repo, p.Number, o.Head, o.BaseRef, o)
 		settled := o.Conflict == mergewindow.MergeableConflicting || o.Review == "REVIEW_REQUIRED" ||
-			o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
+			o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != branch
 		complete = complete && tag.RowsAffected() == 1 && o.Base != "" && o.Review != "" && o.Conflict != "" &&
 			(settled || o.HeadChecks != nil && (o.Conflict != mergewindow.MergeableYes || o.MergeChecks != nil))
 	}
 	if complete {
-		h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2 where repo=$1 and base_sha=$3
+		h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2 where repo=$1 and followed_commit=$3
 			and (select count(*) from pull_request_heads where repo=$1 and state='open')=$4
 			and not exists (
 				select from pull_request_heads h left join pull_request_window_facts f on f.repo=h.repo and f.number=h.number
