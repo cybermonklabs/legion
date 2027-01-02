@@ -133,6 +133,9 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
 	}
 	defer rows.Close()
 	w.mergeInclusions = make(map[MergeInclusion]bool)
+	for _, key := range keys {
+		w.mergeInclusions[key] = true
+	}
 	for rows.Next() {
 		var key MergeInclusion
 		var included bool
