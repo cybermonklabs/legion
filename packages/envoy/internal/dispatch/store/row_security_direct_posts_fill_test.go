@@ -125,99 +125,112 @@ func setKeyFillSteps(t *testing.T, database *Store, begun []string, next int, en
 		on conflict (table_name) do update set started_at = now(), done_at = now()`, ended)
 }
 
-// TestNoUpgradeLeavesAPostMoreOpenThanItsMessage: the release before walks over the comments ahead of the messages, so the
-// release of the direct posts can arrive after the one walk and before the other. Its file runs here on each state of both,
-// and the messages become comments after that. Each has a failed attempt whose author nobody knows: its text is for readers
-// of every project alone.
+func TestNoUpgradeBeforeTheCommentsLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
+	t.Parallel()
+	requireNoPostMoreOpenThanItsMessage(t, nil, nil)
+}
+
+func TestNoUpgradeAmidTheCommentsLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
+	t.Parallel()
+	requireNoPostMoreOpenThanItsMessage(t, stepsOfThePosts(), nil)
+}
+
+func TestNoUpgradeAfterTheCommentsLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
+	t.Parallel()
+	requireNoPostMoreOpenThanItsMessage(t, nil, stepsOfThePosts())
+}
+
+func stepsOfThePosts() []string { return append(withErrorSteps("comment_deliveries"), "comments") }
+
+// requireNoPostMoreOpenThanItsMessage: the release before walks over the comments ahead of the messages, so the release of
+// the direct posts can arrive after the one walk and before the other. Its file runs here with the steps of the comments
+// that have begun and ended, on each state of the messages, and the messages become comments after that. Each has a failed
+// attempt whose author nobody knows: its text is for readers of every project alone.
 //
 // A server of the release before is still there when the file has run. Past the comments it would end the steps for their
 // deliveries first, so the file has to pause the fill wherever it begins a step again.
-func TestNoUpgradeLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
-	t.Parallel()
-	type progress struct {
+func requireNoPostMoreOpenThanItsMessage(t *testing.T, begun, ended []string) {
+	t.Helper()
+	attempts := withErrorSteps("message_deliveries")
+	for _, messages := range []struct {
 		name         string
 		begun, ended []string
-	}
-	posts := append(withErrorSteps("comment_deliveries"), "comments")
-	attempts := withErrorSteps("message_deliveries")
-	for _, comments := range []progress{{name: "not begun"}, {name: "past the post", begun: posts}, {name: "ended", ended: posts}} {
-		for _, messages := range []progress{
-			{name: "not begun"},
-			{name: "before the message", begun: append([]string{"messages"}, attempts...)},
-			{name: "ended but for the attempts", begun: attempts, ended: []string{"messages"}},
-			{name: "ended", ended: append([]string{"messages"}, attempts...)},
-		} {
-			for _, stored := range []bool{false, true} {
-				t.Run("comments "+comments.name+"/messages "+messages.name+"/stored "+strconv.FormatBool(stored), func(t *testing.T) {
-					t.Parallel()
-					database, request := openDirectPostStore(t)
-					changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIROTHER', 'direct other', 'alice', 'private', 'alice')`)
-					id := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, database.Pool, nil, "messages")
-					failAttempt(t, database, id, "")
-					if slices.Contains(messages.ended, "message_deliveries") {
-						changeRow(t, database, `update message_deliveries set copied_project_keys = copied_project_keys || '{*}'`)
+	}{
+		{name: "not begun"},
+		{name: "before the message", begun: append([]string{"messages"}, attempts...)},
+		{name: "ended but for the attempts", begun: attempts, ended: []string{"messages"}},
+		{name: "ended", ended: append([]string{"messages"}, attempts...)},
+	} {
+		for _, stored := range []bool{false, true} {
+			t.Run("messages "+messages.name+"/stored "+strconv.FormatBool(stored), func(t *testing.T) {
+				t.Parallel()
+				database, request := openDirectPostStore(t)
+				changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIROTHER', 'direct other', 'alice', 'private', 'alice')`)
+				id := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, database.Pool, nil, "messages")
+				failAttempt(t, database, id, "")
+				if slices.Contains(messages.ended, "message_deliveries") {
+					changeRow(t, database, `update message_deliveries set copied_project_keys = copied_project_keys || '{*}'`)
+				}
+				if !slices.Contains(messages.ended, "messages") {
+					for _, table := range []string{"messages", "message_deliveries"} {
+						storeWithoutKeys(t, database, `update `+table+` set project_key = null, owner = null, parties = null, target_project_keys = null`)
 					}
-					if !slices.Contains(messages.ended, "messages") {
-						for _, table := range []string{"messages", "message_deliveries"} {
-							storeWithoutKeys(t, database, `update `+table+` set project_key = null, owner = null, parties = null, target_project_keys = null`)
-						}
-					}
-					if stored {
-						for _, statement := range copyAllMessagesForTest {
-							storeWithoutKeys(t, database, statement)
-						}
-					}
-					changeRow(t, database, `delete from key_fills`)
-					setKeyFillSteps(t, database, comments.begun, 1, comments.ended)
-					setKeyFillSteps(t, database, messages.begun, 0, messages.ended)
-
-					changeRow(t, database, directPostMigration(t, "direct_posts_fill"))
-					again := len(comments.begun)+len(comments.ended) != 0 && (stored || len(messages.ended) != len(attempts)+1)
-					contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(again))
-					if again {
-						if err := database.FillKeysInBackground(t.Context(), discardLog, clock.Real(), func(float64, int64, time.Duration, int64) time.Duration { return 0 }); !errors.Is(err, ErrKeyFillPaused) {
-							t.Errorf("a server that goes on with the fill after the file gets %v, want the pause", err)
-						}
-						changeRow(t, database, unpauseKeyFill)
-					}
+				}
+				if stored {
 					for _, statement := range copyAllMessagesForTest {
-						changeRow(t, database, statement)
+						storeWithoutKeys(t, database, statement)
 					}
-					if done, err := CopyMovedPostWriters(t.Context(), database.Pool); err != nil || !done.Whole {
-						t.Fatalf("the pass did %+v (%v), want nothing left", done, err)
-					}
-					ctx, stop := context.WithTimeout(testwait.Context(t), time.Minute)
-					defer stop()
-					if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-						t.Errorf("the fill does not end by itself: %v", err)
-					}
-					if left, err := keyFillsLeft(t.Context(), database.Pool); err != nil || len(left) != 0 {
-						t.Errorf("the fill lacks %q (%v), want nothing", left, err)
-					}
+				}
+				changeRow(t, database, `delete from key_fills`)
+				setKeyFillSteps(t, database, begun, 1, ended)
+				setKeyFillSteps(t, database, messages.begun, 0, messages.ended)
 
-					for _, reader := range []struct {
-						name          string
-						viewer        Viewer
-						post, attempt bool
+				changeRow(t, database, directPostMigration(t, "direct_posts_fill"))
+				again := len(begun)+len(ended) != 0 && (stored || len(messages.ended) != len(attempts)+1)
+				contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(again))
+				if again {
+					if err := database.FillKeysInBackground(t.Context(), discardLog, clock.Real(), func(float64, int64, time.Duration, int64) time.Duration { return 0 }); !errors.Is(err, ErrKeyFillPaused) {
+						t.Errorf("a server that goes on with the fill after the file gets %v, want the pause", err)
+					}
+					changeRow(t, database, unpauseKeyFill)
+				}
+				for _, statement := range copyAllMessagesForTest {
+					changeRow(t, database, statement)
+				}
+				if done, err := CopyMovedPostWriters(t.Context(), database.Pool); err != nil || !done.Whole {
+					t.Fatalf("the pass did %+v (%v), want nothing left", done, err)
+				}
+				ctx, stop := context.WithTimeout(testwait.Context(t), time.Minute)
+				defer stop()
+				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+					t.Errorf("the fill does not end by itself: %v", err)
+				}
+				if left, err := keyFillsLeft(t.Context(), database.Pool); err != nil || len(left) != 0 {
+					t.Errorf("the fill lacks %q (%v), want nothing", left, err)
+				}
+
+				for _, reader := range []struct {
+					name          string
+					viewer        Viewer
+					post, attempt bool
+				}{
+					{"an outsider", Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, false, false},
+					{"a member of the private project", Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, true, false},
+					{"a reader of every project", readerOfEveryProject(t, database), true, true},
+				} {
+					for _, row := range []struct {
+						table, column string
+						reads         bool
 					}{
-						{"an outsider", Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, false, false},
-						{"a member of the private project", Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, true, false},
-						{"a reader of every project", readerOfEveryProject(t, database), true, true},
+						{"messages", "id", reader.post}, {"comments", "id", reader.post},
+						{"message_deliveries", "message_id", reader.attempt}, {"comment_deliveries", "comment_id", reader.attempt},
 					} {
-						for _, row := range []struct {
-							table, column string
-							reads         bool
-						}{
-							{"messages", "id", reader.post}, {"comments", "id", reader.post},
-							{"message_deliveries", "message_id", reader.attempt}, {"comment_deliveries", "comment_id", reader.attempt},
-						} {
-							if reads := readsRow(t, request, reader.viewer, row.table, row.column+" = $1::uuid", id); reads != row.reads {
-								t.Errorf("%s reads the row of %s %t, want %t", reader.name, row.table, reads, row.reads)
-							}
+						if reads := readsRow(t, request, reader.viewer, row.table, row.column+" = $1::uuid", id); reads != row.reads {
+							t.Errorf("%s reads the row of %s %t, want %t", reader.name, row.table, reads, row.reads)
 						}
 					}
-				})
-			}
+				}
+			})
 		}
 	}
 }

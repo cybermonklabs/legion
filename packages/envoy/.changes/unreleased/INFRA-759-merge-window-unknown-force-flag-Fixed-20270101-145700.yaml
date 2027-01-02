@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge window now reads a push whose envelope carries no GitHub body and a force flag other
+  than true or false as a push that names no flag. Where the push changes the tip of a branch, the
+  window records an uncertain move of that branch; where it creates or deletes the branch, a
+  confirmed move, as before. Before, it read a changed tip of such a push as an ordinary push and
+  recorded no move. A push marker already dropped such a flag. The listener writes the flag only as
+  true or false, so another value does not come from it.
+time: 2027-01-01T14:57:00Z
+custom:
+  Issue: INFRA-759

@@ -69,6 +69,15 @@ func WrittenIssueKeysIn(word string) []WrittenKeyAt {
 	return keys
 }
 
+// WrittenKeyProjectsSQL is a subquery of the projects, in upper case, that the SQL text expression words names as a
+// written key: one row for each cut of words into a project and a number, as WrittenIssueKey and CompactIssueKeys
+// read it, whether or not the project stands.
+func WrittenKeyProjectsSQL(words string) string {
+	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
+	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at) where ` + number + ` ~ '^` + WrittenKeyGapShape + `*` +
+		WrittenNumberShape + `$' and ` + number + ` ~ '[1-9]' and ` + project + ` ~ '^` + WrittenProjectShape + `$')`
+}
+
 func writtenKey(project, digits string) (string, bool) {
 	number, err := strconv.Atoi(digits)
 	if err != nil || number == 0 {
