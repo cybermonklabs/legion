@@ -1839,10 +1839,11 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
-// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that
+// the request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
+// before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.turnPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1859,10 +1860,18 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	return tx, err
 }
 
+func (s *Server) turnPool(ctx context.Context) (*store.Pool, error) {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
+		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	}
+	return held.Pool, nil
+}
+
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.turnPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1876,7 +1885,7 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 func (s *Server) BeginInTurnAt(
 	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.turnPool(ctx)
 	if err != nil {
 		return nil, err
 	}
