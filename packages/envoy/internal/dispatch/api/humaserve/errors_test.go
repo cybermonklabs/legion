@@ -144,7 +144,7 @@ func TestATypedHandlersErrorAnswersAsItsOwnWriterDoes(t *testing.T) {
 func TestATypedRefusalNamesItsInputInAProblem(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}}
-	refusal := core.InputErrorf("color", apicode.InvalidInput, "color is red or blue")
+	refusal := core.InputErrorf("color", apicode.InvalidQuery, "color is red or blue")
 	for _, served := range []struct {
 		name, path string
 		mount      *core.Mount

@@ -77,7 +77,7 @@ func TestANodeListPagesPastTheNodesThatItsReaderMayNotSee(t *testing.T) {
 
 		lens := rig.Invoke(rig.Paragraph, graphstore.LensKindPreMortem, "alice", map[string]any{"findings": []string{fmt.Sprintf("Finding %d", index)}})
 		lenses[index] = node{graphstore.KindLens, lens.ID}
-		findings[index] = node{refs.BlockNodeKind, strings.TrimPrefix(lens.Findings[0].Address, "dispatch://")}
+		findings[index] = node{refs.BlockNodeKind, strings.Replace(strings.TrimPrefix(lens.Findings[0].Address, "dispatch://"), "#b-", "#", 1)}
 		risked := rig.Post("/risks", map[string]any{
 			"lens": lens.Address, "heading": fmt.Sprintf("Risk %d", index), "early_warning": "Errors climb.", "prevention": "Keep a replica.",
 		}, "alice")

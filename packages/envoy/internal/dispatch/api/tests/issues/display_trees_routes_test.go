@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -43,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -117,6 +119,15 @@ func nameTreeTarget(holder map[string]any) bool {
 	return !gone && !bare
 }
 
+func listedTitleTree(holder map[string]any) bool {
+	_, bare := apitest.TargetNamesWithoutATree[apitest.MemberString(holder, "kind")]
+	return !bare && apitest.MemberString(holder, "state") != graphstore.StateGone
+}
+
+func blockOfNodeMode(above, _ map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(apitest.MemberString(above, "kind"))
+}
+
 var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.Comment{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the comment lists and threads, one comment, the inbox, the event logs", Only: nil},
 	{
@@ -177,7 +188,25 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
-	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
+	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes", Only: nil},
+	{Row: nodes.Node{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/nodes", Only: listedTitleTree},
+	{Row: nodes.Constraint{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Constraint{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Constraint{}, Field: "Measurement", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Constraint{}, Field: "Value", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Constraint{}, Field: "TakenWhere", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.LensKind{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Lens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.LensFinding{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Risk{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Risk{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Risk{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Finding{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Decision{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Decision{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Decision{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Reading{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: nodes.Block{}, Field: "Text", Form: apitest.TreeSibling, Mode: blockOfNodeMode, Reads: "GET /api/v2/nodes", Only: nil},
 	{Row: displaymodel.SearchResult{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the search reads", Only: nil},
 	{Row: displaymodel.WriteSuggestion{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the related reads", Only: nil},
 	{Row: issues.ConstraintReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
@@ -227,6 +256,7 @@ const (
 	plainFixedWord    = "it is one word of a fixed set"
 	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
 	plainUndrawn      = "no page draws it as Markdown"
+	plainQuestion     = "the question of an entry is its text, and text_tree draws it"
 )
 
 var plainTextFields = []plainTextField{
@@ -257,10 +287,12 @@ var plainTextFields = []plainTextField{
 	{model.MyReviewDocument{}, "Name", plainDocumentName},
 	{model.SearchArtifact{}, "Name", plainDocumentName},
 	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{nodes.Document{}, "Name", plainDocumentName},
 	{workflowstore.Milestone{}, "Name", "a milestone's name is plain text"},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
-	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+	{issues.DecisionEntryForTest{}, "Question", plainQuestion},
+	{nodes.Decision{}, "Question", plainQuestion},
 	{report.PlanTaskGuidance{}, "Skills", plainTaskGuidance},
 	{report.PlanTaskGuidance{}, "Docs", plainTaskGuidance},
 	{report.TaskSlot{}, "CancelReason", plainUndrawn},
@@ -279,6 +311,7 @@ var plainTextFields = []plainTextField{
 	{displaymodel.AskRewriteRead{}, "Reason", plainUndrawn},
 	{displaymodel.AskRewriteRead{}, "Instructions", plainUndrawn},
 	{issues.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
+	{nodes.Decision{}, "UncertaintyReason", plainUndrawn},
 	{graphkit.DefinitionRead{}, "Words", "the words as the person selected them"},
 	{graphkit.DefinitionAgent{}, "Question", plainUndrawn},
 	{graphkit.DefinitionAgent{}, "Answer", plainUndrawn},
