@@ -1,4 +1,5 @@
-import { hostRecord, type RecordView } from "./records";
+import { messageFor } from "../errors";
+import type { RecordView } from "./records";
 import {
   missingSince,
   type NativeSessionPayload,
@@ -6,7 +7,7 @@ import {
   type ReplacedSession,
   type SessionPath,
 } from "./records-native";
-import type { OpenRecord } from "./session-mail-host";
+import { openSavedLines, type SavedLines, type SavedLinesSetup } from "./saved-cards";
 import { leftBehindWords } from "./session-mail-words";
 
 const hasOpenMail = ({ path, connectedAt, owesNoLoss, answer }: ReplacedSession): boolean =>
@@ -46,28 +47,66 @@ export function newPathAnswer(
   return { pathAnswer, notices: [{ id, text: lost.join(" ") }] };
 }
 
-export function tellsPathLoss(host: {
-  readonly record: () => Promise<OpenRecord | undefined>;
-  readonly show: (text: string) => Promise<boolean>;
+export type OnPath = (session: string, path: SessionPath, place: number | null) => void;
+
+type PathAnswer = readonly [path: SessionPath, place: number | null];
+
+interface LossRecords {
+  readonly view: () => Promise<RecordView>;
+  readonly save: (answer: NativeSessionPayload) => Promise<void>;
+  readonly noticed: () => void;
   readonly failed: (error: unknown) => void;
-}): (path: SessionPath, place: number | null) => void {
-  let told: string | undefined;
-  let work: Promise<void> = Promise.resolve();
+}
+
+export function savesPathAnswers(host: LossRecords): (...answer: PathAnswer) => void {
+  let last: Promise<void> = Promise.resolve();
   const take = async (path: SessionPath, place: number | null): Promise<void> => {
-    const own = await host.record();
-    const read = await own?.records.read(own.binding);
-    if (own === undefined || read?.kind !== "found") return;
-    const answer = newPathAnswer(read.value, path, place);
+    const answer = newPathAnswer(await host.view(), path, place);
     if (answer === undefined) return;
-    const { pathAnswer, notices = [] } = answer;
-    const loss = JSON.stringify([own.binding.sessionId, pathAnswer]);
-    if (loss !== told) for (const { text } of notices) if (!(await host.show(text))) return;
-    told = loss;
-    const saved = hostRecord(own.binding, "native-session", { pathAnswer }, Date.now());
-    const write = await own.records.append(own.binding, [saved]);
-    if (write.kind === "unavailable") throw new Error(write.reason);
+    await host.save(answer);
+    if (answer.notices !== undefined) host.noticed();
   };
-  return (path, place) => {
-    work = work.then(() => take(path, place)).catch(host.failed);
+  return (...answer) => {
+    last = last.then(() => take(...answer)).catch(host.failed);
+  };
+}
+
+export interface RelayLosses {
+  readonly onPath: OnPath;
+  open(session: string, records: SavedLinesSetup & Pick<LossRecords, "save">): void;
+  close(): void;
+}
+
+export function createRelayLosses(): RelayLosses {
+  const early = new Map<string, readonly PathAnswer[]>();
+  let current:
+    | { readonly session: string; readonly take: OnPath; readonly lines: SavedLines }
+    | undefined;
+  const close = (): void => {
+    void current?.lines.close();
+    current = undefined;
+  };
+  const onPath: OnPath = (session, path, place) => {
+    if (current?.session === session) current.take(session, path, place);
+    else early.set(session, [...(early.get(session) ?? []), [path, place]]);
+  };
+  return {
+    onPath,
+    open(session, { save, ...setup }) {
+      close();
+      const lines = openSavedLines(setup);
+      const saves = savesPathAnswers({
+        view: setup.view,
+        save,
+        noticed: lines.showLosses,
+        failed: (error) => setup.log(`envoy: the sign-in's number was not saved: ${messageFor(error)}`),
+      });
+      current = { session, lines, take: (_session, path, place) => saves(path, place) };
+      lines.show();
+      lines.showLosses();
+      for (const answer of early.get(session) ?? []) saves(...answer);
+      early.delete(session);
+    },
+    close,
   };
 }

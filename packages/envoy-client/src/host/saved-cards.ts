@@ -18,23 +18,30 @@ import { daemonLines, HANDLED_ELSEWHERE } from "./session-mail-words";
 
 const AGAIN_MS = 5_000;
 
-export interface SavedCardsSetup {
+export interface SavedLinesSetup {
   readonly mail: () => Promise<OpenRecord & { readonly hold: StoreHold }>;
-  readonly harness: SessionMailHarness;
+  readonly harness: Pick<SessionMailHarness, "note">;
   readonly clock: NativeClock;
   readonly view: () => Promise<RecordView>;
-  readonly isWaiting: (identity: HandledIdentity) => boolean;
   readonly log: (line: string) => void;
 }
 
-export interface SavedCards {
-  show(): void;
-  showLosses(): void;
-  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
-  close(): Promise<void>;
+export interface SavedCardsSetup extends SavedLinesSetup {
+  readonly harness: SessionMailHarness;
+  readonly isWaiting: (identity: HandledIdentity) => boolean;
 }
 
-export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+export interface SavedLines {
+  readonly show: () => void;
+  readonly showLosses: () => void;
+  readonly close: () => Promise<void>;
+}
+
+export interface SavedCards extends SavedLines {
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+}
+
+function savedLines(setup: SavedLinesSetup) {
   const { clock, harness, log } = setup;
   const now = (): number => Math.floor(clock.now());
   const closing = new AbortController();
@@ -57,27 +64,6 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       await bound(promise, signal).finally(cancel);
     }
   };
-  const place = ({ envelope, from, identity, subject }: SavedCard, sessionId: string) => {
-    const rendered = renderInbound(
-      JSON.stringify(envelope),
-      from ?? sessionId,
-      subject,
-      undefined,
-      { skipNothing: harness.showsEveryEvent?.() === true, namesRoleProject: true }
-    );
-    const placed = harness.show(
-      {
-        identity,
-        rendered,
-        subject,
-        role: undefined,
-        lines: [...daemonLines(subject), HANDLED_ELSEWHERE],
-        startsTurn: false,
-      },
-      async () => undefined
-    );
-    return inLine(placed);
-  };
   const inLine = (placed: Placed<DurableEffect>) => {
     waiting.add(placed);
     const effect = placed.effect.then(inConversation).catch((error: unknown) => {
@@ -85,17 +71,6 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       throw error;
     });
     return { admitted: placed.admitted, effect: effect.finally(() => waiting.delete(placed)) };
-  };
-  const showCard = async (card: SavedCard): Promise<void> => {
-    if (setup.isWaiting(card.identity)) return;
-    const { binding, hold, records } = await setup.mail();
-    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
-      binding,
-      identity: card.identity,
-      signal,
-      effect: () => place(card, binding.sessionId),
-    });
-    await bound(effect, signal);
   };
   const mayShow = Promise.withResolvers<void>();
   const showLoss = async ({ id, text }: Notice): Promise<void> => {
@@ -121,13 +96,67 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
         .catch(failed);
     }
   };
+  return {
+    now,
+    signal,
+    failed,
+    untilDone,
+    inLine,
+    shown: mayShow.promise,
+    show: () => mayShow.resolve(),
+    showLosses: () => void untilDone(listLosses).catch(failed),
+    async close() {
+      closing.abort(new DOMException("the session left the relay", "AbortError"));
+      await Promise.allSettled([...waiting].map((placed) => placed.takeBack()));
+    },
+  };
+}
+
+export const openSavedLines = (setup: SavedLinesSetup): SavedLines => savedLines(setup);
+
+export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+  const { harness } = setup;
+  const lines = savedLines(setup);
+  const { now, signal, failed, untilDone, inLine } = lines;
+  const place = ({ envelope, from, identity, subject }: SavedCard, sessionId: string) => {
+    const rendered = renderInbound(
+      JSON.stringify(envelope),
+      from ?? sessionId,
+      subject,
+      undefined,
+      { skipNothing: harness.showsEveryEvent?.() === true, namesRoleProject: true }
+    );
+    const placed = harness.show(
+      {
+        identity,
+        rendered,
+        subject,
+        role: undefined,
+        lines: [...daemonLines(subject), HANDLED_ELSEWHERE],
+        startsTurn: false,
+      },
+      async () => undefined
+    );
+    return inLine(placed);
+  };
+  const showCard = async (card: SavedCard): Promise<void> => {
+    if (setup.isWaiting(card.identity)) return;
+    const { binding, hold, records } = await setup.mail();
+    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
+      binding,
+      identity: card.identity,
+      signal,
+      effect: () => place(card, binding.sessionId),
+    });
+    await bound(effect, signal);
+  };
   const ends = new Map<HandledIdentity, Promise<void>>();
   const list = async (): Promise<void> => {
     for (const saved of (await setup.view()).owed) {
       const showSaved = async (): Promise<void> => {
         const card = savedCardOf(saved);
         if (card === undefined) return;
-        await bound(mayShow.promise, signal);
+        await bound(lines.shown, signal);
         await untilDone(() => showCard(card));
       };
       const shown = showSaved()
@@ -146,12 +175,9 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     [...ends].find(([saved]) => isSameMessage(saved, identity))?.[1];
 
   return {
-    show: () => mayShow.resolve(),
-    showLosses: () => void untilDone(listLosses).catch(failed),
+    show: lines.show,
+    showLosses: lines.showLosses,
+    close: lines.close,
     untilEnded: (identity) => (isListed ? endOf(identity) : listed.then(() => endOf(identity))),
-    async close() {
-      closing.abort(new DOMException("the session left the relay", "AbortError"));
-      await Promise.allSettled([...waiting].map((placed) => placed.takeBack()));
-    },
   };
 }

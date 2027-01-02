@@ -12,7 +12,7 @@ import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
-import { newPathAnswer } from "./path-loss";
+import { type OnPath, savesPathAnswers } from "./path-loss";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -388,18 +388,17 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (chain.length > 0) await setup.save({ replaces: chain });
     if (isWhole) named.resolve();
   };
-  let lastAnswer: Promise<void> = Promise.resolve();
-  const onPath = (path: TransportPath, place: number | null): void => {
-    lastAnswer = lastAnswer
-      .then(async () => {
-        const answer = newPathAnswer(await setup.view(), path, place);
-        if (answer === undefined) return;
-        await setup.save(answer);
-        if (answer.notices === undefined) return;
-        open?.mail.showOwed();
-        savedCards?.showLosses();
-      })
-      .catch((error: unknown) => warn("the sign-in's number was not saved", error));
+  const savePathAnswer = savesPathAnswers({
+    view: setup.view,
+    save: setup.save,
+    noticed() {
+      open?.mail.showOwed();
+      savedCards?.showLosses();
+    },
+    failed: (error) => warn("the sign-in's number was not saved", error),
+  });
+  const onPath: OnPath = (session, path, place) => {
+    if (session === sessionId) savePathAnswer(path, place);
   };
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");

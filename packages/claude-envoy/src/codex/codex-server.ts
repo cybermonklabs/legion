@@ -37,7 +37,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
-import { tellsPathLoss } from "@legion/envoy-client/host/path-loss"
+import { createRelayLosses } from "@legion/envoy-client/host/path-loss"
 import { wasNative } from "@legion/envoy-client/host/records-native"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { relayAlone } from "@legion/envoy-client/host/transport-path"
@@ -1662,6 +1662,7 @@ function startCodexThreadRuntime(
         ? 100_000
         : 30_000
     const namesPath = marker === undefined
+    const losses = createRelayLosses()
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
@@ -1681,21 +1682,7 @@ function startCodexThreadRuntime(
               const read = await own?.records.read(own.binding)
               return read?.kind === "found" && wasNative(read.value)
             },
-            onPath: tellsPathLoss({
-              async record() {
-                await recordsOpen.promise
-                const binding = { sessionId: id.id, journalId: id.id }
-                const records = recordStores.get(id.id)
-                return records && { binding, records }
-              },
-              async show(text) {
-                const item = { content: envoyNoticeText({ notice: text }), status: true } as const
-                const thread = podSession === undefined ? id.id : undefined
-                await codexDelivery.deliver(item, undefined, thread)
-                return true
-              },
-              failed: (error) => warn(`a loss of messages was not told — ${messageFor(error)}`),
-            }),
+            onPath: losses.onPath,
             waits: true,
           })
         : undefined,
@@ -2261,6 +2248,12 @@ function startCodexThreadRuntime(
     const sharedFile = sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id)
     const left = codexLeftRecords({ codexHome: () => record.codex_home, stateDirectory })
     leftRecords = left
+    const harness = codexMailHarness({
+      delivery: codexDelivery,
+      takeFromQueue: (identity, cameLate) => takes.takeBack(runningSession(), identity, cameLate),
+      mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
+      isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
+    })
     const nativeOptions = (
       path: NativeBuild,
       servers: PathServers,
@@ -2295,13 +2288,7 @@ function startCodexThreadRuntime(
           return await dial.dialRelay(served, given)
         },
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
-        harness: codexMailHarness({
-          delivery: codexDelivery,
-          takeFromQueue: (identity, cameLate) =>
-            takes.takeBack(runningSession(), identity, cameLate),
-          mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
-          isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
-        }),
+        harness,
         recordOf: left.of,
         async startsNew(previous, next) {
           if (legacy === undefined || podSession !== undefined) return false
@@ -2464,6 +2451,7 @@ function startCodexThreadRuntime(
         githubWithheldViaNotifier: true,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
+        relayLosses: { ...losses, harness },
         hostRecords: {
           open: openRecords,
           file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),

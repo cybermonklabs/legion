@@ -135,6 +135,7 @@ function rig(
     },
   };
   const controller = createTransportPath({
+    onPath: () => undefined,
     context,
     capabilities: options.capabilities ?? NATIVE_CAPABLE,
     servers: options.servers ?? PATH_SERVERS,
@@ -877,6 +878,7 @@ test("a session without a path names the trade that failed, and nothing before o
   let failure: Error | undefined;
   const trade = Promise.withResolvers<NatsToken>();
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: undefined,
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,
