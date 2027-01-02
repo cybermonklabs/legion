@@ -94,7 +94,13 @@ func (s *taskStart) run(ctx context.Context) (err error) {
 	}
 	for range maxStartSteps {
 		step := taskgraph.NextStart(s.facts)
-		if over, err := s.take(ctx, step); over || err != nil {
+		over, err := s.take(ctx, step)
+		if s.w.log != nil {
+			s.w.log.Info("DIAG start step", "do", int(step.Do), "missing", int(step.Missing), "way", int(step.Way), "failure", int(s.facts.Failure),
+				"worker_state", int(s.facts.Worker.State), "process", int(s.facts.Worker.Process), "found", s.facts.Left.Found, "exists", s.facts.Left.Exists,
+				"reserved", s.facts.Left.Reserved, "settled", s.facts.Left.Settled, "confirmed", s.facts.Confirmed, "claim_state", string(s.c.State), "over", over, "err", fmt.Sprint(err), "failed", fmt.Sprint(s.failed))
+		}
+		if over || err != nil {
 			return err
 		}
 	}

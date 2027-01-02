@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -345,6 +347,7 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 		t.Fatal(err)
 	}
 	recordImportedQueuedStart(t, st, queued, role, take.TeamRun)
+	var diagLogs bytes.Buffer
 	refusal := fmt.Sprintf("build the launch of %s: the role prompt of %s: the plan of %s does not define the role %s", queued, queued, custodyTestIssue, role)
 	at := time.Now().UTC()
 	exhausted := supervise.Claim{Token: queued, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role,
@@ -355,7 +358,8 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 		t.Fatal(err)
 	}
 	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: &taskConfirmationTestClient{team: take.TeamRun},
-		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: slog.New(slog.NewTextHandler(&diagLogs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	defer func() { t.Logf("DIAG daemon log:\n%s", diagLogs.String()) }()
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: string(role), Type: "testing"}}}}
