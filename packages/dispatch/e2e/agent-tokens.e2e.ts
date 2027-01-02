@@ -26,7 +26,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
-  return fetch(new URL(`/api/v1/issues/${issue}/asks`, baseUrl), {
+  return fetch(new URL(`/api/v2/issues/${issue}/asks`, baseUrl), {
     body: JSON.stringify({
       actor: { id: "architect-session", kind: "session", origin: { session_title: "Architect" } },
       question: "Which release gate should we use?",
