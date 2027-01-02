@@ -1,0 +1,37 @@
+Fault: a live issue pod that already refused a pending start is treated as though it can accept a new launch before its update round.
+Expect: a read while the refusing pod lives tried ([3-9]|[1-9][0-9]+) production starts in all, want 2
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -973,17 +973,17 @@
+ // have an answer.
+ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
+-	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
+-		return false
+-	}
+-	awaited, _ := m.AwaitsPod()
+-	if awaited == nil || m.AwaitsReports() {
+-		return false
+-	}
+-	pod := podOf(awaited)
+-	if pods, ok := rt.(runtime.IssuePodReader); ok {
+-		if live, read := pods.IssuePod(c.Issue); read {
+-			return live != "" && live == pod
+-		}
+-	}
+-	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
++	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
++		return false
++	}
++	awaited, _ := m.AwaitsPod()
++	if awaited == nil || m.AwaitsReports() {
++		return false
++	}
++	pod := podOf(awaited)
++	if pods, ok := rt.(runtime.IssuePodReader); ok {
++		if _, read := pods.IssuePod(c.Issue); read {
++			return false
++		}
++	}
++	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
+ }

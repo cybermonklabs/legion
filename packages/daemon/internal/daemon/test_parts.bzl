@@ -46,6 +46,7 @@ _PROJECT_MOVE = [
 
 _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
+    "TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses",
 ]
 
 _WORKER_STREAM_TLS = [

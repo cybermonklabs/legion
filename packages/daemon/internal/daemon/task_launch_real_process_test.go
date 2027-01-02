@@ -298,3 +298,131 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 		t.Fatalf("the two retries left the panes %q, want the adopted pane and one new pane", live)
 	}
 }
+
+type realTaskFinderMiss struct {
+	*tmux.Runtime
+	calls []uint64
+}
+
+func (r *realTaskFinderMiss) FindTaskProcess(_ context.Context, _ claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.calls = append(r.calls, generation)
+	return runtime.Locator{}, false, nil
+}
+
+func (*realTaskFinderMiss) TaskProcessMissProvesAbsence() bool { return false }
+
+func TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"LocatedOriginal", "NeverIssuedReservation", "FinderMissWithLiveOriginal"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			r := newIssueRig(t)
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			r.sup.store, r.sup.deps.Store = st, st
+			panes := newRealTaskPanes(t, r.project)
+			const issue, attempt = "LEGION-209", "209db86a-35ed-4f17-a283-25dc38cccd76"
+			saved := r.intendTaskLaunch(ctx, t, st, issue, attempt)
+			launches, err := st.TaskClaimLaunches(ctx, saved.Token)
+			if err != nil || len(launches) != 1 {
+				t.Fatalf("read the reserved launch: %+v, %v", launches, err)
+			}
+			before := launches[0]
+			neverIssued := name == "NeverIssuedReservation"
+			var original runtime.Locator
+			if !neverIssued {
+				original, err = panes.runtime(t).Spawn(ctx, runtime.SpawnSpec{
+					Claim: saved.Token, Project: r.project, Tree: issue, Issue: issue, Role: saved.Role,
+					Generation: saved.Generation, BootToken: "boot-" + issue,
+					Prompt: runtime.PromptParts{RolePromptPaths: []string{panes.rolePrompt}},
+				})
+				if err != nil {
+					t.Fatalf("issue the original start: %v", err)
+				}
+				testwait.Until(t, "the original process to take its task", func() (string, bool) {
+					why := panes.workTaken(issue, &original)
+					return why, why == ""
+				})
+			}
+			restarted := panes.runtime(t)
+			var rt runtime.Runtime = restarted
+			var miss *realTaskFinderMiss
+			if name == "FinderMissWithLiveOriginal" {
+				miss = &realTaskFinderMiss{Runtime: restarted}
+				rt = miss
+			}
+			r.sup.deps.Runtime, r.sup.deps.Specs = rt, panes
+			unfinished, err := r.sup.restore(ctx, []supervise.Claim{saved})
+			if err != nil || len(unfinished) != 1 {
+				t.Fatalf("restore the interrupted launch: %v, %v", unfinished, err)
+			}
+			s := &supervision{log: quietLogger(), supervisor: r.sup, runtime: rt}
+			held := s.launchUnfinished(ctx, waitingLaunches(unfinished))
+			got, found, err := st.ReadClaim(ctx, saved.Token)
+			if err != nil || !found {
+				t.Fatalf("read the recovered claim: %+v, found=%t, %v", got, found, err)
+			}
+			after, err := st.ReadTaskLaunch(ctx, before.TaskLaunch, before.TeamRun)
+			if err != nil || after.BindingID != before.BindingID || after.Claim != before.Claim || after.TaskLaunchProof != before.TaskLaunchProof {
+				t.Fatalf("the boot changed launch custody: before=%+v after=%+v error=%v", before, after, err)
+			}
+			switch {
+			case neverIssued:
+				if len(held) != 0 || got.State != supervise.StateQueued || got.Locator != nil ||
+					after.ProcessLocator != nil || after.ProcessGeneration != 0 {
+					t.Fatalf("a never-issued reservation must return to the queue: held=%v claim=%+v launch=%+v", held, got, after)
+				}
+				if _, err := os.Stat(panes.taken(issue)); !os.IsNotExist(err) {
+					t.Fatalf("the never-issued task's process marker should be absent: %v", err)
+				}
+				if out, err := panes.tmux("list-panes", "-a", "-F", "#{pane_pid}"); err == nil || !strings.Contains(out, "no server running") {
+					t.Fatalf("the never-issued reservation left a tmux server or an unreadable pane count: output=%q error=%v", out, err)
+				}
+				t.Logf("%s binding=%s claim-generation=%d->%d bound-generation=%d->%d pid=0 start-ticks=0 physical-panes=0",
+					name, before.BindingID, saved.Generation, got.Generation, before.ProcessGeneration, after.ProcessGeneration)
+				return
+			case miss != nil:
+				if len(miss.calls) != 1 || miss.calls[0] != saved.Generation {
+					t.Fatalf("the miss was not delivered for the issued generation: %v", miss.calls)
+				}
+				if len(held) != 1 || got.State != supervise.StateLaunching || got.Locator != nil ||
+					after.ProcessLocator != nil || after.ProcessGeneration != saved.Generation {
+					t.Errorf("the finder miss must hold the unaccounted generation: held=%v claim=%+v launch=%+v", held, got, after)
+				}
+				m, ok := r.sup.Machine(saved.Token)
+				if !ok {
+					t.Fatal("the recovered claim has no state machine")
+				}
+				if err := m.StartTaskProcess(ctx, before.BindingID, false, supervise.EndsWithIssue,
+					func(ctx context.Context, generation uint64, _ string) error {
+						return st.BindTaskProcess(ctx, before, generation)
+					}); err == nil || !strings.Contains(err.Error(), "the task claim is launching") {
+					t.Errorf("reoffer must refuse while the original is unaccounted for: %v", err)
+				}
+				still, err := st.ReadTaskLaunch(ctx, before.TaskLaunch, before.TeamRun)
+				if err != nil || still.ProcessGeneration != saved.Generation || still.ProcessLocator != nil {
+					t.Errorf("the reoffer changed the unresolved generation: %+v, %v", still, err)
+				}
+			default:
+				if len(held) != 0 || got.Locator == nil || after.ProcessLocator == nil ||
+					got.Locator.Incarnation != original.Incarnation || after.ProcessLocator.Incarnation != original.Incarnation ||
+					after.ProcessGeneration != saved.Generation {
+					t.Errorf("the boot did not adopt the original process %s: held=%v claim=%+v launch=%+v", original.Incarnation, held, got, after)
+				}
+			}
+			if got.Generation != saved.Generation {
+				t.Errorf("the boot changed the issued generation from %d to %d", saved.Generation, got.Generation)
+			}
+			if why := panes.workTaken(issue, &original); why != "" {
+				t.Errorf("independent process and start-time read after boot: %s", why)
+			}
+			pid, ticks, _ := strings.Cut(original.Incarnation, ":")
+			live := panes.panes(t)
+			if len(live) != 1 || live[0] != pid+" 0" {
+				t.Fatalf("boot or retry changed the physical launches: panes=%q, want only original PID %s", live, pid)
+			}
+			t.Logf("%s binding=%s claim-generation=%d->%d bound-generation=%d->%d pid=%s start-ticks=%s physical-panes=%d",
+				name, before.BindingID, saved.Generation, got.Generation, before.ProcessGeneration, after.ProcessGeneration, pid, ticks, len(live))
+		})
+	}
+}

@@ -1,0 +1,138 @@
+name: Kind check proofs
+
+on:
+  push:
+    branches: [infra-3570/kind-starts]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Read worker image inputs
+        id: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test -n "$stamp"
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-checks-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            dev.legion.omp-version=${{ steps.source.outputs.omp }}
+          build-args: |
+            LEGION_REVISION=${{ github.sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+
+  proof:
+    needs: worker
+    if: ${{ !cancelled() }}
+    name: infra-3570/v-pending-native-start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CHECK_ID: v-pending-native-start
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      CHECK_PROOFS_JOB_NAME: infra-3570/v-pending-native-start
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Record candidate and install proof tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$RUNNER_TEMP/kind-proof"
+          mkdir -p "$evidence"
+          printf 'EVIDENCE=%s\n' "$evidence" >> "$GITHUB_ENV"
+          printf 'check=%s\ncheckout=%s\nimage=%s\n' "$CHECK_ID" "$GITHUB_SHA" "$LEGION_E2E_IMAGE" | tee "$evidence/input.txt"
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: ./.github/actions/setup-bazel
+        id: bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Install candidate kubectl
+        run: |
+          set -euo pipefail
+          [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+      - name: Observe installed behavior
+        timeout-minutes: 45
+        env:
+          PENDING_NATIVE_START_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof/installed
+          LIVE_RIG_TEST_TIMEOUT: 30m
+          CHECK_PROOFS_BAZEL_STARTUP: --output_base=${{ runner.temp }}/bazel-proof
+        run: |
+          set -euo pipefail
+          bash scripts/e2e/pending-native-start-kind.sh 2>&1 | tee "$EVIDENCE/installed.log"
+      - name: Prove the mapped Bazel cases and controls
+        if: ${{ !cancelled() && steps.bazel.outcome == 'success' }}
+        env:
+          CHECK_PROOFS_BAZEL_STARTUP: --output_base=${{ runner.temp }}/bazel-proof
+        run: |
+          set -euo pipefail
+          bash scripts/e2e/kind-check-bazel.sh "$CHECK_ID" "$EVIDENCE/bazel" 2>&1 | tee "$EVIDENCE/bazel.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: v-pending-native-start
+          path: ${{ runner.temp }}/kind-proof
+          if-no-files-found: error
+          retention-days: 14

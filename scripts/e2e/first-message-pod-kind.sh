@@ -19,7 +19,16 @@ cluster_gone() {
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
-if [ "$#" -ne 0 ]; then
+proof_script=first-message-pod
+proof_label="first message issue pod"
+proof_test='^TestFirstMessageInIssuePod$'
+proof_evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-}
+if [ "${1:-}" = --pending-native-start ] && [ "$#" -eq 1 ]; then
+  proof_script=pending-native-start
+  proof_label="pending native task start"
+  proof_test='^TestInstalledAddedAgentAcrossRestart$'
+  proof_evidence=${PENDING_NATIVE_START_EVIDENCE_DIR:?PENDING_NATIVE_START_EVIDENCE_DIR is required}
+elif [ "$#" -ne 0 ]; then
   echo 'usage: first-message-pod-kind.sh' >&2
   exit 2
 fi
@@ -29,12 +38,15 @@ kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PA
 kind_sandbox_deadline 60 docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
   fail "the host's kubectl, $kubectl_bin, does not run in a container: the proof mounts it into its driver's container, so put a static kubectl binary first in PATH, not a version manager's shim"
 image=${LEGION_E2E_IMAGE:-}
-[ -n "$image" ] || { kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)" >/dev/null && image=$kind_sandbox_image; }
+if [ "$proof_script" = first-message-pod ] && [ -z "$image" ]; then
+  kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)" >/dev/null
+  image=$kind_sandbox_image
+fi
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
 mkdir -p "$base"
 evidence=
-pg="first-message-pod-pg-$$"
+pg="$proof_script-pg-$$"
 cleanup() {
   local status=$? kept=0
   trap '' INT TERM
@@ -63,14 +75,16 @@ cleanup() {
   [ "$kept" -eq 0 ] || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
-work=$(mktemp -d "$base/first-message-pod.XXXXXXXX")
+work=$(mktemp -d "$base/$proof_script.XXXXXXXX")
 trap cleanup EXIT
 trap "trap '' INT TERM; exit 130" INT
 trap "trap '' INT TERM; exit 143" TERM
-evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-$(mktemp -d "$base/first-message-pod-evidence.XXXXXXXX")}
+evidence=${proof_evidence:-$(mktemp -d "$base/$proof_script-evidence.XXXXXXXX")}
+mkdir -p "$evidence"
+evidence=$(realpath "$evidence")
 mkdir -p "$evidence" "$work/tmp" "$work/storage"
 kind_sandbox_install_kind "$work"
-kind_sandbox_create "first-message-pod-$$" "$work" "$work/storage"
+kind_sandbox_create "$proof_script-$$" "$work" "$work/storage"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
@@ -98,19 +112,22 @@ kind_sandbox_capture 60 docker inspect -f '{{range .NetworkSettings.Networks}}{{
 host=$kind_sandbox_captured
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 driver_status=0
+# shellcheck disable=SC2016 # Container Bash expands its own positional arguments.
 kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
-  -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+  -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" \
+  -e LEGION_OMP_PATH=/opt/omp/bin/omp \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
+  -e LIVE_RIG_TEST_TIMEOUT \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
-  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "first message issue pod" first-message-pod "^TestFirstMessageInIssuePod\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \
-  first-message-pod "$root" || driver_status=$?
+  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "$2" "$3" "$4" "$5" pass standin' \
+  "$proof_script" "$root" "$proof_label" "$proof_script" "$proof_test" "$evidence" || driver_status=$?
 rm -f -- "$work/driver.env"
 [ "$driver_status" -eq 0 ] || exit "$driver_status"
 kind_broker_registrations ||
