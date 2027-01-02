@@ -27,8 +27,7 @@ GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
-TEST_LOG_LINES = 200
-TEST_LOG_BYTES = 16 * 1024
+SUBTEST_ASSERTION_LIMIT = 300
 
 
 class Refusal(ValueError):
@@ -192,11 +191,13 @@ def go_cases(log):
 
 def xml_cases(xml):
     if not xml:
-        return {}
+        return {}, False
     root = ElementTree.fromstring(xml)
     results = defaultdict(list)
+    crashed = False
 
     def collect(node, suites):
+        nonlocal crashed
         if node.tag == "testsuite" and node.get("name"):
             suites = [*suites, node.get("name")]
         if node.tag != "testcase":
@@ -206,11 +207,14 @@ def xml_cases(xml):
         name = node.get("name", "")
         failure = node.find("failure")
         if node.find("error") is not None:
+            crashed = True
             result = ("fail", ())
         elif failure is not None:
             words = "\n".join([failure.get("message", ""), "".join(failure.itertext())])
             assertion = BUN_ASSERTION.search(words)
-            result = ("fail", (words[assertion.start():].splitlines()[0],) if assertion and not CRASH.search(words) else ())
+            crash = bool(CRASH.search(words))
+            crashed |= crash
+            result = ("fail", (words[assertion.start():].splitlines()[0],) if assertion and not crash else ())
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
             result = ("skip", ())
         else:
@@ -219,7 +223,7 @@ def xml_cases(xml):
             results[title].append(result)
 
     collect(root, [])
-    return {name: items[0] for name, items in results.items() if len(items) == 1}
+    return {name: items[0] for name, items in results.items() if len(items) == 1}, crashed
 
 
 @dataclass
@@ -232,7 +236,6 @@ class TestRun:
     diagnostic: str | None
     cached_locally: list = field(default_factory=list)
     cached_remotely: list = field(default_factory=list)
-    test_log_tail: str | None = None
 
     @property
     def cached(self):
@@ -275,10 +278,6 @@ def read_attempts(events, target, go, code):
             log = reports.get("test.log", "")
             if observed.statuses[-1] == "FAILED":
                 observed.diagnostic = observed.diagnostic or target_failure_line(log)
-            if code and observed.statuses[-1] != "PASSED" and log:
-                lines = log.removesuffix("\n").rsplit("\n", TEST_LOG_LINES)[-TEST_LOG_LINES:]
-                tail = redact_output("\n".join(lines)).encode("utf-8")
-                observed.test_log_tail = tail[-TEST_LOG_BYTES:].decode("utf-8", errors="ignore")
             observed.crash |= bool(CRASH.search(log))
             if go:
                 reported, terminal = go_cases(log)
@@ -286,7 +285,8 @@ def read_attempts(events, target, go, code):
                 if required is not None and terminal != required and reported:
                     observed.crash = True
             else:
-                reported = xml_cases(reports.get("test.xml"))
+                reported, crashed = xml_cases(reports.get("test.xml"))
+                observed.crash |= crashed
             for name, finding in reported.items():
                 cases[name].append(finding)
     if observed.cached:
@@ -324,9 +324,9 @@ def run_bazel(row, directory, commands, test_flags=None):
     receipt.update(statuses=observed.statuses, cached_locally=observed.cached_locally,
                    cached_remotely=observed.cached_remotely)
     if run.returncode and not observed.cached:
-        receipt["diagnostic"] = observed.diagnostic or "\n".join(run.stdout.splitlines()[-20:])
-        if observed.test_log_tail is not None:
-            receipt["test_log_tail"] = observed.test_log_tail
+        if observed.diagnostic:
+            observed.diagnostic = redact_output(observed.diagnostic)
+        receipt["diagnostic"] = observed.diagnostic or redact_output("\n".join(run.stdout.splitlines()[-20:]))
     return observed
 
 
@@ -374,7 +374,10 @@ def no_own_failure_detail(observed, names, go):
                 case, messages = subtest
                 detail += f" {case} failed."
                 if messages:
-                    detail += f" {messages[0].splitlines()[0]}"
+                    line = redact_output(messages[0].splitlines()[0])
+                    if len(line) > SUBTEST_ASSERTION_LIMIT:
+                        line = line[:SUBTEST_ASSERTION_LIMIT - 1] + "…"
+                    detail += f" {line}"
         details.append(detail)
     return " ".join(details)
 

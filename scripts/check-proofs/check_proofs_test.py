@@ -259,7 +259,7 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("TestProof/selected", receipt["detail"])
         self.assertNotIn("proof_test.go:7", receipt["detail"])
 
-    def test_failed_command_receipt_keeps_only_the_redacted_log_end(self):
+    def test_failed_command_receipt_redacts_the_diagnostic_without_publishing_the_log(self):
         self.proof()
         build_service = self.root / "build-service"
         build_service.mkdir()
@@ -267,23 +267,33 @@ class RunnerTest(unittest.TestCase):
         private_host, private_token = 'runner."example".internal', 'fixture-"token"'
         (build_service / "redact").write_text(private_host + "\n")
         (build_service / "token").write_text(private_token + "\n")
-        prefix = "".join(f"line {number}\n" for number in range(250))
+        log_only = "unregistered text from the test log"
         diagnostics = f"host={private_host} token={private_token}\n"
-        self.output("fault", "FAILED", prefix + FAIL + diagnostics, 3)
+        self.output("fault", "FAILED", log_only + "\n" + FAIL + diagnostics, 3)
         receipt = self.verify()
-        self.assertNotIn("test_log_tail", receipt["commands"][0])
-        tail = receipt["commands"][1]["test_log_tail"]
-        self.assertEqual(len(tail.splitlines()), 200)
-        self.assertEqual(tail.splitlines()[0], "line 55")
-        self.assertTrue(tail.endswith("host=[redacted] token=[redacted]"))
-        self.assertIn(FAIL, tail)
+        self.assertEqual(receipt["commands"][1]["diagnostic"], "host=[redacted] token=[redacted]")
+        published = (self.root / "out" / "example.json").read_text()
+        self.assertNotIn(log_only, published)
+        for value in (private_host, private_token):
+            self.assertNotIn(json.dumps(value)[1:-1], published)
 
-    def test_failed_command_receipt_bounds_long_log_lines(self):
+    def test_control_on_parent_redacts_and_bounds_the_subtest_assertion(self):
         self.proof()
-        self.output("fault", "FAILED", "λ" * 20_000 + "\n" + FAIL, 3)
-        tail = self.verify()["commands"][1]["test_log_tail"]
-        self.assertLessEqual(len(tail.encode("utf-8")), 16 * 1024)
-        self.assertTrue(tail.endswith(FAIL.rstrip("\n")))
+        build_service = self.root / "build-service"
+        build_service.mkdir()
+        self.env["RUNNER_TEMP"] = str(self.root)
+        token = "fixture-token-" + "p" * 50
+        (build_service / "token").write_text(token + "\n")
+        prefix = "x" * 260
+        log = GO_MESSAGES["real"].replace("fixture rejected the planted fault", prefix + token + "y" * 1000)
+        self.output("fault", "FAILED", log, 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        excerpt = receipt["detail"].split("TestProof/selected failed. ")[1]
+        self.assertEqual(len(excerpt), 300)
+        self.assertTrue(excerpt.startswith("proof_test.go:6: " + prefix + "[redacted]"))
+        summary = (self.root / "out" / "example.md").read_text()
+        self.assertIn(excerpt, summary)
+        self.assertNotIn("y" * 40, summary)
 
     def test_control_failure_must_match_the_patch_expectation(self):
         self.proof()
@@ -374,6 +384,15 @@ class RunnerTest(unittest.TestCase):
         self.output("base", "PASSED", "", xml=base)
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
+
+    def test_control_crash_reported_only_by_bun_junit_does_not_qualify(self):
+        self.proof(test="review > completes")
+        xml = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes">{}</testcase></testsuite>'
+        self.output("base", "PASSED", "", xml=xml.format(""))
+        for finding in ('<failure message="signal: killed"/>', '<error message="runtime stopped"/>'):
+            with self.subTest(finding):
+                self.output("fault", "FAILED", "", 3, xml=xml.format(finding))
+                self.verify("CONTROL_CRASH")
 
     def test_plan_admits_only_complete_maps_and_packs_runnable_treatments(self):
         self.proof()
