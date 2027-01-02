@@ -18,7 +18,7 @@ type SignIn = {
 };
 
 const usage = `usage:
-  bun driver.ts sign-in [--login <name>] [--password-file <file>] [--hint <name>] [--issuer-route <issuer=relay>]
+  bun driver.ts sign-in [--login <name>] [--password-file <file>] [--hint <name>]
   bun driver.ts move <ISSUE> status <backlog|todo>
   bun driver.ts move <ISSUE> answer <ASK-ID> <text>
   bun driver.ts move <ISSUE> approve <ASK-ID>

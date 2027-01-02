@@ -12,7 +12,9 @@ act and so no session, and, when <status> is given, that status in the payload. 
 JSON with each failed clause and exit 1 when any clause fails.
 
 Environment: TEST_PERSON_DISPATCH_URL (Dispatch's origin), TEST_PERSON_AGENT_TOKEN_FILE (a file
-that holds the agent token the daemon of the stack uses).
+that holds the agent token the daemon of the stack uses), and TEST_PERSON_RAW_ANSWER (optional: a
+file to write Dispatch's answer to, unchanged, with the time of the read in a second file beside
+it, <file>.read-at).
 EOF
 }
 
@@ -32,7 +34,12 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 auth="$(mktemp)"
 trap 'rm -f -- "$auth"' EXIT
 printf 'Authorization: Bearer %s\n' "$(tr -d '\n' <"$TEST_PERSON_AGENT_TOKEN_FILE")" >"$auth"
+read_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
 answer="$(curl -fsS --max-time 30 -H "@$auth" "$TEST_PERSON_DISPATCH_URL/api/v2/events?after=$((event_id - 1))&limit=1")"
+if [[ -n ${TEST_PERSON_RAW_ANSWER:-} ]]; then
+  printf '%s\n' "$answer" >"$TEST_PERSON_RAW_ANSWER"
+  printf 'GET /api/v2/events?after=%s&limit=1 read at %s\n' "$((event_id - 1))" "$read_at" >"$TEST_PERSON_RAW_ANSWER.read-at"
+fi
 result="$(jq -c --argjson id "$event_id" --arg issue "$issue" --argjson head "$head" --arg person "$person" \
   --arg status "$status" -f "$here/event.jq" <<<"$answer")"
 printf '%s\n' "$result"
