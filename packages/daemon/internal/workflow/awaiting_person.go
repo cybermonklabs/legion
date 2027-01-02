@@ -136,8 +136,7 @@ func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, bef
 		return err
 	}
 	onSubject := root.Awaiting.Ask == before.Ask || isRequest && root.Awaiting.GateVersion != 0
-	declared := declaredQuestions(asks[root.Key], max(root.DeclaredSeq, root.Awaiting.Since.Seq))
-	if next, ok := waitSubject(declared, e.cfg.Steps, gates, root.Awaiting.Since); ok {
+	if next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since); ok {
 		if !onSubject {
 			return nil
 		}

@@ -19,8 +19,11 @@ func awaitRootView() awaitView {
 		Slotted: true,
 		Run:     record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking}},
 		Asks: []record.RootAsk{
-			{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true},
+			{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5},
+			{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Seq: 4, WaitingOn: "human", WaitingOnSeq: 4, ByTree: true},
 		},
+		Steps: []record.DesignStep{record.DesignStepSpec},
+		Gates: specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 1}),
 	}
 }
 
@@ -51,9 +54,9 @@ func TestDecideAwaitsTable(t *testing.T) {
 		{"a root that left the workflow", func(v *awaitView) { v.Root.Status = "backlog" }, actStay, "not an admitted root"},
 		{"a child", func(v *awaitView) { v.Root.Tree = "LEGION-1" }, actStay, "not an admitted root"},
 		{"an architect that handed nothing back", func(v *awaitView) { v.Root.DeclaredSeq = 0 }, actStay, "handed nothing"},
-		{"nothing left with the person", func(v *awaitView) { v.Asks[0].WaitingOn = "agent" }, actTakeIn, "still with the person"},
-		{"a question the root's tree did not open", func(v *awaitView) { v.Asks[0].ByTree = false }, actTakeIn, "still with the person"},
-		{"an approval request rather than a question", func(v *awaitView) { v.Asks[0].Kind = record.AskApproval }, actTakeIn, "still with the person"},
+		{"the request on the agent's turn", func(v *awaitView) { v.Asks[0].WaitingOn = "agent" }, actTakeIn, "still with the person"},
+		{"a question alone with the person", func(v *awaitView) { v.Asks = v.Asks[1:] }, actTakeIn, "a question starts no wait"},
+		{"an approval request of another document", func(v *awaitView) { v.Asks[0].Artifact = "artifact-other" }, actTakeIn, "still with the person"},
 		{"nothing left with the person while a member is in a phase", func(v *awaitView) {
 			v.Asks[0].WaitingOn = "agent"
 			v.Members = []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Implementing, Status: "in_progress"}}
@@ -63,7 +66,7 @@ func TestDecideAwaitsTable(t *testing.T) {
 		}, actStay, "of its tree is in implementing"},
 		{"a member out of the workflow", func(v *awaitView) {
 			v.Members = []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Implementing, Status: "done"}}
-		}, actEnter, "awaiting an answer"},
+		}, actEnter, "awaiting a person's review"},
 		{"a root that could not resume", func(v *awaitView) { v.Unresumable = "its Dispatch claim is held by user:alice" }, actStay, "could not resume"},
 		{"an architect whose start is still queued", func(v *awaitView) {
 			v.Run = record.RoleRun{Queued: []record.QueuedSupervise{{Request: record.SuperviseRequest{Op: "start"}}},
@@ -78,27 +81,21 @@ func TestDecideAwaitsTable(t *testing.T) {
 		}, actStay, "not taken its task"},
 		{"an architect working the task it took", func(v *awaitView) {
 			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking, Pending: &supervise.Delivery{ConfirmedAt: confirmed}}}
-		}, actEnter, "awaiting an answer"},
-		{"a person who already acted after the hand-back", func(v *awaitView) { v.Asks[0].PersonSeq = 7 }, actTellInPlace, "already acted"},
-		{"a person who acted before it", func(v *awaitView) { v.Asks[0].PersonSeq = 4 }, actEnter, "awaiting an answer"},
-		{"a person's answer of the gate's approval request after it", func(v *awaitView) {
-			v.Gates = specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 1})
-			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Seq: 7,
+		}, actEnter, "awaiting a person's review"},
+		{"a person who already acted on a question after the hand-back", func(v *awaitView) { v.Asks[1].PersonSeq = 7 }, actTellInPlace, "already acted"},
+		{"a person who acted before it", func(v *awaitView) { v.Asks[1].PersonSeq = 4 }, actEnter, "awaiting a person's review"},
+		{"a person's answer of an earlier request of the gate after it", func(v *awaitView) {
+			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-earlier", Kind: record.AskApproval, Artifact: gateDoc, Seq: 7,
 				WaitingOn: "human", WaitingOnSeq: 4, ClosedBy: record.ClosedByPerson, ClosedSeq: 7, PersonAnswerSeq: 7})
-		}, actEnter, "awaiting an answer"},
+		}, actEnter, "awaiting a person's review"},
 		{"a person's answer of another document's approval request after it", func(v *awaitView) {
-			v.Gates = specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 1})
 			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-plan", Kind: record.AskApproval, Artifact: "artifact-plan", Seq: 7,
 				WaitingOn: "human", WaitingOnSeq: 4, ClosedBy: record.ClosedByPerson, ClosedSeq: 7, PersonAnswerSeq: 7})
 		}, actTellInPlace, "already acted"},
-		{"a wait on the oldest question still with the person", func(v *awaitView) {
-			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-older", Kind: record.AskQuestion,
+		{"an older question beside the request, which takes no wait", func(v *awaitView) {
+			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-later", Kind: record.AskQuestion,
 				Open: true, Seq: 3, WaitingOn: "human", WaitingOnSeq: 3, ByTree: true})
-		}, actEnter, "question ask-older"},
-		{"a wait on the question longest on the person's turn, whatever reopened it since", func(v *awaitView) {
-			v.Asks = append(v.Asks, record.RootAsk{Issue: "LEGION-208", Ask: "ask-restored", Kind: record.AskQuestion,
-				Open: true, Seq: 9, WaitingOn: "human", WaitingOnSeq: 3, ClosedBy: record.ClosedBySettlement, ClosedSeq: 4, ByTree: true})
-		}, actEnter, "question ask-restored"},
+		}, actEnter, "awaiting a person's review"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := awaitRootView()
@@ -107,8 +104,9 @@ func TestDecideAwaitsTable(t *testing.T) {
 			if got.Act != tc.want || !strings.Contains(got.Why, tc.why) {
 				t.Fatalf("decideAwait = %+v, want act %v because %q", got, tc.want, tc.why)
 			}
-			if got.Act == actEnter && (got.Waiting.Since.Seq != view.Root.DeclaredSeq || !got.Waiting.Since.At.Equal(view.Root.DeclaredAt)) {
-				t.Fatalf("the wait begins at %+v, want the newest hand-back %d at %s", got.Waiting.Since, view.Root.DeclaredSeq, view.Root.DeclaredAt)
+			if got.Act == actEnter && (got.Waiting.Ask != "" || got.Waiting.GateVersion != 1 || got.Waiting.Artifact != gateDoc ||
+				got.Waiting.Since.Seq != view.Root.DeclaredSeq || !got.Waiting.Since.At.Equal(view.Root.DeclaredAt)) {
+				t.Fatalf("the wait = %+v, want the gate's request at version 1 from the newest hand-back %d at %s", got.Waiting, view.Root.DeclaredSeq, view.Root.DeclaredAt)
 			}
 		})
 	}
@@ -173,8 +171,8 @@ func TestAnActAlreadyRecordedTellsTheArchitectInPlace(t *testing.T) {
 		answer record.Answer
 		detail string
 	}{
-		{"on the subject question", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true,
-			Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true, PersonSeq: 7}, record.AnsweredByAsk, "ask-q"},
+		{"on a question beside the request", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true,
+			Seq: 4, WaitingOn: "human", WaitingOnSeq: 4, ByTree: true, PersonSeq: 7}, record.AnsweredByReply, "ask-q"},
 		{"on another ask of the root", record.RootAsk{Issue: "LEGION-208", Ask: "ask-other", Kind: record.AskQuestion, Open: false,
 			Seq: 6, PersonSeq: 7}, record.AnsweredByReply, "ask-other"},
 		{"a person's answer of another ask", record.RootAsk{Issue: "LEGION-208", Ask: "ask-other", Kind: record.AskQuestion, Open: false,
@@ -183,7 +181,7 @@ func TestAnActAlreadyRecordedTellsTheArchitectInPlace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view := awaitRootView()
 			if tc.ask.Ask == "ask-q" {
-				view.Asks[0] = tc.ask
+				view.Asks[1] = tc.ask
 			} else {
 				view.Asks = append(view.Asks, tc.ask)
 			}

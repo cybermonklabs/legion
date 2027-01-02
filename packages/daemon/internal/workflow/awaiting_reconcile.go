@@ -121,6 +121,14 @@ func (e *Engine) answerOpenGates(ctx context.Context, tx pgx.Tx, issues []record
 			!root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 			continue
 		}
+		ended, err := e.endQuestionWait(ctx, tx, root)
+		if err != nil {
+			return answered, err
+		}
+		if ended {
+			answered = true
+			continue
+		}
 		gates, err := e.store.GatesOf(ctx, tx, root.Key)
 		if err != nil {
 			return answered, err
@@ -156,18 +164,25 @@ func (e *Engine) answerOpenGates(ctx context.Context, tx pgx.Tx, issues []record
 	return answered, nil
 }
 
-func (e *Engine) leaveGateOff(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate) error {
+func (e *Engine) endQuestionWait(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	if root.Awaiting.GateVersion != 0 || root.Awaiting.Ask == "" {
+		return false, nil
+	}
 	asks, err := e.store.RootAsks(ctx, tx, []string{root.Key})
 	if err != nil {
-		return err
+		return false, err
 	}
-	declared := declaredQuestions(asks[root.Key], max(root.DeclaredSeq, root.Awaiting.Since.Seq))
-	if next, ok := waitSubject(declared, nil, gates, root.Awaiting.Since); ok {
-		e.logOnCommit(ctx, "workflow: the deployment gates no step, so a root's wait on its gate moves to what is still with the person",
-			"issue", root.Key, "version", root.Awaiting.GateVersion, "next_ask", next.Ask)
-		root.Awaiting.Ask, root.Awaiting.GateVersion, root.Awaiting.Artifact = next.Ask, next.GateVersion, next.Artifact
-		return e.WriteIssue(ctx, tx, root)
+	if !slices.ContainsFunc(asks[root.Key], func(ask record.RootAsk) bool { return ask.Ask == root.Awaiting.Ask && ask.Question() }) {
+		return false, nil
 	}
+	e.logOnCommit(ctx, "workflow: a question starts no wait, so a root's wait on its question ends, and its architect is told to declare the wait it needs",
+		"issue", root.Key, "ask", root.Awaiting.Ask, "since_seq", root.Awaiting.Since.Seq)
+	return true, e.answerWait(ctx, tx, root, waitAnswer{by: record.AnsweredByTurn, detail: root.Awaiting.Ask + questionWaitEnded})
+}
+
+const questionWaitEnded = ", a wait on a question that the daemon no longer keeps"
+
+func (e *Engine) leaveGateOff(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate) error {
 	e.logOnCommit(ctx, "workflow: the deployment gates no step, which answers a root's wait on its gate", "issue", root.Key,
 		"version", root.Awaiting.GateVersion)
 	var step record.DesignStep
@@ -241,9 +256,9 @@ func decideAwait(v awaitView) awaitDecision {
 		return awaitDecision{Why: "its architect has handed nothing to a person since it was last given work"}
 	}
 	since := record.EventMark{Seq: root.DeclaredSeq, At: root.DeclaredAt}
-	waiting, ok := waitSubject(declaredQuestions(v.Asks, root.DeclaredSeq), v.Steps, v.Gates, since)
+	waiting, ok := waitSubject(v.Asks, v.Steps, v.Gates, since)
 	if !ok {
-		return awaitDecision{Act: actTakeIn, Why: "nothing it handed back is still with the person"}
+		return awaitDecision{Act: actTakeIn, Why: "no approval request it handed back is still with the person, and a question starts no wait"}
 	}
 	for _, member := range v.Members {
 		if record.InWorkflow(member) && member.Phase != phase.Admitted {
@@ -259,11 +274,7 @@ func decideAwait(v awaitView) awaitDecision {
 	if answer, detail, ok := answeredSince(waiting, v.Asks, gateDocuments(v.Gates)); ok {
 		return awaitDecision{Act: actTellInPlace, Why: "a person already acted after its hand-back", Waiting: waiting, Answer: answer, Detail: detail}
 	}
-	why := fmt.Sprintf("question %s is awaiting an answer", waiting.Ask)
-	if waiting.GateVersion != 0 {
-		why = fmt.Sprintf("spec version %d is awaiting a person's review", waiting.GateVersion)
-	}
-	return awaitDecision{Act: actEnter, Why: why, Waiting: waiting}
+	return awaitDecision{Act: actEnter, Why: fmt.Sprintf("spec version %d is awaiting a person's review", waiting.GateVersion), Waiting: waiting}
 }
 
 func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []record.RootAsk, request bool) {
@@ -321,28 +332,13 @@ func waitGateOpen(steps []record.DesignStep, gates map[record.DesignStep]record.
 
 func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, since record.EventMark) (record.Awaiting, bool) {
 	standsOn, standing := classify.StandingGate(steps, gates)
-	var requestOf *record.DesignGate
-	if standing {
-		requestOf = &standsOn
+	if !standing {
+		return record.Awaiting{}, false
 	}
-	questions, request := withHuman(asks, requestOf)
-	switch {
-	case request:
-		return record.Awaiting{GateVersion: standsOn.LatestVersion, Artifact: standsOn.ArtifactID, Since: since}, true
-	case len(questions) > 0:
-		return record.Awaiting{Ask: questions[0].Ask, Since: since}, true
+	if _, request := withHuman(asks, &standsOn); !request {
+		return record.Awaiting{}, false
 	}
-	return record.Awaiting{}, false
-}
-
-func declaredQuestions(asks []record.RootAsk, declared int64) []record.RootAsk {
-	return slices.DeleteFunc(slices.Clone(asks), func(ask record.RootAsk) bool {
-		handed := ask.WaitingOnSeq
-		if handed == 0 {
-			handed = ask.Seq
-		}
-		return ask.Question() && handed > declared
-	})
+	return record.Awaiting{GateVersion: standsOn.LatestVersion, Artifact: standsOn.ArtifactID, Since: since}, true
 }
 
 func owed(run record.RoleRun) (string, bool) {
@@ -507,6 +503,8 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	openedOnBasis = openedOnBasis && waiting.AnsweredBy == record.AnsweredByApproval
 	basisEnded, endedByBasis := strings.CutPrefix(answer, basisEndedAnswer)
 	endedByBasis = endedByBasis && waiting.AnsweredBy == record.AnsweredByChanges
+	endedQuestion, questionEnded := strings.CutSuffix(answer, questionWaitEnded)
+	questionEnded = questionEnded && waiting.AnsweredBy == record.AnsweredByTurn
 	act, actGate := answeredStep(waiting, step, gates)
 	actDocument := act.Document()
 	superseded := SupersedingApproval(actGate, armed, answeredDecision(act, waiting, actGate, gateOff || openedOnBasis || endedByBasis))
@@ -564,6 +562,12 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case record.AnsweredByReply:
 		fmt.Fprintf(&task, "A person answered or replied in the thread of ask %s on %s; read that thread.", answer, key)
 	case record.AnsweredByTurn:
+		if questionEnded {
+			fmt.Fprintf(&task, "Your wait on question %s of %s ended with no answer: a question starts no wait, so the daemon no longer waits on a person for it. "+
+				"To wait for the answer of a question still with the person, call declare_wait with the legion tool, "+
+				"giving wait_id, ask_id, ask_revision and wake_at, unless you have declared that wait already.", endedQuestion, key)
+			break
+		}
 		fmt.Fprintf(&task, "A session's reply handed your question %s on %s to your turn, so no person is asked anything there; read its thread.",
 			answer, key)
 	case record.AnsweredByDecline:
@@ -658,7 +662,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		if request || armed && gateClosed && !pending {
 			task.WriteString(" An approval request you hand to the person starts your next wait.")
 		}
-		if len(questions) > 0 {
+		if len(questions) > 0 && !questionEnded {
 			task.WriteString(" A question you hand back starts no wait by itself: to wait for its answer, call declare_wait with the legion tool, " +
 				"giving wait_id, ask_id, ask_revision and wake_at.")
 		}

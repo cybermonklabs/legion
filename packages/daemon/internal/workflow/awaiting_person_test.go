@@ -770,14 +770,19 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 				t.Errorf("the pass reported no change, want it to report the wait it decided")
 			}
 			got := recordedRoot(t, pool)
+			if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
+				t.Fatalf("wait = %#v, want it answered: a question starts no wait, so the gate's wait moves to none", got.Awaiting)
+			}
 			if tc.question {
-				if got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.GateVersion != 0 || got.Answered() || got.Awaiting.Since.Seq != 5 {
-					t.Fatalf("wait = %#v, want it moved to ask-q from 5, unanswered", got.Awaiting)
+				task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec,
+					specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}), []record.RootAsk{{Issue: "LEGION-208",
+						Ask: "ask-q", Kind: record.AskQuestion, Open: true, Seq: 4, WaitingOn: "human", WaitingOnSeq: 4, ByTree: true}}, false)
+				for _, want := range []string{"Still with the person: ask ask-q.", "call declare_wait"} {
+					if !strings.Contains(task, want) {
+						t.Errorf("resume task = %q, want it to name %q", task, want)
+					}
 				}
 				return
-			}
-			if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
-				t.Fatalf("wait = %#v, want it answered", got.Awaiting)
 			}
 			task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec,
 				specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}), nil, false)
@@ -792,6 +797,84 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAQuestionWaitEndsAtTheFirstReconcileAndTellsTheArchitectToDeclareOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	root := askRoot()
+	root.Phase = phase.AwaitingPerson
+	root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+	seedAt(t, pool, root, phase.AwaitingPerson)
+	seedQuestion(t, pool, "ask-q", 5)
+	seedQuestion(t, pool, "ask-q2", 6)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	reconcile := func() bool {
+		changed := false
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			_, changed, err = engine.ReconcileAwaiting(ctx, tx, "LEGION", []record.Issue{recordedRoot(t, pool)}, nil)
+			return err
+		}); err != nil {
+			t.Fatalf("reconcile the roots waiting on a person: %v", err)
+		}
+		return changed
+	}
+	if !reconcile() {
+		t.Errorf("the pass reported no change, want it to report the question wait it ended")
+	}
+	got := recordedRoot(t, pool)
+	if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByTurn || got.Awaiting.Ask != "ask-q" {
+		t.Fatalf("wait = %#v, want the wait on ask-q ended at the first reconcile, with no person's answer", got.Awaiting)
+	}
+	var task string
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		task, err = ResumeAwaitedRootTask(ctx, tx, record.NewStore(), "LEGION-208", *got.Awaiting, config.DesignGateRootIssues.Steps())
+		return err
+	}); err != nil {
+		t.Fatalf("write the resume task: %v", err)
+	}
+	for _, want := range []string{"Your wait on question ask-q of LEGION-208 ended with no answer", "call declare_wait with the legion tool",
+		"Still with the person: ask ask-q, ask ask-q2."} {
+		if !strings.Contains(task, want) {
+			t.Errorf("resume task = %q, want it to name %q", task, want)
+		}
+	}
+	if n := strings.Count(task, "declare_wait"); n != 1 {
+		t.Errorf("resume task = %q names declare_wait %d times, want once", task, n)
+	}
+	if reconcile() {
+		t.Errorf("the second pass reported a change, want the ended wait left as it is")
+	}
+}
+
+func TestAWithdrawnApprovalRequestPassesItsWaitToNoOlderQuestion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	root := askRoot()
+	root.Phase = phase.AwaitingPerson
+	root.Awaiting = &record.Awaiting{GateVersion: 2, Artifact: gateDoc, Since: record.EventMark{Seq: 7}}
+	seedAt(t, pool, root, phase.AwaitingPerson)
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 2})
+	seedQuestion(t, pool, "ask-q", 5)
+	request := record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Open: true,
+		Seq: 6, WaitingOn: "human", WaitingOnSeq: 7, ByTree: true}
+	withdrawn := request
+	withdrawn.Open, withdrawn.WaitingOn, withdrawn.ClosedBy, withdrawn.ClosedSeq = false, "", record.ClosedByTree, 8
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutRootAsk(ctx, tx, withdrawn) })
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.itemLeft(ctx, tx, recordedRoot(t, pool), request, withdrawn, record.AnsweredByClosed, "a session of your tree")
+	}); err != nil {
+		t.Fatalf("withdraw the approval request: %v", err)
+	}
+	got := recordedRoot(t, pool)
+	if !got.Answered() || got.Awaiting.Ask != "ask-approval" || got.Awaiting.AnsweredBy != record.AnsweredByClosed {
+		t.Fatalf("wait = %#v, want the gate's wait ended by the withdrawal, not moved to ask-q, which was handed to the person before it", got.Awaiting)
 	}
 }
 

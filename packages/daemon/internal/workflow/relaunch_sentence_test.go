@@ -70,7 +70,7 @@ func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 		want    act
 		why     string
 	}{
-		{"the relaunch's sentence alone", relaunch, false, actEnter, "awaiting an answer"},
+		{"the relaunch's sentence alone", relaunch, false, actEnter, "awaiting a person's review"},
 		{"the relaunch's sentence and a person's act after the hand-back", relaunch, true, actTellInPlace, "already acted"},
 		{"a task not yet taken, the control", &supervise.Delivery{ID: "outbox:7", Task: "Decide it."}, false, actStay, "not taken its task"},
 	} {
@@ -95,7 +95,7 @@ func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
 		want act
 		why  string
 	}{
-		{"the relaunch's sentence alone", "relaunch:WORD", actEnter, "awaiting an answer"},
+		{"the relaunch's sentence alone", "relaunch:WORD", actEnter, "awaiting a person's review"},
 		{"a task not yet taken, the control", "outbox:7", actStay, "not taken its task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
