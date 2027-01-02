@@ -100,7 +100,7 @@ var (
 		Name: "recipients-catch-up", Key: pair(hashName("dispatch-recipients-catch-up"), literal(0)),
 		Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "One batch's read and advance of the recipients catch-up cursor and its recipient writes.",
-		Why:           "Every process catches up the same published events and advances one cursor, so only one batch may read and move that cursor at a time.",
+		Why:           "Each process of the build before catches up the same published events and advances one cursor, so only one batch may read and move that cursor at a time. This build runs no such pass, and the key stays reserved while the cursor's table stands.",
 		KeyCapturedAt: "e54d6530",
 		Statements:    []Statement{{Tried, Transaction, recipientsCatchUpTry}},
 	}

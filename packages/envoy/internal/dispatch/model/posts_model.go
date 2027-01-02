@@ -164,13 +164,9 @@ func secondsInterval(span time.Duration) string {
 var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
 func mentionLaterAttemptSQL(row, condition string) string {
-	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
-}
-
-func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + comment + ` and later.target = ` + target + `
-		  and later.attempt > ` + attempt + ` and ` + condition + `))`
+		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
+		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -198,14 +194,7 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api/conversations), and the delivery sweep settles every such
 // attempt left pending and claim-free (SettleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
-}
-
-// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
-// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
-// as an attempt's intent.
-func MentionDeliveredAfterSQL(comment, target, attempt string) string {
-	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
+	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe

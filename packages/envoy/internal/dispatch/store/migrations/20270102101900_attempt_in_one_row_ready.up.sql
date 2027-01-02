@@ -13,8 +13,9 @@
 --   release before writes on the receipt that the session has it as a message, and an agent with an older plugin reads that
 --   there. Without it, that agent shows the post a second time.
 --
--- None of the four comes back while the release before runs: it makes one row for an attempt, and with each try it notes that it
--- tried the post as a comment. So the step asks once.
+-- The first three do not come back while the release before runs. The fourth can: that release notes with each try that it tried
+-- the post as a comment, and takes the note of a first try back where it could not send. An agent with an older plugin can then
+-- see that one post twice. So the step asks once.
 --
 -- It passes over what loses nothing:
 --
@@ -22,8 +23,8 @@
 -- - A row that waits for an attempt that is gone. The release before ends it as refused and sends nothing, and this one never
 --   reads it.
 -- - A row whose addressee, mode or connected_only is not that of its attempt. The release before sends by the attempt's target,
---   mode and connected_only, as this one does, and it only orders the sends by the row's addressee. A Retry leaves
---   connected_only out of its row.
+--   mode and connected_only, as this one does. It also reads the row's addressee, and each of its writers takes that one from
+--   the attempt's target. A Retry leaves connected_only out of its row.
 -- - An end of a kept copy whose post has no attempt. It stands for good, and nothing asks for it.
 --
 -- An empty database passes: it has no attempt, and its copy counts as done from the start.

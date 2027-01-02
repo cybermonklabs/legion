@@ -471,6 +471,43 @@ func TestAttemptSendsCopyBesideAWriteOfTheBuildBefore(t *testing.T) {
 		requireAnswers(t, pool, "after both", rowsThatDifferSQL)
 	})
 
+	t.Run("a deletion holds the comment that the copy asks for and waits for its attempt", func(t *testing.T) {
+		t.Parallel()
+		w := openOneRow(t)
+		pool := w.database.Pool
+		posts := w.queuedBefore(t, 3)
+		withoutKeys, _ := w.begin(t)
+		for _, table := range []string{"comments", "comment_deliveries"} {
+			oneRowExec(t, withoutKeys, "disable the triggers of "+table, `alter table `+table+` disable trigger user`)
+			oneRowExec(t, withoutKeys, "leave the rows of "+table+" to the key fill", `update `+table+` set project_key = null, target_project_keys = null`)
+			oneRowExec(t, withoutKeys, "enable the triggers of "+table, `alter table `+table+` enable trigger user`)
+		}
+		oneRowCommit(t, withoutKeys)
+		beginFillsOf(t, w.database, "comments", "comment_deliveries")
+		gate, gatePID := w.holdCopyAt(t, posts[0])
+		copying := startCopy(t, pool)
+		copyPID := w.behind(t, "the copy", gatePID, copying)
+		deletion, deletionPID := w.begin(t)
+		oneRowExec(t, deletion, "leave the circle to the copy to find", `set local deadlock_timeout = '1min'`)
+		oneRowExec(t, deletion, "delete the comment, which gives it its keys", `update comments set body = '', deleted_at = now(), deleted_by = $2
+			where id = $1`, posts[0], oneRowPerson)
+		deleted := make(chan error, 1)
+		go func() {
+			_, err := deletion.Exec(t.Context(), `select 1 from comment_deliveries where comment_id = $1 for update`, posts[0])
+			deleted <- err
+		}()
+		if err, early := awaitBlockedBy(t, w.database, copyPID, deletionPID, deleted); early {
+			t.Fatalf("the deletion did not wait for the batch: %v", err)
+		}
+		oneRowCommit(t, gate)
+		if err := testwait.Receive(t, "the deletion to get the attempt that the copy held", deleted); err != nil {
+			t.Fatalf("the deletion answers %v, want no error", err)
+		}
+		oneRowCommit(t, deletion)
+		requireCopyAnswer(t, testwait.Receive(t, "the copy", copying), AttemptSends{Queued: 3})
+		requireAnswers(t, pool, "after both", rowsThatDifferSQL)
+	})
+
 	t.Run("an attempt that stays locked ends the run", func(t *testing.T) {
 		t.Parallel()
 		w := openOneRow(t)

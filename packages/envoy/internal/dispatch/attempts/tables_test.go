@@ -21,7 +21,7 @@ var (
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
 		"internal/dispatch/store/attempt_sends_copy.go",
-		// The triggers of the old messages name the attempts that they write.
+		// It gives the attempts of an old message's comment who wrote their errors.
 		"internal/dispatch/store/moved_post_writers.go",
 	}
 
