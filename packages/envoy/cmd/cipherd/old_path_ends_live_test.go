@@ -45,19 +45,17 @@ func (s *pathStand) startWithoutTheOldPath(t *testing.T) *brokerProcess {
 func (s *pathStand) requireLeft(t *testing.T, sessions ...string) {
 	t.Helper()
 	broker := s.startWithoutTheOldPath(t)
-	testwait.Until(t, "the copy that ends the old path to stop or to serve", func() (string, bool) {
+	testwait.Until(t, "the copy that cannot end the old path to stop", func() (string, bool) {
 		select {
 		case <-broker.Exited:
 			return broker.Log(), true
 		default:
 		}
-		return broker.Log(), len(recordsWith(broker.Log(), "broker listening", nil)) != 0
+		if len(recordsWith(broker.Log(), oldPathEndedMessage, nil)) != 0 {
+			t.Fatalf("the old path has ended, and %q are left on it", sessions)
+		}
+		return broker.Log(), false
 	})
-	select {
-	case <-broker.Exited:
-	default:
-		t.Fatalf("the old path has ended, and %q are left on it", sessions)
-	}
 	if broker.Cmd.ProcessState.Success() {
 		t.Fatal("the copy that could not end the old path exited successfully")
 	}

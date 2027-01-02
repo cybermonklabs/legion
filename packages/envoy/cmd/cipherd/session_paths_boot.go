@@ -89,7 +89,10 @@ func thisStart() string {
 	return "the start of cipherd on " + host
 }
 
-const sessionLeftMessage = "session mail paths: a session is left on the old path"
+const (
+	sessionLeftMessage  = "session mail paths: a session is left on the old path"
+	oldPathEndedMessage = "session mail paths: the old path has ended on this stack, for each copy of the service"
+)
 
 func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logger) error {
 	if !p.endsOldPath {
@@ -113,7 +116,7 @@ func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logge
 	if len(left) > 0 {
 		return fmt.Errorf("%s is native, and %d sessions are left on the old path, which the log names: move each one, or end it with envoy-admin session end, then start again", config.NATSSessionProfilesVariable, len(left))
 	}
-	log.Info("session mail paths: the old path has ended on this stack, for each copy of the service")
+	log.Info(oldPathEndedMessage)
 	return nil
 }
 
