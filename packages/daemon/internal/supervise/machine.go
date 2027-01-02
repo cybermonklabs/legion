@@ -1743,6 +1743,9 @@ func (m *Machine) leaveForTask(ctx context.Context, epoch uint64, role claim.Rol
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := m.stopAction(ctx, processStop{loc: &loc}); err != nil {
+		if m.claim.ExecutionStopOwed && ctx.Err() == nil {
+			err = errors.Join(err, m.probePendingScopeLiveness(ctx, loc))
+		}
 		return runtime.Observation{}, err
 	}
 	if m.scopeStore() != nil {

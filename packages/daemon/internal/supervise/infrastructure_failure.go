@@ -177,15 +177,22 @@ func (m *Machine) observePendingScopeLiveness(ctx context.Context, observation r
 		return nil
 	}
 	if observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 {
-		fresh, err := m.deps.Runtime.Probe(ctx, *loc)
-		if err != nil {
-			observation.Kind = runtime.Uncertain
-		} else {
-			observation = fresh
-		}
-		if !observesProcess(*loc, observation) {
-			return nil
-		}
+		return m.probePendingScopeLiveness(ctx, *loc)
+	}
+	return m.recordPendingScopeLiveness(ctx, *loc, observation)
+}
+
+func (m *Machine) probePendingScopeLiveness(ctx context.Context, loc runtime.Locator) error {
+	observation, err := m.deps.Runtime.Probe(ctx, loc)
+	if err != nil {
+		observation = runtime.Observation{Kind: runtime.Uncertain, Locator: loc}
+	}
+	return m.recordPendingScopeLiveness(ctx, loc, observation)
+}
+
+func (m *Machine) recordPendingScopeLiveness(ctx context.Context, loc runtime.Locator, observation runtime.Observation) error {
+	if observation.Displaced || !observesProcess(loc, observation) {
+		return nil
 	}
 	switch observation.Kind {
 	case runtime.Uncertain:

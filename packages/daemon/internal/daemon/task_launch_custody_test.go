@@ -495,25 +495,26 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 		beforeStop = o
 		checkSuspension(t, running)
 	})
+	scriptUncertain := sync.OnceFunc(func() {
+		r.rt.ScriptProbeOf(initial.Claim, fake.ProbeResult{Kind: runtime.Uncertain})
+	})
 	r.rt.HoldStop(func(loc runtime.Locator) {
 		if client.closed == nil || loc.Claim != initial.Claim || loc.Incarnation != initial.ProcessLocator.Incarnation {
 			t.Errorf("stop = %s at %q, closed %t, want %s at %q after closing custody",
 				loc.Claim, loc.Incarnation, client.closed != nil, initial.Claim, initial.ProcessLocator.Incarnation)
 		}
+		scriptUncertain()
 	})
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain})
+	probesBeforeRelease := len(r.rt.CallsOf("Probe"))
 	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err == nil || client.opened || client.closed == nil {
 		t.Fatalf("release while the process end is unknown = %v, closed %v, opened %v", err, client.closed != nil, client.opened)
 	}
 	if stopped := r.rt.CallsOf("Stop"); len(stopped) != 1 {
 		t.Fatalf("release made %d stop requests, want one before the uncertain probe", len(stopped))
 	}
-	observed, err := rt.Probe(ctx, *initial.ProcessLocator)
-	if err != nil || observed.Kind != runtime.Uncertain {
-		t.Fatalf("the runtime's first observation after Stop = %+v, %v, want uncertain", observed, err)
-	}
-	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: observed}); err != nil {
-		t.Fatal(err)
+	probes := r.rt.CallsOf("Probe")[probesBeforeRelease:]
+	if len(probes) != 1 || !reflect.DeepEqual(&probes[0].Locator, initial.ProcessLocator) {
+		t.Fatalf("release probes after the unproved Stop = %+v, want one for %+v", probes, initial.ProcessLocator)
 	}
 	scope, found, err := st.ReadExecutionScope(ctx, initial.Claim, initial.ProcessGeneration)
 	if err != nil || !found || scope.StopRequestedAt.IsZero() || !scope.EndedAt.IsZero() ||
