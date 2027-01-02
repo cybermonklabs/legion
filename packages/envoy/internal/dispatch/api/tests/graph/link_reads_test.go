@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -107,14 +108,18 @@ type linkReadArgument struct {
 	Value *string `json:"value"`
 }
 
-// TestTheReadsOfLinksSendTheirStatements holds that each read of a list or a count of links sends a
-// statement over the places of links. With LINK_READS_OUT set, it writes those statements to that file,
-// where scripts/e2e/dispatch-link-reads.ts takes them: the same test in two builds gives the two
-// statements of each read, as the code sends them.
-func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
-	t.Parallel()
-	tracer, embedder := &linkReadTracer{}, &apitest.FakeEmbedder{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: tracer, Embedder: embedder})
+// linkReadRoutes are the routes of the reads of links and of those of parts, over an issue, a document, a comment and a
+// question that it makes. of names the values of each target, and ofDecision those of the decisions.
+type linkReadRoutes struct {
+	links, parts []linkReadRoute
+	of           map[string]map[string]string
+	ofDecision   map[string]string
+}
+
+type linkReadRoute struct{ read, target, route string }
+
+func newLinkReadRoutes(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, embedder *apitest.FakeEmbedder) linkReadRoutes {
+	t.Helper()
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nShip one list.\n:::\n")
@@ -165,10 +170,8 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		"part":               {"ask/" + asked + "#b1": "part"},
 		"part of a question": {asked: "item", "ask/" + asked + "#b1": "node", "b1": "part"},
 	}
-	var reads []linkRead
-	type row struct{ read, target, route string }
 	partOfComment, partOfQuestion := target+"/comment/"+comment+"#b-b2", target+"/ask/"+asked+"#b-b1"
-	links := []row{
+	links := []linkReadRoute{
 		{"what refers to an issue", "issue", "/api/v1/references?to=" + url.QueryEscape(target)},
 		{"the first page of what refers to an issue, in the header", "issue", "/api/v2/reference-rows?to=" + url.QueryEscape(target) + "&surface=header&limit=5" + kinds},
 		{"the first page of what refers to an issue, in the details", "issue", "/api/v2/reference-rows?to=" + url.QueryEscape(target) + "&surface=details&limit=5" + kinds},
@@ -193,7 +196,7 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		{"what refers to a part of a question", "part", "/api/v1/references?to=" + url.QueryEscape(partOfQuestion)},
 		{"the count of what refers to a question", "question", "/api/v1/asks/" + question},
 	}
-	parts := []row{
+	parts := []linkReadRoute{
 		{"the parts of a comment", "comment", "/api/v2/comments/" + comment + "?include=blocks"},
 		{"the earlier words of a comment", "comment", "/api/v1/comments/" + comment + "/history"},
 		{"the corrections of a comment", "comment", "/api/v2/comments/" + comment + "/corrections"},
@@ -208,9 +211,22 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		{"a search of the questions", "search", "/api/v1/search?limit=50&kind=ask&q=alpha"},
 		{"a part of a question at its first edition", "part of a question", "/api/v1/references?to=" + url.QueryEscape(partOfQuestion+"@v1")},
 	}
-	for index, row := range slices.Concat(links, parts) {
+	return linkReadRoutes{links: links, parts: parts, of: of, ofDecision: ofDecision}
+}
+
+// TestTheReadsOfLinksSendTheirStatements holds that each read of a list or a count of links sends a
+// statement over the places of links. With LINK_READS_OUT set, it writes those statements to that file,
+// where scripts/e2e/dispatch-link-reads.ts takes them: the same test in two builds gives the two
+// statements of each read, as the code sends them.
+func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
+	t.Parallel()
+	tracer, embedder := &linkReadTracer{}, &apitest.FakeEmbedder{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: tracer, Embedder: embedder})
+	routes := newLinkReadRoutes(t, handler, database, deps, embedder)
+	var reads []linkRead
+	for index, row := range slices.Concat(routes.links, routes.parts) {
 		places := placesOfLinks
-		if index >= len(links) {
+		if index >= len(routes.links) {
 			places = placesOfParts
 		}
 		tracer.take(places)
@@ -227,12 +243,12 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 			t.Errorf("%s: GET %s sends no statement over the places of links or parts", row.read, row.route)
 		}
 		for _, statement := range sent {
-			values := []map[string]string{of[row.target]}
+			values := []map[string]string{routes.of[row.target]}
 			if strings.HasPrefix(row.read, "the decisions of") {
-				values = append(values, ofDecision)
+				values = append(values, routes.ofDecision)
 			}
 			read := describeLinkRead(t, database, linkRead{Read: row.read, Target: row.target, Generic: statement.generic, Sql: statement.sql}, statement.args, values)
-			if index >= len(links) && slices.ContainsFunc(reads, func(sent linkRead) bool {
+			if index >= len(routes.links) && slices.ContainsFunc(reads, func(sent linkRead) bool {
 				return sent.Target == read.Target && sent.Sql == read.Sql && reflect.DeepEqual(sent.Arguments, read.Arguments)
 			}) {
 				continue

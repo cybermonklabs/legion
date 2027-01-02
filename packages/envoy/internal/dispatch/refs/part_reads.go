@@ -13,11 +13,13 @@ import (
 )
 
 // namedPartSQL is one row with the item and the part that node, the address of a part of an item of the kind, names
-// (ParseItemBlockNode). text_editions has no column for such an address. It is no row for any other text.
+// (ParseItemBlockNode). text_editions has no column for such an address. It is no row for any other text. Its offset
+// computes them before a read compares them: under a row policy PostgreSQL searches an index only with a value that is
+// already computed, and reads the whole table for a cast inside the comparison.
 func namedPartSQL(kind ItemKind, node string) string {
 	return `(select ` + store.CanonicalUUID(`split_part(substr(`+node+`, `+strconv.Itoa(len(kind)+2)+`), '#', 1)`) + ` as item,
 			split_part(` + node + `, '#', 2) as part
-		where starts_with(` + node + `, '` + string(kind) + `/'))`
+		where starts_with(` + node + `, '` + string(kind) + `/') offset 0)`
 }
 
 // EditionTimeSQL is the time at which the edition, a row of text_editions, began. It has no time of its own where neither
@@ -25,6 +27,13 @@ func namedPartSQL(kind ItemKind, node string) string {
 func EditionTimeSQL(edition string) string {
 	return `coalesce(` + edition + `.at, (select prior.replaced_at from text_editions prior
 		where prior.comment_id = ` + edition + `.comment_id and prior.place < ` + edition + `.place order by prior.place desc limit 1))`
+}
+
+// partTimeSQL is the time of the edition that list, part_made or part_changed, names for the part b, a row of
+// standingPartSQL, of lastPartSQL or of heldPartsSQL. It computes that number first, as namedPartSQL does the item.
+func partTimeSQL(tables itemTables, list string) string {
+	return `(select ` + EditionTimeSQL("dated") + ` from (select (b.edition).` + list + `[b.place] as number offset 0) step
+		join text_editions dated on dated.` + tables.item + ` = b.item and dated.number = step.number)`
 }
 
 // standingPartSQL is one row for the part that node names while its item holds it: item, part, edition (the present row
@@ -79,8 +88,7 @@ func partNodeSQL(kind ItemKind) string {
 // read by the address of a node, and no index of text_editions has the address of a part.
 func partTies(tables itemTables, parts string) string {
 	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
-			coalesce((select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).part_made[b.place]),
-				` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
+			coalesce(` + partTimeSQL(tables, "part_made") + `, ` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
 			from ` + parts + ` b join ` + tables.items + ` t on t.id = b.item
 		) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)`
 }
