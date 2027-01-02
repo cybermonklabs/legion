@@ -54,10 +54,7 @@ const (
 				when l.from_kind = 'artifact' then '` + BlockNodeKind + `' else l.from_kind || '_block' end`
 	linkSourceID = `case when l.block_id = '' then l.from_id::text else coalesce(block.ask, block.address) end`
 
-	linkAllowed = `(l.kind = 'mentions' or block_ref_listed(block_pointer_targets(block.address, l.kind), l.to_id))`
-	linkListed  = `(l.from_kind <> 'artifact' or l.block_id = '' or not exists (select 1 from graph_nodes gone
-				where gone.kind = '` + BlockNodeKind + `' and gone.id = block.address and gone.state = '` + graphstore.StateGone + `' offset 0))
-			and ` + linkAllowed
+	linkListed = `(l.kind = 'mentions' or block_ref_listed(block_pointer_targets(block.address, l.kind), l.to_id))`
 )
 
 var linkTargetKind = graphstore.FactKindSQL("l.to_kind", "l.to_id")

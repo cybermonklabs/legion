@@ -269,6 +269,7 @@ go_test(
         "refs_store_forms_owed_test.go",
         "refs_test.go",
         "refsindex_test.go",
+        "removed_block_links_test.go",
         "reply_blocks_cost_test.go",
         "request_role_indexes_test.go",
         "resolver_client_left_test.go",

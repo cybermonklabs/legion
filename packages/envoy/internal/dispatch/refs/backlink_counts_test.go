@@ -805,7 +805,7 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 			t.Fatalf("read the definition of %s: %v", view, err)
 		}
 		arms[view] = armTexts(slices.DeleteFunc(parseGraphViewArms(t, definition), func(arm graphViewArm) bool {
-			return slices.Contains(oldLinkTables, arm.table) || arm.table == "messages" || arm.table == "message_blocks"
+			return slices.Contains(oldLinkTables, arm.table) || slices.Contains([]string{"messages", "message_blocks", "message_block_refs"}, arm.table)
 		}))
 	}
 	if !slices.Equal(arms["graph_edges"], arms["graph_ties"]) {
@@ -821,6 +821,7 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 		select node.kind, node.id, stated.kind, 'issue', target.key, now(), '{"kind":"user","id":"alice"}', 0, target.asserted
 		from graph_nodes node cross join unnest($1::text[]) stated (kind)
 		cross join (values ('CORE-2', true), ('CORE-3', true), ('CORE-3', false)) target (key, asserted)
+		where not (stated.kind = '`+graphstore.TupleDecidedBy+`' and `+graphstore.FindingIDSQL("node.id")+`)
 		order by target.asserted desc`, slices.Compact(stated)); err != nil {
 		t.Fatalf("state a fact of each kind out of each node: %v", err)
 	}

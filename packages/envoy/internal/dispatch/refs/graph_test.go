@@ -1445,7 +1445,7 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
-	node, at = w.tupleLink(stored, "b2", subject.block(0), graphstore.StateGone, false)
+	node, at = w.tupleLink(stored, "b2", subject.block(0), graphstore.StateGone, true)
 	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	node, at = w.tupleLink(stored, "b3", subject.block(1), graphstore.StateLive, true)
