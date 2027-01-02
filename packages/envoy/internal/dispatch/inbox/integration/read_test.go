@@ -438,8 +438,8 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	const carol, dan = "carol@example.com", "dan@example.com"
 	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
 	exec(t, s.db, `insert into session_projects_filled default values`)
-	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
 	exec(t, s.db, `insert into agent_sessions (id, person) values ('of-dan', $1)`, dan)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values
 		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)
 	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
