@@ -158,7 +158,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which strategy should ship?"}, http.StatusCreated)
 	f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
 	f.makeDocumentUnloadable(t, issue.PrimaryArtifactID)
-	f.request(t, http.MethodPost, doc+"/rebuild", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
+	f.request(t, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/rebuilds", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
 	pending := f.insertedComment(t, "/api/v1", issue, "rescued ")
 	before := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID)
 	f.request(t, http.MethodDelete, "/api/v1/comments/"+pending, nil, http.StatusOK)

@@ -227,7 +227,7 @@ func newRebuildingEditRig(t *testing.T, customize ...func(*testserver.TestServer
 	return rig, func(t *testing.T, document editedDocument, markdown string) {
 		t.Helper()
 		broken.FailNextLoad(document.id)
-		rebuilt := apitest.DispatchRequest(t, rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+document.id+"/rebuild", map[string]any{"markdown": markdown}, "alice")
+		rebuilt := apitest.DispatchRequest(t, rig.second.handler, http.MethodPost, "/api/v2/artifacts/"+document.id+"/rebuilds", map[string]any{"markdown": markdown}, "alice")
 		if rebuilt.Code != http.StatusOK {
 			t.Fatalf("rebuild the document in between: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 		}

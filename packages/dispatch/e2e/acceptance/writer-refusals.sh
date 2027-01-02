@@ -2187,9 +2187,9 @@ kept_rebuild() {
   psql_fixture "make notes.md of ${plain_issue} unloadable" \
     "delete from doc_settlements_pending where artifact_id = '${doc}';
      update doc_updates set update = '\\xff'::bytea where artifact_id = '${doc}'"
-  send POST "/api/v1/artifacts/${doc}/rebuild" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  send POST "/api/v2/artifacts/${doc}/rebuilds" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
-  person_send POST "/api/v1/artifacts/${doc}/rebuild" '{}'
+  person_send POST "/api/v2/artifacts/${doc}/rebuilds" '{}'
   kept_admitted "$row" 200 || return 0
   if ! jq -e '.removed_updates > 0 and (.validation_error // "") != ""' "$work/body" >/dev/null 2>&1; then
     row_fail "$row" "$status" "ASSERT_REBUILT" "the rebuild replaced no history that failed to load: $(body)"

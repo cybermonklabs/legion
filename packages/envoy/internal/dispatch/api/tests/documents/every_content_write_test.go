@@ -204,8 +204,6 @@ func (f *contentWriteFixture) routes() []contentWriteRoute {
 			path: "/api/v1/projects/TEST/artifacts", body: upload(project, "Project notes.")},
 		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
 			operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload(project, "Project notes.")},
-		{name: "a rebuild from markdown at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
-			path: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: rebuild},
 		{name: "a rebuild from markdown at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
 			operation: "/api/v2/artifacts/{id}/rebuilds", path: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: rebuild},
 		{name: "a decision block's reword at /api/v1", method: http.MethodPatch, document: f.spec, stored: http.StatusOK,

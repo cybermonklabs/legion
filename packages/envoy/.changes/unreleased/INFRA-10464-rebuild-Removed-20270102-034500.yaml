@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `POST /api/v1/artifacts/{id}/rebuild` is removed, and a call of it answers `410 API_V1_ENDED`. `POST /api/v2/artifacts/{id}/rebuilds` does the same work.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-10464

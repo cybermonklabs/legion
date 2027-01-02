@@ -17,7 +17,7 @@ import (
 )
 
 func turnRebuild(artifactID, name string) turnRequest {
-	return turnRequest{name: name, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/rebuild", body: map[string]any{}}
+	return turnRequest{name: name, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/rebuilds", body: map[string]any{}}
 }
 
 // If this test fails because it is brittle, delete it.
