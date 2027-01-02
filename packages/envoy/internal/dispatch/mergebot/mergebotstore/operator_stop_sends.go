@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/puddle/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -160,13 +161,20 @@ func (s *Store) saveAgain(ctx context.Context, what string, save func(context.Co
 }
 
 func failedSave(err error) bool {
+	if errors.Is(err, puddle.ErrClosedPool) {
+		return false
+	}
 	var database *pgconn.PgError
 	if errors.As(err, &database) {
 		switch database.Code[:2] {
 		case "08", "40", "53", "57", "58":
 			return true
 		}
-		return database.Code == "55P03"
+		switch database.Code {
+		case "55P03", "25P03", store.TransactionTimeout:
+			return true
+		}
+		return false
 	}
 	var connect *pgconn.ConnectError
 	var network net.Error
@@ -206,7 +214,6 @@ func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
 }
 
 const selectOperatorStopSends = `select
-	coalesce((select sum(discarded_sends)::bigint from merge_bot_operator_stop_fences where repo = any($1)), 0),
 	coalesce(array_agg(id::text), '{}'), coalesce(array_agg(id::text) filter (where unanswered or gone), '{}'),
 	count(*) filter (where unanswered), count(*) filter (where gone), count(*) filter (where not unanswered and not gone)
 	from (select s.id, s.unanswered, not s.unanswered and not exists (
@@ -214,7 +221,7 @@ const selectOperatorStopSends = `select
 	) as gone from merge_bot_operator_stop_sends s `
 
 const readOperatorStopSends = selectOperatorStopSends + `where s.repo = any($1)) sends`
-const rereadOperatorStopSends = selectOperatorStopSends + `where s.id = any($2::uuid[])) sends`
+const rereadOperatorStopSends = selectOperatorStopSends + `where s.id = any($1::uuid[])) sends`
 
 const discardedOperatorStopSends = `select coalesce(sum(discarded_sends), 0)::bigint from merge_bot_operator_stop_fences where repo = any($1)`
 
@@ -243,14 +250,12 @@ const discardOperatorStopSends = `with discarded as (
 
 type operatorStopSendRead struct {
 	ids, terminal             []string
-	discarded                 int64
 	unanswered, gone, pending int
 }
 
 func (s *Store) readStopSends(ctx context.Context, query string, args ...any) (operatorStopSendRead, error) {
 	var sends operatorStopSendRead
-	err := s.pool.QueryRow(ctx, query, args...).Scan(&sends.discarded, &sends.ids, &sends.terminal,
-		&sends.unanswered, &sends.gone, &sends.pending)
+	err := s.pool.QueryRow(ctx, query, args...).Scan(&sends.ids, &sends.terminal, &sends.unanswered, &sends.gone, &sends.pending)
 	return sends, err
 }
 
@@ -258,7 +263,7 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 	if s.sends.committed != nil {
 		s.sends.committed(outcome.Repos)
 	}
-	terminal := s.waitForOperatorStopSends(ctx, committedAt, discarded, outcome)
+	terminal := s.waitForOperatorStopSends(ctx, committedAt, outcome)
 	registry, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
 	var removals int64
 	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol, outcome.Repos).Scan(&outcome.EarlierBuilds, &removals)
@@ -267,7 +272,7 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 	case err != nil:
 		outcome.Unread = true
 		outcome.Err = errors.Join(outcome.Err, fmt.Errorf("read the merge bot stop protocols: %w", err))
-	case removals != discarded && !outcome.Removed:
+	case removals != discarded:
 		outcome.Removed = true
 		outcome.Err = errors.Join(outcome.Err, errRemovedAfterCommit)
 	}
@@ -306,7 +311,7 @@ func holdOperatorStopFences(ctx context.Context, tx pgx.Tx, repos []string) erro
 	return nil
 }
 
-func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.Time, discarded int64, outcome *OperatorStopsUnconfirmed) []string {
+func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.Time, outcome *OperatorStopsUnconfirmed) []string {
 	limit, margin := s.sends.bound()
 	bound := limit + margin
 	reading, finishRead := s.clock.WithDeadline(ctx, committedAt.Add(bound))
@@ -336,11 +341,6 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 			s.sends.rechecked(current.pending)
 		}
 		outcome.Unanswered, outcome.Gone = current.unanswered, current.gone
-		if current.discarded != discarded {
-			outcome.Removed = true
-			outcome.Err = errRemovedAfterCommit
-			return current.terminal
-		}
 		if current.pending == 0 {
 			return current.terminal
 		}
@@ -352,7 +352,7 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 		}
 		if err == nil {
 			var next operatorStopSendRead
-			next, err = s.readStopSends(waiting, rereadOperatorStopSends, outcome.Repos, first.ids)
+			next, err = s.readStopSends(waiting, rereadOperatorStopSends, first.ids)
 			if err == nil {
 				current = next
 				continue

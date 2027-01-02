@@ -187,7 +187,7 @@ func runtimeLandStop(t *testing.T) {
 	if !found {
 		t.Fatalf("the recorder holds no failure post on head-2 after the PATCH although the fake GitHub answered one")
 	}
-	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s, the serving process's send gate refused the merge of #2 in %s, and the process posted the failure on head-2 in %s",
+	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s, the serving process refused the merge of #2 and settled its send record in %s, and the process posted the failure on head-2 in %s",
 		act.committed.Sub(act.at), act.refused.Sub(act.at), refusal.At.Sub(act.at))
 	h.assert("success-on-head-2-taken-back-for-the-stop", "c-stop", nil, strings.Contains(refusal.Body, "an operator stopped"), refusal.Body)
 	answer := act.answer(t, h)

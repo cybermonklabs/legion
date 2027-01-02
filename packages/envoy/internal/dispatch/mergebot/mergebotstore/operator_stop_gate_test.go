@@ -12,11 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/puddle/v2"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -141,46 +145,64 @@ func TestALostReplyOfASendRecordIsSavedAgainAfterAWait(t *testing.T) {
 }
 
 // TestASaveThatAnotherTryWouldFailTheSameWayIsNotTriedAgain fails the save of a send's record with an
-// error that is neither PostgreSQL's nor the connection's, as a closed pool answers. The sender
-// answers the error at once, sends nothing, and keeps no record; it arms no wait to try again.
+// error that another try would meet again: one that is neither PostgreSQL's nor the connection's, and
+// the error of a pool that is closed, which the store marks as a statement that was never sent. The
+// sender answers the error at once, sends nothing, and keeps no record; it arms no wait to try again.
 // TestALostReplyOfASendRecordIsSavedAgainAfterAWait is the control: a lost reply is tried again.
 //
-// Fails where every error that PostgreSQL did not answer counts as one that another try can pass, so
-// that the sender waits and tries again for as long as its caller lets it.
+// Fails where every error that PostgreSQL did not answer, or every statement that was never sent,
+// counts as one that another try can pass, so that the sender waits and tries again for as long as
+// its caller lets it.
 func TestASaveThatAnotherTryWouldFailTheSameWayIsNotTriedAgain(t *testing.T) {
 	t.Parallel()
-	s, pool := openStore(t)
-	const repo = "acme/widgets"
-	fake := clocktest.New(time.Time{})
-	permanent := errors.New("closed pool")
-	sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake, Saved: func(string) error { return permanent }})
-	var ran atomic.Bool
-	sent := make(chan error, 1)
-	go func() {
-		_, err := sender.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
-			ran.Store(true)
-			return nil
-		})
-		sent <- err
-	}()
-	again := fake.Now().Add(100 * time.Millisecond)
-	var err error
-	answered := testwait.Until(t, "the sender to answer, or to arm a wait before it saves again", func() (string, bool) {
-		select {
-		case err = <-sent:
-			return "answered", true
-		default:
-		}
-		if slices.Contains(fake.Armed(), again) {
-			return "waits to save again", true
-		}
-		return "", false
-	})
-	if answered != "answered" || !errors.Is(err, permanent) || ran.Load() {
-		t.Fatalf("the sender %s with %v and ran the send: %t; want an answer of the failure at once and no send", answered, err, ran.Load())
+	closed := storetest.Open(t).Pool
+	closed.Close()
+	_, closedPool := closed.Exec(t.Context(), `select 1`)
+	if !errors.Is(closedPool, puddle.ErrClosedPool) || !pgconn.SafeToRetry(closedPool) {
+		t.Fatalf("a closed pool answered %v, want its closed-pool error, which the store marks as a statement never sent", closedPool)
 	}
-	if left := sendRecords(t, pool, repo); left != 0 {
-		t.Fatalf("%d records remain, want none", left)
+	for _, row := range []struct {
+		name      string
+		permanent error
+	}{
+		{"an error that is neither PostgreSQL's nor the connection's", errors.New("the save failed here")},
+		{"a closed pool", closedPool},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := openStore(t)
+			const repo = "acme/widgets"
+			fake := clocktest.New(time.Time{})
+			sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake, Saved: func(string) error { return row.permanent }})
+			var ran atomic.Bool
+			sent := make(chan error, 1)
+			go func() {
+				_, err := sender.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+					ran.Store(true)
+					return nil
+				})
+				sent <- err
+			}()
+			again := fake.Now().Add(100 * time.Millisecond)
+			var err error
+			answered := testwait.Until(t, "the sender to answer, or to arm a wait before it saves again", func() (string, bool) {
+				select {
+				case err = <-sent:
+					return "answered", true
+				default:
+				}
+				if slices.Contains(fake.Armed(), again) {
+					return "waits to save again", true
+				}
+				return "", false
+			})
+			if answered != "answered" || !errors.Is(err, row.permanent) || ran.Load() {
+				t.Fatalf("the sender %s with %v and ran the send: %t; want an answer of the failure at once and no send", answered, err, ran.Load())
+			}
+			if left := sendRecords(t, pool, repo); left != 0 {
+				t.Fatalf("%d records remain, want none", left)
+			}
+		})
 	}
 }
 

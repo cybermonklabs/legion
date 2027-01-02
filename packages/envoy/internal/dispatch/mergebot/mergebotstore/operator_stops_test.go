@@ -355,6 +355,63 @@ func TestAStopWithAnUnansweredRecordStillWaitsForALiveSend(t *testing.T) {
 	requireRemoved(t, s, repo, 1, 0)
 }
 
+// TestAStopThatSeesARemovalStillWaitsForALiveSend holds a live send while a stop runs, and counts a
+// removal on the repository's fence as another stop that removes records at that moment leaves it.
+// The stop keeps waiting for the live send. It reports the removal alone once the send returns, and
+// the removal with the send still pending where its wait reaches its bound first.
+//
+// Fails where a removal by another stop ends the wait while a send of the repository is still live,
+// so that the stop answers before that send could reach GitHub and leaves it out of its answer.
+func TestAStopThatSeesARemovalStillWaitsForALiveSend(t *testing.T) {
+	t.Parallel()
+	for _, returns := range []bool{true, false} {
+		name := "the live send returns"
+		if !returns {
+			name = "the wait reaches its bound with the live send still held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := openStore(t)
+			const repo = "acme/widgets"
+			fake := clocktest.New(time.Time{})
+			stopper, waits, rechecked := stopProbe(s, fake)
+			release, sent := holdStopSend(t, stopper, repo, nil)
+			stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+			if got := stopWaits(t, stopped, waits); got != 1 {
+				t.Fatalf("the stop read %d sends, want 1", got)
+			}
+			requirePending(t, stopped, rechecked, 1)
+			if _, err := pool.Exec(t.Context(), `update merge_bot_operator_stop_fences set discarded_sends = discarded_sends + 1 where repo = $1`, repo); err != nil {
+				t.Fatal(err)
+			}
+			notifyStopSend(t, pool, repo)
+			requirePending(t, stopped, rechecked, 1)
+			notifyStopSend(t, pool, repo)
+			requirePending(t, stopped, rechecked, 1)
+			pending := 0
+			if returns {
+				release()
+				if err := testwait.Receive(t, "the live send to settle", sent); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				pending = 1
+				fake.Advance(time.Minute)
+				notifyStopSend(t, pool, repo)
+				requirePending(t, stopped, rechecked, 1)
+				fake.Advance(5 * time.Second)
+			}
+			failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the removal", stopped))
+			if !failure.Removed || failure.Pending != pending || failure.Unanswered != 0 || failure.Gone != 0 || failure.Unread || failure.Ended {
+				t.Fatalf("the stop reported %+v, want the removal and %d pending sends", failure, pending)
+			}
+			if left := sendRecords(t, pool, repo); left != pending {
+				t.Fatalf("%d records remain, want %d", left, pending)
+			}
+		})
+	}
+}
+
 // TestAStopReportsAnUnansweredSend fails if expiry of either the sender's context or an
 // earlier transport deadline is taken as settlement, or if the stop waits for its own deadline.
 func TestAStopReportsAnUnansweredSend(t *testing.T) {
@@ -891,8 +948,8 @@ func sameStop(a, b mergebot.OperatorStop) bool {
 // while another stop reports and removes an unanswered send record of the same repository. The held
 // stop then reads no record.
 //
-// Fails where the held stop counts removals from its first read rather than from its commit, and so
-// confirms although a send that may reach GitHub stood at its commit.
+// Fails where the held stop takes its count of removals after its commit rather than inside its
+// transaction, and so confirms although a send that may reach GitHub stood at its commit.
 func TestAStopTakesARemovalAfterItsCommitAsNoProof(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -1086,6 +1143,7 @@ func TestASettleTriesAgainOnlyWhereAnotherTryCanSucceed(t *testing.T) {
 	}{
 		{"a failure that another try repeats", "feature_not_supported", false},
 		{"control: a failure that another try can pass", "serialization_failure", true},
+		{"a transaction that ran past its timeout, which another try on a new session can pass", "25P04", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

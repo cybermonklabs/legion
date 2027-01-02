@@ -224,21 +224,46 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 }
 
 // TestAStopAnswersTheStopThatItWaitedFor holds a send of the merge bot while a stop waits it out, and
-// meanwhile resumes and stops again. Neither stop answers while the send runs; once it returns, each
-// answers the stop that it made, the first its own and not the second that replaced it.
+// meanwhile resumes and stops again. Each stop reads the held send, and reads it again at a notice while
+// the send runs, so neither has answered; once it returns, each answers the stop that it made, the first
+// its own and not the second that replaced it.
 //
-// Fails where a stop answers the settings as they stand after its wait rather than as it left them.
+// Fails where a stop answers the settings as they stand after its wait rather than as it left them, and
+// where a stop answers without waiting out the send that it read.
 func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
 	t.Parallel()
-	handler, database := newStopServer(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo, stopOtherRepo}},
+	})
+	apitest.SeedPeople(t, database, "alice")
 	bot := mergebotstore.New(database.Pool)
+	rechecked := make(chan int, 16)
+	api.ServerDepsForTest(served).MergeBotStops = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		Rechecked: func(pending int) { rechecked <- pending },
+	})
 	release := holdASend(t, bot, database.Pool)
-	stands := listenForStops(t, database.Pool, bot)
+	classified := func(what string, times int) {
+		t.Helper()
+		for range times {
+			if pending := testwait.Receive(t, what, rechecked); pending != 1 {
+				t.Fatalf("%s: %d sends pending, want the held send", what, pending)
+			}
+		}
+	}
+	readAgain := func(what string, stops int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, mergebotstore.OperatorStopSendsChannel, stopRepo); err != nil {
+			t.Fatal(err)
+		}
+		classified(what, stops)
+	}
 	first := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "first stop"), "alice")
-	stands("first stop")
+	classified("the first stop to read the held send", 1)
+	readAgain("the first stop to read the held send again while it waits", 1)
 	requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "resumed"), "alice"), "the resume", stopRepo)
 	second := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "second stop"), "alice")
-	stands("second stop")
+	classified("the second stop to read the held send", 1)
+	readAgain("both stops to read the held send again while they wait", 2)
 	if len(first) != 0 || len(second) != 0 {
 		t.Fatalf("a stop answered while the send that it waits out still runs: first=%d second=%d", len(first), len(second))
 	}
