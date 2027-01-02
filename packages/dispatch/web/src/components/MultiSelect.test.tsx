@@ -9,7 +9,6 @@ import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { useKeymap } from "../hooks/keymap";
-import { ChoiceRows } from "./field-list";
 import { causedByReader } from "./focus-place";
 import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
@@ -858,50 +857,6 @@ test("in a list of 101 options the row no one can pick is the first and the Crea
   expect(placeOf("label-000")).toEqual(["2", "103"]);
   await user.keyboard("{ArrowUp}");
   expect(placeOf('Use "label"')).toEqual(["103", "103"]);
-});
-
-function ScrolledChoices({ values }: { values: readonly string[] | undefined }) {
-  const list = useRef<HTMLDivElement>(null);
-  return (
-    <div data-testid="box" style={{ overflowY: "auto" }}>
-      {values === undefined ? null : (
-        <ChoiceRows
-          active={values[0]}
-          labelOf={(value) => value}
-          list={{ "aria-label": "Versions", ref: list }}
-          mark="check"
-          note={undefined}
-          onChoose={() => {}}
-          optionId={(value) => value}
-          picked={() => false}
-          values={values}
-        />
-      )}
-    </div>
-  );
-}
-
-test.each([
-  ["grows from 51 options", numbered(51)],
-  ["opens in a box that is scrolled", undefined],
-])("a list of 101 options that %s leaves the reader where they are", (_, before) => {
-  const view = render(<ScrolledChoices values={before} />);
-  const box = screen.getByTestId("box");
-  Object.defineProperty(box, "clientHeight", { value: 288 });
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return new DOMRect(0, this.getAttribute("role") === "listbox" ? -box.scrollTop : 0, 294, 0);
-  });
-  try {
-    box.scrollTop = 1_200;
-    view.rerender(<ScrolledChoices values={numbered(101)} />);
-    expect(box.scrollTop).toBe(1_200);
-    expect(screen.getByRole("option", { name: "label-045" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "label-100" })).toBeNull();
-  } finally {
-    rect.mockRestore();
-  }
 });
 
 test("an outside pointer press closes the popover", async () => {

@@ -1,6 +1,5 @@
 import { Button } from "@legion/design/ui";
 import {
-  type CSSProperties,
   createContext,
   type FocusEvent,
   type ReactNode,
@@ -35,6 +34,8 @@ import { WINDOW_ROW_ATTRIBUTE } from "./window-row";
 import {
   drawnOrKnownHeight,
   type MountedRow,
+  placeOf,
+  type RowPlace,
   type RowsVirtualizer,
   useWindowedRows,
 } from "./windowed-rows";
@@ -56,7 +57,6 @@ export interface RowWindowOptions {
   readonly estimate: (index: number) => number;
   readonly gap?: number;
   readonly overscan?: number;
-  readonly scroller?: RefObject<HTMLElement | null>;
   readonly after?: Continuation;
   readonly kept?: readonly string[];
   readonly mounts?: boolean;
@@ -102,11 +102,11 @@ function movesOf(
   });
 }
 
-function useAnchoringHold(scroller?: RefObject<HTMLElement | null>): () => void {
+function useAnchoringHold(): () => void {
   const [anchoring] = useState(() => new AnchoringHold());
   useEffect(() => () => anchoring.release(), [anchoring]);
   return () => {
-    anchoring.hold(scroller?.current ?? document.documentElement);
+    anchoring.hold(document.documentElement);
     anchoring.releaseAfterRendering();
   };
 }
@@ -120,7 +120,6 @@ export function useRowWindow({
   mounts = true,
   overscan = WINDOW_OVERSCAN,
   reads = true,
-  scroller,
   sharedScroll,
 }: RowWindowOptions): RowWindowModel {
   const placed = useRef<{
@@ -151,9 +150,7 @@ export function useRowWindow({
     alsoAbove: sharedScroll === undefined ? undefined : isUnmeasured,
     estimate: (index) => sharedScroll?.get(index) ?? estimate(index),
     firstLook:
-      scroller === undefined && kept.length > 0
-        ? { height: window.innerHeight, width: window.innerWidth }
-        : undefined,
+      kept.length > 0 ? { height: window.innerHeight, width: window.innerWidth } : undefined,
     gap,
     heightOf,
     kept,
@@ -161,13 +158,12 @@ export function useRowWindow({
     list,
     mounts,
     overscan,
-    scroller: scroller === undefined ? undefined : () => scroller.current,
     spaceInRows: sharedScroll !== undefined,
   });
   if (sharedScroll !== undefined)
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
 
-  const holdAnchoring = useAnchoringHold(scroller);
+  const holdAnchoring = useAnchoringHold();
   const height = virtualizer.getTotalSize();
   useInsertionEffect(() => {
     if (sharedScroll !== undefined) return;
@@ -183,10 +179,9 @@ export function useRowWindow({
     const moves = movesOf(readersRows, keys, virtualizer);
     if (moves.length === 0) return;
     const least = moves.reduce((one, other) => (Math.abs(other) < Math.abs(one) ? other : one));
-    const scrollBox = scroller?.current ?? null;
     const from = virtualizer.scrollOffset ?? 0;
-    const pulled = theBrowserPulledItBack(from, scrollBox) ? from - whereTheReaderIs(scrollBox) : 0;
-    if (Math.abs(least + pulled) >= 1) moveTheBox(scrollBox, least + pulled);
+    const pulled = theBrowserPulledItBack(from, null) ? from - whereTheReaderIs(null) : 0;
+    if (Math.abs(least + pulled) >= 1) moveTheBox(null, least + pulled);
   });
 
   const items = virtualizer.getVirtualItems();
@@ -410,29 +405,17 @@ interface WindowSlot extends MountedRow {
 
 const WindowSlotContext = createContext<WindowSlot | "aside" | undefined>(undefined);
 
-export function useWindowRow(): {
-  readonly "aria-posinset"?: number;
-  readonly "aria-setsize"?: number;
-  readonly "data-index"?: number;
+export function useWindowRow(): Partial<RowPlace> & {
   readonly [WINDOW_ROW_ATTRIBUTE]?: string;
   readonly hidden?: boolean;
-  readonly ref?: (node: Element | null) => void;
-  readonly style?: CSSProperties;
   readonly tabIndex?: number;
 } {
   const slot = useContext(WindowSlotContext);
   if (slot === undefined) return {};
   if (slot === "aside") return { hidden: true };
   return {
-    "aria-posinset": slot.index + 1,
-    "aria-setsize": slot.setSize,
-    "data-index": slot.index,
+    ...placeOf(slot, slot.setSize, slot.measure),
     [WINDOW_ROW_ATTRIBUTE]: slot.key,
-    ref: slot.measure,
-    style: {
-      marginBottom: slot.spaceAfter || undefined,
-      marginTop: slot.spaceBefore || undefined,
-    },
     tabIndex: -1,
   };
 }
