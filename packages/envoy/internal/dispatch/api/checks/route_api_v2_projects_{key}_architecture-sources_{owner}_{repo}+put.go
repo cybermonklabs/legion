@@ -17,7 +17,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is, a bearer naming its session in actor, after proving the GitHub App can read it and that branch " +
 			"is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path " +
 			"is 409 SOURCE_ACCESS naming the value and the repository, as a credential problem is, and nothing is " +
-			"written. A blank branch and a repository that is not owner/name are 400 SOURCE_INPUT. A save resets the " +
+			"written. 502 GITHUB_UNREADABLE when GitHub does not answer that check, fails it or limits its rate, with " +
+			"Retry-After where a rate limit says how long, and nothing is written. " +
+			"A blank branch and a repository that is not owner/name are 400 SOURCE_INPUT. A save resets the " +
 			"source's sync bookkeeping, keeps its components and appends settings.architecture_source.updated. A source " +
 			"records no setter, so an allowed save of the branch a source already has answers the source " +
 			"as it stands and writes nothing, the access check and the reset included. Answers 200 the source: " +
@@ -28,6 +30,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: putArchitectureSourceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal, sourceUnreadableRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal, sourceUnreadableRefusal, core.GitHubReadFailedRefusal},
 	}
 })

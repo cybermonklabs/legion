@@ -44,6 +44,8 @@ import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh"
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -63,8 +65,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName } from "./details-names";
@@ -101,6 +101,7 @@ import {
   BLOCKED_BY_REFUSALS,
   CONTROL_LABELS,
   DUE_DATE_REFUSALS,
+  FILE_WORDS,
   issueStatusWord,
   NODE_TYPE_NAMES,
   STATE_LINES,
@@ -6387,6 +6388,39 @@ test.each(TAKEN_AWAY)(
     }
   }
 );
+
+test("each file in Details has the sign and the word of its kind, and the sign is hidden from a screen reader", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const noted = withNotes(2);
+  getIssue.mockResolvedValue({
+    ...noted,
+    artifacts: (noted.artifacts ?? []).map((artifact, index) => ({
+      ...artifact,
+      kind: ["doc", "image", "file"][index] ?? artifact.kind,
+    })),
+  });
+  const { unmount } = renderDetails();
+  try {
+    const files = within(await screen.findByTestId("issue-files")).getAllByRole("listitem");
+    expect(
+      files.map((file) => {
+        const sign = file.querySelector("svg");
+        return {
+          hidden: sign?.getAttribute("aria-hidden"),
+          sign: sign?.getAttribute("data-sign"),
+          word: file.querySelector("a")?.lastElementChild?.firstChild?.textContent,
+        };
+      })
+    ).toEqual([
+      { hidden: "true", sign: "document", word: FILE_WORDS.document },
+      { hidden: "true", sign: "image", word: FILE_WORDS.image },
+      { hidden: "true", sign: "file", word: FILE_WORDS.file },
+    ]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
 
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();

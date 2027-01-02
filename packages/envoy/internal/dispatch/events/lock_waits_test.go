@@ -16,8 +16,8 @@ import (
 // (lockEventOwner, store.QueueLockOwner) is then that transaction's first wait for the lock, and
 // another writer of the owner holds it to its commit. Request writers append so: a project's
 // architecture sources (api/checks/architecture_source.go), a decision's keep on its issue
-// (api/issues/decisions.go WriteDecisionKeep), and the architecture importer's synced and failed
-// events (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
+// (api/issues/issuekit/decisions.go WriteDecisionKeep), and the architecture importer's synced and
+// failed events (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.T) {

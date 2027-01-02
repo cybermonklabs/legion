@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +130,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	access, branchHead, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
+	access, branchHead, err := s.CheckSourceAccess(r, owner, name, input.Branch)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -227,29 +229,43 @@ func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pg
 	})
 }
 
-func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (githubapp.Source, string, error) {
+func (s *Server) CheckSourceAccess(r *http.Request, owner, name, branch string) (githubapp.Source, string, error) {
+	ctx := r.Context()
 	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(r, err, owner+"/"+name, branch)
 	}
 	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(r, err, owner+"/"+name, branch)
 	}
 	head, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch)
 	if err != nil {
-		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(r, err, owner+"/"+name, branch)
 	}
 	return check, head, nil
 }
 
-func (s *Server) SourceAccessError(ctx context.Context, err error, repo, branch string) error {
-	words := architecture.AccessWords(err)
-	if words == "" {
+func (s *Server) SourceAccessError(r *http.Request, err error, repo, branch string) error {
+	if words := architecture.AccessWords(err); words != "" {
+		s.LogSourceAccess(r.Context(), err)
+		return core.Errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+	}
+	if core.RequestAPIVersion(r) != core.ApiV2 || !sourceCheckUnanswered(r.Context(), err) {
 		return err
 	}
-	s.LogSourceAccess(ctx, err)
-	return core.Errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+	s.Log().Warn("dispatch: GitHub did not answer a source's access check",
+		append([]any{"code", apicode.GitHubUnreadable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+	refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the check that Dispatch can read branch %s of %s. Nothing was saved", branch, repo)
+	if limited, ok := githubapp.AsRateLimit(err); ok && limited.Wait > 0 {
+		refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+	}
+	return refusal
+}
+
+func sourceCheckUnanswered(ctx context.Context, err error) bool {
+	_, broken := errors.AsType[*githubapp.ResponseReadError](err)
+	return githubreads.Unanswered(err) || broken && ctx.Err() == nil
 }
 
 func (s *Server) LogSourceAccess(ctx context.Context, err error) {
