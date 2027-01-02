@@ -56,6 +56,8 @@ func asOfProbe(route core.ApiRouteForTest, method, target, query, body, reader s
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))
 	case core.CallerExclusionRosterReaderForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, exclusionRosterReader))
+	case core.CallerAccessAccountForTest:
+		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, accessAccount))
 	default:
 		request.Header.Set(asTheRuleAdmits(route))
 	}
@@ -68,3 +70,5 @@ var coveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCall
 var exclusionRosterReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.ExclusionRosterService), Credential: &model.Credential{
 	ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: apitest.ExclusionRosterService,
 }}})
+
+var accessAccount = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.TourAccessAccount), Credential: core.ServiceAccountCredentialForTest}})
