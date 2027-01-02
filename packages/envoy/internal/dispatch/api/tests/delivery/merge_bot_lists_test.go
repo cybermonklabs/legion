@@ -12,22 +12,66 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // recordList is one list of records that Dispatch answers at /api/internal, beside the address that
-// answered the same records whole.
+// answered the same records whole. Record adds a record of members at one time.
 type recordList struct {
 	address, whole, member string
+	record                 func(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member)
 }
 
-var stagingList = recordList{address: "/api/internal/merge-bot/staging", whole: "/api/v2/merge-bot/staging", member: "stagings"}
+var (
+	stagingList = recordList{address: "/api/internal/merge-bot/staging", whole: "/api/v2/merge-bot/staging", member: "stagings", record: recordStaging}
+	groupList   = recordList{address: "/api/internal/merge-bot/groups", whole: "/api/v2/merge-bot/groups", member: "groups", record: recordGroup}
+	journalList = recordList{address: "/api/internal/merge-bot/journal", whole: "/api/v2/merge-bot/journal", member: "entries", record: recordRefusedMerge}
+
+	recordLists = []recordList{stagingList, groupList, journalList}
+)
+
+func recordStaging(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member) {
+	t.Helper()
+	staging := stagingDayRow(t, db, repo, at, members)
+	for _, member := range members {
+		apitest.SeedExec(t, db, "a departure", `insert into merge_bot_staging_left values ($1,$2,$3,$4,'','conflict',0,'file.go')`, repo, staging, member.Number, member.Head)
+	}
+}
+
+func recordGroup(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member) {
+	t.Helper()
+	group := mergebot.Group{
+		Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: at, Judgement: storetest.Judgement(t, db.Pool, at), BaseSHA: at.Format(time.RFC3339Nano),
+		Members: members, Size: 4, Mode: mergebot.ModePrint,
+	}
+	if recorded, err := mergebotstore.New(db.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
+		t.Fatalf("record a group: %t, %v", recorded, err)
+	}
+}
+
+// recordRefusedMerge records a unit whose refusal names the issue of each of its members.
+func recordRefusedMerge(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member) {
+	t.Helper()
+	refusal, layers := "Pull Request is not mergeable", make([]map[string]any, len(members))
+	for i, member := range members {
+		refusal += " before " + member.Rank.IssueKey
+		layers[i] = map[string]any{"number": member.Number, "head": member.Head, "commit": ""}
+	}
+	apitest.SeedExec(t, db, "a refused unit", `insert into merge_bot_merges
+		(repo,staging,action,main_before,intended_at,posted_at,refused_kind,refused_reason,refused_at,failure_posted_at,stack_request,layers)
+		values ($1,$2,'failure_posted','main',$3::timestamptz,$3::timestamptz,'github_refused',$4,$3::timestamptz,$3::timestamptz,'',$5)`,
+		repo, stagingDayRow(t, db, repo, at, members), at, refusal, layers)
+}
 
 type recordPage struct {
 	Items []json.RawMessage `json:"items"`
@@ -100,14 +144,17 @@ func requireSameRecords(t *testing.T, what string, got, want []string) {
 
 func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 	t.Parallel()
-	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	for i, started := range []time.Time{day, day.Add(time.Hour), day.Add(time.Hour), day.Add(time.Hour), day.Add(5 * time.Hour)} {
-		staging := stagingDayRow(t, db, "acme/widgets", started, []mergebot.Member{{Number: i + 1, Head: fmt.Sprintf("head-%d", i)}})
-		apitest.SeedExec(t, db, "a departure", `insert into merge_bot_staging_left values ('acme/widgets',$1,$2,$3,'','conflict',0,'file.go')`, staging, i+1, fmt.Sprintf("head-%d", i))
+	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(day), Register: apptest.RegisterModules})
+	for _, list := range recordLists {
+		repo := "acme/" + list.member
+		for i, at := range []time.Time{day, day.Add(time.Hour), day.Add(time.Hour), day.Add(time.Hour), day.Add(5 * time.Hour), day.Add(24 * time.Hour)} {
+			list.record(t, db, repo, at, []mergebot.Member{{Number: i + 1, Head: fmt.Sprintf("head-%d", i)}})
+		}
+		list.record(t, db, "acme/other-"+list.member, day.Add(time.Hour), nil)
 	}
-	stagingDayRow(t, db, "acme/widgets", day.Add(24*time.Hour), nil)
-	stagingDayRow(t, db, "acme/other", day.Add(time.Hour), nil)
+	apitest.SeedExec(t, db, "a drained row", `insert into merge_bot_merges(repo,action,main_before,intended_at,drain_id,layers)
+		values ('acme/entries','drained','',$1,'rollback-1','[]')`, day.Add(6*time.Hour))
 	alice := func(target string) *http.Request {
 		return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
 	}
@@ -116,8 +163,11 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 		query, other string
 		total        int
 	}{
-		{stagingList, "?repo=acme/widgets&day=2026-12-07", "&by=ended", 5},
-		{stagingList, "?repo=acme/widgets&day=2026-12-07&by=ended", "&by=started", 5},
+		{stagingList, "?repo=acme/stagings&day=2026-12-07", "?repo=acme/stagings&day=2026-12-07&by=ended", 5},
+		{stagingList, "?repo=acme/stagings&day=2026-12-07&by=ended", "?repo=acme/stagings&day=2026-12-07", 5},
+		{groupList, "?repo=acme/groups&day=2026-12-07", "?repo=acme/groups&day=2026-12-08", 5},
+		{journalList, "?repo=acme/entries&day=2026-12-07", "?repo=acme/entries&day=2026-12-07&drain_ids=true", 6},
+		{journalList, "?repo=acme/entries&day=2026-12-07&drain_ids=true", "?repo=acme/entries&day=2026-12-07", 6},
 	} {
 		t.Run(read.list.address+read.query, func(t *testing.T) {
 			address := read.list.address + read.query
@@ -133,7 +183,7 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 			}
 			next := readRecordPage(t, handler, alice(address+"&limit=1")).Next
 			_, token, _ := strings.Cut(*next, "page_token=")
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, strings.Replace(address, "&by=ended", "", 1)+read.other+"&page_token="+token, nil, "alice"),
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, read.list.address+read.other+"&page_token="+token, nil, "alice"),
 				http.StatusBadRequest, "PAGE_TOKEN_FILTERS")
 			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, address+"&page_token=none", nil, "alice"), http.StatusBadRequest, "PAGE_TOKEN_INVALID")
 			for _, bad := range []struct {
@@ -151,7 +201,7 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 	}
 	t.Run("a Dispatch with no merge bot records", func(t *testing.T) {
 		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true, Register: apptest.RegisterModules})
-		for _, list := range []recordList{stagingList} {
+		for _, list := range recordLists {
 			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list.address+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
 		}
 	})
@@ -162,25 +212,28 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 // who does not see VAULT, what the whole answer of the day does.
 func TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay(t *testing.T) {
 	t.Parallel()
-	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(day), Register: apptest.RegisterModules})
 	apitest.SeedPeople(t, db, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
 	apitest.SeedExec(t, db, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	for i, key := range []string{"HUB-1", "VAULT-1", "HUB-1"} {
-		stagingDayRow(t, db, "acme/widgets", day.Add(time.Duration(i)*time.Hour), []mergebot.Member{
-			{Number: 7, Head: "head-seven", Rank: outsiderRank(key)}, {Number: 8, Head: "head-eight", Rank: outsiderRank("HUB-2")}})
-	}
-	for _, list := range []recordList{stagingList} {
+	for _, list := range recordLists {
+		repo := "acme/" + list.member
+		for i, member := range []mergebot.Member{
+			{Number: 7, Head: "head-seven", Rank: outsiderRank("HUB-1")}, {Number: 7, Head: "head-seven", Rank: outsiderRank("VAULT-1")},
+			{Number: 7, Head: "head-seven", Rank: outsiderRank("HUB-1")}, {Number: 8, Head: "head-eight", Rank: outsiderRank("HUB-2")},
+		} {
+			list.record(t, db, repo, day.Add(time.Duration(i)*time.Hour), []mergebot.Member{member})
+		}
 		for login, hides := range map[string]bool{"alice": false, "bob": true} {
 			as := func(target string) *http.Request {
 				return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 			}
-			const query = "?repo=acme/widgets&day=2026-12-07"
+			query := "?repo=" + repo + "&day=2026-12-07"
 			whole := list.wholeRecords(t, outsiderAnswer(t, handler, as(list.whole+query)))
 			requireSameRecords(t, list.address+" as "+login, pagedRecords(t, handler, 1, list.address+query, as), whole)
-			if named := strings.Contains(whole[0], "HUB-1"); named == hides || !strings.Contains(whole[0], "HUB-2") {
-				t.Errorf("%s as %s names HUB-1: %t, want %t, and HUB-2 beside it: %s", list.whole, login, named, !hides, whole[0])
+			if named := strings.Contains(whole[0], "HUB-1"); named == hides || !strings.Contains(whole[3], "HUB-2") {
+				t.Errorf("%s as %s names HUB-1: %t, want %t, and HUB-2 after it: %s", list.whole, login, named, !hides, whole)
 			}
 		}
 	}
@@ -193,19 +246,11 @@ func TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay(t *testing.T)
 func TestTheMergeBotsRecordListsReadTheCallerAndTheRecordsTogether(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
-	for _, read := range []struct {
-		list   recordList
-		query  string
-		record func(t *testing.T, db *store.Store)
-	}{
-		{stagingList, "?repo=acme/widgets&day=2026-12-07", func(t *testing.T, db *store.Store) {
-			stagingDayRow(t, db, "acme/widgets", at, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: outsiderRank("VAULT-1")}})
-		}},
-	} {
-		t.Run(read.list.address, func(t *testing.T) {
+	for _, list := range recordLists {
+		t.Run(list.address, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits), Register: apptest.RegisterModules})
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(at), Store: storetest.TracedStore(t, database, commits), Register: apptest.RegisterModules})
 			writer, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.SeedPeople(t, database, "alice", "bob")
 			apitest.CreateTestProject(t, writer, "VAULT")
@@ -214,16 +259,16 @@ func TestTheMergeBotsRecordListsReadTheCallerAndTheRecordsTogether(t *testing.T)
 			}
 			commits.Arm(func() {
 				apitest.SeedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
-				read.record(t, database)
+				list.record(t, database, "acme/widgets", at, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: outsiderRank("VAULT-1")}})
 			})
-			during := readRecordPage(t, handler, bob(read.list.address+read.query))
+			during := readRecordPage(t, handler, bob(list.address+"?repo=acme/widgets&day=2026-12-07"))
 			if !commits.Fired() {
 				t.Fatal("no record landed while the request read the caller's projects")
 			}
 			if during.Total != 0 || len(during.Items) != 0 {
 				t.Errorf("the list answers a record that landed after it read the caller: %s", during.Items)
 			}
-			after := readRecordPage(t, handler, bob(read.list.address+read.query))
+			after := readRecordPage(t, handler, bob(list.address+"?repo=acme/widgets&day=2026-12-07"))
 			if len(after.Items) != 1 || strings.Contains(string(after.Items[0]), "VAULT") {
 				t.Errorf("the next request answers %s, want the record without the words of VAULT", after.Items)
 			}

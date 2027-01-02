@@ -2,6 +2,20 @@ package mergebot
 
 import "time"
 
+// The kinds of a refusal that a row of the journal records.
+const (
+	RefusedByGitHub         = "github_refused"
+	RefusedStackMergeFailed = "stack_merge_failed"
+	RefusedMergedOutside    = "merged_outside_landing"
+)
+
+// Refusals is what each kind of refusal says of its row.
+var Refusals = []struct{ Kind, Meaning string }{
+	{RefusedByGitHub, "GitHub refused the bot's merge call"},
+	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
+	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+}
+
 type MergeBotJournalEntryV2 struct {
 	ID              int64                    `json:"id"`
 	Staging         string                   `json:"staging"`
