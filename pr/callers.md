@@ -9,9 +9,12 @@
 - The daemon reads the tasks of other projects' issues that its teams hold from `GET /api/internal/projects/{key}/held-tasks`. A 404 there is a read that failed. Before, the daemon took it for an empty list.
 - `legion rank-readers` lists the projects and reads the block of each from `GET /api/internal/projects/{key}/admission-block`. Only `404 ADMISSION_BLOCK_NOT_FOUND` means that a project has no block. Any other refusal is `UNKNOWN`, exit 3. What it prints and its exit codes stay as they are.
 
-**Proven by:** @@PROOF@@
+**Proven by:** a daemon and a Dispatch server of this tree on real Postgres and NATS, on the build cluster.
+- `scripts/e2e/delivery-rank.sh --rollback` passes. A daemon reads the order of its project and stores its admission block, and `legion rank-readers` then reads that block: exit 1 and the project's name for a block from before the deploy time, `CLEAR` for a later one, and `UNKNOWN`, exit 3, for a Dispatch with no project and for a refused token (steps `c-release-read-stale`, `-clear`, `-no-list`).
+- `TestComposedOutsideScopedWakeReachesWorkerReceipt` passes: a daemon reads the held tasks at the new address before it wakes the worker. With an address that Dispatch does not serve, it fails.
+- The tests under "Verification" cover each answer. What ran, and where, stands there too.
 
-**Not proven:** @@NOT@@
+**Not proven:** `legion rank-readers` and the daemon against production, which does not serve the three addresses yet. One real run of `legion rank-readers` follows when it does, before this merges; its output goes here.
 
 Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`). It is ready for review. The merge train holds it until production serves the three addresses, since a daemon that calls them before that reads no order.
 
@@ -38,10 +41,16 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 | A line with an issue whose rank is unread keeps its places, after an order and after ranks | `internal/daemon/unread_rank_order_test.go` `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces` |
 | `legion rank-readers`: each answer, each refusal, a redirect and a token that Dispatch repeats | `cmd/legion/rank_readers_test.go` |
 
-@@RUNS@@
+What ran on the build cluster:
+- **The callers' whole list:** the tests of `packages/daemon` that this change reaches and those of `packages/envoy` that read its files pass at `aaa7c195ac`, but for two groups.
+  - `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, which those machines do not give. @@CODEX@@
+  - One new test of this change expected the wrong place. Its repaired form, `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces`, passes three times of three at `1312523ae3`, and fails when the code ranks the unread issue last.
+- **The server's tests that the last changes reach:** @@SERVER2@@
+- **`go vet`,** with the tags `e2e` and `testhooks`, and `//:gazelle_test` pass.
+- After `aaa7c195ac` only that test, the server's two tests named below, a sentence of `packages/envoy/ARCHITECTURE.md` and one line in each of two reads of the server changed.
 
 The server's tests of the three reads gain what the second review of #22664 asked for: a whole admission block in the comparison with the old list, more callers in the comparison with the old addresses, and a change of the block after each read of the caller (`packages/envoy/internal/dispatch/api/tests/legion/project_admission_block_test.go`, `…/delivery/project_work_test.go`).
 
-`TestComposedOutsideScopedWakeReachesWorkerReceipt` (`internal/daemon/composed_workflows_take_live_test.go`) waits for the daemon's call of the held tasks, so its address changes here. No script and no CI job runs it. @@COMPOSED@@
+`TestComposedOutsideScopedWakeReachesWorkerReceipt` (`internal/daemon/composed_workflows_take_live_test.go`) waits for the daemon's call of the held tasks, so its address changes here. No script and no CI job runs it. It ran by hand at `1312523ae3`, with a NATS server of this tree, and passed. With the daemon's address changed to one that Dispatch does not serve, it failed: "timed out waiting for the executing daemon's initial grant census".
 
-Checks: `dispatch results --issue INFRA-10582`, at `@@HEAD@@`.
+Checks: `dispatch results --issue INFRA-10582`, at `1312523ae3d9d65067d886e5116c4f92905d9d96`.
