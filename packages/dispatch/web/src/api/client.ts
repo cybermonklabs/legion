@@ -422,6 +422,15 @@ export function isCredentialFeatureOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FEATURE_OFF";
 }
 
+async function nullWithoutBroker<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (isCredentialFeatureOff(error)) return null;
+    throw error;
+  }
+}
+
 export function isDocumentSchemaError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_SCHEMA";
 }
@@ -967,6 +976,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 export const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
 
 const REFERENCE_READS_IN_FLIGHT = 6;
+const CREDENTIAL_REQUESTS_PAGE = 50;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -2849,8 +2859,31 @@ export class DispatchApiClient {
     return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
-  getCredentialPending() {
-    return this.read("/api/v1/credential-requests", {}, { approver: "me" });
+  getCredentialPending(next?: string) {
+    const pattern = "/api/v2/me/credential-requests";
+    return nullWithoutBroker(
+      next === undefined
+        ? this.read(pattern, {}, { limit: CREDENTIAL_REQUESTS_PAGE })
+        : this.json<Json200<Op<typeof pattern, "get">>>(next)
+    );
+  }
+
+  async getCredentialWaitingCount(): Promise<number | null> {
+    const answer = await nullWithoutBroker(
+      this.read("/api/v2/me/credential-requests", {}, { state: "pending", limit: 0 })
+    );
+    return answer === null ? null : (answer.total ?? 0);
+  }
+
+  async getCredentialOldestWaiting(): Promise<string | null> {
+    const answer = await nullWithoutBroker(
+      this.read(
+        "/api/v2/me/credential-requests",
+        {},
+        { state: "pending", sort: "requested_at", limit: 1 }
+      )
+    );
+    return answer?.items?.[0]?.requested_at ?? null;
   }
 
   approveCredentialRecord(

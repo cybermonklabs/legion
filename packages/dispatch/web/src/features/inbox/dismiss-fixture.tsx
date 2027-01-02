@@ -18,6 +18,7 @@ import {
   myInboxCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { credentialPage } from "../credentials/pending-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
@@ -35,7 +36,8 @@ export function seedInbox(
   restores: { mockRestore: () => void }[],
   answers: MyAnswersResponse = answersPage([])
 ): QueryClient {
-  restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
+  restores.push(spyOn(api, "getCredentialPending").mockResolvedValue(credentialPage([])));
+  restores.push(spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
   restores.push(

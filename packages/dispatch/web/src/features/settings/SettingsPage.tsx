@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-import { credentialPendingQuery } from "../../api/credential-pending";
+import { credentialWaitingCountQuery } from "../../api/credential-pending";
 import { meQuery } from "../../api/queries";
 import { PageTitle } from "../../components/PageHeader";
 import { settingsSectionGap } from "../../theme/settings-classes";
@@ -44,7 +44,7 @@ function fragmentId(hash: string): string | undefined {
 
 export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
-  const credentialsAvailable = useQuery(credentialPendingQuery());
+  const credentialsAvailable = useQuery(credentialWaitingCountQuery());
   const me = useQuery(meQuery());
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;

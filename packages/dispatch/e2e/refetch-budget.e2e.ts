@@ -31,7 +31,7 @@ import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/agents/states"];
+const TIMED_POLLS: readonly string[] = ["/api/v2/me/credential-requests", "/api/v2/agents/states"];
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 

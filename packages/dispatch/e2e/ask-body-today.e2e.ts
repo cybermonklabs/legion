@@ -1415,11 +1415,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
-    `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
     "/api/v2/agents/states",
+    "/api/v2/me/credential-requests",
     `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",

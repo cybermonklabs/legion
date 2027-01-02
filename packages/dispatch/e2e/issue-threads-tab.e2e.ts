@@ -758,7 +758,7 @@ test("the address of a thread the daemon started, which the list never draws, an
 
 const AFTER_LOAD_MS = 15_000;
 
-const SHELL_POLL = "/api/v1/credential-requests";
+const SHELL_POLL = "/api/v2/me/credential-requests";
 
 const AGENT_POLL = "/api/v2/agents/states";
 

@@ -2,16 +2,17 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 import type {
   Comment,
   CommentRead,
-  CredentialPendingRow,
   InboxRow,
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import type { CredentialPendingRow } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import { credentialPage, oldestWaitingOf, waitingCountOf } from "../credentials/pending-fixture";
 
 export interface InboxApiMocks {
   whoAmI: Mock<typeof api.whoAmI>;
@@ -19,6 +20,9 @@ export interface InboxApiMocks {
   getArtifactSubscribers: Mock<typeof api.getArtifactSubscribers>;
   getReferences: Mock<typeof api.getReferences>;
   getCredentialPending: Mock<typeof api.getCredentialPending>;
+  getCredentialWaitingCount: Mock<typeof api.getCredentialWaitingCount>;
+  getCredentialOldestWaiting: Mock<typeof api.getCredentialOldestWaiting>;
+  answerCredentialRequests: (rows: CredentialPendingRow[]) => void;
 }
 
 export function installInboxApiMocks(): InboxApiMocks {
@@ -30,9 +34,15 @@ export function installInboxApiMocks(): InboxApiMocks {
       kind: "user",
       login: "alice",
     });
-    mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-      pending: [],
-    });
+    mocks.getCredentialPending = spyOn(api, "getCredentialPending");
+    mocks.getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount");
+    mocks.getCredentialOldestWaiting = spyOn(api, "getCredentialOldestWaiting");
+    mocks.answerCredentialRequests = (rows) => {
+      mocks.getCredentialPending.mockResolvedValue(credentialPage(rows));
+      mocks.getCredentialWaitingCount.mockResolvedValue(waitingCountOf(rows));
+      mocks.getCredentialOldestWaiting.mockResolvedValue(oldestWaitingOf(rows));
+    };
+    mocks.answerCredentialRequests([]);
     mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
       rows: [],
@@ -45,6 +55,8 @@ export function installInboxApiMocks(): InboxApiMocks {
   afterEach(() => {
     mocks.whoAmI.mockRestore();
     mocks.getCredentialPending.mockRestore();
+    mocks.getCredentialWaitingCount.mockRestore();
+    mocks.getCredentialOldestWaiting.mockRestore();
     mocks.getIssueSubscribers.mockRestore();
     mocks.getArtifactSubscribers.mockRestore();
     mocks.getReferences.mockRestore();

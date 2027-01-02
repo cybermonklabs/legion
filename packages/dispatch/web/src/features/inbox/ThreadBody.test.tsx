@@ -37,6 +37,7 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { credentialPage } from "../credentials/pending-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2089,7 +2090,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", 0);
   listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },

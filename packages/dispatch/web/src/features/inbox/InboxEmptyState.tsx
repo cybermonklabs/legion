@@ -68,7 +68,11 @@ export function emptyStateMessage({
     return NOTHING_MATCHES_FILTERS;
   }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
-  if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
+  if (
+    credentials.status !== "listed" ||
+    credentials.next !== undefined ||
+    credentials.requests.some(awaitsDecision)
+  ) {
     return undefined;
   }
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";

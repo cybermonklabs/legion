@@ -110,7 +110,7 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getInbox: api.getInbox,
-  getCredentialPending: api.getCredentialPending,
+  getCredentialWaitingCount: api.getCredentialWaitingCount,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
@@ -156,7 +156,7 @@ function renderShellAt(
     rows: [],
     total: unreadThreads,
   });
-  api.getCredentialPending = async () => null;
+  api.getCredentialWaitingCount = async () => null;
   api.listIssues = async () => [
     {
       advances: [],
