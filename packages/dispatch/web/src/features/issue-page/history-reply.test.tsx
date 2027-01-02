@@ -6,10 +6,10 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedMessage, movedThreads } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
-import { issueMessagesQuery } from "../../api/queries";
+import { issueCommentsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { conversationPage, treeNode } from "../conversation-tree/tree-fixtures";
@@ -186,8 +186,10 @@ function drawHistory({
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
       options?.after === undefined ? [...events] : []
     ),
-    spyOn(api, "listComments").mockImplementation(async () => [...comments]),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => [...messages()]),
+    spyOn(api, "listComments").mockImplementation(async () => [
+      ...comments,
+      ...movedThreads(messages()),
+    ]),
   ];
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], []);
@@ -374,13 +376,13 @@ test("Reply on a turn of the daemon's thread opens a box under the thread with t
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const words = "A reply to the daemon's turn, from the history.";
   let sent: Message | undefined;
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async (_key, input) => {
+  const createComment = spyOn(api, "createComment").mockImplementation(async (_key, input) => {
     sent = message("m-reply", 0, {
       author: { id: "alice", kind: "user" },
       body: input.body,
       in_reply_to: "m-root",
     });
-    return sent;
+    return movedMessage(sent, ROOT) as never;
   });
   const details: HeldDetails = {};
   const unmount = drawHistory({
@@ -411,10 +413,10 @@ test("Reply on a turn of the daemon's thread opens a box under the thread with t
 
     await userEvent.type(field, words);
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
-    expect(createMessage.mock.calls[0]?.slice(0, 2)).toEqual([
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
       KEY,
-      { body: words, delivery: "btw", in_reply_to: "m-root", target: TARGET },
+      { body: words, delivery: "btw", mentions: [{ target: TARGET }], reply_to: "m-root" },
     ]);
     const landed = await turnOf("m-reply");
     expect(thread.contains(landed), "the reply is not drawn in the daemon's thread").toBe(true);
@@ -424,7 +426,7 @@ test("Reply on a turn of the daemon's thread opens a box under the thread with t
     expect(thread.querySelector("[data-history-reply-box]"), "the box stayed open").toBeNull();
   } finally {
     unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
     restoreViewport();
   }
 });
@@ -434,13 +436,13 @@ test("a reader who moves to another field before their reply to a turn of the da
   const user = userEvent.setup();
   let sent: Message | undefined;
   let drawn = false;
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async (_key, input) => {
+  const createComment = spyOn(api, "createComment").mockImplementation(async (_key, input) => {
     sent = message("m-reply", 0, {
       author: { id: "alice", kind: "user" },
       body: input.body,
       in_reply_to: "m-root",
     });
-    return sent;
+    return movedMessage(sent, ROOT) as never;
   });
   const elsewhere = document.body.appendChild(document.createElement("input"));
   elsewhere.setAttribute("aria-label", "Elsewhere");
@@ -462,7 +464,7 @@ test("a reader who moves to another field before their reply to a turn of the da
     await waitFor(() => expect(document.activeElement, "the box took no caret").toBe(field));
     await user.type(field, "A reply to the daemon's turn.");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(document.querySelector("[data-history-reply-box]")).toBeNull());
 
     await user.click(elsewhere);
@@ -474,7 +476,7 @@ test("a reader who moves to another field before their reply to a turn of the da
     const client = page.client;
     if (client === undefined) throw new Error("the page holds no query client");
     drawn = true;
-    await act(() => client.invalidateQueries({ queryKey: issueMessagesQuery(KEY).queryKey }));
+    await act(() => client.invalidateQueries({ queryKey: issueCommentsQuery(KEY).queryKey }));
     await turnOf("m-reply");
 
     expect(
@@ -485,7 +487,7 @@ test("a reader who moves to another field before their reply to a turn of the da
   } finally {
     unmount();
     elsewhere.remove();
-    createMessage.mockRestore();
+    createComment.mockRestore();
     restoreViewport();
   }
 });
@@ -495,13 +497,13 @@ test("with the turn of the daemon's thread scrolled above Details' view, the rep
   const user = userEvent.setup();
   let sent: Message | undefined;
   let drawn = false;
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async (_key, input) => {
+  const createComment = spyOn(api, "createComment").mockImplementation(async (_key, input) => {
     sent = message("m-reply", 0, {
       author: { id: "alice", kind: "user" },
       body: input.body,
       in_reply_to: "m-root",
     });
-    return sent;
+    return movedMessage(sent, ROOT) as never;
   });
   const page: HeldPage = {};
   const claimed = {
@@ -539,7 +541,7 @@ test("with the turn of the daemon's thread scrolled above Details' view, the rep
     await waitFor(() => expect(document.activeElement, "the box took no caret").toBe(field));
     await user.type(field, "A reply to the daemon's turn.");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(document.querySelector("[data-history-reply-box]")).toBeNull());
     await act(() => {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -554,7 +556,7 @@ test("with the turn of the daemon's thread scrolled above Details' view, the rep
     const client = page.client;
     if (client === undefined) throw new Error("the page holds no query client");
     drawn = true;
-    await act(() => client.invalidateQueries({ queryKey: issueMessagesQuery(KEY).queryKey }));
+    await act(() => client.invalidateQueries({ queryKey: issueCommentsQuery(KEY).queryKey }));
     const landed = await turnOf("m-reply");
 
     await waitFor(() =>
@@ -566,13 +568,13 @@ test("with the turn of the daemon's thread scrolled above Details' view, the rep
   } finally {
     restoreLayout();
     unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
     restoreViewport();
   }
 });
 
 test.each([
-  ["message", "m-root"],
+  ["daemon", "m-root"],
   ["comment", "c-unplaced"],
 ])(
   "Escape in the history's reply box under a %s's thread shuts it and gives the focus back to the Reply that opened it",

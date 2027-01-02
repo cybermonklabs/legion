@@ -140,6 +140,8 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
   "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",

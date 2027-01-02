@@ -16,27 +16,11 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     write: "comment",
   },
   {
-    box: "conversation-composer",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    reach: "Comment",
-    write: "message-reply",
-  },
-  {
     box: "phone-thread-composer",
     covered: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
     write: "comment",
-  },
-  {
-    box: "phone-thread-composer",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    reach: "Comment",
-    reason:
-      "No reader reaches it: a message's Reply on a phone is answered by the docked conversation composer, and this box opens over a comment thread alone.",
-    write: "message-reply",
   },
   {
     box: "threads-new-thread",
@@ -48,18 +32,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     ],
     reach: "Message",
     reason:
-      "A message names its agent by its target, which the chooser above the box picks, so the box offers no @ and stores no mention (R10 and R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
-    write: "issue-message",
-  },
-  {
-    box: "inbox-thread-reply",
-    covered: true,
-    files: [
-      "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
-      "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
-      "packages/dispatch/web/src/features/issue-page/history-reply-box.tsx",
-    ],
-    reach: "Reply",
+      "The comment names its agent in its mentions, which the chooser above the box picks, so the box offers no @ (R10 and R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
     write: "comment",
   },
   {
@@ -71,7 +44,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
       "packages/dispatch/web/src/features/issue-page/history-reply-box.tsx",
     ],
     reach: "Reply",
-    write: "message-reply",
+    write: "comment",
   },
   {
     box: "margin-composer",
@@ -123,7 +96,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     covered: true,
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
     reach: "Comment",
-    write: "agent-message",
+    write: "direct-post",
   },
   {
     box: "agents-row-composer",
@@ -133,13 +106,6 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     write: "comment",
   },
   {
-    box: "agents-row-composer",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "Comment",
-    write: "message-reply",
-  },
-  {
     box: "agent-live-composer",
     covered: true,
     files: [
@@ -147,7 +113,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
       "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx",
     ],
     reach: "[data-agent-message]",
-    write: "agent-message",
+    write: "direct-post",
   },
   {
     box: "suggestion-replacement",

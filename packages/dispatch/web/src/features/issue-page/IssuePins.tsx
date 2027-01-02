@@ -3,7 +3,7 @@ import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -48,7 +48,6 @@ export function IssuePins({
   const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const log = useQuery<InfiniteData<DispatchEvent[]>>({
     enabled: false,
     queryKey: historyLogKey(issueKey),
@@ -89,14 +88,7 @@ export function IssuePins({
             tree: ask.question_tree,
           };
     }
-    const post =
-      kind === "comment"
-        ? comments.data?.find((one) => one.id === id)
-        : kind === "message"
-          ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-              .find((one) => one.id === id)
-          : undefined;
+    const post = kind === "comment" ? comments.data?.find((one) => one.id === id) : undefined;
     return post === undefined
       ? undefined
       : {

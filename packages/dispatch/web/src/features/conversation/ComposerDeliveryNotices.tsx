@@ -33,6 +33,8 @@ const {
 export function ComposerDeliveryNotices({
   alternatives,
   deaf,
+  failedTone = dangerText,
+  mutedTone = textMutedOnSurface,
   outboundMode,
   plainMode,
   plainNotice,
@@ -41,6 +43,8 @@ export function ComposerDeliveryNotices({
 }: {
   readonly alternatives: readonly AlternativeMode[];
   readonly deaf: boolean;
+  readonly failedTone?: string;
+  readonly mutedTone?: string;
   readonly outboundMode: MessageDeliveryMode | undefined;
   readonly plainMode: MessageDeliveryMode;
   readonly plainNotice: readonly NamedSession[];
@@ -50,7 +54,7 @@ export function ComposerDeliveryNotices({
   return (
     <>
       {plainNotice.length > 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>
+        <p className={`text-sm ${mutedTone}`}>
           {plainWords.before}
           {MODE_LABELS[plainMode]}
           {plainWords.between}
@@ -59,13 +63,13 @@ export function ComposerDeliveryNotices({
         </p>
       ) : null}
       {deaf ? (
-        <p className={`text-sm ${dangerText}`}>
+        <p className={`text-sm ${failedTone}`}>
           {titlesOf(unsupportedOptions)}
           {deafWords[oneOrMany(unsupportedOptions)]}
           {noDeliveryReasons(unsupportedOptions)}
         </p>
       ) : unsupported ? (
-        <p className={`text-sm ${dangerText}`}>
+        <p className={`text-sm ${failedTone}`}>
           {titlesOf(unsupportedOptions)}
           {unsupportedWords.before[oneOrMany(unsupportedOptions)]}
           {outboundMode === undefined ? null : MODE_LABELS[outboundMode]}

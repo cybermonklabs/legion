@@ -36,6 +36,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
+import { daemonBegan } from "./agents-only";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
 import type {
@@ -293,10 +294,11 @@ function HistoryThread({
     enabled: false,
     select: (comments) => comments.find((one) => one.id === root.id)?.ask_id,
   }).data;
+  const daemon = daemonBegan(root);
   const opens =
     root.deleted !== null
       ? undefined
-      : root.kind === "message" || (askId === null && tree?.placeOf(root.id) === "history")
+      : daemon || (askId === null && tree?.placeOf(root.id) === "history")
         ? setReplying
         : undefined;
   useEffect(() => {
@@ -349,7 +351,7 @@ function HistoryThread({
               ?.focus();
           }}
           onSent={(reply) => {
-            if (root.kind === "message") {
+            if (daemon) {
               const box = thread.current;
               if (box?.contains(document.activeElement) === true) {
                 box.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)?.focus();

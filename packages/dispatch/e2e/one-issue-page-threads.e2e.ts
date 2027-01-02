@@ -162,7 +162,7 @@ for (const width of [1280, 390]) {
 }
 
 // SLOW(>=2s): seeds two issues and opens nine addresses of the new page, each a page load.
-test("on the new page /threads, /threads/<id> and the address of a message open Threads at that thread, and at 390 px Back and Escape return to the list", async ({
+test("on the new page /threads, /threads/<id> and the address of a message that only Threads draws open Threads at that thread, and at 390 px Back and Escape return to the list", async ({
   page,
 }) => {
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
@@ -180,22 +180,22 @@ test("on the new page /threads, /threads/<id> and the address of a message open 
     { body: "The clock drifted by two seconds." },
     asSession()
   );
-  const answer = await createMessage(here.key, {
+  const answer = await createComment(here.key, {
     body: "Two seconds is inside what the ledger allows.",
-    in_reply_to: message.id,
+    reply_to: message.id,
   });
-  const nested = await createMessage(
+  const nested = await createComment(
     here.key,
-    { body: "Then the mirror needs no change.", in_reply_to: answer.id },
+    { body: "Then the mirror needs no change.", reply_to: answer.id },
     asSession()
   );
   const ask = await createAsk(here.key, { question: "Keep the drift alarm?" }, asSession());
-  const agents = await createMessage(
+  const agents = await createComment(
     here.key,
     {
       body: "Which window does the replay read?",
       delivery: "aside",
-      target: `session:${THREAD_SESSION.session_id}`,
+      mentions: [{ target: `session:${THREAD_SESSION.session_id}` }],
     },
     asSession(OTHER_SESSION)
   );
@@ -245,7 +245,7 @@ test("on the new page /threads, /threads/<id> and the address of a message open 
 });
 
 // SLOW(>=2s): seeds an agent's note, a thread between agents, the daemon's thread and a post, then
-test("on the new page an agent's note stands under All and a thread between agents under Agents, and neither in the tree or in the history in Details", async ({
+test("on the new page an agent's note stands under All and a thread between agents under Agents, neither in the tree, and both in the history in Details beside the daemon's thread and the agents' post", async ({
   page,
 }) => {
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
@@ -257,38 +257,40 @@ test("on the new page an agent's note stands under All and a thread between agen
     { body: "The planner reads the spec before it writes the plan." },
     asSession()
   );
-  const agents = await createMessage(
+  const agents = await createComment(
     key,
     {
       body: "Which reads does the list send?",
       delivery: "aside",
-      target: `session:${THREAD_SESSION.session_id}`,
+      mentions: [{ target: `session:${THREAD_SESSION.session_id}` }],
     },
     asSession(OTHER_SESSION)
   );
-  await createMessage(
+  await createComment(
     key,
-    { body: "Three reads, one per kind.", in_reply_to: agents.id },
+    { body: "Three reads, one per kind.", reply_to: agents.id },
     asSession()
   );
-  const daemon = await createMessage(
+  const daemon = await createComment(
     key,
     { body: "Planning started." },
     { actor: { id: "legion-daemon:CORE", kind: "session" }, as: "agent" }
   );
-  await createMessage(key, { body: "Thank you.", in_reply_to: daemon.id });
+  await createComment(key, { body: "Thank you.", reply_to: daemon.id });
   await createComment(key, { body: "Status: the plan is written." }, asSession());
   await page.setViewportSize(viewportAt(1440));
 
   await page.goto(at(key, "threads"));
   await expect(row(page, replyRowId(note.id))).toBeVisible();
   expect(await rowIds(page), "All").not.toContain(replyRowId(agents.id));
+  expect(await rowIds(page), "All").not.toContain(replyRowId(daemon.id));
   const sections = page
     .locator("[data-issue-threads-head]")
     .getByRole("group", { name: "Threads section" });
   await sections.getByRole("button", { exact: true, name: "Agents" }).click();
   await expect(row(page, replyRowId(agents.id))).toBeVisible();
   expect(await rowIds(page), "Agents").not.toContain(replyRowId(note.id));
+  expect(await rowIds(page), "Agents").not.toContain(replyRowId(daemon.id));
 
   await page.goto(at(key, "conversation", undefined, "&conversation=tree"));
   await expect(treeRow(page, post)).toHaveCount(1);
@@ -303,14 +305,13 @@ test("on the new page an agent's note stands under All and a thread between agen
   await openDetails(page);
   await marginShell(page).getByRole("button", { exact: true, name: "Show the history" }).click();
   const history = marginShell(page).locator("[data-history-item]");
-  for (const words of ["Planning started.", "Status: the plan is written."]) {
-    await expect(history.filter({ hasText: words }).first(), words).toBeVisible();
-  }
   for (const words of [
+    "Planning started.",
+    "Status: the plan is written.",
     "The planner reads the spec before it writes the plan.",
     "Which reads does the list send?",
   ]) {
-    await expect(history.filter({ hasText: words }), words).toHaveCount(0);
+    await expect(history.filter({ hasText: words }).first(), words).toBeVisible();
   }
 });
 
@@ -375,8 +376,8 @@ test("on the new page a thread is one record: a reply sent in Threads stands in 
   await expect(card.getByText(toWords, { exact: true })).toBeVisible();
 });
 
-// SLOW(>=2s): real message and pin writes, then signed-in loads of a thread, the list and Details.
-test("on the new page Threads and the pins in Details draw a session's stored time in the reader's zone, and a person's message as written", async ({
+// SLOW(>=2s): real post and pin writes, then signed-in loads of a thread, the list and Details.
+test("on the new page Threads and the pins in Details draw a session's stored time in the reader's zone, and a person's post as written", async ({
   browser,
 }) => {
   const utc = "2026-03-08T06:30:00Z";
@@ -384,10 +385,10 @@ test("on the new page Threads and the pins in Details draw a session's stored ti
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Deployment window" });
-  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
-  await createMessage(
+  const human = await createComment(issue.key, { body: `The window opens at ${utc}.` });
+  await createComment(
     issue.key,
-    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { body: `I will check it at ${utc}.`, reply_to: human.id },
     asSession()
   );
   const sessionRoot = await createMessage(
@@ -415,8 +416,8 @@ test("on the new page Threads and the pins in Details draw a session's stored ti
     await expect(humanHead).toContainText(`The window opens at ${utc}.`);
     await expect(humanHead.locator(stamp)).toHaveCount(0);
 
-    const pinnedSession = conversationItemId("message", sessionRoot.id);
-    const pinnedHuman = conversationItemId("message", human.id);
+    const pinnedSession = conversationItemId("comment", sessionRoot.id);
+    const pinnedHuman = conversationItemId("comment", human.id);
     await putIssueState(issue.key, {
       dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
     });

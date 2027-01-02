@@ -33,9 +33,7 @@ export type DispatchWriting =
   | "ask-answer"
   | "ask-back"
   | "ask-decline"
-  | "message-reply"
-  | "issue-message"
-  | "agent-message"
+  | "direct-post"
   | "broadcast"
   | "document-text"
   | "issue-spec"
@@ -54,22 +52,18 @@ export interface DispatchWritingBoxRow {
 
 export const DISPATCH_WRITINGS: readonly DispatchWritingBoxRow[] = [
   { box: "conversation-composer", delivers: true, write: "comment" },
-  { box: "conversation-composer", delivers: false, write: "message-reply" },
   { box: "phone-thread-composer", delivers: true, write: "comment" },
-  { box: "phone-thread-composer", delivers: false, write: "message-reply" },
-  { box: "threads-new-thread", delivers: false, write: "issue-message" },
+  { box: "threads-new-thread", delivers: true, write: "comment" },
   { box: "inbox-thread-reply", delivers: true, write: "comment" },
-  { box: "inbox-thread-reply", delivers: false, write: "message-reply" },
   { box: "margin-composer", delivers: true, write: "comment" },
   { box: "margin-composer", delivers: true, write: "suggestion" },
   { box: "margin-composer", delivers: false, write: "ask" },
   { box: "margin-comment-edit", delivers: false, write: "comment-edit" },
   { box: "margin-thread-reply", delivers: true, write: "comment" },
   { box: "document-body", delivers: false, write: "document-text" },
-  { box: "agents-row-composer", delivers: false, write: "agent-message" },
+  { box: "agents-row-composer", delivers: false, write: "direct-post" },
   { box: "agents-row-composer", delivers: true, write: "comment" },
-  { box: "agents-row-composer", delivers: false, write: "message-reply" },
-  { box: "agent-live-composer", delivers: false, write: "agent-message" },
+  { box: "agent-live-composer", delivers: false, write: "direct-post" },
   { box: "suggestion-replacement", delivers: false, write: "suggestion" },
   { box: "ask-option-label", delivers: false, write: "ask" },
   { box: "ask-option-description", delivers: false, write: "ask" },

@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { threadPath } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
 import { historyIds } from "../issue-page/agents-only";
 import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 
 export interface ThreadsLanding {
   readonly to: string | undefined;
@@ -24,15 +24,12 @@ function itemRoute(route: IssueRoute): ItemRoute | undefined {
 }
 
 function useHeldByHistory(key: string, item: ItemRoute | undefined): boolean | undefined {
-  const onComment = item?.kind === "comment";
-  const onMessage = item?.kind === "message";
-  const comments = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH, enabled: onComment });
-  const asks = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH, enabled: onComment });
-  const messages = useQuery({ ...issueMessagesQuery(key), ...EVENT_FRESH, enabled: onMessage });
-  const reads = onComment ? [comments, asks] : onMessage ? [messages] : [];
-  if (item === undefined || reads.length === 0) return false;
-  if (reads.some((read) => read.isPending)) return undefined;
-  return historyIds(comments.data, messages.data, asks.data).has(item.id);
+  const onPost = item !== undefined && item.kind !== "ask";
+  const comments = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH, enabled: onPost });
+  const asks = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH, enabled: onPost });
+  if (item === undefined || !onPost) return false;
+  if (comments.isPending || asks.isPending) return undefined;
+  return historyIds(comments.data, asks.data).has(item.id);
 }
 
 export function useThreadsLanding(
@@ -46,12 +43,8 @@ export function useThreadsLanding(
   const item = threads ? itemRoute(route) : undefined;
   const comment = useQuery({
     ...commentQuery(item?.id),
-    enabled: item?.kind === "comment",
+    enabled: item !== undefined && item.kind !== "ask",
   }).data?.comment;
-  const message = useQuery({
-    ...messageQuery(route.key, item?.id),
-    enabled: item?.kind === "message",
-  }).data?.message;
   const held = useHeldByHistory(route.key, historyInDetails ? item : undefined);
   const threadsAt = (record: string): ThreadsLanding => ({
     to: threadPath(route.key, record, search),
@@ -66,12 +59,8 @@ export function useThreadsLanding(
   const thread =
     item.kind === "ask"
       ? item.id
-      : item.kind === "comment"
-        ? comment === undefined
-          ? undefined
-          : (comment.ask_id ?? comment.reply_to ?? comment.id)
-        : message === undefined
-          ? undefined
-          : (message.in_reply_to ?? message.id);
+      : comment === undefined
+        ? undefined
+        : (comment.ask_id ?? comment.reply_to ?? comment.id);
   return thread === undefined ? STAYS : threadsAt(thread);
 }

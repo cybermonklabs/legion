@@ -268,10 +268,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   github_unreadable: "Details are unavailable for this repository.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
-  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
 } as const);

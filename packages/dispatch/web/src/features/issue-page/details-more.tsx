@@ -9,7 +9,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useKeymap } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
@@ -21,7 +21,7 @@ import { stateForIssue } from "../issue/pins";
 import type { ItemRoute } from "../issue/useItemLanding";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { historyIds, issueAsks, isThreadsOnly } from "./agents-only";
+import { historyIds, issueAsks } from "./agents-only";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
@@ -39,7 +39,7 @@ import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
-import { type ContinuedFollowing, useFollowing } from "./slots/following";
+import { useFollowing } from "./slots/following";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -270,29 +270,12 @@ function AddressedHistoryTurn({
 }): null {
   const { key, open_asks: openAsks } = issue;
   const following = useFollowing();
-  const navigate = useNavigate();
   const { data: asks } = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH });
   const { data: comments } = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH });
-  const { data: messages } = useQuery({ ...issueMessagesQuery(key), ...EVENT_FRESH });
-  const record =
-    item.kind === "message"
-      ? messages?.find(
-          (thread) =>
-            isThreadsOnly(thread) &&
-            [thread.message, ...(thread.replies ?? [])].some(({ id }) => id === item.id)
-        )?.message.id
-      : undefined;
-  useEffect(() => {
-    if (record === undefined) return;
-    const to = buildIssuePath({ key, kind: "threads", record });
-    const state: ContinuedFollowing = { continuedFrom: { address: to, following } };
-    navigate(to, { replace: true, state });
-  }, [following, key, navigate, record]);
   const inHistory =
     asks !== undefined &&
     comments !== undefined &&
-    messages !== undefined &&
-    historyIds(comments, messages, issueAsks(openAsks, asks)).has(item.id);
+    historyIds(comments, issueAsks(openAsks, asks)).has(item.id);
   useEffect(() => {
     if (!inHistory) return;
     onTurn({ following, id: item.id });

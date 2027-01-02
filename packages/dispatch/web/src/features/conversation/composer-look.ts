@@ -8,7 +8,7 @@ import {
   surfaceBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerKind, ComposerOwner } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READING, KEPT_EDIT_WORDS } from "./composer-words";
 import type { HeldSend } from "./held-sends";
@@ -64,13 +64,11 @@ export function composerTitle(editing: boolean, kind: ComposerKind): string {
 export function composerWrites(
   editing: boolean,
   kind: ComposerKind,
-  owner: ComposerOwner,
-  replyTo: Pick<ReplyTarget, "parentKind"> | null
+  owner: ComposerOwner
 ): DispatchWriting {
   if (editing) return "comment-edit";
   if (kind === "ask" || kind === "suggestion") return kind;
-  if (owner.kind === "session") return "agent-message";
-  return replyTo?.parentKind === "message" ? "message-reply" : "comment";
+  return owner.kind === "session" ? "direct-post" : "comment";
 }
 
 export function composerPickerScope(owner: ComposerOwner) {

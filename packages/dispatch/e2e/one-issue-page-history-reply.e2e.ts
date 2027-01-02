@@ -1,7 +1,7 @@
 /** @stack real the issue, an agent's comment placed under it, an agent's comment with no place and the daemon's thread are written through the API, and each reply sent from the history in Details is read back from the server */
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { createComment, createIssue, createMessage, createProject, getMessage } from "./api";
+import { createComment, createIssue, createProject } from "./api";
 import { historyViewport } from "./history-scroll";
 import { asSession } from "./inbox-threads";
 import { marginShell, viewportAt } from "./issue-page";
@@ -42,19 +42,6 @@ async function openWholeHistory(page: Page): Promise<void> {
     .getByRole("button", { exact: true, name: CONTROL_LABELS.show_history })
     .click();
   await expect(historyPanel(page), "Show the history drew no whole history").toBeVisible();
-}
-
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
-  const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
-  await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
-    .toBeDefined();
-  const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
-  return id;
 }
 
 for (const width of [390, 1440]) {
@@ -125,7 +112,7 @@ for (const width of [390, 1440]) {
     page,
   }) => {
     const key = await seedIssue();
-    const daemon = await createMessage(
+    const daemon = await createComment(
       key,
       { body: "The planner's session was replaced; its claim moves to the new one." },
       daemonOf(PROJECT)
@@ -147,8 +134,9 @@ for (const width of [390, 1440]) {
     await field.fill(words);
     await field.press("ControlOrMeta+Enter");
 
-    const sent = await replyToMessage(key, daemon.id, words);
-    const reply = thread.locator(`[data-history-item="${sent}"]`);
+    const sent = await commentWithBody(key, undefined, words);
+    expect(sent.reply_to, "the reply is not stored under the daemon's turn").toBe(daemon.id);
+    const reply = thread.locator(`[data-history-item="${sent.id}"]`);
     await expect(reply, "the reply is not drawn under the daemon's turn").toHaveCount(1);
     await expect(box, "the box stayed open after the send").toHaveCount(0);
     await expect(marginShell(page), "the send shut Details").toBeVisible();

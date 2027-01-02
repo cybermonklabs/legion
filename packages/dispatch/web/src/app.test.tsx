@@ -1418,7 +1418,7 @@ test("a live view stays mounted when the route changes", async () => {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

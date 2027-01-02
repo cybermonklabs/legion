@@ -5,7 +5,11 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import {
+  commentDeliveryFields,
+  commentThreadPage,
+  movedThreads,
+} from "../../__tests__/comment-fixture";
 import { settle } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -99,7 +103,7 @@ const DAEMONS_THREAD: MessageRead = {
 };
 const AGENTS_THREAD: MessageRead = { message: message("m-agents", AGENT, 60), replies: [] };
 const MESSAGES = [DAEMONS_THREAD, AGENTS_THREAD];
-const EVERY_MESSAGE = MESSAGES.flatMap((one) => [one.message, ...(one.replies ?? [])]);
+const EVERY_COMMENT = [...COMMENTS, ...movedThreads(MESSAGES)];
 
 function Where(): ReactNode {
   const { pathname, search } = useLocation();
@@ -122,17 +126,11 @@ function drawAt(at: string): { readonly landings: (id: string) => number } {
     }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([...COMMENTS]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([...MESSAGES]),
+    spyOn(api, "listComments").mockResolvedValue([...EVERY_COMMENT]),
     spyOn(api, "getComment").mockImplementation(async (id) => {
-      const found = COMMENTS.find((one) => one.id === id);
+      const found = EVERY_COMMENT.find((one) => one.id === id);
       if (found === undefined) throw new Error(`no comment ${id}`);
       return { comment: found, replies: [] };
-    }),
-    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
-      const found = EVERY_MESSAGE.find((one) => one.id === id);
-      if (found === undefined) throw new Error(`no message ${id}`);
-      return { message: found, replies: [] };
     }),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(COMMENTS)),
     spyOn(api, "listMyReplies").mockResolvedValue({
@@ -151,7 +149,6 @@ function drawAt(at: string): { readonly landings: (id: string) => number } {
     spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] }),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
-    spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
     spyOn(api, "getAsk").mockRejectedValue(new ApiError(404, { code: "NOT_FOUND", error: "none" })),
     spyOn(api, "getHandoff").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "none" })
@@ -202,6 +199,7 @@ test.each([
   ["an agent's comment tied to no text", "comment", AGENTS_COMMENT.id],
   ["the root of a thread the Legion daemon began", "message", DAEMONS_THREAD.message.id],
   ["an agent's reply in a thread the Legion daemon began", "message", "m-daemon-reply"],
+  ["a message of a thread agents began", "message", AGENTS_THREAD.message.id],
 ] as const)(
   "the address of %s opens Details at the whole history with that turn marked, keeps the address, and brings the turn into view once for each following of it",
   async (_, kind, id) => {
@@ -238,7 +236,6 @@ test.each([
 test.each([
   ["a person's comment", "comment", "c-person", "c-person"],
   ["an agent's reply in a thread a person wrote in", "comment", "c-agent-reply", "c-person"],
-  ["a message of a thread agents began", "message", "m-agents", "m-agents"],
 ] as const)("the address of %s still opens its thread in Threads", async (_, kind, id, thread) => {
   drawAt(`${buildIssuePath({ id, key: KEY, kind })}${NEW}`);
   await waitFor(() =>

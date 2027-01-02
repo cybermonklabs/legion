@@ -22,7 +22,6 @@ import {
   handoffsQuery,
   issueAsksQuery,
   issueCommentsQuery,
-  issueMessagesQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
@@ -148,9 +147,6 @@ export function IssueHistory({
   const commentsQuery = issueCommentsQuery(issueKey);
   const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
   const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
-  const messagesQuery = issueMessagesQuery(issueKey);
-  const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
-  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
@@ -200,7 +196,6 @@ export function IssueHistory({
       lastReadSeq: visitMark,
       ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
-      messages: messages.data,
       runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
@@ -216,7 +211,6 @@ export function IssueHistory({
     issueKey,
     kept,
     loadedFrom,
-    messages.data,
     refusesCheck,
     results.data,
     runs.data,
@@ -235,7 +229,6 @@ export function IssueHistory({
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
-    messages.status !== "pending" &&
     asks.status !== "pending" &&
     timelineAnswered;
   const [asked, setAsked] = useState(false);
@@ -302,7 +295,6 @@ export function IssueHistory({
     item !== undefined &&
     itemPlace === undefined &&
     comments.data !== undefined &&
-    messages.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
     !readFailed;
@@ -488,12 +480,6 @@ export function IssueHistory({
       notRefreshed: STATE_LINES.comments_not_refreshed,
       read: comments,
       unread: STATE_LINES.comments_unreadable,
-    },
-    {
-      failed: messagesFailed,
-      notRefreshed: STATE_LINES.messages_not_refreshed,
-      read: messages,
-      unread: STATE_LINES.messages_unreadable,
     },
     {
       failed: asksFailed,

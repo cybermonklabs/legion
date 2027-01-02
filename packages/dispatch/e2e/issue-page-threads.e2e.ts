@@ -128,7 +128,7 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
     const { comments, messages } = seed;
     const linked = [
       { id: comments.postQuote, post: comments.post, segment: "comments" },
-      { id: messages.quotingReply, post: messages.quoting, segment: "messages" },
+      { id: messages.quotingReply, post: messages.quoting, segment: "comments" },
     ] as const;
     const [records, reads] = await Promise.all([recordsById(key), markReads(key)]);
     await loadThreads(page, key);

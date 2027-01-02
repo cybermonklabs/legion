@@ -17984,6 +17984,48 @@ describe("envoy OMP extension", () => {
       });
     }
 
+    for (const [name, askId] of [
+      ["mention of a session", null],
+      ["reply on an ask", "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10"],
+    ] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`the cards of a ${name} show the agent the comment's id, and its edit time and its attempt where they are set`, async () => {
+        const slug = `identity-card-${name.replaceAll(" ", "-")}`;
+        const { agent, delivered, fixture } = await bootDirectSession(slug);
+        const editedAt = "2026-09-30T00:05:00Z";
+        const copies = [
+          { attempt: undefined, editedAt: undefined },
+          { attempt: "1", editedAt: undefined },
+          { attempt: undefined, editedAt },
+          { attempt: "2", editedAt },
+        ];
+
+        for (const [index, copy] of copies.entries()) {
+          const envelope = JSON.parse(
+            commentEnvelope("steer", `${slug}-${index}`, {
+              attempt: Number(copy.attempt ?? 1),
+              issueKey: "CORE-1",
+            })
+          );
+          const { event, delivery } = JSON.parse(envelope.payload);
+          Object.assign(event.payload, { ask_id: askId, edited_at: copy.editedAt ?? null });
+          envelope.payload = JSON.stringify(
+            copy.attempt === undefined ? event : { event, delivery }
+          );
+          agent.push(JSON.stringify(envelope));
+          await delivered(index + 1);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => ({
+            id: /^ +(?:comment|id): ([0-9a-f-]{36})$/m.exec(String(content))?.[1],
+            attempt: /^ {4}attempt: (\d+)$/m.exec(String(content))?.[1],
+            editedAt: /^ +edited_at: "(.+)"$/m.exec(String(content))?.[1],
+          }))
+        ).toEqual(copies.map((copy) => ({ id: DIRECT_MESSAGE_ID, ...copy })));
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],

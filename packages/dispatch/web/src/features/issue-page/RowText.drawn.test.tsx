@@ -311,7 +311,7 @@ test.each<[string, HeldRead]>([
     {
       address: "dispatch://CORE-1/message/m-9",
       kind: `CORE-1 · ${NODE_REFERENCES_WORDS.kinds.message}`,
-      read: (asked) => spyOn(api, "getMessage").mockImplementation(() => asked.then(notFound)),
+      read: (asked) => spyOn(api, "getComment").mockImplementation(() => asked.then(notFound)),
     },
   ],
   [

@@ -15,12 +15,16 @@ test("each tab carries its own address", () => {
   }
 });
 
-test("an item's own address names that item, and a tab's or a block's names none", () => {
-  for (const kind of ["ask", "comment", "message"] as const) {
-    expect(addressedItem({ id: "item-7", key: "CORE-1", kind }, "", "spec")).toEqual({
+test("an item's own address names that item, a message's names the comment it was carried into, and a tab's or a block's names none", () => {
+  for (const [kind, named] of [
+    ["ask", "ask"],
+    ["comment", "comment"],
+    ["message", "comment"],
+  ] as const) {
+    expect(addressedItem({ id: "item-7", key: "CORE-1", kind }, "", "spec"), kind).toEqual({
       id: "item-7",
       inDocument: false,
-      kind,
+      kind: named,
     });
   }
   for (const route of [

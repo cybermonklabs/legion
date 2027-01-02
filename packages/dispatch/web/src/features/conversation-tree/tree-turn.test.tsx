@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
@@ -93,22 +93,23 @@ const NODES = [
   treeNode({ author: [READER], id: PERSON.id, kind: "comment", text: "The reader's own post." }),
 ];
 
-test("the row above a turn is the nearest comment or question the tree draws, and none when only messages stand above it", () => {
+test("the row above a turn is the nearest comment or question the tree draws, and none when only turns it does not draw stand above it", () => {
   const ask = treeNode({ id: "a-ask", kind: "ask", text: "Which store keeps the order?" });
   const tree = assembleTree([ask, ...NODES]);
+  const messages: MessageRead[] = [
+    { message: message("m-root"), replies: [message("m-1", "m-root")] },
+  ];
   const comments = [
     comment("c-under-ask", AGENT, { ask_id: ask.id }),
     comment("c-answer", AGENT, { answers: ask.id }),
     comment("c-deep", AGENT, { reply_to: "c-answer" }),
     REPLY,
     HEAD,
-  ];
-  const messages: MessageRead[] = [
-    { message: message("m-root"), replies: [message("m-1", "m-root")] },
+    ...movedThreads(messages),
   ];
   expect(
     ["c-under-ask", "c-deep", REPLY.id, "m-1", "m-root"].map((id) =>
-      rowAboveTurn(tree, id, comments, messages)
+      rowAboveTurn(tree, id, comments)
     )
   ).toEqual([rowIdOf("ask", ask.id), rowIdOf("ask", ask.id), HEAD_ROW, undefined, undefined]);
 });
@@ -118,7 +119,7 @@ interface Drawn {
   readonly turnTo: (turn: TreeTurn | undefined) => void;
 }
 
-function drawTree(turn: TreeTurn | undefined, messagesHeld?: Promise<void>): Drawn {
+function drawTree(turn: TreeTurn | undefined, commentsHeld?: Promise<void>): Drawn {
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, retryDelay: 1 } },
   });
@@ -129,11 +130,10 @@ function drawTree(turn: TreeTurn | undefined, messagesHeld?: Promise<void>): Dra
       if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
       return conversationPage(NODES);
     }) as never),
-    spyOn(api, "listComments").mockResolvedValue(COMMENTS as never),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => {
-      await messagesHeld;
-      return [DAEMONS];
-    })
+    spyOn(api, "listComments").mockImplementation((async () => {
+      await commentsHeld;
+      return [...COMMENTS, ...movedThreads([DAEMONS])];
+    }) as never)
   );
   const drawn = (now: TreeTurn | undefined) => (
     <QueryClientProvider client={client}>
@@ -186,19 +186,19 @@ test("a daemon's message the tree does not draw, addressed, lands the tree on it
   const user = userEvent.setup();
   const tree = drawTree({ id: DAEMONS.message.id, kind: "message" });
   await landedWithNote(tree, PERSON_ROW, "the daemon's message");
-  expect(tree.row(rowIdOf("message", DAEMONS.message.id)), "the tree drew the message").toBeNull();
+  expect(tree.row(rowIdOf("comment", DAEMONS.message.id)), "the tree drew the message").toBeNull();
   await user.keyboard("k");
   await waitFor(() => expect(selected()).toEqual([HEAD_ROW]));
   expect(notes(), "the note stayed after the reader moved on").toEqual([]);
 });
 
 test("an agent's reply the tree does not draw, addressed, lands on the row it answers with the note, and waits for the reads before it lands anywhere", async () => {
-  const messages = Promise.withResolvers<void>();
-  const tree = drawTree({ id: REPLY.id, kind: "comment" }, messages.promise);
+  const comments = Promise.withResolvers<void>();
+  const tree = drawTree({ id: REPLY.id, kind: "comment" }, comments.promise);
   await waitFor(() => expect(tree.row(PERSON_ROW)).not.toBeNull());
   await act(() => Bun.sleep(30));
   expect(selected(), "the tree landed before it knew where the turn stands").toEqual([]);
-  messages.resolve();
+  comments.resolve();
   await landedWithNote(tree, HEAD_ROW, "the agent's reply");
 });
 

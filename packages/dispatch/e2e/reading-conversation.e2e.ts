@@ -9,7 +9,6 @@ import {
   createComment,
   createHandoff,
   createIssueArtifact,
-  createMessage,
   getIssueEvents,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
@@ -20,14 +19,12 @@ import {
   expectReadsReferences,
   formReadings,
   READING_LEAD,
-  READING_SESSION_ID,
-  READING_SESSION_TITLE,
   readingQuestionBlock,
   readingText,
   scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
-import { conversationTurn, RENDERED_BODY } from "./reference-surfaces";
+import { RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { comment } from "./tree-arrivals";
 
@@ -44,36 +41,29 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   page,
 }) => {
   const world = await seedReadingWorld();
-  await createComment(
+  const agentComment = await createComment(
     world.host.key,
-    { body: `The comment says 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    { body: `The agent says 2026-03-08T06:30:00Z. ${readingText(world)}` },
     readingAgent
   );
-  const sessionMessage = await createMessage(
-    world.host.key,
-    { body: "The message says 2026-03-08T06:30:00Z." },
-    readingAgent
-  );
-  const humanMessage = await createMessage(world.host.key, {
+  const humanComment = await createComment(world.host.key, {
     body: "The human says 2026-03-08T06:30:00Z.",
   });
   const events = (await getIssueEvents(world.host.key)).filter(
-    (event) => event.type === "message.created"
+    (event) => event.type === "comment.created"
   );
-  const sessionEvent = events.find((event) => event.payload.id === sessionMessage.id);
-  const humanEvent = events.find((event) => event.payload.id === humanMessage.id);
-  if (sessionEvent === undefined || humanEvent === undefined) {
-    throw new Error("Activity did not return both stored message events");
+  const agentEvent = events.find((event) => event.payload.id === agentComment.id);
+  const humanEvent = events.find((event) => event.payload.id === humanComment.id);
+  if (agentEvent === undefined || humanEvent === undefined) {
+    throw new Error("Activity did not return both stored comment events");
   }
-  expect(sessionEvent.actor).toMatchObject(readingAgent.actor);
+  expect(agentEvent.actor).toMatchObject(readingAgent.actor);
   expect(humanEvent.actor.kind).toBe("user");
 
   await page.goto(`/issues/${world.host.key}/activity`);
-  const row = page
-    .getByRole("list", { name: "Issue activity" })
-    .getByRole("listitem")
-    .filter({ hasText: "commented" });
-  await expect(row).toHaveCount(1);
+  const activity = page.getByRole("list", { name: "Issue activity" });
+  const row = activity.locator(`li[data-event-seq="${agentEvent.seq}"]`);
+  await expect(row).toContainText("commented");
   await row.getByRole("button", { name: "Pin" }).click();
   await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
   const margin = page.getByTestId("margin-sheet");
@@ -81,19 +71,13 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
 
   await expectReadsReferences(margin.locator("article").locator(RENDERED_BODY), world, "link");
   const utc = 'time[datetime="2026-03-08T06:30:00Z"]';
-  const comment = margin.locator("article").filter({ hasText: "The comment says" });
-  await expect(comment).toContainText("2026-03-08T06:30:00Z");
-  await expect(comment.locator(utc)).toHaveCount(0);
+  const pinnedAgent = margin.locator("article").filter({ hasText: "The agent says" });
+  await expect(pinnedAgent.locator(utc)).toBeVisible();
 
-  const activity = page.getByRole("list", { name: "Issue activity" });
-  const message = activity.locator(`li[data-event-seq="${sessionEvent.seq}"]`);
-  const human = activity.locator(`li[data-event-seq="${humanEvent.seq}"]`);
-  await expect(message).toBeVisible();
-  await expect(human).toBeVisible();
-  await message.getByRole("button", { name: "Pin" }).click();
-  const pinnedMessage = margin.locator("article").filter({ hasText: "The message says" });
-  await expect(pinnedMessage.locator(utc)).toBeVisible();
-  await human.getByRole("button", { name: "Pin" }).click();
+  await activity
+    .locator(`li[data-event-seq="${humanEvent.seq}"]`)
+    .getByRole("button", { name: "Pin" })
+    .click();
   const pinnedHuman = margin.locator("article").filter({ hasText: "The human says" });
   await expect(pinnedHuman).toContainText("2026-03-08T06:30:00Z");
   await expect(pinnedHuman.locator(utc)).toHaveCount(0);
@@ -114,80 +98,6 @@ test("event-line: an Activity event's line draws every form of the record's text
   await expect(line).toHaveCount(1);
 
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
-});
-
-// SLOW(>=2s): seeds the reading world - a project, the fake registry's session, four issues, a
-test("conversation-reply: a reply turn draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const root = await createMessage(world.host.key, { body: "Where does the reading start?" });
-  const reply = await createMessage(
-    world.host.key,
-    { body: readingText(world), in_reply_to: root.id },
-    readingAgent
-  );
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const turn = conversationTurn(page, "message", reply.id);
-  await expect(turn).toHaveAttribute("data-reply", "");
-
-  await expectReadsReferences(turn.locator(RENDERED_BODY), world, "link");
-});
-
-test("conversation-message: a message turn draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const message = await createMessage(world.host.key, { body: readingText(world) }, readingAgent);
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-
-  await expectReadsReferences(
-    conversationTurn(page, "message", message.id).locator(RENDERED_BODY),
-    world,
-    "link"
-  );
-});
-
-test("conversation-targeted-message: a message sent to a session draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const message = await createMessage(world.host.key, {
-    body: readingText(world),
-    delivery: "steer",
-    target: `session:${READING_SESSION_ID}`,
-  });
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const card = conversationTurn(page, "message", message.id);
-  await expect(card).toContainText(`Sent to ${READING_SESSION_TITLE} (Send)`);
-
-  await expectReadsReferences(card.locator(RENDERED_BODY), world, "link");
-});
-
-test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const parent = await createMessage(
-    world.host.key,
-    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
-    readingAgent
-  );
-  const reply = await createMessage(world.host.key, {
-    body: "Reading it now.",
-    in_reply_to: parent.id,
-  });
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const quote = conversationTurn(page, "message", reply.id).locator(
-    "a[href] [data-markdown-preview]"
-  );
-
-  await expectReadsReferences(quote, world, "inert");
-  await expect(quote.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's seeding and a handoff, then one cold load of the Conversation
@@ -279,7 +189,7 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   page,
 }) => {
   const world = await seedReadingWorld();
-  const turn = await createMessage(
+  const turn = await createComment(
     world.host.key,
     { body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     daemonOf(issueProject(world.host.key))

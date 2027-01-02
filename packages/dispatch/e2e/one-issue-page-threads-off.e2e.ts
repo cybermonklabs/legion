@@ -80,7 +80,7 @@ test("with the setting off, today's page draws for /threads what main draws", as
       await next.click();
     }
     for (const [id, kind] of [
-      [seed.messages.first, "message"],
+      [seed.messages.first, "comment"],
       [seed.comments.remark, "comment"],
     ] as const) {
       const address = buildIssuePath({ id, key: seed.key, kind });

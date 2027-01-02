@@ -136,11 +136,7 @@ test.describe("in a window 900 px high, a box whose line has the frame", () => {
 test.describe("in a window 900 px high, after q quotes the selected words", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
   const QUOTED_LINES = 5;
-  for (const { box, frame, line } of [
-    { box: "ask reply", frame: FRAME, line: LINE },
-    { box: "ask answer", frame: FRAME, line: LINE },
-    { box: "message reply", frame: FRAME, line: LINE },
-  ] as const) {
+  for (const box of ["ask reply", "ask answer", "message reply"] as const) {
     // SLOW(>=2s): Seeds a world, opens the box and quotes words of the page into it.
     test(`${box}: the box holds the quote, grows with the next line and shrinks with the text`, async ({
       page,
@@ -151,13 +147,13 @@ test.describe("in a window 900 px high, after q quotes the selected words", () =
       await field.fill(BEFORE_QUOTE);
       await selectToQuote(page, target);
       await pressQuote(page, field, target.quoted);
-      expect(await drawn(field)).toEqual({ height: frame + QUOTED_LINES * line, scrolls: false });
+      expect(await drawn(field)).toEqual({ height: FRAME + QUOTED_LINES * LINE, scrolls: false });
       await field.pressSequentially("one");
       await field.press("Shift+Enter");
       await field.pressSequentially("two");
       await expect(field).toHaveValue(`${target.quoted}one\ntwo`);
       expect(await drawn(field)).toEqual({
-        height: frame + (QUOTED_LINES + 1) * line,
+        height: FRAME + (QUOTED_LINES + 1) * LINE,
         scrolls: false,
       });
       await field.fill("x");

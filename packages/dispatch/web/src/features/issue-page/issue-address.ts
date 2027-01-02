@@ -5,7 +5,7 @@ import type { Preset } from "./page-words";
 export interface AddressedItem {
   readonly id: string;
   readonly inDocument: boolean;
-  readonly kind: "ask" | "comment" | "mark" | "message";
+  readonly kind: "ask" | "comment" | "mark";
 }
 
 export function presetPath(key: string, preset: Preset): string {
@@ -25,7 +25,7 @@ export function addressedItem(
   specSlug: string | undefined
 ): AddressedItem | undefined {
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { id: route.id, inDocument: false, kind: route.kind };
+    return { id: route.id, inDocument: false, kind: route.kind === "ask" ? "ask" : "comment" };
   }
   const query = new URLSearchParams(search);
   const item = itemFromSearch(search) ?? undefined;

@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -42,7 +43,7 @@ const REPLY = rowIdOf("comment", IDS.reply2);
 const POST = rowIdOf("comment", IDS.post);
 const CONSTRAINT = rowIdOf("constraint", IDS.constraint);
 const REQUIREMENT = rowIdOf("requirement", IDS.r2);
-const thread = commentThreads.threads[0];
+const thread = (commentThreads as unknown as CommentThreadPage).threads?.[0];
 if (thread === undefined) throw new Error("the fixture holds no comment thread");
 const comment = { ...thread.comment, issue_key: issue.key };
 const DRAFT = "A draft of mine.";
@@ -95,15 +96,13 @@ function shellAt(at: string): void {
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listMessageThreads").mockResolvedValue(none),
     spyOn(api, "listCommentThreads").mockResolvedValue({
       ...none,
       threads: [{ ...thread, comment }],
-    }),
+    } as unknown as CommentThreadPage),
     spyOn(api, "getComment").mockResolvedValue({ comment, replies: [] }),
   ]) {
     undo.push(() => spy.mockRestore());

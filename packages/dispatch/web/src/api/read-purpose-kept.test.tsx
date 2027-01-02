@@ -275,6 +275,20 @@ test("a document's text that is read anew keeps the purpose of its read", async 
   expect(words()).toEqual(["background"]);
 });
 
+test("each page of an agent's unread posts keeps the purpose of its read", async () => {
+  const post = (at: number) => [{ id: `post-${at}` }];
+  answerWith((url) =>
+    url.searchParams.get("unread") === null
+      ? Response.json({ items: post(1), total: 3 })
+      : Response.json({ items: post(Number(url.searchParams.get("offset")) + 1), total: 2 })
+  );
+
+  const rows = await inBackground(() => api.listAgentComments("planner-session"));
+
+  expect(rows.map(({ id }) => id)).toEqual(["post-1", "post-2"]);
+  expect(words()).toEqual(times(3, "background"));
+});
+
 function StepsReader({ shown, start }: { shown: boolean; start: StepsCatchUpStart }): ReactNode {
   useQuery({ ...issueStepsQuery("CORE-1"), enabled: false });
   useStepsCatchUp("CORE-1", shown, start);
@@ -741,7 +755,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
     title: "An issue",
   };
   const client = page();
-  const { queryKey } = issueCommentThreadsQuery("CORE-1");
+  const { queryKey } = issueCommentThreadsQuery("CORE-1", { person: "in" });
   const pages = () =>
     sent
       .filter(({ path }) => path.endsWith("/comments"))

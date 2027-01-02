@@ -1,17 +1,16 @@
 import { afterEach, expect, spyOn } from "bun:test";
-import type { Actor, Comment, MessageRead } from "@legion/contracts";
+import type { Actor, Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import type { ItemLanding } from "../issue/useItemLanding";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 import { useThreadsLanding } from "./threads-landing";
 
 afterEach(() => {
@@ -108,34 +107,13 @@ function comment(id: string, author: Actor, reply_to: string | null = null): Com
   };
 }
 
-function message(
-  id: string,
-  author: Actor,
-  in_reply_to: string | null = null
-): MessageRead["message"] {
-  return {
-    author,
-    body: `The words of ${id}.`,
-    broadcast_id: null,
-    created_at: "2026-11-05T01:00:00Z",
-    deliveries: [],
-    ...messageCorrectionFields(),
-    id,
-    in_reply_to,
-    issue_key: KEY,
-    reply_block: null,
-    target: null,
-  };
-}
-
 const COMMENTS = [
   comment("c-agents", AGENT),
   comment("c-person", PERSON),
   comment("c-agent-reply", AGENT, "c-person"),
-];
-const MESSAGES: MessageRead[] = [
-  { message: message("m-daemon", DAEMON), replies: [message("m-daemon-reply", AGENT, "m-daemon")] },
-  { message: message("m-agents", AGENT), replies: [] },
+  comment("m-daemon", DAEMON),
+  comment("m-daemon-reply", AGENT, "m-daemon"),
+  comment("m-agents", AGENT),
 ];
 
 function heldTurns({ issueReads = true } = {}): QueryClient {
@@ -145,12 +123,8 @@ function heldTurns({ issueReads = true } = {}): QueryClient {
   for (const one of COMMENTS) {
     client.setQueryData(commentQuery(one.id).queryKey, { comment: one, replies: [] });
   }
-  for (const one of MESSAGES.flatMap((thread) => [thread.message, ...(thread.replies ?? [])])) {
-    client.setQueryData(messageQuery(KEY, one.id).queryKey, { message: one, replies: [] });
-  }
   if (issueReads) {
     client.setQueryData(issueCommentsQuery(KEY).queryKey, COMMENTS);
-    client.setQueryData(issueMessagesQuery(KEY).queryKey, MESSAGES);
     client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   }
   return client;
@@ -164,9 +138,9 @@ test.each([
   ["an agent's comment tied to no text", "comment", "c-agents", "c-agents", true],
   ["the root of a thread the Legion daemon began", "message", "m-daemon", "m-daemon", true],
   ["a reply in a thread the Legion daemon began", "message", "m-daemon-reply", "m-daemon", true],
+  ["a message of a thread agents began", "message", "m-agents", "m-agents", true],
   ["a person's comment", "comment", "c-person", "c-person", false],
   ["an agent's reply in a thread a person wrote in", "comment", "c-agent-reply", "c-person", false],
-  ["a message of a thread agents began", "message", "m-agents", "m-agents", false],
 ] as const)(
   "where Details holds the history, the address of %s stays on the page when the history holds it and opens its thread in Threads otherwise; today's page opens Threads",
   (_, kind, id, thread, inHistory) => {
@@ -188,11 +162,9 @@ test.each([
   "where Details holds the history, the address of %s waits for the issue's reads it needs, then lands",
   async (_, kind, id, lands) => {
     const comments = Promise.withResolvers<Comment[]>();
-    const messages = Promise.withResolvers<MessageRead[]>();
     const reads = [
       spyOn(api, "listComments").mockReturnValue(comments.promise),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockReturnValue(messages.promise),
     ];
     try {
       render(
@@ -203,8 +175,7 @@ test.each([
       expect(screen.getByTestId("landing").textContent, "the landing did not wait").toBe("waits");
       await act(async () => {
         comments.resolve(COMMENTS);
-        messages.resolve(MESSAGES);
-        await Promise.all([comments.promise, messages.promise]);
+        await comments.promise;
       });
       expect(screen.getByTestId("landing").textContent).toBe(lands);
     } finally {

@@ -29,7 +29,10 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  agentRow as agentCommentRow,
+  commentDeliveryFields,
+} from "../../__tests__/comment-fixture";
 import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -4171,11 +4174,8 @@ test("a read thread shows no subject line beside its root turn, which reads as d
   expect(deleted).not.toContain("edited");
 });
 
-test("an issue message conversation reads only its own conversation", async () => {
-  const getMessage = spyOn(api, "getMessage").mockRejectedValue(
-    new ApiError(404, { error: "no message seeded" })
-  );
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+test("an issue message conversation reads the comment with the message's id", async () => {
+  const getComment = mockCommentThreadReads([]);
   const { view } = renderThread(
     threadRow({
       issue: { key: "CORE-1", title: "Fix the thing" },
@@ -4186,24 +4186,15 @@ test("an issue message conversation reads only its own conversation", async () =
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() =>
-      expect(getMessage).toHaveBeenCalledWith(
-        "CORE-1",
-        "message-1",
-        undefined,
-        expect.any(AbortSignal)
-      )
-    );
-    expect(listIssueMessages).not.toHaveBeenCalled();
+    await waitFor(() => expect(getComment.mock.calls.map(([id]) => id)).toEqual(["message-1"]));
   } finally {
     view.unmount();
-    getMessage.mockRestore();
-    listIssueMessages.mockRestore();
+    getComment.mockRestore();
   }
 });
 
-test("an Agent row shows the session's name and reads that session's messages", async () => {
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
+test("an Agent row shows the session's name and reads that session's conversations", async () => {
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue([]);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const { view } = renderThread(plannerAgentRow());
   try {
@@ -4213,11 +4204,11 @@ test("an Agent row shows the session's name and reads that session's messages", 
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/agents/planner/live");
     await waitFor(() =>
-      expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
+      expect(listAgentComments.mock.calls.map(([id]) => id)).toContain("planner")
     );
   } finally {
     view.unmount();
-    listAgentMessages.mockRestore();
+    listAgentComments.mockRestore();
     listAgents.mockRestore();
   }
 });
@@ -4718,11 +4709,12 @@ function plannerExchange(id: string, reply: string): MessageRead {
 
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    plannerExchange("message-1", "reply-1"),
-    plannerExchange("message-2", "reply-2"),
-  ]);
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
+    [plannerExchange("message-1", "reply-1"), plannerExchange("message-2", "reply-2")].map(
+      agentCommentRow
+    )
+  );
+  const createDirectPost = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     )
@@ -4754,11 +4746,11 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     await user.click(next);
     await user.paste("Reply for the second");
     await user.click(within(pane).getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(2));
     expect(
-      createAgentMessage.mock.calls.map(([sessionId, input]) => [
+      createDirectPost.mock.calls.map(([sessionId, input]) => [
         sessionId,
-        input.in_reply_to,
+        input.reply_to,
         input.body,
       ])
     ).toEqual([
@@ -4768,7 +4760,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   } finally {
     view.unmount();
     listAgentStates.mockRestore();
-    listAgentMessages.mockRestore();
-    createAgentMessage.mockRestore();
+    listAgentComments.mockRestore();
+    createDirectPost.mockRestore();
   }
 });

@@ -6,8 +6,8 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import {
   baseUrl,
+  createComment,
   createIssue,
-  createMessage,
   createProject,
   getIssueEvents,
   getMyState,
@@ -98,24 +98,24 @@ async function seedAgentsThread(): Promise<{
   const issue = await createIssue({ project: "CORE", title: "The history's addresses" });
   const comment = await treeComment(issue.key, "A person's comment, a row of the tree.", "alice");
   for (let index = 0; index < 12; index += 1) {
-    await createMessage(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
+    await createComment(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
   }
-  const message = await createMessage(
+  const message = await createComment(
     issue.key,
     { body: "The agents' turn an address names." },
     asDaemon
   );
-  let newest = await createMessage(issue.key, { body: "An agent's later note 0." }, asDaemon);
+  let newest = await createComment(issue.key, { body: "An agent's later note 0." }, asDaemon);
   for (let index = 1; index < 12; index += 1) {
-    newest = await createMessage(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
+    newest = await createComment(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
   }
   const created = (await getIssueEvents(issue.key, { limit: 200 })).find(
-    (event) => event.type === "message.created" && event.payload.id === message.id
+    (event) => event.type === "comment.created" && event.payload.id === message.id
   );
   if (created === undefined) throw new Error(`${issue.key} recorded no event of ${message.id}`);
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
   await Promise.all([
-    setCreatedAt("messages", message.id, yesterday),
+    setCreatedAt("comments", message.id, yesterday),
     setEventCreatedAt(created.id, yesterday),
   ]);
   return { comment, key: issue.key, message: message.id, messageAt: yesterday, newest };
@@ -203,7 +203,7 @@ test("t v and t o open Details at the history and at the collaborators from the 
 
   const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
   await putIssueState(seeded.key, {
-    dismissed: [...dismissed, pinnedItemMarker(conversationItemId("message", seeded.message))],
+    dismissed: [...dismissed, pinnedItemMarker(conversationItemId("comment", seeded.message))],
   });
 
   await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
@@ -224,11 +224,11 @@ test("t v and t o open Details at the history and at the collaborators from the 
 
   const pinned = marginShell(page)
     .getByTestId("issue-pins")
-    .locator(`[data-pin="message:${seeded.message}"]`)
+    .locator(`[data-pin="${conversationItemId("comment", seeded.message)}"]`)
     .getByRole("link");
   await expect(pinned, "Pinned does not link the turn's address").toHaveAttribute(
     "href",
-    `/issues/${seeded.key}/messages/${seeded.message}`
+    `/issues/${seeded.key}/comments/${seeded.message}`
   );
   await pinned.scrollIntoViewIfNeeded();
   await detailsStandStill(page, "the scroll to Pinned");
@@ -244,9 +244,9 @@ test("t v and t o open Details at the history and at the collaborators from the 
   await nextFrames(page);
   await expect(marginShell(page), "Details opened again after the reader closed it").toBeHidden();
 
-  const personReply = await createMessage(
+  const personReply = await createComment(
     seeded.key,
-    { body: "A person answers in the daemon's thread.", in_reply_to: seeded.message },
+    { body: "A person answers in the daemon's thread.", reply_to: seeded.message },
     { login: "bob" }
   );
   await gotoIssue(page, `/issues/${seeded.key}/messages/${personReply.id}`);
@@ -267,40 +267,39 @@ test("t v and t o open Details at the history and at the collaborators from the 
     "Details opened again at the person's reply after the reader closed it"
   ).toBeHidden();
 
-  const note = await createMessage(
+  const note = await createComment(
     seeded.key,
     { body: "A note to the issue's people from an agent." },
     attentionSession
   );
-  const betweenAgents = await createMessage(
+  const betweenAgents = await createComment(
     seeded.key,
     {
       body: "Reviewer, the second task waits on you.",
       delivery: "btw",
-      target: "role:reviewer",
+      mentions: [{ target: "role:reviewer" }],
     },
     attentionSession
   );
   for (const [id, what] of [
     [note.id, "an agent's note to the issue's people"],
-    [betweenAgents.id, "a message between agents"],
+    [betweenAgents.id, "a post between agents"],
   ] as const) {
     await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-    await expect(threadsPane(page), `the address of ${what} did not open Threads`).toBeVisible();
-    await expect(page, `the address of ${what} opened another record`).toHaveURL(
-      new RegExp(`/issues/${seeded.key}/threads/${id}$`)
+    await expect(marginShell(page), `the address of ${what} did not open Details`).toBeVisible();
+    await expect(threadsPane(page), `the address of ${what} opened Threads`).toBeHidden();
+    const agentsTurn = historyItem(page, id);
+    await expect(agentsTurn, `the address of ${what} did not mark it`).toHaveAttribute(
+      "aria-current",
+      "true"
     );
-    await expect(
-      threadsPane(page).locator(`[data-inbox-thread="${id}"]`),
-      `the address of ${what} drew another record in Threads`
-    ).not.toHaveCount(0);
-    await expect
-      .poll(() => focusInside(threadsPane(page)), {
-        message: `the address of ${what} does not focus its message`,
-      })
-      .toBe(true);
+    await expect(agentsTurn).toBeInViewport();
+    await closeDetails(page);
     await nextFrames(page);
-    await expect(marginShell(page), `the address of ${what} opened Details`).toBeHidden();
+    await expect(
+      marginShell(page),
+      `Details opened again at ${what} after the reader closed it`
+    ).toBeHidden();
   }
 
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -313,7 +312,7 @@ test("t v and t o open Details at the history and at the collaborators from the 
   await expect(historyPanel(page).getByText("An agent's later note 11.")).toBeVisible();
   await closeDetails(page);
   await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
-  const arrived = await createMessage(
+  const arrived = await createComment(
     seeded.key,
     { body: "A turn that arrived while the log was held." },
     asDaemon

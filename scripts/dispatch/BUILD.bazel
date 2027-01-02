@@ -13,12 +13,31 @@ _DATA = glob(
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["__tests__/older-plugin-cases-planted.test.ts"],
+    ),
     bun_args = ["scripts/dispatch"],
     data = _DATA,
     directory = "",
     overlay = API_GENERATED,
     script = None,
+)
+
+bun_test(
+    name = "bun_test_older_plugin_cases_planted",
+    size = "small",
+    srcs = ["__tests__/older-plugin-cases-planted.test.ts"],
+    bun_args = [
+        "--timeout",
+        "25000",
+        "scripts/dispatch/__tests__/older-plugin-cases-planted.test.ts",
+    ],
+    data = _DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+    services = ["postgres_bun"],
 )
 
 bun_script_test(

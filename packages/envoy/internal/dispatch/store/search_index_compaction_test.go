@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const compactedIndex = "search_items_bm25_message"
+const compactedIndex = "search_items_bm25_comment"
 
 func compactionLevels(t *testing.T, s *Store) SearchIndexLevels {
 	t.Helper()
@@ -43,10 +43,10 @@ func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
 	const segments = 9
 	seedSearchItemsExec(t, s, "no join by the writes below", `alter index `+compactedIndex+` set (compaction = 'manual')`)
 	for n := from; n < from+segments; n++ {
-		seedSearchItemsExec(t, s, "a message", `
+		seedSearchItemsExec(t, s, "a comment", `
 			insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('message', $1, now(), 'message', $1, $2, to_tsvector('english', $2))`,
-			fmt.Sprintf("joined-%d", n), fmt.Sprintf("message %d alpha beta gamma", n))
+			values ('comment', $1, now(), 'comment', $1, $2, to_tsvector('english', $2))`,
+			fmt.Sprintf("joined-%d", n), fmt.Sprintf("comment %d alpha beta gamma", n))
 		seedSearchItemsExec(t, s, "its segment", `select bm25_spill_index('`+compactedIndex+`')`)
 	}
 	seedSearchItemsExec(t, s, "the option as the store builds it", `alter index `+compactedIndex+` reset (compaction)`)
@@ -1430,9 +1430,9 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 	}
 }
 
-const savedMessage = `
+const savedComment = `
 	insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-	values ('message', $1, now(), 'message', $1, $1, to_tsvector('english', $1))`
+	values ('comment', $1, now(), 'comment', $1, $1, to_tsvector('english', $1))`
 
 func unwrittenNotes(t *testing.T, s *Store) []string {
 	t.Helper()
@@ -1484,7 +1484,7 @@ func requireOnlyTheWrittenNotesCleared(t *testing.T, besideSteps bool, lease str
 			t.Fatal(err)
 		}
 	}
-	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	seedSearchItemsExec(t, s, "a comment", savedComment, "first")
 	testwait.Eventually(t, "the first save to be older than every open transaction", func() bool {
 		unwritten, err := s.SearchItemsUnwritten(ctx)
 		if err != nil {
@@ -1496,10 +1496,10 @@ func requireOnlyTheWrittenNotesCleared(t *testing.T, besideSteps bool, lease str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := open.Exec(ctx, savedMessage, "second"); err != nil {
+	if _, err := open.Exec(ctx, savedComment, "second"); err != nil {
 		t.Fatal(err)
 	}
-	seedSearchItemsExec(t, s, "a later message", savedMessage, "third")
+	seedSearchItemsExec(t, s, "a later comment", savedComment, "third")
 	var due SearchItemsUnwritten
 	testwait.Eventually(t, "the first save alone to be due", func() bool {
 		if due, err = s.SearchItemsUnwritten(ctx); err != nil {
@@ -1589,7 +1589,7 @@ func TestAWriteOutLeavesTheNotesWhileSearchItemsIsRebuilt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			seedSearchItemsExec(t, s, "a message", savedMessage, "saved")
+			seedSearchItemsExec(t, s, "a comment", savedComment, "saved")
 			before := compactionLevels(t, s)
 			if _, err := s.WriteOutSearchIndexes(ctx, dueNotes(t, s, 1), true); !errors.Is(err, row.want) {
 				t.Fatalf("beside %s the write-out answers %v, want %v", row.name, err, row.want)
@@ -1635,7 +1635,7 @@ func TestLeavingTheJoinsToTheStepsLetsAConcurrentReindexEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.Exec(ctx, savedMessage, "open"); err != nil {
+	if _, err := writer.Exec(ctx, savedComment, "open"); err != nil {
 		t.Fatal(err)
 	}
 	pid, rebuilt := runBeside(t, s, 0, `reindex index concurrently `+compactedIndex)
@@ -1678,8 +1678,8 @@ func TestAWriteOutClearsTheNotesInPortions(t *testing.T) {
 		begin insert into portions select pg_current_xact_id(), count(*) from gone; return null; end $$;
 		create trigger portion after delete on search_items_unwritten referencing old table as gone
 		  for each statement execute function note_portion();
-		insert into search_items_unwritten select 'message', 'note ' || n, '3' from generate_series(1, `+fmt.Sprint(notes)+`) n;
-		insert into search_items_unwritten values ('message', 'later', '9000000000000000000')`); err != nil {
+		insert into search_items_unwritten select 'comment', 'note ' || n, '3' from generate_series(1, `+fmt.Sprint(notes)+`) n;
+		insert into search_items_unwritten values ('comment', 'later', '9000000000000000000')`); err != nil {
 		t.Fatal(err)
 	}
 	unwritten, err := s.SearchItemsUnwritten(ctx)
@@ -1724,7 +1724,7 @@ func TestAWriteOutBesideTheStepsJoinsNothing(t *testing.T) {
 	s := openTestStore(t)
 	before := oweAJoin(t, s, 0)
 	seedSearchItemsExec(t, s, "no note of the rows before", `delete from search_items_unwritten`)
-	seedSearchItemsExec(t, s, "a message", savedMessage, "message")
+	seedSearchItemsExec(t, s, "a comment", savedComment, "message")
 	if _, err := s.WriteOutSearchIndexes(ctx, dueNotes(t, s, 1), true); !errors.Is(err, ErrSearchIndexJoinsInWrites) {
 		t.Errorf("with indexes that join in their writes the write-out answers %v, want %v", err, ErrSearchIndexJoinsInWrites)
 	}
@@ -1884,7 +1884,7 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 					if index_name = '`+row.index+`' then raise exception 'planted'; end if;
 					return bm25_spill_index_itself(index_name);
 				end $$`)
-			seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+			seedSearchItemsExec(t, s, "a comment", savedComment, "first")
 			var due SearchItemsUnwritten
 			testwait.Eventually(t, "the save to be due", func() (ready bool) {
 				var err error
@@ -1916,7 +1916,7 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 			if row.left == nil {
 				return
 			}
-			seedSearchItemsExec(t, s, "a later message", savedMessage, "second")
+			seedSearchItemsExec(t, s, "a later comment", savedComment, "second")
 			before = compactionLevels(t, s)
 			if left, err := s.WriteOutSearchNames(ctx, row.left, false); err != nil || !slices.Equal(left, row.left) {
 				t.Errorf("while %s fails the write-out of the names answers %v, %v, want it left", row.index, left, err)
@@ -1936,7 +1936,7 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 // TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
 // table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
 // which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
-// person's move of a message changes the access keys of its row in the same write. The row that finds no room on its page
+// person's move of a comment changes the access keys of its row in the same write. The row that finds no room on its page
 // gives each index an entry, and is noted; the one that stays on its page gives none, and is not.
 //
 // Negative control: with the rights of its caller the function ends the worker's save.
@@ -1952,7 +1952,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	}
 	beginKeyFills(t, s)
 	seedContentProjects(t, s)
-	contentExec(t, s, `insert into messages (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{moved, saved})
+	contentExec(t, s, `insert into comments (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{moved, saved})
 	login := func() *pgx.Conn {
 		t.Helper()
 		conn := connectForTest(t, ctx, s)
@@ -1963,21 +1963,21 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	}
 	save := func(conn *pgx.Conn, id, text string) error {
 		one := func(value string) []string { return []string{value} }
-		_, err := conn.Exec(ctx, upsertSearchItemsQuery, one("message"), one(id), one("SEEDA"), one("KEYCASE-1"), one(`{"kind":"user","id":"carol"}`),
-			[]time.Time{time.Unix(0, 0)}, one("message"), one(id), one(""), one(text), one("'"+text+"':1"))
+		_, err := conn.Exec(ctx, upsertSearchItemsQuery, one("comment"), one(id), one("SEEDA"), one("KEYCASE-1"), one(`{"kind":"user","id":"carol"}`),
+			[]time.Time{time.Unix(0, 0)}, one("comment"), one(id), one(""), one(text), one("'"+text+"':1"))
 		return err
 	}
 	requireStep := func(what string, err error, project string, notes ...string) {
 		t.Helper()
 		var keyed string
 		if readErr := s.Pool.QueryRow(ctx, `select coalesce((select subject_project from search_items where id = $1), '')`, moved).Scan(&keyed); err != nil || readErr != nil || keyed != project {
-			t.Errorf("%s ends with %v and leaves the moved message's row in the project %q (%v), want no error and %q", what, err, keyed, readErr, project)
+			t.Errorf("%s ends with %v and leaves the moved comment's row in the project %q (%v), want no error and %q", what, err, keyed, readErr, project)
 		}
 		requireNotes(t, s, "after "+what, notes...)
 		seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
 	}
 	move := func(issue string) error {
-		_, err := login().Exec(ctx, `update messages set issue_key = $2 where id = $1`, moved, issue)
+		_, err := login().Exec(ctx, `update comments set issue_key = $2 where id = $1`, moved, issue)
 		return err
 	}
 	worker := login()
@@ -1989,7 +1989,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	requireStep("the move of a row that stays on its page", move("KEYCASE-1"), "SEEDA")
 	requireStep("a save beside it", save(worker, saved, "lantern"), "SEEDA", saved)
 	requireStep("a save of another text", save(worker, saved, "harbour"), "SEEDA", saved)
-	_, err := worker.Exec(ctx, deleteSearchItemsQuery, []string{"message"}, []string{saved})
+	_, err := worker.Exec(ctx, deleteSearchItemsQuery, []string{"comment"}, []string{saved})
 	requireStep("the deletion of a row", err, "SEEDA")
 
 	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
@@ -2030,7 +2030,7 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 		return tx
 	}
 	saving, migrating := begin(s.Pool), begin(connectForTest(t, t.Context(), s))
-	if _, err := saving.Exec(t.Context(), savedMessage, "open"); err != nil {
+	if _, err := saving.Exec(t.Context(), savedComment, "open"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
@@ -2052,7 +2052,7 @@ func TestTheMigrationOfTheNotesLeavesTheIndexesToTheWorker(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
 	runNotesMigration(t, s, "down")
-	seedSearchItemsExec(t, s, "a message without a note", savedMessage, "first")
+	seedSearchItemsExec(t, s, "a comment without a note", savedComment, "first")
 	before := compactionLevels(t, s).Levels
 	runNotesMigration(t, s, "up")
 	if after := compactionLevels(t, s).Levels; !slices.Equal(after, before) {
@@ -2062,7 +2062,7 @@ func TestTheMigrationOfTheNotesLeavesTheIndexesToTheWorker(t *testing.T) {
 	if unwritten, err := s.SearchItemsUnwritten(testwait.Context(t)); err != nil || unwritten.Moved == 0 {
 		t.Errorf("after the migration search_items_moved stands at %d (%v), want it moved on", unwritten.Moved, err)
 	}
-	seedSearchItemsExec(t, s, "a later message", savedMessage, "second")
-	seedSearchItemsExec(t, s, "a changed message", `update search_items set text = 'changed' where id = 'first'`)
+	seedSearchItemsExec(t, s, "a later comment", savedComment, "second")
+	seedSearchItemsExec(t, s, "a changed comment", `update search_items set text = 'changed' where id = 'first'`)
 	requireNotes(t, s, "after a save and a change", "first", "second")
 }

@@ -1,11 +1,12 @@
 import type { IssueDetails } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { agentMessageThreadQuery, heldIssueQuery } from "../../api/queries";
+import { heldIssueQuery } from "../../api/queries";
 import { claimHoldingFromRead } from "../../components/list/holder";
 import { queuedParts } from "../conversation/delivery";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
+import { commentQuery } from "../refs/reference-target";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { useWrites } from "../writes/useWrites";
 import {
@@ -87,11 +88,14 @@ export function useSendToAgentOffer({
   const text = useCachedAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
   const pending = here?.kind === "pending" ? here : undefined;
-  const thread = useQuery(agentMessageThreadQuery(pending?.sessionId ?? "", pending?.messageId));
+  const thread = useQuery({
+    ...commentQuery(pending?.messageId),
+    enabled: pending !== undefined,
+  });
   const observed =
     pending !== undefined && thread.data !== undefined
       ? offerOutcome(
-          sendToAgentOutcome(thread.data.message),
+          sendToAgentOutcome(thread.data.comment),
           pending.agent,
           pending.sessionId,
           words
