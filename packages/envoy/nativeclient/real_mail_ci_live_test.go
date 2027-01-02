@@ -84,19 +84,23 @@ func TestRealMailService_BringsACIEventInFullAndItsReferenceWhileItsStoreIsSilen
 	p.config.Clock = now
 	p.startsNew("notifications.github.acme.widgets.ci.>")
 
-	full, kept := github.hearsOfAJob(51)
-	p.gets("CI receipt", full)
-	if got := p.item(full).Item.Mail.Message; got.CIEvent != nil || got.Envelope.Payload != kept {
-		t.Errorf("the host got the event as %+v with the reason %+v, want the text that the webhook keeps of it: %s", got.Envelope, got.CIEvent, kept)
+	var items []string
+	for _, number := range []int{51, 52} {
+		full, kept := github.hearsOfAJob(number)
+		items = append(items, "CI receipt", full)
+		p.gets(items...)
+		if got := p.item(full).Item.Mail.Message; got.CIEvent != nil || got.Envelope.Payload != kept {
+			t.Errorf("the host got the event as %+v with the reason %+v, want the text that the webhook keeps of it: %s", got.Envelope, got.CIEvent, kept)
+		}
 	}
 
 	silent := m.between.Withhold("$JS.API.STREAM.MSG.GET."+topology.CICopiesStream, "")
-	github.hearsOfAJob(52)
-	testwait.Receive(t, "the service to ask the silent store for the second event", silent.Held())
+	github.hearsOfAJob(53)
+	testwait.Receive(t, "the service to ask the silent store for the third event", silent.Held())
 	m.writesTo(mySession, "behind the event")
 	now.ahead.Store(int64(30 * time.Second))
-	p.gets("CI receipt", full, "CI receipt", "CI copy reference", "behind the event")
-	if got, want := p.host.events(), []string{"52 acme/widgets completed unavailable"}; !slices.Equal(got, want) {
+	p.gets(append(items, "CI receipt", "CI copy reference", "behind the event")...)
+	if got, want := p.host.events(), []string{"53 acme/widgets completed unavailable"}; !slices.Equal(got, want) {
 		t.Errorf("the host hears %q of the events without their text, want %q", got, want)
 	}
 }
