@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -289,18 +290,82 @@ const noStretch = "no stretch: "
 const tookStretch = "a stretch "
 
 // askBlocks asks for the changes of blocks in windows, and for the blocks whose windows do not give
-// them once more as a whole.
+// them in other windows or as a whole.
 func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock) ([]writtenBlock, []error, error) {
+	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
+	finders := make([]*finder, len(given))
+	left := make([]int, len(given))
+	for index, one := range given {
+		left[index], finders[index] = index, &finder{given: one, op: op}
+	}
+	var again []int
+	for len(left) > 0 {
+		whole, elsewhere, err := askWindows(engine, op, finders, left, out, c)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(elsewhere) > 0 {
+			c.count("asked again")
+		}
+		again, left = append(again, whole...), elsewhere
+	}
+	again = slices.DeleteFunc(again, func(index int) bool { return given[index].change.piecesOnly })
+	if len(again) == 0 {
+		return out, failures, nil
+	}
+	slices.Sort(again)
+	r := request{}
+	c.part("hand over", func() {
+		for _, index := range again {
+			r.ask(op, given[index].block, given[index].text, given[index].change)
+		}
+	})
+	got, err := askChanged(engine, r, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.part("place", func() {
+		for at, index := range again {
+			out[index], failures[index] = placed(got[at])
+			if isList(given[index].block) {
+				out[index].text = withMarkerOf(given[index].text, out[index].text)
+			}
+		}
+	})
+	return out, failures, nil
+}
+
+// itemsMarker is the marker of an item that stands at the beginning of a line.
+var itemsMarker = regexp.MustCompile(`(?m)^(\d*)([-*.)])( |$)`)
+
+// withMarkerOf gives the items of a written list the sign that the stored list has. The engine writes a
+// list by itself with its first sign, and a list right after another one with its second.
+func withMarkerOf(stored, written string) string {
+	for _, signs := range [][2]string{{"-", "*"}, {".", ")"}} {
+		old, now := itemsMarker.FindStringSubmatchIndex(stored), itemsMarker.FindStringSubmatchIndex(written)
+		if old == nil || now == nil || old[0] != 0 || now[0] != 0 || stored[old[4]:old[5]] != signs[1] || written[now[4]:now[5]] != signs[0] {
+			continue
+		}
+		return itemsMarker.ReplaceAllStringFunc(written, func(item string) string {
+			return strings.Replace(item, signs[0], signs[1], 1)
+		})
+	}
+	return written
+}
+
+// askWindows asks for the changes of some blocks in windows. It gives the blocks that are to be asked
+// for as a whole, and those whose windows may end elsewhere.
+func askWindows(engine *mdengine.Engine, op string, finders []*finder, left []int, out []writtenBlock, c *clock) (whole, elsewhere []int, err error) {
 	type share struct {
 		windows []*window
 		first   int
 	}
-	shares := make([]share, len(given))
-	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
+	shares := make([]share, len(left))
 	r, asked := request{}, 0
 	c.part("find the windows", func() {
-		for index, one := range given {
-			windows, why := windowsOf(one, op)
+		for index, number := range left {
+			one := finders[number].given
+			windows, why := finders[number].windows()
 			if why != "" {
 				c.count(noStretch + why)
 			}
@@ -316,20 +381,18 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 			asked += len(shares[index].windows)
 		}
 	})
-	var again []int
 	var got []writtenPart
 	if asked > 0 {
-		var err error
 		if got, err = askChanged(engine, r, c); err != nil {
 			return nil, nil, err
 		}
 	}
 	c.part("place", func() {
-		for index, one := range given {
-			own := shares[index]
+		for index, number := range left {
+			own, one := shares[index], finders[number].given
 			answered := got[min(own.first, len(got)):min(own.first+len(own.windows), len(got))]
 			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) && !getsShort(own.windows, answered) {
-				out[index] = one.withWindows(own.windows, answered)
+				out[number] = one.withWindows(own.windows, answered)
 				for _, w := range own.windows {
 					for _, where := range w.endsIn() {
 						c.count(tookStretch + where)
@@ -337,38 +400,20 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 				}
 				continue
 			}
+			refused := slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same })
+			if finders[number].elsewhere(own.windows, !refused) {
+				elsewhere = append(elsewhere, number)
+				continue
+			}
 			for _, part := range answered {
 				if !part.Same {
 					c.count(noStretch + "refused_for_" + part.Why)
 				}
 			}
-			if !one.change.piecesOnly {
-				again = append(again, index)
-			}
+			whole = append(whole, number)
 		}
 	})
-	if len(again) == 0 {
-		return out, failures, nil
-	}
-	if asked > 0 {
-		c.count("asked again")
-	}
-	r = request{}
-	c.part("hand over", func() {
-		for _, index := range again {
-			r.ask(op, given[index].block, given[index].text, given[index].change)
-		}
-	})
-	got, err := askChanged(engine, r, c)
-	if err != nil {
-		return nil, nil, err
-	}
-	c.part("place", func() {
-		for at, index := range again {
-			out[index], failures[index] = placed(got[at])
-		}
-	})
-	return out, failures, nil
+	return whole, elsewhere, nil
 }
 
 // getsShort says whether a paragraph that gave a stretch is not long any more. Then the engine writes it

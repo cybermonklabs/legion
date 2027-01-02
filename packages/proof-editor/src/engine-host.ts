@@ -350,8 +350,11 @@ function leftBare(given: string, written: string): boolean {
 
 const firstWord = (text: string) => /^\S*/.exec(text)?.[0];
 
-const beginsAnew = (text: string, { starts, seat, markdown }: Inside) =>
-  starts && seat !== "cell" && firstWord(text) !== firstWord(markdown) && !/^\p{L}/u.test(text);
+const beginsAnew = (text: string, inside: Inside) => {
+  if (!inside.starts || inside.seat === "cell") return false;
+  if (isWhole(inside)) return !/^[^\s:<]/.test(text);
+  return firstWord(text) !== firstWord(inside.markdown) && !/^\p{L}/u.test(text);
+};
 
 function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly Mark[] {
   let covering: readonly Mark[] | undefined;
@@ -587,8 +590,8 @@ export class EngineHost {
     given: string | undefined,
     step: Step
   ): Reading<WrittenPart> {
-    if (blocks.length === 0) return { ...NOTHING, same: true };
     const { inside } = part;
+    if (blocks.length === 0) return inside ? refused("written") : { ...NOTHING, same: true };
     const settled = yield* this.#settled(part, blocks, given, step);
     const { lines, markdown, same } = settled;
     if (inside === undefined) {

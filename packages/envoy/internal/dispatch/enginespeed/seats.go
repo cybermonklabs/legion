@@ -131,17 +131,20 @@ func isPlain(node *pmdoc.Node) bool {
 // place gives the bytes of the text in which a paragraph stands.
 func (s *seats) place(index int) (span, bool) {
 	p := s.each[index]
-	if p.broken || p.node.Type != "paragraph" || len(p.runs) == 0 {
+	if p.broken && !p.inCell || p.node.Type != "paragraph" || len(p.runs) == 0 {
 		return span{}, false
 	}
-	first, whole := 0, true
+	first := 0
 	for run, child := range p.node.Children {
-		if whole = whole && isPlain(child); whole || run == 0 && child.Type == "text" {
-			first = p.runs[run].at.to
+		if !isPlain(child) && (run > 0 || child.Type != "text") {
+			break
+		}
+		first = p.runs[run].at.to
+		if !isPlain(child) {
+			break
 		}
 	}
 	letters := onlyLetters(nil, p.flat[:first])
-	whole = whole && len(letters) <= fewLetters
 	letters = letters[:min(len(letters), fewLetters)]
 	here, there := s.twins(letters)
 	at := slices.Index(here, s.starts[index])
@@ -156,17 +159,7 @@ func (s *seats) place(index int) (span, bool) {
 	}
 	out := span{max(line.from, strings.LastIndexByte(s.text[:begin], ' ')+1), line.to}
 	if p.inCell {
-		end := begin
-		if whole {
-			end = s.byteOf(at + len(letters) - 1)
-		} else if last, ok := p.closing(s.text, border{0, begin}); ok {
-			return span{out.from, last.written}, true
-		} else {
-			return span{}, false
-		}
-		if blank := strings.IndexByte(s.text[end:line.to], ' '); blank >= 0 {
-			out.to = end + blank
-		}
+		out.to = cellsEnd(s.text, begin)
 	}
 	return out, true
 }

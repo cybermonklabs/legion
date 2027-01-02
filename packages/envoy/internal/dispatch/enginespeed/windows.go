@@ -57,6 +57,9 @@ const (
 	shortest = 5
 	// longest is how many bytes a window may get longer on each side for letters that stand once.
 	longest = 2048
+	// besideMarks is how many bytes further out a window goes for a blank with no mark than for one in a
+	// marked run, whose signs it does not see.
+	besideMarks = 512
 )
 
 // paragraphAt is a paragraph of a block and its place.
@@ -69,6 +72,8 @@ type paragraphAt struct {
 	seat   string
 	where  string
 	broken bool
+	// plain lets a window begin and end only where no mark stands.
+	plain  bool
 	values *seeker
 	seeker *seeker
 }
@@ -169,17 +174,18 @@ func (p *paragraphAt) byteAt(unit int) int {
 // holdsBorder are the marks in whose runs a window may begin or end, where no other mark stands too.
 var holdsBorder = []string{"strong", "emphasis", "strike_through", "link"}
 
-// wordsAt is the run that holds the byte, if a window may begin or end in it.
-func (p *paragraphAt) wordsAt(at int) (span, bool) {
+// wordsAt is the run that holds the byte, if a window may begin or end in it, and whether it is marked.
+func (p *paragraphAt) wordsAt(at int) (words span, marked, ok bool) {
 	index, found := slices.BinarySearchFunc(p.runs, at, func(r run, at int) int { return r.at.from - at })
 	if !found {
 		index--
 	}
 	if index < 0 || at >= p.runs[index].at.to || p.runs[index].node.Type != "text" || len(p.runs[index].node.Marks) > 1 ||
 		slices.ContainsFunc(p.runs[index].node.Marks, func(mark pmdoc.Mark) bool { return !slices.Contains(holdsBorder, mark.Type) }) {
-		return span{}, false
+		return span{}, false, false
 	}
-	return p.runs[index].at, true
+	marked = len(p.runs[index].node.Marks) > 0
+	return p.runs[index].at, marked, !marked || !p.plain
 }
 
 // lettersAt is the letters on both sides of a place, up to some bytes before and after it.
@@ -266,11 +272,15 @@ func blanks(text string, from, step int, yield func(at int) (searched, goOn bool
 // border is one place in a paragraph's letters and in the text of its block.
 type border struct{ inner, written int }
 
-// fromTree looks in the text for the letters around a blank of the paragraph.
+// fromTree looks in the text for the letters around a blank of the paragraph. It takes the next one, or
+// one a little further out if that has no mark.
 func (p *paragraphAt) fromTree(text *seeker, from, step int) (found border, ok bool) {
 	blanks(p.flat, from, step, func(at int) (bool, bool) {
-		words, is := p.wordsAt(at)
-		if !is {
+		if ok && step*(at-found.inner) > besideMarks {
+			return false, false
+		}
+		words, marked, is := p.wordsAt(at)
+		if !is || ok && marked {
 			return false, true
 		}
 		key := lettersAt(p.flat, at, words, lettersBeside, lettersBeside)
@@ -280,8 +290,9 @@ func (p *paragraphAt) fromTree(text *seeker, from, step int) (found border, ok b
 		letters := p.flat[key.from:key.to]
 		if place, lone := text.once(letters); lone && p.onlyAsText(letters) {
 			found, ok = border{at, place + at - key.from}, true
+			return true, marked
 		}
-		return true, !ok
+		return true, true
 	})
 	return found, ok
 }
@@ -306,10 +317,14 @@ func (all *paragraphs) fromText(in *seeker, from, step int) (p *paragraphAt, fou
 					continue
 				}
 				inner := place + at - letters.from
-				if words, is := one.wordsAt(place); is && place+letters.to-letters.from <= words.to {
+				words, marked, is := one.wordsAt(place)
+				is = is && place+letters.to-letters.from <= words.to
+				if is && !marked {
 					p, found = one, border{inner, at}
 				} else if next, ok := one.fromTree(in, inner, step); ok {
 					p, found = one, next
+				} else if is {
+					p, found = one, border{inner, at}
 				}
 				return true, false
 			}
@@ -371,9 +386,13 @@ func (all *paragraphs) holderOf(text *seeker, letters string) (*paragraphAt, int
 }
 
 // opening is where the paragraph begins in the text before a border that it holds, or before a place
-// in the text alone: where the word with its first letters begins. Without such a place these letters
-// must stand in the text only once.
+// in the text alone: where its cell begins, or the word with its first letters. Without such a place
+// these letters must stand in the text only once.
 func (p *paragraphAt) opening(text string, next border) (border, bool) {
+	if p.inCell && next.written >= 0 {
+		cell := cellAround(text, lineAt(text, next.written, 1), next.written)
+		return border{0, cell.to - len(strings.TrimLeft(text[cell.from:cell.to], " "))}, true
+	}
 	if len(p.runs) == 0 || p.runs[0].node.Type != "text" || p.flat[0] == ' ' {
 		return border{}, false
 	}
@@ -391,9 +410,6 @@ func (p *paragraphAt) opening(text string, next border) (border, bool) {
 	} else {
 		from = strings.LastIndexByte(text[:next.written], '\n') + 1
 		place = strings.Index(text[from:next.written], letters)
-		if p.inCell {
-			place = strings.LastIndex(text[from:next.written], letters)
-		}
 		place, ok = place+from, place >= 0
 	}
 	if !ok {
@@ -402,9 +418,12 @@ func (p *paragraphAt) opening(text string, next border) (border, bool) {
 	return border{0, max(from, strings.LastIndexByte(text[:place], ' ')+1)}, true
 }
 
-// closing is where the paragraph ends in the text after a border. One without a line break is written
-// in one line. A cell ends with the word that has its last letters.
+// closing is where the paragraph ends in the text after a border. A cell and a paragraph without a line
+// break are written in one line.
 func (p *paragraphAt) closing(text string, last border) (border, bool) {
+	if p.inCell {
+		return border{len(p.flat), cellsEnd(text, last.written)}, true
+	}
 	if p.broken {
 		return border{}, false
 	}
@@ -412,23 +431,32 @@ func (p *paragraphAt) closing(text string, last border) (border, bool) {
 	if at := strings.IndexByte(text[last.written:], '\n'); at >= 0 {
 		end = last.written + at
 	}
-	if !p.inCell {
-		return border{len(p.flat), end}, true
-	}
-	if len(p.runs) == 0 || p.runs[len(p.runs)-1].node.Type != "text" {
-		return border{}, false
-	}
-	run := p.runs[len(p.runs)-1].at
-	key := lettersAt(p.flat, len(p.flat), span{max(run.from, last.inner), run.to}, lettersBeside, 0)
-	at := strings.Index(text[last.written:end], p.flat[key.from:key.to])
-	if at < 0 {
-		return border{}, false
-	}
-	at += last.written + key.to - key.from
-	if blank := strings.IndexByte(text[at:end], ' '); blank >= 0 {
-		end = at + blank
-	}
 	return border{len(p.flat), end}, true
+}
+
+// cellAround gives the place around a byte of a line between two upright lines that no backslash
+// escapes.
+func cellAround(text string, line span, from int) span {
+	out := line
+	for at := line.from; at < line.to; at++ {
+		switch {
+		case text[at] == '\\':
+			at++
+		case text[at] != '|':
+		case at < from:
+			out.from = at + 1
+		default:
+			out.to = at
+			return out
+		}
+	}
+	return out
+}
+
+// cellsEnd is where the cell around a byte of the text ends, without the blanks after it.
+func cellsEnd(text string, from int) int {
+	cell := cellAround(text, lineAt(text, from, 1), from)
+	return from + len(strings.TrimRight(text[from:max(cell.to, from)], " "))
 }
 
 // edges are the two borders around a change, given in the paragraph's letters or in the text.
@@ -503,28 +531,22 @@ const (
 	twice       = "the_letters_stand_twice"
 )
 
-// edgesOfEdit gives the borders around a change of the tree, or why there are none. The earlier window is
-// of the change before, which mostly stands in the same paragraph.
-func edgesOfEdit(given blockGiven, text *seeker, change oneChange, earlier *window) (*edges, string) {
-	nested := given.block.Type != "paragraph"
-	var all []*paragraphAt
-	switch {
-	case earlier != nil && change.From >= earlier.p.start && change.From <= earlier.p.start+sizeOf(earlier.p.node)-2:
-		all = []*paragraphAt{earlier.p}
-	case nested:
-		all = paragraphsIn(given.block, change.From)
-	default:
-		all = []*paragraphAt{paragraphOf(given.block, 1, false)}
-	}
-	if len(all) != 1 || change.To-all[0].start > sizeOf(all[0].node)-2 || change.From < all[0].start {
-		return nil, noParagraph
-	}
-	e := &edges{p: all[0]}
+// size is how many bytes the paragraph's letters have. Its text has at least as many.
+func (p *paragraphAt) size() int { return len(p.flat) - len(leaf)*strings.Count(p.flat, leaf) }
+
+// holds says whether a change of the tree stands in the paragraph.
+func (p *paragraphAt) holds(change oneChange) bool {
+	return change.From >= p.start && change.To <= p.start+sizeOf(p.node)-2
+}
+
+// edgesOfEdit gives the borders around a change of the tree in its paragraph, or why there are none.
+func edgesOfEdit(given blockGiven, text *seeker, p *paragraphAt, change oneChange) (*edges, string) {
+	e := &edges{p: p}
 	from, to := e.p.byteAt(change.From-e.p.start), e.p.byteAt(change.To-e.p.start)
 	var first, last bool
 	e.first, first = e.p.fromTree(text, from-1, -1)
 	e.last, last = e.p.fromTree(text, to, 1)
-	return e, e.close(given.text, nested, first, last, -1)
+	return e, e.close(given.text, given.block.Type != "paragraph", first, last, -1)
 }
 
 // movedLeft is the change that makes the same text from a place some bytes further left, if there is
@@ -614,10 +636,11 @@ var seatsFrom = smallBlock
 // seatsShare says for which share of a small block its paragraphs are not handed over by themselves.
 var seatsShare = 2
 
-// windowsOf gives the windows that hold the changes of a block, or why one of them stands in none. A
+// windows gives the windows that hold the changes of the block, or why one of them stands in none. A
 // paragraph that is long and whose text is known gives a stretch, and each other one inside a block
 // gives itself.
-func windowsOf(given blockGiven, op string) ([]*window, string) {
+func (f *finder) windows() ([]*window, string) {
+	given, op := f.given, f.op
 	nested := given.block.Type != "paragraph"
 	switch {
 	case given.change.uncut, !nested && len(given.text) < windowsFrom, len(given.text) < seatsFrom:
@@ -625,18 +648,12 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 	case !nested && !given.known:
 		return nil, "the_text_is_not_known"
 	}
-	var s *seats
-	if nested {
-		s = seatsOf(given.block, given.text)
+	if f.at == nil {
+		f.at = placesOf(given.text)
 	}
-	f := &finder{given: given, op: op, seats: s, at: placesOf(given.text)}
 	var out []*window
 	for _, change := range given.change.Changes {
-		var earlier *window
-		if len(out) > 0 {
-			earlier = out[len(out)-1]
-		}
-		w, why := f.windowOf(change, earlier)
+		w, why := f.windowOf(change)
 		if why != "" {
 			return nil, why
 		}
@@ -654,9 +671,11 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 			return nil, twice
 		}
 		size += w.written.to - w.written.from
-		w.count(f.at, op)
+		if w.count(f.at, op); !w.holdsChanges(f.at, op) {
+			return nil, "outside_the_borders"
+		}
 	}
-	if nested && len(given.text) < windowsFrom && seatsShare*size > len(given.text) {
+	if nested && (len(given.text) < windowsFrom || f.ends == atParagraphs) && seatsShare*size > len(given.text) {
 		return nil, "most_of_the_block"
 	}
 	return out, ""
@@ -671,7 +690,20 @@ type finder struct {
 	text  *seeker
 	all   *paragraphs
 	own   *letters
+	// edited is the paragraph of the last edit, and the next one mostly stands in it too.
+	edited *paragraphAt
+	ends   windowEnds
 }
+
+// windowEnds says where windows may end: at any place that fits, where no mark stands, or only at the
+// ends of a paragraph inside a block.
+type windowEnds int
+
+const (
+	anywhere windowEnds = iota
+	inPlainWords
+	atParagraphs
+)
 
 func (f *finder) letters() letters {
 	if f.own == nil {
@@ -681,22 +713,82 @@ func (f *finder) letters() letters {
 	return *f.own
 }
 
-func (f *finder) windowOf(change oneChange, earlier *window) (*window, string) {
-	size := len(f.given.text)
-	if f.seats != nil {
-		w, why := f.seatOf(change)
-		if why != "" {
-			return nil, why
+func (f *finder) windowOf(change oneChange) (*window, string) {
+	if f.given.block.Type == "paragraph" {
+		w, why := f.stretchOf(change)
+		if w != nil {
+			w.size = len(f.given.text)
 		}
-		if size = w.written.to - w.written.from; size < windowsFrom || !f.given.known {
+		return w, why
+	}
+	if f.ends != atParagraphs && f.mayBeLong(change) {
+		if w, why := f.stretchOf(change); why == "" && w.p.size() >= windowsFrom {
+			w.size = w.p.size()
 			return w, ""
 		}
 	}
-	w, why := f.stretchOf(change, earlier)
-	if w != nil {
-		w.size = size
+	if f.seats == nil {
+		f.seats = seatsOf(f.given.block, f.given.text)
 	}
-	return w, why
+	return f.seatOf(change)
+}
+
+// mayBeLong says whether the paragraph of a change inside a block may have as many bytes of letters as
+// a long text. Then its text is long too, and its place in the text is not needed.
+func (f *finder) mayBeLong(change oneChange) bool {
+	if !f.given.known || len(f.given.text) < windowsFrom {
+		return false
+	}
+	if f.op != "upload blocks" {
+		p := f.paragraphOf(change)
+		return p != nil && p.size() >= windowsFrom
+	}
+	text, from, to := f.given.text, f.at.byteOf(change.From), f.at.byteOf(change.To)
+	line := lineAt(text, from, 1)
+	if to > line.to || line.to-line.from < windowsFrom {
+		return false
+	}
+	cell := cellAround(text, line, from)
+	return to <= cell.to && cell.to-cell.from >= windowsFrom
+}
+
+// paragraphOf gives the paragraph that holds a change of the tree.
+func (f *finder) paragraphOf(change oneChange) *paragraphAt {
+	if f.edited != nil && f.edited.holds(change) {
+		return f.edited
+	}
+	all := []*paragraphAt{paragraphOf(f.given.block, 1, false)}
+	if f.given.block.Type != "paragraph" {
+		all = paragraphsIn(f.given.block, change.From)
+	}
+	if len(all) != 1 || !all[0].holds(change) {
+		return nil
+	}
+	f.edited = all[0]
+	f.edited.plain = f.ends == inPlainWords
+	return f.edited
+}
+
+// elsewhere says whether windows that gave no answer may end at other places, and keeps to these from
+// then on. A paragraph that gets short by the change is written otherwise, so it gives itself.
+func (f *finder) elsewhere(windows []*window, short bool) bool {
+	switch {
+	case f.ends == anywhere && !short && slices.ContainsFunc(windows, (*window).endsInMarks):
+		f.ends = inPlainWords
+		if f.edited != nil {
+			f.edited.plain = true
+		}
+		if f.all != nil {
+			for _, p := range f.all.each {
+				p.plain = true
+			}
+		}
+	case f.ends != atParagraphs && f.given.block.Type != "paragraph" && slices.ContainsFunc(windows, func(w *window) bool { return !w.whole }):
+		f.ends = atParagraphs
+	default:
+		return false
+	}
+	return true
 }
 
 // seatOf gives the whole paragraph that holds a change.
@@ -723,9 +815,7 @@ func (f *finder) seatOf(change oneChange) (*window, string) {
 			}
 		}
 	} else {
-		index := slices.IndexFunc(f.seats.each, func(p *paragraphAt) bool {
-			return change.From >= p.start && change.To <= p.start+sizeOf(p.node)-2
-		})
+		index := slices.IndexFunc(f.seats.each, func(p *paragraphAt) bool { return p.holds(change) })
 		if index < 0 {
 			return nil, noParagraph
 		}
@@ -752,7 +842,7 @@ func betweenBlanks(text string, at span) bool {
 }
 
 // stretchOf gives the stretch of a long paragraph that holds a change.
-func (f *finder) stretchOf(change oneChange, earlier *window) (*window, string) {
+func (f *finder) stretchOf(change oneChange) (*window, string) {
 	given, op := f.given, f.op
 	if f.text == nil {
 		f.text = seekerOf(given.text)
@@ -768,8 +858,10 @@ func (f *finder) stretchOf(change oneChange, earlier *window) (*window, string) 
 		}
 		from := f.at.byteOf(change.From)
 		e, change, why = edgesOfUpload(given, f.text, f.all, change, from, f.at.byteOf(change.To))
+	} else if p := f.paragraphOf(change); p == nil {
+		return nil, noParagraph
 	} else {
-		e, why = edgesOfEdit(given, f.text, change, earlier)
+		e, why = edgesOfEdit(given, f.text, p, change)
 	}
 	if why == "" && !e.untilOnce(f.text, f.letters()) {
 		why = twice
@@ -803,19 +895,19 @@ func (w *window) overlaps(next *window) bool {
 	return w.written.to > next.written.from || w.whole && next.whole && w.p.node == next.p.node
 }
 
+// endsInMarks says whether a window begins or ends in a marked run.
+func (w *window) endsInMarks() bool {
+	marked := func(unit int) bool { return len(w.p.runs[placeAt(w.p.node, unit).Run].node.Marks) > 0 }
+	return !w.whole && (!w.starts && marked(w.inner.from) || !w.ends && marked(w.inner.to-1))
+}
+
 // endsIn says at which special places a window ends.
 func (w *window) endsIn() []string {
 	if w.whole {
 		return []string{"of a whole paragraph " + w.p.where}
 	}
 	var out []string
-	marked := func(at int) bool {
-		return slices.ContainsFunc(w.p.runs, func(one run) bool {
-			return one.at.from <= at && at < one.at.to && len(one.node.Marks) > 0
-		})
-	}
-	from, to := placeAt(w.p.node, w.inner.from), placeAt(w.p.node, w.inner.to-1)
-	if !w.starts && marked(w.p.runs[from.Run].at.from) || !w.ends && marked(w.p.runs[to.Run].at.from) {
+	if w.endsInMarks() {
 		out = append(out, inMarkedRun)
 		from, to := w.p.byteAt(w.inner.from), w.p.byteAt(w.inner.to)
 		if outside := w.p.flat[:from] + w.p.flat[to:]; slices.ContainsFunc(loneSigns, func(sign string) bool { return strings.Contains(outside, sign) }) {
@@ -830,7 +922,8 @@ func (w *window) endsIn() []string {
 
 // join takes a later window that begins before this one ends.
 func (w *window) join(next *window) bool {
-	if w.p.node != next.p.node || next.inner.to < w.inner.to || next.written.to < w.written.to {
+	if w.p.node != next.p.node || next.inner.to < w.inner.to || next.written.to < w.written.to ||
+		next.written.from < w.written.from && next.inner.from > w.inner.from {
 		return false
 	}
 	if next.written.from < w.written.from {
@@ -854,6 +947,18 @@ func (w *window) count(at *places, op string) {
 		w.changes[index].From -= by
 		w.changes[index].To -= by
 	}
+}
+
+// holdsChanges says whether the counted changes stand between the borders.
+func (w *window) holdsChanges(at *places, op string) bool {
+	within := span{1, w.inner.to - w.inner.from + 1}
+	if op == "upload blocks" {
+		from := at.unitAt(w.written.from)
+		within = span{0, at.unitAt(w.written.to) - from}
+	}
+	return !slices.ContainsFunc(w.changes, func(change oneChange) bool {
+		return change.From < within.from || change.To > within.to
+	})
 }
 
 // isSign says for each character of ASCII whether it is one.

@@ -374,6 +374,37 @@ describe("a stretch of a paragraph", () => {
   );
 
   test.each([
+    ["(one) two", "line", true],
+    ["**one** two", "item", true],
+    ["2027 two", "item", true],
+    ["\\- two", "line", true],
+    ["- two", "line", false],
+    ["1. two", "item", false],
+    ["# two", "line", false],
+    ["<!-- c --> two", "line", false],
+    ["<!-- two", "item", false],
+    ["[a]: two", "line", false],
+    [" two", "item", false],
+    ["", "item", false],
+    [":::", "line", false],
+    [":: two", "line", false],
+  ] as const)(
+    "is taken as a whole paragraph with another first word, unless that may end a block around it: %s, %s",
+    (markdown, seat, same) => {
+      const block = paragraphOf("one two");
+      const own = inside({
+        starts: true,
+        ends: true,
+        nested: true,
+        seat,
+        markdown: "one two",
+        block,
+      });
+      expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(same);
+    }
+  );
+
+  test.each([
     [" one **two ", " one two "],
     [" one ", " two "],
     [" one\ntwo ", " one two "],
@@ -601,7 +632,14 @@ describe("a whole paragraph", () => {
     ["- gate\n\n  one road", "", false],
     ["- gate\n\n  one road", "[x]: https://example.test", false],
     ["- [ ] one road\n- [x] gate", "one [x] river", true],
-    ["- [ ] one road\n- [x] gate", "[x] river", false],
+    ["- [ ] one road\n- [x] gate", "[x] river", true],
+    ["- one road\n- [x] gate", "[x] river", false],
+    ["- one road\n  - gate", "**river** one", true],
+    ["- one road\n  - gate", "2. river", false],
+    ["1. one road\n2. gate", "(1) river", true],
+    ["> gate\n>\n> one road", "+1 river", true],
+    [typed, "`river` one", true],
+    [typed, "::river", false],
     ["- [x] one road\n\n  - gate", "one river\\", true],
     ["- [x] one road\n\n  - gate", "", false],
     ["> gate\n>\n> one road", "one river\\", true],
