@@ -232,7 +232,7 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
 		return nil
 	}
 	if r.grants != nil {
-		if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name)); err != nil {
+		if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name), r.grantLive(owner)); err != nil {
 			return fmt.Errorf("grant actor %s its project's roles: %w", owner.Name, err)
 		}
 	}
@@ -266,11 +266,6 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
 func (r *Runtime) unbindActor(ctx context.Context, owner Owner) error {
 	if owner.Kind != OwnerIssue || r.workloads == nil {
 		return nil
-	}
-	if r.grants != nil {
-		if err := r.grants.remove(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name)); err != nil {
-			return fmt.Errorf("take actor %s out of its project's roles: %w", owner.Name, err)
-		}
 	}
 	r.workloads.mu.Lock()
 	delete(r.workloads.written, owner.Name)

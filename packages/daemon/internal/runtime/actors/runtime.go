@@ -228,7 +228,7 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 		if len(opts.Actors.Workloads.Grants) > 0 || len(opts.GrantClients) > 0 {
-			if r.grants, err = newActorGrants(opts.Actors.Workloads.Grants, opts.GrantClients, opts.Project); err != nil {
+			if r.grants, err = newActorGrants(opts.Actors.Workloads.Grants, opts.GrantClients, opts.Project, atespace); err != nil {
 				return nil, err
 			}
 		}

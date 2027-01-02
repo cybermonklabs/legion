@@ -127,6 +127,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	if _, err := r.owners.MarkDeleted(ctx, owner.UID, owner.DeleteReason); err != nil {
 		return fmt.Errorf("record actor %s deleted: %w", owner.Name, err)
 	}
+	r.revokeGrants(ctx, owner)
 	r.mu.Lock()
 	delete(r.repos, owner.Key)
 	delete(r.known, owner.Key)

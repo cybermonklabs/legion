@@ -62,6 +62,8 @@
     "TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt",
     "TestAnEndThatRacesAStartLeavesOnlyTheStartedActor",
     "TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt",
+    "TestAStartThatRacesItsActorsDeleteLeavesItsUserOut",
+    "TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding",
     "TestTheVersionedFakeRefusesAStaleUpdate",
     "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",
     "TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant",

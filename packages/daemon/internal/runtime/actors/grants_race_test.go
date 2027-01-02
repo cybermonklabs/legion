@@ -111,18 +111,20 @@ func evalSiteGrant() []config.ActorGrantCluster {
 // second's whole operation between its read and its write.
 func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *actorGrants {
 	t.Helper()
-	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject)
+	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{
 		"dispatch": interleaved{Interface: kube, once: &sync.Once{}, other: func() { second(other) }},
-	}, testProject)
+	}, testProject, "legion-legion")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return first
 }
+
+func alive(context.Context) (bool, error) { return true, nil }
 
 func holding(t *testing.T, kube *fake.Clientset, names ...string) {
 	t.Helper()
@@ -138,8 +140,8 @@ func TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt(t *testing.T) {
 			kube := versionedKube(t)
 			holding(t, kube, held...)
 			var secondErr error
-			writer := twoWriters(t, kube, func(other *actorGrants) { secondErr = other.add(context.Background(), second) })
-			if err := writer.add(context.Background(), first); err != nil {
+			writer := twoWriters(t, kube, func(other *actorGrants) { secondErr = other.add(context.Background(), second, alive) })
+			if err := writer.add(context.Background(), first, alive); err != nil {
 				t.Fatalf("the first start's write, which the second start's write overtook: %v", err)
 			}
 			if secondErr != nil {
@@ -160,7 +162,7 @@ func TestAnEndThatRacesAStartLeavesOnlyTheStartedActor(t *testing.T) {
 	kube := versionedKube(t)
 	holding(t, kube, ended)
 	var startErr error
-	writer := twoWriters(t, kube, func(other *actorGrants) { startErr = other.add(context.Background(), started) })
+	writer := twoWriters(t, kube, func(other *actorGrants) { startErr = other.add(context.Background(), started, alive) })
 	if err := writer.remove(context.Background(), ended); err != nil {
 		t.Fatalf("the end's write, which the start's write overtook: %v", err)
 	}
@@ -183,7 +185,7 @@ func TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt(t *testing.T) 
 	}{
 		"a start": {[]string{gone}, nil, func(ctx context.Context, other *actorGrants, live *[]string) error {
 			*live = []string{started}
-			return other.add(ctx, started)
+			return other.add(ctx, started, alive)
 		}},
 		"an end": {[]string{ended, gone}, []string{ended}, func(ctx context.Context, other *actorGrants, live *[]string) error {
 			*live = nil
@@ -215,6 +217,36 @@ func TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt(t *testing.T) 
 				t.Fatalf("after the sweep the binding holds %q, want the actors live after the other daemon's write: %q", got, want)
 			}
 		})
+	}
+}
+
+// A start whose actor's delete closes the record between the start's writes and its second read of
+// the record takes its user out again: that delete's remove read the binding before the start
+// wrote it, so it had no user to take out.
+func TestAStartThatRacesItsActorsDeleteLeavesItsUserOut(t *testing.T) {
+	t.Parallel()
+	user := actorUserPrefix + "legion-208-aaaaaaaa"
+	kube := versionedKube(t)
+	holding(t, kube)
+	var mu sync.Mutex
+	open := true
+	var removeErr error
+	writer := twoWriters(t, kube, func(other *actorGrants) {
+		mu.Lock()
+		open = false
+		mu.Unlock()
+		removeErr = other.remove(context.Background(), user)
+	})
+	err := writer.add(context.Background(), user, func(context.Context) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return open, nil
+	})
+	if !errors.Is(err, errNotLive) || removeErr != nil {
+		t.Fatalf("the start = %v, want errNotLive; the delete's remove = %v", err, removeErr)
+	}
+	if got := subjectNames(t, kube, "eval-site", evalSiteBinding); len(got) != 0 {
+		t.Fatalf("the binding holds %q after the start that raced its actor's delete, want no one", got)
 	}
 }
 

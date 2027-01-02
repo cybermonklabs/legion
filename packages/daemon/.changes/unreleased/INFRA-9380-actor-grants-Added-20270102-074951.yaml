@@ -2,12 +2,14 @@ kind: Added
 body: |-
   An issue actor holds the Kubernetes roles of its project's worker account. The new list
   `runtime.actors.workloads.grants` names those roles by cluster. The deployment declares one
-  binding for each role, `legion-<project>-actors.<kind>.<role>`, and the daemon only reads and
-  updates its subjects: it adds an actor's user when the actor starts, removes it when the actor is
-  deleted, and every five minutes sets the subjects to the users of the project's live issue
-  actors. Each update carries the resourceVersion it read and reads again on a conflict, so two
-  daemon processes keep each other's writes. A start fails when its grant's binding is not
-  declared or declares another role; the daemon creates and deletes no binding.
+  binding for each role, `legion-<project>-actors.<kind>.<role>`, labelled
+  `legion.dev/actor-grant: "true"` and `legion.dev/atespace`, and the daemon only reads and updates
+  its subjects. A start adds the actor's user and takes it out again if the actor's delete began
+  meanwhile; a delete takes the user out after the owner record closes; and every five minutes the
+  sweep sets the subjects to the users of the project's open issue owner records. Each update
+  carries the resourceVersion it read and reads again on a conflict, so two daemon processes keep
+  each other's writes. A start fails when its grant's binding is not declared, declares another
+  role or lacks the daemon's labels; the daemon creates and deletes no binding.
 time: 2027-01-02T07:49:51Z
 custom:
   Issue: INFRA-9380
