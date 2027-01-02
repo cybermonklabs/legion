@@ -64,7 +64,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	signsIn, placed, err := programDecision("program_example", layouts[natslayout.StepNative])
 	require.NoError(t, err)
 	require.True(t, placed)
-	grants = append(grants, grant{"Program", issued(inventory, signsIn)})
+	grants = append(grants, grant{"Program", issued(inventory, signsIn), nil})
 	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
 		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)
