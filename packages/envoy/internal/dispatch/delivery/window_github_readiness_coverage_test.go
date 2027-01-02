@@ -1068,7 +1068,10 @@ func readinessRetryOwed(t *testing.T, r *WindowReconcile, repo string, number in
 // a census five minutes after its last one. acme/widgets last listed five minutes before the
 // schedule starts, and acme/other three minutes before. The schedule's first pass reads
 // acme/widgets at once, and acme/other at its own due time two minutes later, not at once with
-// acme/widgets. The pass after that is five minutes after the read of acme/widgets began.
+// acme/widgets. The pass after that is five minutes after the read of acme/widgets began. The
+// database's clock, which the due times also read, does not move with the test's clock, so before
+// the test moves its clock two minutes it moves each repository's last census back as far and a
+// little more.
 //
 // Fails where a pass of the schedule reads every repository at its start: a repository whose
 // last read began at another time then reads early.
@@ -1109,12 +1112,113 @@ func TestGitHubReadinessScheduleReadsEachRepositoryAtItsOwnTime(t *testing.T) {
 	if n := complete(late); n != 0 {
 		t.Fatalf("the first pass read %s %d times at %v; want it to wait for about %v", late, n, windowTestStart, lateDue)
 	}
+	backdateReadinessCensus(t, r, early, 2*time.Minute+10*time.Second)
+	backdateReadinessCensus(t, r, late, 2*time.Minute+10*time.Second)
 	clock.Set(armed[slices.IndexFunc(armed, near)])
 	testwait.Until(t, "a complete read of "+late+" at its own time", func() (int, bool) {
 		n := complete(late)
 		return n, n == 1
 	})
 	clock.AwaitArmedAt(t, "the next pass five minutes after the read of "+early+" began", windowTestStart.Add(windowReadinessSweepInterval))
+}
+
+// TestGitHubReadinessAFirstReadThatStartsDuringAPassIsNotCutShort: acme/widgets owes a census at
+// once and acme/other one minute later. GitHub holds the read of acme/widgets. At its due time
+// acme/other starts its first read of the pass; GitHub holds it too, and another transaction then
+// holds its repository row, so once GitHub answers, its completion stamp waits for the row after
+// its listing. GitHub then answers acme/widgets, whose read ends complete. The pass does not end
+// and does not cut the read of acme/other short: once the row is free, that read ends complete,
+// the pass ends with no error, and acme/other holds the census start of that read, so the next
+// pass does not list it again for five minutes. acme/other asks GitHub for its queue once.
+//
+// Fails where a read that starts while the pass runs can be cut short when the reads due at the
+// pass's start end, which throws away the requests it sent and leaves the repository owed, so the
+// next pass lists it again at once.
+func TestGitHubReadinessAFirstReadThatStartsDuringAPassIsNotCutShort(t *testing.T) {
+	t.Parallel()
+	const held, later = "acme/widgets", "acme/other"
+	sweepClock := clocktest.New(windowTestStart)
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), held, later)
+	r.clock = sweepClock
+	onInstallationTwo(t, r, fake)
+	r.WithGitHubReadiness([]string{held, later}, nil)
+	r.readinessUnrepaired.Store(true)
+	fake.readinessRepos = map[string]bool{held: true, later: true}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	primeReadiness(t, r)
+	forgetReadinessCensusStarts(r)
+	backdateReadinessCensus(t, r, held, windowReadinessSweepInterval)
+	backdateReadinessCensus(t, r, later, windowReadinessSweepInterval-time.Minute)
+	logs := &lockedBuffer{}
+	r.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	heldRead, laterRead := make(chan struct{}, 1), make(chan struct{}, 1)
+	heldRelease, laterRelease := make(chan struct{}), make(chan struct{})
+	answerHeld, answerLater := sync.OnceFunc(func() { close(heldRelease) }), sync.OnceFunc(func() { close(laterRelease) })
+	defer answerHeld()
+	defer answerLater()
+	var laterQueueReads atomic.Int64
+	fake.mu.Lock()
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+		at, release := heldRead, heldRelease
+		if repo == later {
+			laterQueueReads.Add(1)
+			at, release = laterRead, laterRelease
+		}
+		select {
+		case at <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	fake.mu.Unlock()
+	complete := func(repo string) int {
+		return len(slices.DeleteFunc(loggedRecords(logs), func(record map[string]any) bool {
+			return record["msg"] != "dispatch: merge window readiness census" || record["repo"] != repo || record["complete"] != true
+		}))
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.readOwedGitHubReadiness(t.Context())
+		done <- err
+	}()
+	testwait.Receive(t, "GitHub holding the read of "+held, heldRead)
+	laterDue := windowTestStart.Add(time.Minute)
+	near := func(at time.Time) bool { return !at.After(laterDue) && at.After(laterDue.Add(-5*time.Second)) }
+	armed := testwait.Until(t, "the read of "+later+" waiting for its due time", func() ([]time.Time, bool) {
+		armed := sweepClock.Armed()
+		return armed, slices.ContainsFunc(armed, near)
+	})
+	laterStart := armed[slices.IndexFunc(armed, near)]
+	sweepClock.Set(laterStart)
+	testwait.Receive(t, "GitHub holding the read of "+later+" that started during the pass", laterRead)
+	holder, releaseRow := holdReadinessRow(t, r, later)
+	defer releaseRow()
+	answerLater()
+	testwait.Until(t, "the stamp of the read of "+later+" waiting for its row", readinessWaitsFor(t, r, holder, "where w.repo = $1 for no key update"))
+	answerHeld()
+	testwait.Until(t, "a complete read of "+held, func() (int, bool) {
+		n := complete(held)
+		return n, n == 1
+	})
+	testwait.Quiet(t, "the end of the pass", done, time.Second,
+		"no state shows that the pass will not end: where it cuts the read short it ends within milliseconds of the complete read of "+held)
+	releaseRow()
+	if err := testwait.Receive(t, "the end of the pass once the row is free", done); err != nil {
+		t.Errorf("the pass returned %v; want no error, as each read was complete", err)
+	}
+	if n := complete(later); n != 1 {
+		t.Errorf("%d complete reads of %s; want the one that started during the pass", n, later)
+	}
+	if at, ok := r.readinessCensusStart(later); !ok || !at.Equal(laterStart) {
+		t.Errorf("%s holds the census start %v (%t); want %v, the start of its read during the pass", later, at, ok, laterStart)
+	}
+	if n := laterQueueReads.Load(); n != 1 {
+		t.Errorf("%s asked GitHub for its queue %d times; want once", later, n)
+	}
 }
 
 // forgetReadinessCensusStarts drops the census starts this process recorded, so each repository's

@@ -840,12 +840,12 @@ func startReadinessLoop(t *testing.T, r *WindowReconcile, lease string, loop fun
 }
 
 // TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree: a sibling holds the sweep's lease at the
-// first sweep, one minute into a five-minute period. The sweep that the lease refused tries again
-// at the start of the next period, not five minutes after the refusal, and once the sibling has
-// given the lease back it reads.
+// first sweep. The sweep that the lease refused tries again after the wake gap, jittered by at
+// most a tenth, not five minutes after the refusal, and once the sibling has given the lease back
+// it reads.
 //
-// Fails where a refused sweep waits five minutes from its refusal, which leaves most of the next
-// period unread when the sibling has ended.
+// Fails where a refused sweep waits longer than the jittered wake gap, as five minutes from its
+// refusal, which leaves the repository unread long after the sibling has ended.
 func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
@@ -873,7 +873,11 @@ func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 		t.Fatal("a sweep covered the repository while the sibling held its lease")
 	}
 	release()
-	clock.Set(clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0])
+	retry := clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0]
+	if delay := retry.Sub(clock.Now()); delay < windowWakeGap || delay >= windowWakeGap+windowWakeGap/10 {
+		t.Fatalf("the sweep that the lease refused tries again after %s; want the %s wake gap, jittered by less than a tenth", delay, windowWakeGap)
+	}
+	clock.Set(retry)
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
 	if !covered() {
 		t.Fatal("the sweep that took the free lease did not cover the repository")
@@ -1186,12 +1190,15 @@ func TestReadinessResumesExhaustedRepositoryAfterIdleSibling(t *testing.T) {
 	}
 }
 
-// TestReadinessRepairContinuationAfterASpentBudgetKeepsItsBound: each by-number read of #7 moves
-// the repair's clock past its pass budget (windowPassTimeout), so each repair pass spends its
-// budget and leaves #7 owed. A pass that spent its budget continues after the wake gap, a limit on
-// a failure path: its next pass starts once the budget's four minutes and the gap have passed
-// since the pass before it began, so the installation's one repair worker starts at most 14 such
-// continuations in an hour (one hour over four minutes and two seconds).
+// TestReadinessRepairContinuationAfterASpentBudgetKeepsItsBound: each by-number read moves the
+// repair's clock past its pass budget (windowPassTimeout), so each repair pass spends its budget.
+// The repository owes more pull requests than an hour of passes can read, so each such pass leaves
+// work owed, which the test checks before it measures each continuation. A pass that spent its
+// budget continues after the wake gap, a limit on a failure path: its next pass starts once the
+// budget's four minutes and the gap have passed since the pass before it began. So, counted from
+// the worker's start and with no other wake, the installation's one repair worker starts at most
+// 14 such continuations in that hour (one hour over four minutes and two seconds); a rolling hour
+// can hold one more.
 //
 // Fails where a pass that spent its budget continues sooner than the wake gap after it ends, or
 // where more than one continuation follows each four minutes of reads.
@@ -1200,7 +1207,8 @@ func TestReadinessRepairContinuationAfterASpentBudgetKeepsItsBound(t *testing.T)
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
-	seedDueReadinessPulls(t, r, fake, 7, 7)
+	last := 7 + 16*windowRepairReads
+	seedDueReadinessPulls(t, r, fake, 7, last)
 	var mu sync.Mutex
 	var starts []time.Time
 	var workerClock *clocktest.Fake
@@ -1235,7 +1243,16 @@ func TestReadinessRepairContinuationAfterASpentBudgetKeepsItsBound(t *testing.T)
 			return n, n >= continuations+1
 		})
 		if n := reads(); n != continuations+1 {
-			t.Fatalf("control: %d passes read #7 %d times; want one read each, as each read spends its pass's budget", continuations+1, n)
+			t.Fatalf("control: %d passes made %d by-number reads; want one read each, as each read spends its pass's budget", continuations+1, n)
+		}
+		var owed int
+		if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
+			where repo = 'acme/widgets' and number between 7 and $1 and github_readiness->>'head' is distinct from 'head-' || number`,
+			last).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if owed == 0 {
+			t.Fatalf("control: no pull request stays owed after %d passes; want owed work, so the next pass is a continuation", continuations+1)
 		}
 		next := clock.AwaitArmed(t, "the pass after a pass that spent its budget", 1)[0]
 		if delay := next.Sub(clock.Now()); delay != windowWakeGap {
