@@ -82,7 +82,7 @@ func (s *Server) seeListingAgentsIn(ctx context.Context, tx pgx.Tx, viewer model
 	if routeStatus == "" && (!takeable || viewer.Open) {
 		return nil
 	}
-	roster, err := s.SeeEveryAgentIn(ctx, tx, taken.roster)
+	roster, err := s.SeeEveryAgent(ctx, taken.roster)
 	return taken.keep(ctx, roster, err)
 }
 

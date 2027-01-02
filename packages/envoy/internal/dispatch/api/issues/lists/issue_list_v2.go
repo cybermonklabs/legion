@@ -648,7 +648,7 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 
 func (s *Server) enrichIssueListV2(ctx context.Context, tx pgx.Tx, items []issueListItemV2, taken *listingRoster) error {
 	shown := routesAndClaimsOf(len(items), func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary })
-	roster, err := s.SeeAgentsOfIn(ctx, tx, taken.roster, shown)
+	roster, err := s.SeeAgentsOf(ctx, taken.roster, shown)
 	if err := taken.keep(ctx, roster, err); err != nil {
 		return err
 	}
