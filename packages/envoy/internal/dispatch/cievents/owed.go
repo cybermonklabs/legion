@@ -11,12 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// WindowEvidenceChannel is the channel MarkOwed notifies, in the transaction that records the CI
+// evidence, where the evidence of a head of a repository the merge window holds
+// (merge_window_repositories) changed. The merge window's readiness repair listens on it: it
+// compares the readiness read of each open pull request at such a head with the record, and reads
+// again where the read is behind.
+const WindowEvidenceChannel = "dispatch_merge_window_ci_evidence"
+
 // MarkOwed marks owed, in tx, the check states of every issue that holds an open pull request at a
 // head of applied whose served facts changed (check_states_owe_commit), each head once and all in
 // one statement, so the settler reads the record again once tx commits, and reads it committed. A
 // head whose facts did not change marks nothing. Where applied changed the CI lane itself (Lane),
 // which decides whether any head reads whole, it marks every issue that holds an open pull request
-// (MarkOpenHeadsOwed) as well.
+// (MarkOpenHeadsOwed) as well. Where the evidence of a head changed, it raises the head's generation
+// (ci_head_evidence) and, where the head's repository is one the merge window holds, notifies
+// WindowEvidenceChannel, both in tx, so the generation and the wake commit with the record: an
+// intake batch and a replay alike, whatever the process does after the commit.
 func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 	type head struct{ repo, sha string }
 	seen := make(map[head]bool, len(applied))
@@ -42,11 +52,14 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 				select repo, sha from heads
 				union
 				select 'id:' || ci_evidence_repository_id(repo), sha from heads
+			), raised as (
+				insert into ci_head_evidence (repo, head_sha, generation)
+				select repo, sha, 1 from keys where repo is not null order by repo, sha
+				on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1
 			)
-			insert into ci_head_evidence (repo, head_sha, generation)
-			select repo, sha, 1 from keys where repo is not null order by repo, sha
-			on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`,
-			evidenceRepos, evidenceSHAs); err != nil {
+			select pg_notify($3, '') where exists (
+				select from merge_window_repositories w where lower(w.repo) in (select repo from heads))`,
+			evidenceRepos, evidenceSHAs, WindowEvidenceChannel); err != nil {
 			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
 		}
 	}

@@ -55,6 +55,7 @@ type WindowReconcile struct {
 	readinessSchedules  map[string]windowReadinessSchedule
 	rules               *BranchRulesReader
 	events              WindowEventFeed
+	evidenceWake        <-chan struct{}
 	verdictAppID        string
 	refreshBranches     bool
 	branchRefreshScope  string
@@ -106,6 +107,14 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 // which pull requests the evaluator admits.
 func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
 	r.readiness = slices.Clone(repos)
+	return r
+}
+
+// WithCIEvidenceWake has the readiness repair woken by wake too, the process's wake of
+// cievents.WindowEvidenceChannel, which the CI intake and its replay notify where a head's CI
+// evidence changed (Run, splitReadinessWake). The ordinary loop takes none of its wakes.
+func (r *WindowReconcile) WithCIEvidenceWake(wake <-chan struct{}) *WindowReconcile {
+	r.evidenceWake = wake
 	return r
 }
 
@@ -177,8 +186,9 @@ const (
 //     process tries the pass again a gap later and makes no refresh, so no refresh of its own
 //     consumes the period either.
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
-//     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
-//     subjects without waiting for the ordinary census and never records repository coverage.
+//     the ordinary loop and a separate bounded reader under repairLeases, and each wake of the CI
+//     evidence (WithCIEvidenceWake) to that reader alone. It repairs observed subjects without
+//     waiting for the ordinary census and never records repository coverage.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, and,
 //     after a try that ran, sooner when a repository whose last read renewed its coverage is due
@@ -217,7 +227,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		if r.events != nil && wake != nil {
-			wake = r.splitReadinessWake(ctx, repairLeases, wake)
+			wake = r.splitReadinessWake(ctx, repairLeases, wake, r.evidenceWake)
 		}
 		go func() {
 			r.readGitHubReadinessAtStart(ctx, sweepLeases)

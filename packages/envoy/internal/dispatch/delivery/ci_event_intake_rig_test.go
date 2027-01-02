@@ -41,6 +41,7 @@ type ciRigOptions struct {
 	duplicates    time.Duration
 	noDurable     bool
 	clientLogs    bool
+	pool          *store.Pool
 	window        CIWindow
 }
 
@@ -66,7 +67,11 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 
 func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options ciRigOptions) *ciRig {
 	t.Helper()
-	r := &ciRig{t: t, url: url, pool: storetest.Open(t).Pool, options: options, registry: registry,
+	pool := options.pool
+	if pool == nil {
+		pool = storetest.Open(t).Pool
+	}
+	r := &ciRig{t: t, url: url, pool: pool, options: options, registry: registry,
 		metrics: metrics.New(), logs: &lockedBuffer{}}
 	r.admin = testnats.Connect(r.t, r.url)
 	js, err := r.admin.JetStream()

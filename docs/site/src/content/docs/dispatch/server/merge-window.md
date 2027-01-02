@@ -222,6 +222,10 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread too: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
+In Dispatch's own record, the transaction that records a change of a head's CI evidence, the CI intake's or a replay's, also wakes the readiness repair.
+The repair compares the readiness read of each open pull request at that head with the record, also in its first pass after a process starts: where the record holds a required check run that is newer than the read, or has another conclusion, it makes the read unread and reads GitHub again.
+The repair, not the CI intake, takes the pull request's facts row's lock for that comparison: the CI intake records only the generation and the wake.
+A required check that only a commit status reports does not make the read unread: the read waits for the next sweep, or for another change that makes it unread.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.

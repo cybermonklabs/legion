@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a required check run of a pull request's head, such as ci-ok, passes, the merge window now reads the pull request's readiness from GitHub again at once. Before, Dispatch recorded the check but left the readiness read as it was, so the readiness kept the check pending until the next readiness sweep, up to five minutes later, and work that waits for that readiness, such as owner acceptance after a review pass, waited as long. The transaction that records the CI evidence, also a replayed one, now wakes the readiness repair, which compares the readiness with the record and reads again where it is behind, also after a restart. The repair, not the CI intake, makes the readiness unread.
+time: 2027-01-02T12:18:41Z
+custom:
+  Issue: INFRA-3570

@@ -80,10 +80,11 @@ func (state *startupState) configureWakes() {
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
-	var windowRefreshWake <-chan struct{}
+	var windowRefreshWake, windowEvidenceWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
+		windowEvidenceWake = wakeFor(jobMergeWindowReconcile, cievents.WindowEvidenceChannel)
 		if runner.allows(jobMergeWindow) {
 			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.EventsChannel)}
 		}
@@ -139,6 +140,7 @@ func (state *startupState) configureWakes() {
 		checkStates:            checkStatesWake,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
+		windowEvidence:         windowEvidenceWake,
 		mergeWindow:            mergeWindowWakes,
 		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,

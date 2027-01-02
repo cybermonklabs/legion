@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -59,13 +61,25 @@ const wakeReadinessRepairOfOpenedHead = `select pg_notify('` + MergeWindowRefres
 	join pull_request_heads h on h.repo = $1 and h.number = $2 and h.state = 'open'
 	where lower(w.repo) = lower($1) and f.github_readiness_fence->>'retry' = 'true')`
 
-func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
+// splitReadinessWake gives each wake of wake to the ordinary loop, which it answers, and to the
+// readiness repair it starts under leases, and each wake of evidence (cievents.WindowEvidenceChannel)
+// to the readiness repair alone. A nil evidence gives none.
+func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake, evidence <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case _, ok := <-evidence:
+				if !ok {
+					evidence = nil
+					continue
+				}
+				select {
+				case readiness <- struct{}{}:
+				default:
+				}
 			case _, ok := <-wake:
 				if !ok {
 					return
@@ -105,7 +119,9 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	return ordinary
 }
 
-// refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
+// refreshGitHubReadiness first compares with the CI record the reads whose heads' CI evidence changed
+// since it last compared them (compareReadinessWithCI), and makes those that are behind unread. It
+// then reads again the GitHub facts each repository owes, and answers when to run
 // again: soon where more stays owed than one run reads, or a landing member's read did not cover
 // it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
 // for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
@@ -138,6 +154,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		if wait > 0 {
 			settleAt = earlierOf(settleAt, r.clock.Now().Add(time.Duration(wait*float64(time.Second))))
 			continue
+		}
+		if err := r.compareReadinessWithCI(ctx, full); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 		}
 		// One time judges which facts are due and which asked time is later (readinessRetryAt), so
 		// a time that falls while the run reads is not due at the selection and is asked for.
@@ -223,6 +242,111 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		errs = append(errs, failure)
 	}
 	return settleAt, errors.Join(errs...)
+}
+
+// compareReadinessWithCI compares with the CI record the readiness read of each open pull request of
+// full whose read holds its head's checks and rules, while the CI lane serves, where the CI evidence
+// generation of the read's head (ci_window_evidence_stamp) is above the one the repair last compared
+// the read with (windowReadinessFence.CI). The CI intake and its replay raise that generation, and
+// wake the repair (cievents.WindowEvidenceChannel), in the transaction that records the evidence, so
+// neither a process that stops after that commit nor a replayed message leaves a read owed that no
+// pass compares. Each comparison reads the record in a snapshot of its own (readWindowRecord) and
+// then takes the facts row's lock alone (compareReadinessAt), in the repair, not in the CI intake.
+func (r *WindowReconcile) compareReadinessWithCI(ctx context.Context, full string) error {
+	if r.ci == nil {
+		return nil
+	}
+	rows, err := r.pool.Query(ctx, `select f.number, f.github_readiness->>'head'
+		from pull_request_window_facts f
+		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+		cross join lateral ci_window_evidence_stamp(f.repo, f.github_readiness->>'head') e
+		where f.repo = $1 and jsonb_typeof(f.github_readiness->'head_checks') = 'object'
+			and jsonb_typeof(f.github_readiness->'rules') = 'object' and (select serving from ci_lane_serving)
+			and e.generation > case when f.github_readiness_fence->'ci'->>'head' = f.github_readiness->>'head'
+				then coalesce((f.github_readiness_fence->'ci'->>'generation')::bigint, 0) else 0 end
+		order by f.number`, full)
+	if err != nil {
+		return fmt.Errorf("select the readiness reads whose CI record changed: %w", err)
+	}
+	type compared struct {
+		number int
+		head   string
+	}
+	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (compared, error) {
+		var c compared
+		err := row.Scan(&c.number, &c.head)
+		return c, err
+	})
+	if err != nil {
+		return fmt.Errorf("select the readiness reads whose CI record changed: %w", err)
+	}
+	var errs []error
+	for _, c := range owed {
+		record, view, err := readWindowRecord(ctx, r.pool, r.ci, full, c.head, r.verdictAppID)
+		if err == nil && record.Known {
+			err = r.compareReadinessAt(ctx, full, c.number, c.head, view)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("compare the readiness read of #%d at %s with its CI record: %w", c.number, c.head, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// compareReadinessAt compares the readiness read of pull request number of repo, where it still holds
+// head, with view, the window's view of head's CI record, under the facts row's lock. Where the read
+// is behind the view (readinessChecksNotBehind), it drops the read's head checks, makes the facts
+// unread for the repair's read that follows, and wakes the merge window's evaluator, as a checks
+// event of the main intake does (invalidateWindowReadiness). Either way it keeps view's generation
+// as the one compared, unless a comparison kept the same or a later one first.
+func (r *WindowReconcile) compareReadinessAt(ctx context.Context, repo string, number int, head string, view cievents.WindowChecks) error {
+	var stamp struct {
+		Generation int64 `json:"generation"`
+	}
+	if err := json.Unmarshal(view.Evidence, &stamp); err != nil {
+		return fmt.Errorf("decode the evidence stamp of the CI record: %w", err)
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var o *mergewindow.GitHubReadiness
+	var fence *windowReadinessFence
+	if err := tx.QueryRow(ctx, `select github_readiness, github_readiness_fence from pull_request_window_facts
+		where repo = $1 and number = $2 and github_readiness->>'head' = $3 for update`, repo, number, head).Scan(&o, &fence); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if fence == nil {
+		fence = &windowReadinessFence{Head: head}
+	}
+	if fence.CI != nil && fence.CI.Head == head && fence.CI.Generation >= stamp.Generation {
+		return nil
+	}
+	fence.CI = &windowReadinessCIRead{Head: head, Generation: stamp.Generation}
+	behind := o != nil && !readinessChecksNotBehind(o.HeadChecks, o.Rules, nil, encoded)
+	if behind {
+		o.HeadChecks = nil
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $4,
+			github_readiness = case when $5 then $3 else github_readiness end,
+			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
+		where repo = $1 and number = $2`, repo, number, o, fence, behind); err != nil {
+		return err
+	}
+	if behind {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // readinessRetryAt moves settleAt to the earliest time after since, the time the run selected the
