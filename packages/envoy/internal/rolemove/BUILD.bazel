@@ -12,6 +12,7 @@ go_library(
         "ended.go",
         "mover.go",
         "notes.go",
+        "side_options.go",
         "status.go",
         "steps.go",
         "stores.go",
@@ -20,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/roles",
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",
