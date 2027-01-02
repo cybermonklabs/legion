@@ -66,7 +66,7 @@ func defaultMark(kind, id string) MarkV2 {
 	case "thread":
 		return MarkV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
 	case "message":
-		return MarkV2{Kind: kind, ID: id, Dismissed: new(false)}
+		return MarkV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
 	}
 	return MarkV2{Kind: kind, ID: id}
 }
@@ -175,7 +175,7 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.thread_id::text, r.dismissed_at from user_threads r
+		rows: `select r.thread_id::text, r.dismissed_at, r.muted from user_threads r
 		where r.login = $1 and r.agent_session_id is not null and r.dismissed_at is not null and ($2::text is null or r.thread_id::text = $2)`,
 		seen:  `exists (select 1 from comments marked where marked.id = r.thread_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.thread_id`,
@@ -243,10 +243,11 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		mark.Version, mark.Muted = &version, &muted
 	case "message":
 		var dismissedAt time.Time
-		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
+		var muted bool
+		if err := row.Scan(&mark.ID, &dismissedAt, &muted); err != nil {
 			return MarkV2{}, err
 		}
-		mark.Dismissed, mark.DismissedAt = new(true), new(apiform.Timestamp(dismissedAt))
+		mark.Dismissed, mark.DismissedAt, mark.Muted = new(true), new(apiform.Timestamp(dismissedAt)), &muted
 	case "ask":
 		var snoozedUntil time.Time
 		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {

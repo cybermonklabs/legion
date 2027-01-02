@@ -165,21 +165,20 @@ func MyAgentRootsWithFacts(viewer string) string {
 	from roots r` + MyAgentRowFacts(viewer)
 }
 
-// MyAgentUnreadRoots and MyAgentInboxRoots are the roots the Inbox's own two states read, one `roots`
-// set per state, each carrying the root, the time up to which the person read it and the dismissal
-// mark, which only the Dismissed view's rows have. They leave a dismissed root out before they read
-// anything of its thread: the mark alone says it is dismissed, because the agent's next reply ends it,
-// so the test is one join with the person's own marks (ConversationMarks) rather than a walk of every
-// thread they ever dismissed. The unread state leaves them out too, and may: a dismissal marks every
-// reply in the thread read that the person may read then, and a reply written since ended the
-// dismissal in its own transaction, so a root that is still dismissed holds nothing unread but a reply
-// that they could not read when they dismissed it. Of an unread
-// root, one reply that viewer may read is unread (ReplyRead). A statement that takes nothing of a root
-// but its unread replies names no viewer: they are the facts' (MyAgentRowFacts), which leave the rest out.
+// MyAgentUnreadRoots and MyAgentInboxRoots are the roots the Inbox's own two states read, one `roots` set per state,
+// each carrying the root, the time up to which the person read it, the dismissal mark and the mute, which only the
+// Dismissed view's rows have. They leave a dismissed root out before they read anything of its thread: the mark alone
+// says it is dismissed, because the agent's next reply ends it unless the person muted the conversation, so the test is
+// one join with the person's own marks (ConversationMarks) rather than a walk of every thread they ever dismissed. The
+// unread state leaves them out too, and may: a dismissal marks every reply in the thread read that the person may read
+// then, and a reply written since ended the dismissal in its own transaction, or in a muted conversation was marked
+// read there, so a root that is still dismissed holds nothing unread but a reply that they could not read when they
+// dismissed it. Of an unread root, one reply that viewer may read is unread (ReplyRead). A statement that takes nothing
+// of a root but its unread replies names no viewer: they are the facts' (MyAgentRowFacts), which leave the rest out.
 func MyAgentUnreadRoots(viewer string) string {
 	return MyAgentMarks + ConversationMarks + `
 	roots as (
-		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through
+		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through, false as muted
 		from comments c
 		left join conversation_marks held on held.thread_id = c.id
 		cross join lateral (select ` + agentMarkOf("c.direct_session_id") + ` as at) mark
@@ -196,7 +195,7 @@ func MyAgentUnreadRoots(viewer string) string {
 // MyAgentInboxRoots is the Inbox state's set (MyAgentUnreadRoots).
 var MyAgentInboxRoots = MyAgentMarks + ConversationMarks + `
 	roots as (
-		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through
+		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through, false as muted
 		from comments c
 		left join conversation_marks held on held.thread_id = c.id
 		where ` + MyAgentRootFilter("c") + `
@@ -209,7 +208,7 @@ var MyAgentInboxRoots = MyAgentMarks + ConversationMarks + `
 const MyAgentRowColumns = `
 	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
-	       agent.unread_count, agent.unread_reply_ids`
+	       agent.unread_count, agent.unread_reply_ids, r.muted`
 
 // MyAgentRowsSelect is what a list read selects over a state's roots.
 func MyAgentRowsSelect(viewer string) string {
