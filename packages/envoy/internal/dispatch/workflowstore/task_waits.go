@@ -40,6 +40,11 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
 		wait, err := scanTaskWait(row)
+		if attempt := w.Attempt(wait.Attempt); err == nil && attempt != nil {
+			if launch := attempt.LatestLaunch(); launch != nil && uint64(launch.Number) > wait.Launch {
+				wait.Launch, wait.Session = uint64(launch.Number), launch.Session
+			}
+		}
 		wait.Current = err == nil && w.taskWaitCurrent(wait)
 		return wait, err
 	})
