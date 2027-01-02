@@ -2529,7 +2529,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_split_into in pg-url.sh calls pg_url_decode with only pg_url_split_password or key as its output variable. pg_url_decode's printf -v fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
+        why: "psql_env in lib/two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_split_into in pg-url.sh calls pg_url_decode with only pg_url_split_password or key as its output variable. pg_url_decode's printf -v fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
         refused: [
           'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
         ],
