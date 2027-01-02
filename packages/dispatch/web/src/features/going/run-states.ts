@@ -147,8 +147,7 @@ const FAILURE_WORDS: Readonly<
   AGENT_KILLED: { text: "Dispatch's agent stopped while it worked on this run." },
   DECISION_TOO_LARGE: {
     action: "new",
-    text:
-      "This conversation grew too long for the model to choose among this many items. Start over to ask again in a new conversation.",
+    text: "This conversation grew too long for the model to choose among this many items. Start over to ask again in a new conversation.",
   },
   HISTORY_TOO_LARGE: {
     action: "new",
