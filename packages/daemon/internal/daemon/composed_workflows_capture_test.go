@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"cmp"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
