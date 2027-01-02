@@ -44,6 +44,7 @@ It also refuses a `SKEW_LIVE_ARM` other than `pass` or `failure`, by its value, 
 It checks that the launcher refuses each by name before it calls Docker or writes evidence.
 It also runs the launcher with `/job/legion-test-net/tests` in the pass arm and with `//legion-test-net/tests` in the failure arm, with a stand-in `docker` whose `docker version` fails, and checks that each run reaches `docker version`, records its own `/proc/self/cgroup`, which is not that cgroup, with no verdict, and writes no `memory-guard.txt`.
 It checks that each run writes the same [step lines](#step-times) to the test log and to `timing.txt`: `launcher-start`, `tools-ready`, `exit-steps-start`, `census-done` and `exit-steps-done`, in that order, each with its UTC time to the millisecond, the times in order.
+The stand-in `docker version` reads the test log while it runs, and the test fails when the line `tools-ready` is not there yet.
 It sets `umask 077`.
 That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.
 It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
@@ -63,6 +64,8 @@ The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-bina
 
 Before it reads the cgroups, the launcher sends its standard output and standard error, and those of every process it starts, through a redactor:
 an `awk` program that ignores SIGTERM, SIGINT and SIGHUP, so it keeps running while the launcher exits after a signal.
+It runs under `-W interactive` where that `awk` takes the flag with exit status 0 and no message.
+`mawk`, the `awk` of Ubuntu, reads a pipe in blocks of 4096 bytes without it, so a launcher that its deadline kills would leave none of its step lines in the log.
 For each line, the redactor reads again the password that [`skew-postgres`](skew-postgres.md) kept for each arm, when there is one yet, and replaces each copy with `[redacted]`.
 It also replaces each run of exactly 32 lowercase hexadecimal digits, the form of a generated password, so a password in a line written before `skew-postgres` kept its copy is redacted too.
 Longer runs, such as a 40-digit commit or a 64-digit image ID, stay as they are.
@@ -129,7 +132,7 @@ With `check_build_record`, it then checks each binary's record before any arm:
 the record's first line must name the binary's kind, its second must be the commit and root tree the launcher pinned, its sixth must be `sums unchanged`, and its last must be a sha256 equal to the binary's.
 The Dispatch record must also name the build tag `testhooks` and `vcs.revision=05cdb479489f0cb6fca2362c549173e3d85161d2`.
 A record of another kind or commit, a record without those lines, or a binary whose sha256 is not its record's fails the run by name.
-It appends each record to `sources.txt`.
+It checks the two side by side, and appends the daemon's record and then the Dispatch record to `sources.txt` when both are good.
 It links the checked Dispatch binary as `dispatch` in a directory of its own, the form that `LEGION_E2E_PREBUILT_ENVOY` names.
 Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two checkouts, so no arm compiles Go, checks out a commit or copies a tree:
 [the skew script](daemon-dispatch-skew.md#the-prebuilt-form) checks that each checkout belongs to its commit and runs the binary in the daemon checkout, in place, under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.

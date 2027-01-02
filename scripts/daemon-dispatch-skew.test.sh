@@ -800,6 +800,7 @@ check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
 check "$case_name: runs the binary in the package directory of the daemon tree, in place" "$(is "$(sed -n 1p "$case_dir/binary.env")" "$real_trees/$historical_commit/packages/daemon/internal/daemon")"
 check "$case_name: gives the binary the Dispatch tree in place" "$(is "$(sed -n 6p "$case_dir/binary.env")" 'current tree')"
 check "$case_name: makes no worktree and runs no tar" "$(is "$(grep -cx worktree "$case_dir/argv/git.args"):$(test -e "$case_dir/argv/tar.args" && echo tar || echo 'no tar')" '0:no tar')"
+check "$case_name: reads the tree of each commit into an index once" "$(is "$(grep -cx read-tree "$case_dir/argv/git.args")" 2)"
 check "$case_name: leaves both read-only trees as they were" "$(is "$(tree_state)" "$trees_before")"
 check "$case_name: prints the steps without worktrees-removed" "$(is "$(steps)" 'local-start worktrees-start worktrees-done omp-done pg-started wal-before-done tests-done cleanup-start pg-removed cleanup-done')"
 git -C "$repo" symbolic-ref HEAD refs/heads/unborn

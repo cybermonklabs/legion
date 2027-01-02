@@ -190,9 +190,12 @@ password_scan() {
 }
 
 redact_stream() {
+  local said
+  local -a interactive=()
   trap '' INT TERM HUP
   export LC_ALL=C
-  exec awk -v pass="$work/pass/password" -v failure="$work/failure/password" '
+  if said=$(awk -W interactive 'BEGIN {exit}' 2>&1) && [[ -z $said ]]; then interactive=(-W interactive); fi
+  exec awk "${interactive[@]}" -v pass="$work/pass/password" -v failure="$work/failure/password" '
     function secret(file,   value, got) {
       value = ""
       got = (getline value < file)
@@ -356,9 +359,13 @@ step repo-linked
 test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
 test2json=$runfiles/${SKEW_TEST2JSON:?}
 check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
-  e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
-check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
-  96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+  e1bb7969bac5f60267fcc32de148782c909a5b50 "$work/daemon-record.txt" >/dev/null &
+daemon_check=$! dispatch_status=0
+(check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
+  96936e289b64c565941acc076dff9ca18bae9ab4 "$work/dispatch-record.txt" >/dev/null) || dispatch_status=$?
+wait "$daemon_check" && ((dispatch_status == 0)) || exit 1
+cat -- "$work/daemon-record.txt" "$work/dispatch-record.txt" | tee -a "$evidence/sources.txt" ||
+  fail 'cannot keep the build records in sources.txt'
 step records-checked
 mkdir -p "$work/envoy"
 ln -s "$runfiles/$SKEW_DISPATCH_BINARY" "$work/envoy/dispatch"

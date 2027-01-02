@@ -138,7 +138,7 @@ add_worktree() {
 }
 
 prebuilt_tree() {
-  local commit=$1 other=$2 line blob name found tree differs changed commit_tree other_tree
+  local kind=$1 commit=$2 other=$3 line blob name found tree differs changed commit_tree other_tree
   local -a paths
   line=$(git -C "$root" ls-tree -r "$commit" | awk '!found && /^100(644|755) blob / {print; found = 1}') ||
     die "could not list the files of $commit"
@@ -149,7 +149,7 @@ prebuilt_tree() {
   [ "$(git -C "$root" hash-object --no-filters --stdin <"$found")" = "$blob" ] ||
     die "$found is not the $name of $commit, so $prebuilt_trees/$commit is no tree of $commit"
   tree=${found%/"$name"}
-  differs=$work/$commit.differs
+  differs=$work/$kind.differs
   git -C "$root" diff-tree -r --no-renames --name-only -z "$other" "$commit" >"$differs" ||
     die "could not list the paths where $commit and $other differ"
   if [ ! -s "$differs" ]; then
@@ -160,7 +160,7 @@ prebuilt_tree() {
     return
   fi
   mapfile -d '' -t paths <"$differs"
-  changed=$(GIT_LITERAL_PATHSPECS=1 tree_changes "$work/$commit.tree-index" "$tree" "$commit" "${paths[@]}") ||
+  changed=$(GIT_LITERAL_PATHSPECS=1 tree_changes "$work/$kind.index" "$tree" "$commit" "${paths[@]}") ||
     die "could not compare $prebuilt_trees/$commit with $commit where $commit and $other differ"
   [ -z "$changed" ] ||
     die "$prebuilt_trees/$commit is no tree of $commit: where $commit and $other differ, git status lists ${changed//$'\n'/; }"
@@ -171,8 +171,8 @@ tree_changes() {
   local index=$1 tree=$2 commit=$3 gitdir listed line
   shift 3
   gitdir=$(git -C "$root" rev-parse --absolute-git-dir) || return
-  GIT_INDEX_FILE=$index git -C "$root" read-tree "$commit" || return
-  listed=$(GIT_INDEX_FILE=$index git -C "$tree" --git-dir="$gitdir" --work-tree="$tree" -c core.fileMode=false \
+  [ -e "$index" ] || GIT_INDEX_FILE=$index git -C "$root" read-tree "$commit" || return
+  listed=$(GIT_INDEX_FILE=$index git --no-optional-locks -C "$tree" --git-dir="$gitdir" --work-tree="$tree" -c core.fileMode=false \
     status --porcelain --no-renames --untracked-files=all --ignored=matching -- "$@") || return
   while IFS= read -r line; do
     case $line in
@@ -189,7 +189,7 @@ sums_changed() {
     git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum'
     return
   fi
-  tree_changes "$work/$kind.sums-index" "$tree" "$commit" '*.sum'
+  tree_changes "$work/$kind.index" "$tree" "$commit" '*.sum'
 }
 
 stamp_flags() {
@@ -317,8 +317,11 @@ if [ -z "$prebuilt_trees" ]; then
   add_worktree "$daemon_tree" "$daemon_commit"
   add_worktree "$dispatch_tree" "$dispatch_commit"
 else
-  daemon_tree=$(prebuilt_tree "$daemon_commit" "$dispatch_commit") || exit 3
-  dispatch_tree=$(prebuilt_tree "$dispatch_commit" "$daemon_commit") || exit 3
+  prebuilt_tree daemon "$daemon_commit" "$dispatch_commit" >"$work/daemon.tree" &
+  daemon_check=$!
+  dispatch_tree=$(prebuilt_tree dispatch "$dispatch_commit" "$daemon_commit") || dispatch_tree=''
+  wait "$daemon_check" && [ -n "$dispatch_tree" ] || exit 3
+  daemon_tree=$(<"$work/daemon.tree")
 fi
 step worktrees-done
 
@@ -530,13 +533,17 @@ fi
 # go in a workspace adds the sum of a module that no sums file of the build pins to go.work.sum, even
 # with -mod=readonly. A sums file that go test changed, added or wrote where .gitignore hides it means
 # a build read a module that its own commit does not pin, so no verdict on the tests holds.
+sums_changed daemon "$daemon_tree" "$daemon_commit" >"$work/daemon.sums" &
+daemon_check=$!
+dispatch_status=0
+sums_changed dispatch "$dispatch_tree" "$dispatch_commit" >"$work/dispatch.sums" || dispatch_status=$?
+wait "$daemon_check" || die "could not read the sums files of the daemon tree $daemon_tree"
+[ "$dispatch_status" = 0 ] || die "could not read the sums files of the dispatch tree $dispatch_tree"
 sums=''
 for kind in daemon dispatch; do
-  if [ "$kind" = daemon ]; then tree=$daemon_tree commit=$daemon_commit; else tree=$dispatch_tree commit=$dispatch_commit; fi
-  changed=$(sums_changed "$kind" "$tree" "$commit") || die "could not read the sums files of the $kind tree $tree"
   while IFS= read -r line; do
     [ -z "$line" ] || sums+=$'\n'"$kind: $line"
-  done <<<"$changed"
+  done <"$work/$kind.sums"
 done
 [ -z "$sums" ] || die "go test changed these sums files, so a build read a module that its own commit does not pin:$sums"
 verdict_printed=true
