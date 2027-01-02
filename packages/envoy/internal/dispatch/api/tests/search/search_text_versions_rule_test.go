@@ -40,8 +40,6 @@ const r3Project = "RULE"
 
 var r3Reader = model.Actor{Kind: "user", ID: "alice"}
 
-var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fill", "search_text_versions_spec"}
-
 type r3Issue struct {
 	title, retitle    string
 	retitledBefore    int
@@ -149,7 +147,6 @@ type r3World struct {
 func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
-	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	count := len(r3Issues)
 	w := &r3World{keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
@@ -159,6 +156,7 @@ func newR3World(t *testing.T) *r3World {
 
 func (w *r3World) serve(t *testing.T, database *store.Store) {
 	t.Helper()
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
 	testcleanup.Add(t, stop)
 	w.searchAtCutWorld = searchAtCutWorld{handler: handler, database: database, served: served}
@@ -178,11 +176,7 @@ func (w *r3World) release(t *testing.T) string {
 
 func r3FillFromNoRow(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	tables := make([]string, len(r3KeywordTables))
-	for index, table := range r3KeywordTables {
-		tables[index] = "public." + table
-	}
-	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), "truncate public.search_text_versions, public.search_text_versions_fill, public.search_text_versions_spec"); err != nil {
 		t.Fatalf("empty the keyword table, its cursor and its marks: %v", err)
 	}
 	apitest.FillTextVersionsPast(t, database, cut)
@@ -325,7 +319,7 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 //
 //   - whole, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
 //     made once W's server stopped and its pool closed (r3World.release), whose keyword table,
-//     cursor and marks (r3KeywordTables) are emptied before the table is filled from no row
+//     cursor and marks are emptied before the table is filled from no row
 //     (r3FillFromNoRow). Once W is copied, it is served again, on a new pool
 //     (storetest.SecondProcess) and a new server.
 //   - narrowed, W dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
@@ -392,9 +386,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	narrowed := r3Open(t, clients.Restore(t, clients.Dump(t, w.database)), "narrowed")
 	wURL := w.release(t)
 	wholeURL := storetest.CopyOf(t, wURL)
-	again := storetest.SecondProcess(t, w.database)
-	again.TextVersionsReachMargin = apitest.AsOfReachMargin
-	w.serve(t, again)
+	w.serve(t, storetest.SecondProcess(t, w.database))
 	whole := r3Open(t, wholeURL, "whole")
 	r3FillFromNoRow(t, whole, last.cut)
 	requireR3Specials(t, w, narrowed)
