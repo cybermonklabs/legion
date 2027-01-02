@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -37,7 +36,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/comments":      {postCall: v1PostCall("POST /api/v1/artifacts/{id}/comments")},
 	"POST /api/v2/issues/{key}/messages":        {postCall: v1PostCall("POST /api/v1/issues/{key}/messages")},
 	"POST /api/v2/agents/{session_id}/messages": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/messages")},
-	"POST /api/v2/broadcasts":                   {postCall: v1PostCall("POST /api/v1/broadcasts")},
+	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
 	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
 	"POST /api/v2/issues/{key}/notice-comments": {
@@ -142,9 +141,7 @@ func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue api
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
-	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-	}, inserted)
+	apitest.WriteCraftedMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), inserted)
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	storeInOneUpdate(t, tour.Database, plan.ID)
 	tour.Set(t, sidebyside.State{Evicted: plan.ID})

@@ -14,11 +14,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,13 +56,7 @@ func sendIssuePatch(t *testing.T, handler http.Handler, key string, body map[str
 
 func markedStatusWriteRoute(t *testing.T) core.ApiRouteForTest {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodPost && route.Pattern == "/api/v2/issues/{key}/status-writes" {
-			return route
-		}
-	}
-	t.Fatal("the route table mounts no POST /api/v2/issues/{key}/status-writes")
-	return core.ApiRouteForTest{}
+	return apptest.TableRoute(t, "POST /api/v2/issues/{key}/status-writes")
 }
 
 func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {

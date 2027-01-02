@@ -64,10 +64,6 @@ type Key struct {
 	First, Second KeyPart
 }
 
-func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot
-}
-
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
@@ -119,14 +115,7 @@ type StatementCapture struct {
 // meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
-// row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
-// its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue. So
-// does a row whose own statement takes several keys in the order of their text rather than their
-// numbers, which a wait over its keys (WaitKeys) would not keep; a row of which a wait over its keys
-// takes at most one key exclusive, as its transactions take at most one of its keys exclusive; a
-// row of which a wait takes one key at most, and one of which a wait over two or more keys takes
-// them all shared, as the transactions that take its keys could meet any other wait over two of
-// them in 40P01, which the row's Guards explain.
+// row's Tried statement is its exclusive try.
 type Row struct {
 	Name              string
 	Key               Key
@@ -142,11 +131,6 @@ type Row struct {
 	StatementCaptures []StatementCapture
 	SQLModes          []SQLMode
 	unlockSQL         string
-	triesShared       bool
-	takesKeysByText   bool
-	oneExclusiveKey   bool
-	waitsForOneKey    bool
-	severalOnlyShared bool
 }
 
 const (
@@ -175,7 +159,6 @@ const (
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	MigrationRunKey                int64 = 0x4d49475241544553
-	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
 	SessionTieName                       = "dispatch-session-tie"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
@@ -259,8 +242,6 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
-	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
-	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
@@ -277,10 +258,7 @@ const (
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
-	pullRequestLinkReadsSQL  = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestLinkReadKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -293,9 +271,9 @@ const (
 	select receipt from unnest($1::text[]) as r(receipt)
 	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
 	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
-	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
-	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	GitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + GitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + GitHubGraphQLSlotKey + `)`
 	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
@@ -351,8 +329,7 @@ func ownerRow(kind, guards string) Row {
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
 		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: guards, ChanceMeeting: chance32,
-		Statements:  []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
-		triesShared: true,
+		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
 	}
 }
 
@@ -364,8 +341,7 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements:      []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
-		takesKeysByText: true,
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
 	}
 	SessionTie = Row{
 		Name: "session-tie", Key: pair(hashName(SessionTieName), hashInput("")),
@@ -484,11 +460,10 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:         "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
-		ChanceMeeting:  chance64,
-		KeyCapturedAt:  "993265ea",
-		Statements:     []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
-		waitsForOneKey: true,
+		Guards:        "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -497,7 +472,6 @@ var (
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
-		severalOnlyShared: true,
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -590,13 +564,6 @@ var (
 		KeyCapturedAt: "5318b926",
 		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
 	}
-	DeferredIndexBuild = Row{
-		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The six index migrations that a process of the release before the owed index build defers and builds, in its migrate run or in a step-off process's background startup job: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
-		Why:           "Such a build can queue for its table's lock with no bound, holding a snapshot that a search index build's last wait would wait for, so a search index build starts nothing while a session holds this key. In that earlier release, this separate key serialized optional index builds while allowing another server to prepare the version table and start.",
-		KeyCapturedAt: "eebcf0e7",
-		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
-	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), untimed, and so does
 	// Go, in a testhooks build, ahead of a session-group write (delivery's queueLockChanges).
 	DeliveryChangeLog = Row{
@@ -642,18 +609,17 @@ var (
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:          "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
-		ChanceMeeting:   chance64,
-		KeyCapturedAt:   "993265ea",
-		Statements:      []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
-		oneExclusiveKey: true,
+		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -893,7 +859,7 @@ var Rows = []*Row{
 	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &CommentItem, &AskItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&GitHubGraphQLSlot, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

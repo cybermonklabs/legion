@@ -9,8 +9,8 @@ A part runs the binary of its package's go_test, which the race detector instrum
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
 part whose tests need the race detector comes before it. The parts caller_writes_N,
-document_refusals_N, held_refusals_N, keyed_writes_N and sight_walk_N run plain because the race
-detector makes them too slow, and no other target runs their tests.
+document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_walk_N run plain
+because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -40,7 +40,9 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:testdata/ask-block-scanner.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
 ]
@@ -169,6 +171,7 @@ _PARTS = {
         "listener_results",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
@@ -193,8 +196,6 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_few_items",
-        "cut_nearest_items",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -303,6 +304,17 @@ _PARTS = {
         ["cut_copies"],
         check = _SKIPS_CHECK,
         parallel = 2,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -849,7 +861,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
 } | {
     # Each test keeps three servers and their databases until it ends, so two run at one time: four
     # fill the room that a small test's PostgreSQL has in /dev/shm.
@@ -860,7 +872,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

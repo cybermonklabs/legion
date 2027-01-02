@@ -106,8 +106,10 @@ type projection struct {
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
 	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
 	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
-	// and project kind of a document's blocks are such kinds.
+	// and project kind of a document's blocks are such kinds. Where the last read zero rows and
+	// leftOut finds a node, blocks stand and none found its document, so the census refuses it.
 	mayBeEmpty bool
+	leftOut    string
 }
 
 // KindReport is one kind's census: how many rows and how many present nodes it read, and what
@@ -134,7 +136,8 @@ type KindReport struct {
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
-	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
+	// MayBeEmpty is the kind's projection.mayBeEmpty, unless its rows left every node of it out
+	// (projection.leftOut): zero rows of it refuse nothing.
 	MayBeEmpty bool
 }
 
@@ -250,7 +253,8 @@ func (r *StoreReport) Unpopulated() []string {
 // lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
 // document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
-// them still reads the count.
+// them still reads the count. Of a document's blocks it does refuse where blocks stand and none
+// finds its document (projection.leftOut).
 //
 // A database whose store this build cannot census (Absent) has no kind to read, so a census of it
 // refuses, since it read nothing.
@@ -299,7 +303,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq).
-		if report.ReadSeq, err = highestSeq(ctx, tx); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
@@ -564,6 +568,13 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		(`+unmarked+`)`, args...,
 	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
+	}
+	if kind.Rows == 0 && held.leftOut != "" {
+		var missed bool
+		if err := tx.QueryRow(ctx, `select exists (`+held.leftOut+`)`).Scan(&missed); err != nil {
+			return KindReport{}, fmt.Errorf("census of %s: look for the nodes its rows leave out: %w", held.name, err)
+		}
+		kind.MayBeEmpty = !missed
 	}
 	var err error
 	if kind.RowDifferences > 0 {

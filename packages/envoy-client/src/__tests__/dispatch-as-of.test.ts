@@ -106,6 +106,10 @@ const ASK_WORDING_FIELDS = [
   "the urgency of each ask whose wording a restore changed",
 ];
 
+const COMPONENT_FIELDS = ["the component ids", "the unknown components"];
+
+const DOCUMENT_ISSUE_FIELDS = [...COMPONENT_FIELDS, ...ASK_WORDING_FIELDS];
+
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -113,11 +117,7 @@ const ISSUE_FIELDS = [
   "whether the claim's holder runs now",
   "when the claim's holder was last seen",
   "when another session may take the claim",
-  "the design gates",
-  "how many nodes reference each item now",
-  "the component ids",
-  "the unknown components",
-  ...ASK_WORDING_FIELDS,
+  ...DOCUMENT_ISSUE_FIELDS,
 ];
 
 const RESULTS_FIELDS = [
@@ -141,10 +141,18 @@ describe("each read command with and without --as-of", () => {
         "GET /api/v1/issues/{key}/coverage",
         "GET /api/v1/references",
         "GET /api/v2/agents/states",
+        "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
         "GET /api/v2/references",
       ],
-      parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
+      parts: [
+        LEFT_OUT.issueReferences,
+        LEFT_OUT.checkIn,
+        LEFT_OUT.graph,
+        LEFT_OUT.liveness,
+        LEFT_OUT.coverage,
+        LEFT_OUT.legion,
+      ],
       fields: ISSUE_FIELDS,
     });
     expect(body(present.stdout)).toEqual(
@@ -152,6 +160,7 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
+        "Legion: has not started it: it waits for the approval of its tree's design",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -163,6 +172,7 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
+        `Legion: left out at ${CUT}`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
@@ -232,7 +242,7 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.document, {
       noHistory: [],
       parts: [],
-      fields: [...ISSUE_FIELDS, "the document token"],
+      fields: [...DOCUMENT_ISSUE_FIELDS, "the document token"],
     });
     expect(body(present.stdout)).toContain("Question: Which way should the release go?");
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
@@ -243,7 +253,7 @@ describe("each read command with and without --as-of", () => {
       noHistory: [],
       parts: [],
       fields: [
-        ...ISSUE_FIELDS,
+        ...COMPONENT_FIELDS,
         "the document token",
         "the block tokens",
         "the block embeddings",

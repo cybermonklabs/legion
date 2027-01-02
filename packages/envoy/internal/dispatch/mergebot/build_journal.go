@@ -97,12 +97,10 @@ type BuildEvent struct {
 	Part                int               `json:",omitempty"`
 	Arch                string            `json:",omitempty"`
 	UID                 string            `json:",omitempty"`
-	OneShot             *bool             `json:"one_shot,omitempty"`
 	Worker              string            `json:",omitempty"`
 	Pod                 *BuildPod         `json:",omitempty"`
 	Reason              string            `json:",omitempty"`
 	Result              string            `json:",omitempty"`
-	Bound               bool              `json:"bound,omitempty"`
 	Labels              map[string]string `json:",omitempty"`
 	Digest              string            `json:",omitempty"`
 	Objects             []BuildObjectRef  `json:",omitempty"`
@@ -119,11 +117,6 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
-}
-
-// ReplayableResult reports whether the event can supply a result for a new decision.
-func (e BuildEvent) ReplayableResult() bool {
-	return e.Kind == BuildResult && (e.Bound || e.Result != "passed" && e.Result != "failed")
 }
 
 // MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
@@ -154,13 +147,12 @@ type buildJobState struct {
 	part                             int
 	created                          bool
 	uid                              string
-	oneShot                          *bool
 	unknown                          bool
 	createdAt                        time.Time
 	admitted                         bool
 	admittedAt                       time.Time
 	worker                           string
-	workerJobs                       map[string]map[string]string
+	workerJobs                       map[string]map[string]bool
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
@@ -217,19 +209,18 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
-			j.oneShot = e.OneShot
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
 			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
 		case BuildJobWorker:
 			if j.workerJobs == nil {
-				j.workerJobs = make(map[string]map[string]string)
+				j.workerJobs = make(map[string]map[string]bool)
 			}
 			if j.workerJobs[e.Worker] == nil {
-				j.workerJobs[e.Worker] = make(map[string]string)
+				j.workerJobs[e.Worker] = make(map[string]bool)
 			}
-			j.workerJobs[e.Worker][e.UID] = e.Name
+			j.workerJobs[e.Worker][e.UID] = true
 		case BuildPodSeen, BuildPodEnd:
 			if e.Pod == nil {
 				continue

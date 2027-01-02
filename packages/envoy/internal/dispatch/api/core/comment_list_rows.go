@@ -3,11 +3,9 @@ package core
 import (
 	"bytes"
 	"compress/flate"
-	"compress/gzip"
 	"container/list"
 
 	"crypto/rand"
-	"encoding/binary"
 
 	"hash/crc32"
 	"io"
@@ -17,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -88,9 +87,6 @@ type CommentListCache struct {
 	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
 	Order   *list.List                       `json:"-" dispatch:"private"`
 	evicted int
-	// generation counts the calls of Forget. A read takes it before its basis (CommentListBasis)
-	// and keeps its list only while it is the same (KeepFrom).
-	generation uint64
 }
 
 type commentListEntry struct {
@@ -117,43 +113,13 @@ func (c *CommentListCache) Get(key CommentListKey) *CommentList {
 	return element.Value.(*commentListEntry).list
 }
 
-// KeepFrom keeps the list a read built unless Forget ran after the read took generation
-// (GenerationNow): after a test restore, the same basis can come again with other rows behind it.
-func (c *CommentListCache) KeepFrom(key CommentListKey, kept *CommentList, generation uint64) {
+func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if generation == c.generation {
-		c.putLocked(key, kept)
-	}
-}
-
-func (c *CommentListCache) GenerationNow() uint64 {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.generation
-}
-
-// Forget drops every kept list, and the lists of the reads begun before it (KeepFrom).
-func (c *CommentListCache) Forget() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.generation++
-	c.Items = map[CommentListKey]*list.Element{}
-	c.Order = list.New()
-	c.held, c.evicted = 0, 0
-}
-
-func (c *CommentListCache) putLocked(key CommentListKey, kept *CommentList) {
 	size := commentListEntrySize(key, kept)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	element, held := c.Items[key]
 	switch {
 	case size > c.Limit && held:
@@ -244,13 +210,6 @@ var commentListClose = func() []byte {
 	return closed.Bytes()
 }()
 
-var gzipHeader = func() []byte {
-	var member bytes.Buffer
-	writer, _ := gzip.NewWriterLevel(&member, AnswerCompressionLevel)
-	_ = writer.Close()
-	return member.Bytes()[:10]
-}()
-
 func (l *CommentList) Plain() []byte {
 	if len(l.Rows) == 0 {
 		return []byte("[]\n")
@@ -265,8 +224,8 @@ func (l *CommentList) Plain() []byte {
 }
 
 func (l *CommentList) Gzipped() []byte {
-	answer := bytes.NewBuffer(make([]byte, 0, len(gzipHeader)+l.Deflated+len(commentListClose)+8))
-	answer.Write(gzipHeader)
+	answer := bytes.NewBuffer(make([]byte, 0, len(wirekit.GzipHeader)+l.Deflated+len(commentListClose)+8))
+	answer.Write(wirekit.GzipHeader)
 	checksum := crc32.NewIEEE()
 	for _, piece := range l.Pieces {
 		answer.Write(piece.Deflated)
@@ -274,7 +233,6 @@ func (l *CommentList) Gzipped() []byte {
 	}
 	answer.Write(commentListClose)
 	_, _ = checksum.Write([]byte("]\n"))
-	trailer := binary.LittleEndian.AppendUint32(nil, checksum.Sum32())
-	answer.Write(binary.LittleEndian.AppendUint32(trailer, uint32(l.Size)))
+	answer.Write(wirekit.GzipTrailer(checksum.Sum32(), uint32(l.Size)))
 	return answer.Bytes()
 }

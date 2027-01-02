@@ -46,6 +46,7 @@ func (l sightLeak) String() string { return l.route + "\t" + l.field + "\t" + l.
 type sightJudge struct {
 	t         *testing.T
 	f         *testserver.SightFixture
+	world     sightWorld
 	place     string
 	markers   []string
 	witnesses []string
@@ -64,14 +65,19 @@ type sightJudge struct {
 	strict    bool
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
+	unmarked  string
+	gets      *sightGets
 }
 
-func newSightJudge(t *testing.T, f *testserver.SightFixture) *sightJudge {
+func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
 	t.Helper()
-	j := &sightJudge{t: t, f: f, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
+	j := &sightJudge{t: t, f: f, world: world, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
-		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: readSightDecided(t), let: map[sightDecided]map[string]bool{}}
+		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
+	if world == sightWhilePublic {
+		return j
+	}
 	lines, err := os.ReadFile(sightKnownLeaksFile)
 	if err != nil {
 		t.Fatalf("read the known leaks: %v", err)
@@ -80,11 +86,11 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture) *sightJudge {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		cells := strings.Split(line, "\t")
-		if len(cells) != 3 {
-			t.Fatalf("%s:%d holds %d cells, want route, field and reader: %q", sightKnownLeaksFile, at+1, len(cells), line)
+		held := strings.Split(line, "\t")
+		if len(held) != 3 || slices.Contains(held, "") {
+			t.Fatalf("%s:%d holds %d cells, want route, field, reader: %q", sightKnownLeaksFile, at+1, len(held), line)
 		}
-		j.known[sightLeak{cells[0], cells[1], cells[2]}] = true
+		j.known[sightLeak{held[0], held[1], held[2]}] = true
 	}
 	return j
 }
@@ -197,10 +203,18 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 			}
 		}
 	}
-	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
+	whole := response.Body.String()
+	if whole == j.unmarked {
+		return
+	}
+	body := sightUnmarked(pastSentProject(j.t, sightRouteName(route), call, response))
+	body = j.pastDescribed(route, j.pastOwnSearches(route, reader, body))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
 	if len(leaks) == 0 {
+		if body == whole && len(call.Sent) == 0 {
+			j.unmarked = whole
+		}
 		return
 	}
 	written := call
@@ -211,12 +225,8 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 			held = append(held, leak.Marker)
 		}
 	}
-	plain := sightUnmarked(body)
-	if plain != body {
-		held = j.markers
-	}
 	unwritten := map[string]bool{}
-	for _, leak := range apitest.SightLeaks(plain, held, written) {
+	for _, leak := range apitest.SightLeaks(body, held, written) {
 		unwritten[leak.Field] = true
 	}
 	for _, leak := range leaks {
@@ -321,7 +331,12 @@ func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
 func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apitest.SightCall, response, nobodys *httptest.ResponseRecorder) {
 	j.t.Helper()
 	if response.Code != nobodys.Code {
-		j.leak(route, fmt.Sprintf("(tells) status %d, not %d", response.Code, nobodys.Code), reader, "as at a made-up name\t"+call.Target)
+		field := fmt.Sprintf("(tells) status %d, not %d", response.Code, nobodys.Code)
+		if j.world == sightWhilePublic && response.Code == http.StatusForbidden && j.typesAgentAlone(call) {
+			j.lets(sightDecided{sightTypedAgentKind, sightRouteName(route), j.place + field}, reader)
+			return
+		}
+		j.leak(route, field, reader, "as at a made-up name\t"+call.Target)
 		return
 	}
 	here, there := sightFlat(j.bare(response)), sightFlat(j.bare(nobodys))
@@ -383,7 +398,7 @@ func sightFlat(body string) map[string]string {
 
 func (j *sightJudge) witness(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	j.t.Helper()
-	if call.Short {
+	if call.Short || response.Body.String() == j.unmarked {
 		return
 	}
 	name := sightRouteName(route)
@@ -417,9 +432,12 @@ func (j *sightJudge) words(part int, mine map[string]bool) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(planted)) {
 		home, named := sightShownAt[name]
+		if _, nobody := sightNotWhilePublic[name]; nobody && j.world == sightWhilePublic {
+			continue
+		}
 		if reason, never := sightNeverShown[name]; never {
 			for _, route := range slices.Sorted(maps.Keys(j.shown)) {
-				if j.shown[route][planted[name]] {
+				if j.world == sightWhilePrivate && j.shown[route][planted[name]] {
 					j.t.Errorf("%q stands in sightNeverShown (%s), yet %s shows it to the member", name, reason, route)
 					break
 				}
@@ -497,7 +515,7 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 		}
 	}
 	if leaks := j.leaks(); len(leaks) > 0 {
-		j.t.Errorf("%d leaks that %s does not list, or any leak in the strict form (route, field, reader, what it shows, the call):\n%s", len(leaks), sightKnownLeaksFile, strings.Join(leaks, "\n"))
+		j.t.Errorf("%d leaks that %s does not list, or any leak in the strict form or while no project is private (route, field, reader, what it shows, the call):\n%s", len(leaks), sightKnownLeaksFile, strings.Join(leaks, "\n"))
 	}
 	for _, name := range slices.Sorted(maps.Keys(j.proving)) {
 		reason, exempt := sightWriteReasons[name]

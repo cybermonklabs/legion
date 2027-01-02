@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -147,7 +147,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
-		"issues/{key}/events", "artifacts/{id}/events":
+		"issues/{key}/events", "artifacts/{id}/events", "artifacts/{id}", "artifacts/{id}/versions":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
 		return "", false
@@ -415,8 +415,6 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: scopedFixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: scopedAgentConversations()},
-		{route: "/api/v1/broadcasts/{id}", kinds: message,
-			target: func(f *scopedReadFixture) string { return "/api/v1/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: scopedBroadcastCopies()},
 
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: scopedTarget("/api/v1/references", ""), texts: scopedGraphNodes, expect: scopedMentioning()},
@@ -596,7 +594,7 @@ var scopedReadInventoryByModule apitest.ModuleRows[[]scopedRead]
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet {
 			mounted[route.Method+" "+route.Pattern] = true
 		}

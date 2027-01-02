@@ -565,7 +565,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 				forkStep{
 					name:  "ApplyOps",
 					run:   applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: find, With: find + " and again"}),
-					reads: forkReads{read: 2},
+					reads: forkReads{read: 1},
 					sites: map[string]int{"fork": 1},
 				},
 				version(&number, false, true),

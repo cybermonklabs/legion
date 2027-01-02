@@ -12,7 +12,7 @@ import { gapDemands } from "./page-gaps";
 import { isGap } from "./put-off";
 import { readingOf } from "./reading";
 import { receiptDemands } from "./receipts";
-import { restoredTopics, startOwed } from "./restoration";
+import { holdsSignIn, startOwed } from "./restoration";
 import { silenceDemands } from "./standstill";
 import { longestUntil, waitsFor } from "./waits";
 
@@ -54,13 +54,14 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
     waitsFor(facts, key).some((one) => longestUntil(one) > now) ||
     (key === "list" && mayWait(facts, now));
   const latest = facts.listObservations.at(-1);
+  const isSignInHeld = seen.isSaving && latest !== undefined && holdsSignIn(latest);
   if (
     latest?.needsStart &&
     facts.question !== "open" &&
     facts.waitingList === undefined &&
     !paused("list") &&
     !open.some(({ request }) => request.verb === "list") &&
-    restoredTopics(latest).length === 0
+    !isSignInHeld
   )
     faults.push("follows: an owed sign-in waits for an unrelated save");
   const isOut = (verb: string) => open.some(({ request }) => request.verb === verb);
@@ -83,8 +84,7 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
       facts.waitingList !== undefined ||
       facts.slept.isLost ||
       isReset(facts);
-    const isRestoring = latest !== undefined && restoredTopics(latest).length > 0;
-    if (!isHeld && !isRestoring && !paused("list") && !isOut("list"))
+    if (!isHeld && !isSignInHeld && !paused("list") && !isOut("list"))
       faults.push("follows: a sign-in that is owed does not go at once");
     return faults;
   }

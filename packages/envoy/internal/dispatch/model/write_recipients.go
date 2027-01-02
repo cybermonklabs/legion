@@ -32,4 +32,7 @@ type WriteEventDestinations struct {
 	Items    []WriteRecipient
 	// Login is the event's access.ProtectedProjects.LoginEntry.
 	Login native.LoginEntry
+	// MissedProject is the event's project while some person may not see it (access.SomebodyMissesSQL), and
+	// empty while everybody does.
+	MissedProject string
 }

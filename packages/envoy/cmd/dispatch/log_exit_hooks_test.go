@@ -63,7 +63,8 @@ func heldStopLinesCommand() cmdtest.Command {
 
 const heldStopTakes = 2 * time.Second
 
-// lateExit is how long after the drain's deadline a loaded machine may take to end the process.
+// lateExit is how long after the drain's deadline, or after the ordered stop where that ends later,
+// a loaded machine may take to end the process.
 // The write counted from the end of the ordered stop ends another half second later.
 const lateExit = 1500 * time.Millisecond
 
@@ -74,16 +75,23 @@ const lateExit = 1500 * time.Millisecond
 // queue where standard error stays held, so the second row, the same up to the end of Dispatch's
 // own stop, takes standard error only then: what it reads had waited in the queue through the stop,
 // but for the first mark, which the Log's writer had taken out and was blocked on.
+// The first row needs its long hold: after a short one, a write counted from the end of the ordered
+// stop would end within lateExit of the drain's deadline. The second row does not, and its short
+// hold leaves a slow machine more time before that deadline.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break: the rename it releases at heldStopTakes, and the ordered stop after it, must end before the drain's deadline half a second before heldLinesGrace.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break: the ordered stop may go on after the rename's answer only as long as the time from heldStopTakes to the drain's deadline, half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
-	const drained = heldLinesGrace - 500*time.Millisecond
+	const (
+		drained        = heldLinesGrace - 500*time.Millisecond
+		stopAfterWrite = drained - heldStopTakes
+	)
 	for _, row := range []struct {
 		name  string
+		held  time.Duration
 		taken bool
 	}{
-		{name: "to the exit"},
-		{name: "until its own stop has ended", taken: true},
+		{name: "to the exit", held: heldStopTakes},
+		{name: "until its own stop has ended", held: 500 * time.Millisecond, taken: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
@@ -94,7 +102,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 			eventID := settleRoleRoute(t, p, database)
 			_, answered, release := holdRename(t, p, database)
 			signalled := p.Terminate(t)
-			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(signalled.Add(heldStopTakes)),
+			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(signalled.Add(row.held)),
 				"the ordered stop waits for the rename, which only the release of the lock below ends")
 			release()
 			var written <-chan standardError
@@ -105,17 +113,19 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 			testwait.Receive(t, "Dispatch to exit after SIGTERM", p.Exited)
 			exited := time.Since(signalled)
 			stopped := p.loggedLineAt(t, logLine(stopEndedLine)).Sub(signalled)
-			t.Logf("Dispatch's ordered stop and deferred cleanup ended %s after SIGTERM; Dispatch exited after %s", stopped, exited)
-			if stopped < heldStopTakes {
+			renamed := testwait.Receive(t, "the rename's answer", answered)
+			if renamed.err != nil || renamed.status != http.StatusOK {
+				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", renamed.status, renamed.err, p.Output.String())
+			}
+			wrote := renamed.at.Sub(signalled)
+			t.Logf("the rename was answered %s after SIGTERM; Dispatch's ordered stop and deferred cleanup ended after %s; Dispatch exited after %s", wrote, stopped, exited)
+			if stopped < row.held {
 				t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, before the rename's hold of %s:\n%s",
-					stopped, heldStopTakes, p.Output.String())
+					stopped, row.held, p.Output.String())
 			}
-			if stopped > drained {
-				t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, want at least half a second before its grace of %s:\n%s",
-					stopped, heldLinesGrace, p.Output.String())
-			}
-			if got := testwait.Receive(t, "the rename's answer", answered); got.err != nil || got.status != http.StatusOK {
-				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", got.status, got.err, p.Output.String())
+			if stopped-wrote > stopAfterWrite {
+				t.Fatalf("Dispatch's stop went on for %s after the rename it waited for, want at most %s:\n%s",
+					stopped-wrote, stopAfterWrite, p.Output.String())
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 				t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
@@ -132,9 +142,9 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 				t.Fatalf("Dispatch exited %s after SIGTERM, before the last half second of its grace of %s: its Log's drain did not wait on held standard error:\n%s",
 					exited, heldLinesGrace, p.Output.String())
 			}
-			if exited >= drained+lateExit {
-				t.Fatalf("Dispatch exited %s after SIGTERM, want at most %s after the last half second of its grace of %s began: its Log's drain ran past that:\n%s",
-					exited, lateExit, heldLinesGrace, p.Output.String())
+			if end := max(drained, stopped); exited >= end+lateExit {
+				t.Fatalf("Dispatch exited %s after SIGTERM, want at most %s after %s, the later of its stop's end and the start of the last half second of its grace of %s: its Log's drain ran past that:\n%s",
+					exited, lateExit, end, heldLinesGrace, p.Output.String())
 			}
 			requireStandardErrorStayedHeld(t, stderr)
 		})
@@ -316,6 +326,7 @@ func requireStandardErrorStayedHeld(t *testing.T, read *os.File) {
 type renameAnswer struct {
 	status int
 	err    error
+	at     time.Time
 }
 
 const renamedWhileTheStopWaits = "Renamed while the stop waits"
@@ -334,7 +345,7 @@ func holdRenameOf(t *testing.T, p *dispatchProcess, database *store.Store, key, 
 	answers := make(chan renameAnswer, 1)
 	go func() {
 		status, err := p.renameIssue(key, title)
-		answers <- renameAnswer{status, err}
+		answers <- renameAnswer{status, err, time.Now()}
 	}()
 	waitForRenameBehind(t, database, holder)
 	return answers, func() {

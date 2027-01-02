@@ -316,7 +316,9 @@ func storedOwners(authors string) string {
 // ask a session opened, every session that follows an ask now, and every session an
 // ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
 // store existed is held to a node as well. A node is history and never goes, so a session that once
-// followed still owes it. The same holds of a session that asked: every session an ask.opened event
+// followed still owes it. So does every session a thread.follower_added or thread.follower_removed
+// event named: a leave is a link of the thread's first comment to the session too, and can be its
+// first. The same holds of a session that asked: every session an ask.opened event
 // named as the ask's author is read too, so a session that asked still owes its node whatever
 // becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
 // decision, a reading or an ask the store
@@ -374,11 +376,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'comment.delivery')
+		              then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
-		where e.type in ('ask.follower_added', 'ask.opened')
+		where e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'ask.opened')
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const chainDocument = "9c000000-0000-4000-8000-000000000001"
@@ -109,6 +110,7 @@ func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T
 func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	storeOldChain(t, database, "messages", 5, true)
@@ -155,6 +157,7 @@ func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T
 func TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	const question, reply = "9c000000-0000-4000-8000-000000000003", "9c000000-0000-4000-8000-000000000004"
@@ -188,6 +191,7 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 		t.Run(map[bool]string{true: "with the condition", false: "without the condition"}[guarded], func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			storeOldChain(t, database, "messages", length, false)
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)

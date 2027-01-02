@@ -104,6 +104,7 @@ import {
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { issueFootReferences } from "./issue-details";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -136,7 +137,6 @@ import {
   detailsRow,
   filesList,
   liveUpdateTakesTheParentLink,
-  marginSection,
   marginSectionDisclosure,
   pinsList,
 } from "./issue-page-h";
@@ -194,6 +194,7 @@ import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -3605,8 +3606,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expectOpeningLanded(page);
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
+    await pressChord(page, "t", "v");
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
@@ -3658,8 +3658,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(marginShell(page)).toBeHidden();
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("o");
+    await pressChord(page, "t", "o");
     await expect(page, "t o did not open the collaborators").toHaveURL(
       new RegExp(`/issues/${seeded.key}/collaborators$`)
     );
@@ -3959,8 +3958,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     await expectIssuePageDrawn(page);
     await expect(marginShell(page)).toBeHidden();
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("o");
+    await pressChord(page, "t", "o");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/collaborators$`));
     await focusedPlace("t o");
 
@@ -4037,8 +4035,7 @@ async function afterTo(
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("o");
+  await pressChord(page, "t", "o");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
   await expect(
     collaboratorsControl(page),
@@ -4426,8 +4423,7 @@ async function keyAfterReadingDown(
 
   await readyForPageKey(page, size);
 
-  await page.keyboard.press("t");
-  await page.keyboard.press(opener === "t o" ? "o" : "v");
+  await pressChord(page, "t", opener === "t o" ? "o" : "v");
   const [focused, focusedWhat] =
     opener === "t o"
       ? [collaboratorsControl(page), "the Collaborators control"]
@@ -4572,8 +4568,7 @@ test("t v from a load with Details shut opens Details with the history's heading
     await expect(marginShell(page)).toBeHidden();
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
+    await pressChord(page, "t", "v");
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
@@ -4676,8 +4671,7 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       );
     });
 
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
+    await pressChord(page, "t", "v");
     await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
     await expect(
       page.locator("html"),
@@ -5925,6 +5919,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       "Files and documents"
     );
 
+    await closeDetails(page);
     const { control: referencedBy, panel } = await openReferencedBy(page);
     const referenceRows = panel.locator("[data-reference-rows]");
     const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
@@ -6063,8 +6058,7 @@ async function afterOpener(
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("v");
+  await pressChord(page, "t", "v");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
   await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
   return { context, page };
@@ -7770,7 +7764,7 @@ test("a row's chip whose target is gone wraps inside the page at 390 px", async 
 });
 
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
-  const control = marginSection(page, "references").getByRole("button", {
+  const control = issueFootReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
   await control.click();
@@ -7813,7 +7807,6 @@ async function pressLinkToItself(
     const page = await alice.newPage();
     await page.setViewportSize(viewportAt(width));
     await gotoIssue(page, opened);
-    await openDetails(page);
     const { panel } = await openReferencedBy(page);
     const link = excerptLinkTo(panel, key);
     await expect(link, "Referenced by draws no link to the issue in its excerpt").toHaveCount(1);
@@ -7839,7 +7832,7 @@ async function pressLinkToItself(
   }
 }
 
-test("at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
+test("at 390 px a press on the key of a link in the foot's Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 390, "key");
@@ -8002,7 +7995,7 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 });
 
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, one load of the issue with
-test("a link in Details' Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
+test("a link in the foot's Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 1440, "link");

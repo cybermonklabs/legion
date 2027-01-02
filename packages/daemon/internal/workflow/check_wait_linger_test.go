@@ -12,6 +12,12 @@ func TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
 	waitingLegacyCheck(t, rig)
+	if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'verifying', status = 'testing', dispatch_status = 'testing' where key = 'LEGION-209'`); err != nil {
+		t.Fatal(err)
+	}
+	if early := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session"); len(early) != 0 {
+		t.Fatalf("fixture: %d roles of the child ended before its root closed", len(early))
+	}
 	before := productionCheck(t, rig.pool, "LEGION-209")
 	rig.apply("root-close", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 	stops := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")

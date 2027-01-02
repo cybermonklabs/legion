@@ -404,6 +404,14 @@ The start line names both as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying the broker release that requires them.
 An already admitted NATS connection keeps its earlier grant until that user expires.
 
+A `wake-advisories/-/*=<account>` entry of `BROKER_NATS_SERVICES` needs `BROKER_NATS_WAKE_READERS`: the
+wake readers that the subscriber's grant enrolls, parted by spaces. Each is a wake reader of a project
+of `BROKER_NATS_LEGION_PROJECTS` (`legion-go-<KEY>-wake`, `legion-go-<KEY>-private-wake`,
+`legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`) or the session watch's
+`theorem-session-watch-wake`. The broker refuses another name, a name listed twice, and the entry while
+the variable is unset or empty. The grant hears the acknowledgements and the `MSG_TERMINATED` and
+`MAX_DELIVERIES` advisories of those readers alone, and makes only the consumers of its own pool.
+
 **The cut of a connection whose right has ended** needs `BROKER_NATS_SERVER_NAMES` and a
 `connection-cut` entry in `BROKER_NATS_SERVICES`. The broker refuses to start with one of them alone.
 `BROKER_NATS_SERVER_NAMES` names every server of the hub and no other, parted by commas, each as the
@@ -4558,7 +4566,7 @@ below its caller's timeout too (the last row).
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
-| `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
+| `GET /v1/pending`, `GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/access-losses` | 15 seconds | 20 seconds: Dispatch, its one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and a watch's read of a grant's values ([The watch of carried calls](#the-watch-of-carried-calls)), whose read of the grant and hold check have 3 seconds | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
@@ -4592,9 +4600,9 @@ request, and the last 2 are left for the kept answers and the transaction. On
 not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
 4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch
 past 1.5 seconds into the request and the rest is left for the kept answers and the transaction.
-On the three bounded routes that check a caller's identity token, `GET /v1/pending`,
-`POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the check's wait on the
-issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
+On the four bounded routes that check a caller's identity token, `GET /v1/pending`,
+`GET /v1/pending/count`, `POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the
+check's wait on the issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
 more than half of the time the request had left at the check: on the 4-second routes, whose bound
 starts before the check, it ends halfway to the bound, a little less than 2 seconds before it, and
 on the 8-second `POST /v1/oauth/revoke` it ends 2 seconds before it. A set the broker cached

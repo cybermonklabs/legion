@@ -124,7 +124,10 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
-const eventsCausedByMigration = 20270101082900
+const (
+	eventsCausedByMigration         = 20270101082900
+	graphTuplesLeftOutRowsMigration = 20270101153000
+)
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
@@ -135,8 +138,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
-		t.Fatalf("add the column that this build's append of an event writes: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
 	}
 	takeBack := storetest.LendView(t, database, 20270101000050, "public.ask_answers")
 	for _, later := range []int{20261231131700, 20270101132051} {

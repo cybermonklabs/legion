@@ -416,9 +416,40 @@ func eventTriggersThatPassOver(t *testing.T, s *Store, appends string) []string 
 	if _, err := tx.Exec(t.Context(), appends); err != nil {
 		t.Fatalf("append an event: %v", err)
 	}
-	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = 'events'::regclass and tgtype & 4 <> 0`)
+	idle := insertTriggersThatPassOver(t, tx, "events", `select * from events order by id desc limit 1`)
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return idle
+}
+
+func followTriggersThatPassOver(t *testing.T, s *Store) []string {
+	t.Helper()
+	tx, _ := beginTitlesWrite(t, s, "a save that stores a follow and its end")
+	for _, follows := range []bool{true, false} {
+		if _, err := tx.Exec(t.Context(), `set constraints comment_thread_follows_link deferred`); err != nil {
+			t.Fatalf("let the link wait for its event: %v", err)
+		}
+		followAsBefore(t, t.Context(), tx, nodeOnIssue, "ses_follower", follows, "alice")
+		if _, err := tx.Exec(t.Context(), `set constraints comment_thread_follows_link immediate`); err != nil {
+			t.Fatalf("link the follow: %v", err)
+		}
+	}
+	var idle []string
+	for _, relation := range []string{"graph_nodes", "graph_tuples"} {
+		idle = append(idle, insertTriggersThatPassOver(t, tx, relation, `select * from `+relation+` where xmin = pg_current_xact_id()::xid`)...)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return idle
+}
+
+func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted string) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & 4 <> 0`, relation)
 	if err != nil {
-		t.Fatalf("read the triggers of events: %v", err)
+		t.Fatalf("read the triggers of %s: %v", relation, err)
 	}
 	definitions := map[string]string{}
 	var name, definition string
@@ -426,7 +457,7 @@ func eventTriggersThatPassOver(t *testing.T, s *Store, appends string) []string 
 		definitions[name] = definition
 		return nil
 	}); err != nil {
-		t.Fatalf("read the triggers of events: %v", err)
+		t.Fatalf("read the triggers of %s: %v", relation, err)
 	}
 	var idle []string
 	for name, definition := range definitions {
@@ -434,16 +465,17 @@ func eventTriggersThatPassOver(t *testing.T, s *Store, appends string) []string 
 		if condition == nil {
 			continue
 		}
+		var held int
 		var fires bool
-		if err := tx.QueryRow(t.Context(), `select coalesce((`+condition[1]+`), false) from events "new" order by "new".id desc limit 1`).Scan(&fires); err != nil {
-			t.Fatalf("ask the condition of %s of the event: %v", name, err)
+		if err := tx.QueryRow(t.Context(), `select count(*), coalesce(bool_or(`+condition[1]+`), false) from (`+inserted+`) "new"`).Scan(&held, &fires); err != nil {
+			t.Fatalf("ask the condition of %s of the new rows of %s: %v", name, relation, err)
+		}
+		if held == 0 {
+			t.Fatalf("the save wrote no row of %s, so the condition of %s was asked of nothing", relation, name)
 		}
 		if !fires {
-			idle = append(idle, "events."+name)
+			idle = append(idle, relation+"."+name)
 		}
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 	return idle
 }
@@ -545,7 +577,11 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 		"graph_tuples.person_nodes_note_tie":         settle,
 	}
 	const feedEvent = `select append_controller_feed('PNODE', 1, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
-	idle := map[string][]string{"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent)}
+	const followLink = "comment_thread_follows.comment_thread_follows_link"
+	idle := map[string][]string{
+		"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent),
+		followLink:                      followTriggersThatPassOver(t, s),
+	}
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}
@@ -557,9 +593,16 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	execFixture(t, t.Context(), s, "a commit-time trigger that writes an issue through a function", `
 		create function planted_write() returns void language sql as $$ update issues set rank = rank where false $$;
 		create function planted() returns trigger language plpgsql as $$ begin perform planted_write(); return null; end $$;
-		create constraint trigger planted after insert on projects deferrable initially deferred for each row execute function planted()`)
-	if starts := commitTimeTriggersThatStartAnother(t, s, idle); len(starts["projects.planted"]) == 0 {
+		create constraint trigger planted after insert on projects deferrable initially deferred for each row execute function planted();
+		create constraint trigger planted_behind_a_follow after insert on graph_tuples deferrable initially deferred
+			for each row when (new.kind = 'followed_by') execute function planted()`)
+	idle[followLink] = followTriggersThatPassOver(t, s)
+	starts := commitTimeTriggersThatStartAnother(t, s, idle)
+	if len(starts["projects.planted"]) == 0 {
 		t.Error("the check does not see a planted commit-time trigger whose function starts others through a second function")
+	}
+	if want := []string{"graph_tuples.planted_behind_a_follow"}; !slices.Equal(starts[followLink], want) {
+		t.Errorf("behind the link of a follow the check sees %v, want %v: the planted trigger alone fires for it", starts[followLink], want)
 	}
 }
 

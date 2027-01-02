@@ -238,7 +238,7 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := classes.keysOfRowFrom(name, false, true, false, false, cache)
+	keys, err := classes.keysOfRowFrom(name, afreshWithCopies{afresh{cache}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +309,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,
+		RowSecurityMilestoneEventsSQL,
 	} {
 		text, err := render()
 		if err != nil {

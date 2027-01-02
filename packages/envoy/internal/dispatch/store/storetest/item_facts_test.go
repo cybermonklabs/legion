@@ -116,7 +116,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		return nodes, facts
 	}
 	ended := func(t *testing.T, nodes []graphstore.Node, facts []graphstore.Tuple, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time) ([]graphstore.Node, []graphstore.Tuple) {
-		change := asks.Recorded(state, answer, resolution)
+		change := asks.Change{State: state, Answer: answer, Resolution: resolution}
 		change.Who, change.At, change.Event = who, at, graphstore.NoEvent
 		people, answers, err := asks.AnswerFacts(handID, change, nil, nil)
 		if err != nil {
@@ -398,42 +398,6 @@ func rowOfTheQuestion(t *testing.T, database *store.Store) string {
 		t.Fatalf("read the question: %v", err)
 	}
 	return row
-}
-
-func TestAHandWrittenRowSettledByHandHasTheFactsOfTheServer(t *testing.T) {
-	t.Parallel()
-	byHand, byServer := openHandWrittenQuestion(t), openHandWrittenQuestion(t)
-	first := model.AskAnswer{User: "Carol", Selected: []string{"Yes"}, Text: new("Now."), At: handEndedAt}
-	second := model.AskAnswer{User: "dave", Selected: []string{}, At: handEndedAt.Add(time.Hour)}
-	resolution := model.AskResolution{Kind: "resolved", Reason: "Settled.", Actor: handPerson, At: handEndedAt}
-	for _, step := range []struct {
-		state      string
-		answer     *model.AskAnswer
-		resolution *model.AskResolution
-	}{{asks.StateAnswered, &first, nil}, {asks.StateAnswered, &second, nil}, {asks.StateOpen, nil, nil}, {asks.StateResolved, nil, &resolution}} {
-		var answer, resolved any
-		if step.answer != nil {
-			answer = step.answer
-		}
-		if step.resolution != nil {
-			resolved = encoded(t, step.resolution)
-		}
-		facts.Settle(t, byHand.Pool, handID, step.state, answer, resolved)
-		change := asks.Recorded(step.state, step.answer, step.resolution)
-		change.Who, change.At = handPerson, handEndedAt
-		if err := pgx.BeginFunc(t.Context(), byServer.Pool, func(tx pgx.Tx) error {
-			_, err := asks.SettleAtOnce(t.Context(), tx, handID, change)
-			return err
-		}); err != nil {
-			t.Fatalf("the server settles the question as %s: %v", step.state, err)
-		}
-		if got, want := currentFacts(t, byHand), currentFacts(t, byServer); !slices.Equal(got, want) {
-			t.Errorf("settled by hand as %s the question has the facts\n%q, want those of the server\n%q", step.state, got, want)
-		}
-		if got, want := rowOfTheQuestion(t, byHand), rowOfTheQuestion(t, byServer); got != want {
-			t.Errorf("settled by hand as %s the row is %s, want that of the server %s", step.state, got, want)
-		}
-	}
 }
 
 func TestAHandWrittenRowChangedByHandIsAsIfInsertedSo(t *testing.T) {

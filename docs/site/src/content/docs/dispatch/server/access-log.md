@@ -83,7 +83,7 @@ It counts only the reads of the page that `limit` and `offset` choose, since the
 It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
 `unmatched` counts the reads that the request took no route for, and the line never holds their text.
 A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
-Each of these reads is a `GET`, so to count the `GET` calls of a route, add its lines with the method `GET` and without `member_of` to its counts in `member_routes`.
+Each of these reads is a `GET`, so to count the calls of a `GET` route, add its lines with the method `GET` or `HEAD` and without `member_of` to its counts in `member_routes`.
 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
@@ -311,9 +311,11 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
 | `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` at a past time, and `GET /api/v2/artifacts/{id}` at a past time with `include=text` or `include=blocks` and no `version=` | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}`, `GET /api/v2/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}` with `version=` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
+
+With `include=timeline`, `GET /api/v2/issues/{key}` declares a bound of 20 s again right before it reads the timeline, the last part of its answer.
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
 So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.

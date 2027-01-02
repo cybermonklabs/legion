@@ -4,12 +4,15 @@ package delivery_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -85,9 +88,15 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{roleHolder: row.holder}, map[string]string{servedRole: roleHolder})
+			broker := ciphertokentest.NewStubBroker(t)
 			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
 				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 			})
+			holder, token := testserver.NewBrokerCaller(t), "the-token-of-"+roleHolder
+			says, logins := apitest.LiveNamedToken(holder.Jkt), strings.Split(strings.Trim(row.logins, "{}"), ",")
+			says.Session, says.Person, says.Projects = roleHolder, "alice", logins[len(logins)-1:]
+			broker.Says(token, says)
 			testserver.SeedMember(t, rig.database, *api.ServerDepsForTest(rig.server), limited, "restricted", "TEST")
 			rig.exec(t, `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])`, roleHolder, row.logins)
 			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
@@ -100,7 +109,9 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 				if got := attemptOfPost(t, rig.database, post, 1); got != want {
 					t.Errorf("the attempt of the %s is %+v, want %+v", kind, got, want)
 				}
-				list := apitest.ReadDecoded[displaymodel.SessionAnswersResponse](t, rig.handler, "/api/v1/agents/"+roleHolder+"/answers")
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, holder.Presenting(t, http.MethodGet, "/api/v1/agents/"+roleHolder+"/answers", token, nil))
+				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "the holder reads its start list", response, http.StatusOK))
 				listed := slices.ContainsFunc(list.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == post.ID })
 				if taken := want.state == model.DeliveryStateSent; listed != taken {
 					t.Errorf("the holder's start list shows the %s %t, want %t", kind, listed, taken)
@@ -182,11 +193,12 @@ func TestTheCommentOnAnUndeliveredDeliveryNamesThePeopleBehindTheDelivery(t *tes
 func TestATaskNoticeNamesThePersonWhoseReportCausedIt(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
-	joiner := f.ReportJoin(t, f.Take(t, "join", f.Team), apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	join := f.Take(t, "join", f.Team)
+	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	owed, reviewer := f.Take(t, "owed", f.Team), f.Worker(t, "session-reviewer")
 	binding := f.ConfirmAt(t, owed, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	f.ConfirmAt(t, f.Workflow(t).CIFailures[0].Fix, joiner, apitest.TaskWorkflowHead)
+	f.ConfirmAt(t, f.TakeLegacyCIFix(t, "join", join), joiner, apitest.TaskWorkflowHead)
 	before := apitest.CountRows(t, f.Database, `select coalesce(max(id), 0) from events`)
 	f.ReportReview(t, owed, binding, reviewer, "fail")
 	var causes string

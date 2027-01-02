@@ -313,9 +313,13 @@ func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithIt
 // This is the one row that reads that wait: the stop rows reach the successor only after the
 // stopping pod has exited.
 //
-// Hold done until 600 ms after release: beyond the standby's 500 ms poll,
-// but within the former relay's 750 ms settle grace. Without the former-holder
-// wait, the successor restarts at the old ack floor while the reply is held.
+// The stopping relay's settle grace runs from its stop, the line "session relays follow the
+// receive-term election" with relaying false, and the release comes after that stop, as late as
+// the lease write takes. So the session answers done 600 ms after the stop, inside the 750 ms
+// grace however late the release comes, and the standby, which waits relayFormerSettle from an
+// acquisition after the release, has not begun pulling. Without the former-holder wait, the
+// successor restarts at the old ack floor while the reply is held, at most leaseStandbyPoll after
+// the release.
 func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce(t *testing.T) {
 	const sessionID = "ses_mp_relay_recvlost_grace_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
@@ -327,14 +331,15 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	}
 	pulled := make(chan time.Time, 1)
 	b.relay.pause("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer, 1, func() { pulled <- time.Now() })
+	mpRelayed(t, a, false, "stopped its session relays before its receive connection was cut")
 	t.Cleanup(a.relay.cutConnection(mpReceiveConnection(a.instance)))
-	var releasedLine string
-	mpEventually(t, mpHardBound, a.instance+" to release the lease for its lost receive connection", func() bool {
-		releasedLine = lineWith(a.Output.String(), `"msg":"listener lease released: the receive connection is down"`)
-		return releasedLine != ""
+	var stoppedLine string
+	mpEventually(t, mpHardBound, a.instance+" to stop its session relays for its lost receive connection", func() bool {
+		stoppedLine = lineWith(a.Output.String(), `"msg":"session relays follow the receive-term election"`, `"relaying":false`)
+		return stoppedLine != ""
 	})
-	released := mpLineTime(t, releasedLine)
-	answerBy := released.Add(600 * time.Millisecond)
+	stopped := mpLineTime(t, stoppedLine)
+	answerBy := stopped.Add(600 * time.Millisecond)
 	select {
 	case <-pulled:
 		t.Fatalf("%s began pulling %s while %s still held its reply", b.instance, sessionID, a.instance)
@@ -345,7 +350,13 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	}
 	answered := time.Now()
 	release()
-	t.Logf("the session answered done %s after %s's release", answered.Sub(released), a.instance)
+	var releasedLine string
+	mpEventually(t, mpHardBound, a.instance+" to release the lease for its lost receive connection", func() bool {
+		releasedLine = lineWith(a.Output.String(), `"msg":"listener lease released: the receive connection is down"`)
+		return releasedLine != ""
+	})
+	released := mpLineTime(t, releasedLine)
+	t.Logf("the session answered done %s after %s's relays stopped; the lease was released %s after the stop", answered.Sub(stopped), a.instance, released.Sub(stopped))
 	select {
 	case started := <-pulled:
 		if started.Before(answered) {

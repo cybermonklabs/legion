@@ -30,6 +30,13 @@ type StagingRun struct {
 	GroupRun
 	Branch string
 }
+
+type stagingPushListing struct {
+	staging uuid.UUID
+	n       int
+	runs    []StagingRun
+}
+
 type RunJob struct {
 	CheckRunID                        int64
 	Name, HeadSHA, Status, Conclusion string
@@ -448,9 +455,15 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	var runs []StagingRun
 	var completionErr error
-	if push.Run == 0 {
-		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
-	} else {
+	switch listed := cache.pushRuns; {
+	case push.Run == 0:
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent, push.Ref)
+		if completionErr == nil {
+			cache.pushRuns = &stagingPushListing{staging: s.ID, n: push.N, runs: runs}
+		}
+	case listed != nil && listed.staging == s.ID && listed.n == push.N:
+		runs = listed.runs
+	default:
 		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
 	}
 	var pushRun StagingRun
@@ -803,12 +816,10 @@ func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluat
 	}
 	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
 	if err == nil && main != base {
-		var now, then Commit
-		if now, err = reads.Commit(ctx, repo, main); err == nil {
-			if then, err = reads.Commit(ctx, repo, base); err == nil && now.Tree != then.Tree {
-				b.noticeStaleBase(repo, base, main)
-				return true
-			}
+		var same bool
+		if same, err = commitsShareTree(ctx, reads, repo, main, base); err == nil && !same {
+			b.noticeStaleBase(repo, base, main)
+			return true
 		}
 	}
 	if err != nil {
