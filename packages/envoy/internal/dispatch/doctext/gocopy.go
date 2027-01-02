@@ -59,6 +59,9 @@ func readPiece(piece Piece) Reading {
 		Blocks: read.Blocks, Starts: read.Starts, Open: read.Open, Links: read.Links, Refused: read.Refused,
 		Counts: Counts{Elements: read.Elements, Nodes: read.Nodes, Cells: read.Cells}, Source: read.Source,
 	}
+	for _, block := range read.Broken {
+		reading.Broken = append(reading.Broken, BrokenBlock(block))
+	}
 	if piece.WriteBack && read.Refused == nil && !lacksTypedID(read.Blocks) {
 		written := writeRun(Run{Blocks: read.Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
 		reading.Written = &written

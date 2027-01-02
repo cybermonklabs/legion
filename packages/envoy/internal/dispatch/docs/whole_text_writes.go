@@ -171,9 +171,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
+		var was *pmdoc.RenderedDocument
 		var currentMarkdown string
 		if err == nil {
-			var was *pmdoc.RenderedDocument
 			if was, err = before(); err == nil {
 				currentMarkdown = was.Markdown
 			}
@@ -198,7 +198,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err := working(); err != nil {
 			return err
 		}
-		upload, err := readUpload(pmdoc.ParseWritten, current, markdown)
+		upload, err := s.readUploadOver(ctx, was, current, markdown)
 		if err != nil {
 			return err
 		}

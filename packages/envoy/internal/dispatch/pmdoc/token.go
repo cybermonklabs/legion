@@ -56,6 +56,13 @@ func (ValidDocument) BlockTokenJSON(block *Node, blocks *[]TokenSpan) ([]byte, e
 	return encodeTokenJSON(block, blocks)
 }
 
+// BlockJSON is block with every attribute it holds, as the editor's schema takes it. block stands in
+// the document.
+func (ValidDocument) BlockJSON(block *Node) ([]byte, error) {
+	encoder := tokenEncoder{whole: true}
+	return encoder.node(nil, block)
+}
+
 // BlockTokenWriter answers a Node.WriteToken for blocks that stand in the document. It writes one
 // after another in one buffer, so that many small blocks cost no buffer each.
 func (ValidDocument) BlockTokenWriter() func(block *Node, out io.Writer) error {
@@ -135,6 +142,7 @@ func withoutChildren(n *Node) *Node {
 }
 
 type tokenEncoder struct {
+	whole      bool
 	out        io.Writer
 	blocks     *[]TokenSpan
 	entries    []attrEntry
@@ -270,6 +278,10 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
+	if e.whole {
+		e.entries = attrs.appendEntries(e.entries, nodeType, false)
+		return start
+	}
 	server := typedAttributesOf(nodeType)
 	e.entries = attrs.appendCoreEntries(e.entries, nodeType, tokenAttrsOnly, false)
 	e.filterEntries(start, func(entry attrEntry) bool {

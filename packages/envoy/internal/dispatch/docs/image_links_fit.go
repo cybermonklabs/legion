@@ -58,7 +58,13 @@ func (u uploadReading) withoutImageLinksWhereTooLarge(markdown, liveMarkdown str
 	if live != nil {
 		live, _ = pmdoc.WithoutImageLinks(live)
 	}
-	unlinked, err := readUpload(pmdoc.ParseWrittenWithoutImageLinks, live, markdown)
+	read := u.unlinked
+	if read == nil {
+		read = func(live *pmdoc.Node) (uploadReading, error) {
+			return readUpload(pmdoc.ParseWrittenWithoutImageLinks, live, markdown)
+		}
+	}
+	unlinked, err := read(live)
 	if err != nil {
 		return uploadReading{}, err
 	}

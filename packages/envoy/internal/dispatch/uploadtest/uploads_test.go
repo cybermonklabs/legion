@@ -68,11 +68,32 @@ func linesOf(text string) []string {
 
 func readWhole(live *pmdoc.Node, uploaded string) (*pmdoc.Node, string, error) {
 	tree, _, _, err := pmdoc.ParseWritten(uploaded, live)
+	if err == nil {
+		err = changedAskError(live, tree)
+	}
 	if err != nil {
 		return nil, "", err
 	}
 	document, err := pmdoc.Render(tree)
 	return tree, document, err
+}
+
+func changedAskError(live, tree *pmdoc.Node) error {
+	held := map[string]*pmdoc.Node{}
+	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			held[node.ID()] = node
+		}
+		return true
+	})
+	var broken error
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if ask := held[node.ID()]; broken == nil && pmdoc.TypeWaitsOnPerson(node.Type) && (ask == nil || !ask.Equal(node)) {
+			broken = pmdoc.AskWrittenContentError(node)
+		}
+		return broken == nil
+	})
+	return broken
 }
 
 func refusalOf(err error) string {
@@ -160,7 +181,11 @@ type part struct {
 func (s storedDocument) partsOf(lines []string) []part {
 	var parts []part
 	shift, before := 0, 0
+	moved := make([]int, len(s.lines)+1)
 	for _, op := range difflib.NewMatcher(s.lines, lines).GetOpCodes() {
+		for line := op.I1; op.Tag == 'e' && line < op.I2; line++ {
+			moved[line] = op.J1 - op.I1
+		}
 		if op.Tag == 'e' {
 			continue
 		}
@@ -175,7 +200,7 @@ func (s storedDocument) partsOf(lines []string) []part {
 		first, last = max(0, first-1), min(len(s.units), last+1)
 		before, shift = shift, op.J2-op.I2
 		if len(parts) == 0 || first > parts[len(parts)-1].last {
-			parts = append(parts, s.partFrom(first, before))
+			parts = append(parts, s.partFrom(first, before, moved))
 		}
 		p := &parts[len(parts)-1]
 		p.last, p.to, p.newTo = last, len(s.lines), len(lines)
@@ -187,14 +212,15 @@ func (s storedDocument) partsOf(lines []string) []part {
 	return parts
 }
 
-func (s storedDocument) partFrom(first, shift int) part {
+func (s storedDocument) partFrom(first, shift int, moved []int) part {
 	p := part{first: first}
 	if first > 0 {
 		p.from = s.units[first].from
 		p.newFrom = p.from + shift
 	}
 	if s.units[first].isLaterRow() {
-		p.tableHead = p.newFrom - s.units[first].row - 1
+		head := p.from - s.units[first].row - 1
+		p.tableHead = head + moved[head]
 	}
 	return p
 }

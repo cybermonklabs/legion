@@ -21,5 +21,5 @@ depends_on:
   dispatch-versions: build
   envoy: build
   envoy-listener: build
-paths: [packages/envoy/internal/dispatch/docs, packages/envoy/internal/dispatch/api/apitest/testserver_docs.go, packages/envoy/cmd/dispatch/boot_config_docs.go, packages/envoy/cmd/dispatch/settings_docs.go, packages/envoy/cmd/dispatch/settings_docs_test.go]
+paths: [packages/envoy/internal/dispatch/docs, packages/envoy/internal/dispatch/docupload, packages/envoy/internal/dispatch/api/apitest/testserver_docs.go, packages/envoy/cmd/dispatch/boot_config_docs.go, packages/envoy/cmd/dispatch/settings_docs.go, packages/envoy/cmd/dispatch/settings_docs_test.go]
 ---
