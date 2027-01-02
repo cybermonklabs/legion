@@ -424,6 +424,7 @@ go_library(
         "whole_text_row_rollout.go",
         "workflow_generated_roles.go",
         "workflow_historical_defect_boundary.go",
+        "workflow_joined_input_rig.go",
         "workflow_open_round_regression.go",
         "workflow_people.go",
         "workflow_report_refusal_replay.go",

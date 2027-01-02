@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestUnplannedIssueOffersOneStablePlanTask(t *testing.T) {
@@ -1112,24 +1114,31 @@ func TestATakeForAnAbsentTeamIssueRefusesItsOtherInputsFirst(t *testing.T) {
 	}
 }
 
-func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
+func TestATakeIsJudgedByTheTeamIssueCreatedWhileItWaited(t *testing.T) {
 	t.Parallel()
-	source, taker, _, _ := testserver.ManualOutsideTask(t)
-	project, revision := core.LegionProjectOfForTest(taker.Issue.Key), source.Revision(t, "work")
 	for _, test := range []struct {
 		name      string
 		holdsPlan bool
+		stale     int64
 		changed   map[string]any
+		stops     bool
+		status    int
+		refused   string
+		attempts  int64
 	}{
-		{"the team holds its plan", true, nil},
-		{"the team holds no plan", false, nil},
-		{"the team holds no plan and the source revision is stale", false, map[string]any{"readiness_revision": revision + 1}},
-		{"the team holds no plan and names a held attempt", false, map[string]any{"held_attempt": uuid.NewString()}},
+		{name: "the team holds its plan", holdsPlan: true, stops: true, status: http.StatusOK, attempts: 2},
+		{name: "the team holds no plan", stops: true, status: http.StatusOK, attempts: 2},
+		{name: "the team holds no plan and the source revision is stale", stale: 1, stops: true, status: http.StatusConflict, refused: "RUN_REPORT_CONFLICT"},
+		{name: "the team holds no plan and names a held attempt", changed: map[string]any{"held_attempt": uuid.NewString()},
+			status: http.StatusConflict, refused: "RUN_REPORT_CONFLICT"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			source, taker, _, _ := testserver.ManualOutsideTask(t)
+			project, revision := core.LegionProjectOfForTest(taker.Issue.Key), source.Revision(t, "work")
 			team, unborn := uuid.NewString(), apitest.NextIssueKey(t, source.Database, project)
 			take := source.RequestFor(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
-				apitest.WithFields(apitest.OutsideTaskTakeBody(unborn, team, revision, "acme/source", "implementer"), test.changed))
+				apitest.WithFields(apitest.OutsideTaskTakeBody(unborn, team, revision+test.stale, "acme/source", "implementer"), test.changed))
 			handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(source.Served)))
 			hold := apitest.HoldKeyOwner(t, source.Database, source.Issue.Key)
 			defer hold.Release()
@@ -1149,16 +1158,35 @@ func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
 			} else {
 				testserver.ActivateTaskTeamIssue(t, rig)
 			}
-			slot := lockstep.HoldRow(t, source.Database, &lockstep.Hold{Name: "the team's plan slot"},
+			slots := lockstep.HoldRow(t, source.Database, &lockstep.Hold{Name: "the team's plan slot and the task's slot"},
 				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)
 				on conflict (issue_key, task_key) do update set task_id = excluded.task_id`, born.Key, workflowstore.PlanningTaskKey)
-			defer slot.Release()
-			hold.Release()
-			refused, answeredUnqueued := storetest.WaitForQueuedBehind(t, slot.Tx, pid, answered)
-			if !answeredUnqueued {
-				t.Fatalf("the take queued behind %s without the owner lock of the team's issue", slot.Name)
+			defer slots.Release()
+			if tag, err := slots.Tx.Exec(t.Context(), `select from workflow_task_slots where issue_key = $1 and task_id = 'work' for update`, source.Issue.Key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("hold the task's slot: %v, %d rows", err, tag.RowsAffected())
 			}
-			apitest.RequireRefused(t, refused, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+			hold.Release()
+			answer, answeredAtOnce := storetest.WaitForQueuedBehind(t, slots.Tx, pid, answered)
+			if answeredAtOnce == test.stops {
+				t.Errorf("the take answered without a write to a slot = %t, want %t", answeredAtOnce, !test.stops)
+			}
+			if !answeredAtOnce {
+				if locks := apitest.CountRows(t, source.Database, `select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted and objsubid = 2
+					and classid = ($2::bigint & 4294967295)::oid and objid = (hashtext($3)::bigint & 4294967295)::oid`,
+					pid(), store.OwnerLockNamespace, store.IssueOwner(born.Key).LockKey()); locks != 1 {
+					t.Errorf("the take queued behind %s without the owner lock of the team's issue", slots.Name)
+				}
+				slots.Release()
+				answer = testwait.Receive(t, "the take to answer", answered)
+			}
+			if test.refused != "" {
+				apitest.RequireRefused(t, answer, test.status, test.refused)
+			} else if answer.Code != test.status {
+				t.Errorf("the take: status=%d body=%s, want %d", answer.Code, answer.Body, test.status)
+			}
+			if held := apitest.CountRows(t, source.Database, `select count(*) from workflow_task_attempts where issue_key = any($1)`, []string{source.Issue.Key, born.Key}); held != test.attempts {
+				t.Errorf("the task and the team's plan have %d attempts, want %d", held, test.attempts)
+			}
 		})
 	}
 }
