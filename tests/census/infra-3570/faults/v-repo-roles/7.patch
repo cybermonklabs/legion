@@ -1,0 +1,11 @@
+Fault: The repository role file's text is dropped from the composed prompt that reaches the agent
+Expect: the file's text is at -1 of the prompt and its addressing at [0-9]+, want the text after the role text
+diff --git a/packages/daemon/internal/runtime/systemprompt.go b/packages/daemon/internal/runtime/systemprompt.go
+index 785154fb1e2..adf22018e68 100644
+--- a/packages/daemon/internal/runtime/systemprompt.go
++++ b/packages/daemon/internal/runtime/systemprompt.go
+@@ -59,3 +59,3 @@ func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm,
+ 	fragments := []string{strings.TrimRight(role.String(), "\n")}
+-	if strings.TrimSpace(parts.RepositoryRole) != "" {
++	if false && strings.TrimSpace(parts.RepositoryRole) != "" {
+ 		fragments = append(fragments, RepositoryRolePreamble+"\n\n"+strings.TrimRight(parts.RepositoryRole, "\n"))
