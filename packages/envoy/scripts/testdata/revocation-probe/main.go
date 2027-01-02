@@ -145,7 +145,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "revocation-probe: airlock mode requires --watch-interval, the broker's watch interval")
 		return 2
 	}
-	if checkScheduled[o.scalarCycle] == 0 {
+	if !slices.Contains(checkCycles, o.scalarCycle) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --scalar-cycle %s is neither 8s nor 6s\n", o.scalarCycle)
 		return 2
 	}

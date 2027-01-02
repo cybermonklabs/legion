@@ -6,9 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -26,8 +26,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -282,8 +283,10 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 		name          string
 		expired       bool
 		afterShutdown bool
+		conflict      bool
 	}{
 		{name: "before cutoff"},
+		{name: "before cutoff, after a conflict", conflict: true},
 		{name: "at cutoff", expired: true},
 		{name: "after shutdown", afterShutdown: true},
 	} {
@@ -310,12 +313,19 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			defer shutdown()
 			fake := clocktest.New(time.Now())
 			logs := &logtest.Buffer{}
+			if row.conflict {
+				apitest.ExpectConflict(t)
+			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				AgentStream: source, Clock: fake, EnvoyURL: withdrawalListenerURL(t), Lifetime: lifetime,
 				Logger: slog.New(slog.NewJSONHandler(logs, nil)),
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			fake.Set(apitest.DatabaseClock(t, database))
+			if row.conflict {
+				(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration { return 0 }
+				plantWithdrawalConflicts(t, database, 1)
+			}
 			input := conversations.AgentInterruptInputForTest{TurnID: turn}
 			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, input, "alice")
 			key := uuid.NewString()
@@ -414,72 +424,6 @@ func expectStopLog(t *testing.T, line string, fields map[string]any) {
 	}
 }
 
-func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
-	t.Parallel()
-	const currentTurn = "running"
-	uri, dispatch, seeds := agentstreamtest.Hub(t, apitest.InterruptTestSession)
-	agentstreamtest.StandIn(t, uri, seeds[apitest.InterruptTestSession], apitest.InterruptTestSession, currentTurn)
-	source := agentstream.NewNATS(dispatch)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-
-	expectTurn := func(phase string, frame []byte, seq int, turnID string) {
-		t.Helper()
-		want := map[string]any{
-			"v": float64(1), "kind": "turn", "seq": float64(seq),
-			"running": turnID != "", "stoppable": true,
-		}
-		if turnID != "" {
-			want["turnId"] = turnID
-		}
-		var got map[string]any
-		if err := json.Unmarshal(frame, &got); err != nil || !maps.Equal(got, want) {
-			t.Fatalf("%s turn frame = %s (%v), want %v", phase, frame, err, want)
-		}
-	}
-	expectReplay := func(phase string, seq int, turnID string) {
-		t.Helper()
-		ctx := testwait.Context(t)
-		frame, err := source.Replay(ctx, apitest.InterruptTestSession)
-		if err != nil {
-			t.Fatalf("%s replay: %v", phase, err)
-		}
-		var replay struct {
-			Version   int               `json:"v"`
-			SessionID string            `json:"session_id"`
-			Frames    []json.RawMessage `json:"frames"`
-		}
-		if err := json.Unmarshal(frame, &replay); err != nil || replay.Version != 1 ||
-			replay.SessionID != apitest.InterruptTestSession || len(replay.Frames) != 1 {
-			t.Fatalf("%s replay = %s (%v), want a v1 replay for %s with one frame", phase, frame, err, apitest.InterruptTestSession)
-		}
-		expectTurn(phase, replay.Frames[0], seq, turnID)
-	}
-
-	live := make(chan agentstream.Frame, 1)
-	unsubscribe, err := source.Subscribe(apitest.InterruptTestSession, func(frame agentstream.Frame) {
-		select {
-		case live <- frame:
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
-	if err := source.Watch(apitest.InterruptTestSession); err != nil {
-		t.Fatal(err)
-	}
-	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
-	expectTurn("live", frame, 1, currentTurn)
-
-	expectReplay("before Stop", 2, currentTurn)
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
-	expectReplay("after stale Stop", 3, currentTurn)
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, currentTurn), currentTurn, agentstream.Stopped, []string{}, "")
-	expectReplay("after successful Stop", 4, "")
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, currentTurn), currentTurn, agentstream.NothingToStop, nil, "")
-}
-
 type withdrawalEventRow struct {
 	ID           int64
 	Payload      model.MessageWithdrawnEventPayload
@@ -495,7 +439,7 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id, payload, actor, issue_key, seq, notify, published_at, published_destinations
-		from events where type = 'message.withdrawn' order by id
+		from event_delivery where type = 'message.withdrawn' order by id
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -1488,4 +1432,147 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 			t.Fatalf("Stop answered before its deadline during shutdown = %q, %v; want the session's answer %s", got.frame, got.err, stopped)
 		}
 	})
+}
+
+func plantWithdrawalConflicts(t *testing.T, database *store.Store, conflicts int) {
+	t.Helper()
+	apitest.SeedExec(t, database, "end the first records of a withdrawal in a conflict", fmt.Sprintf(`
+		create sequence withdrawal_runs;
+		create function meet_another_write() returns trigger language plpgsql security definer as $$
+		begin
+			if nextval('withdrawal_runs') <= %d then
+				raise exception 'planted conflict' using errcode = '40001';
+			end if;
+			return new;
+		end $$;
+		create trigger meet_another_write before update of withdrawn_at on message_deliveries
+		for each row execute function meet_another_write()`, conflicts))
+}
+
+var stopUnderAnInvocation = map[string]string{
+	contracts.DispatchInvocationIDHeader: "conflicting-stop", contracts.DispatchInvocationDigestHeader: strings.Repeat("a", 64),
+	contracts.IdempotencyKeyHeader: "stop",
+}
+
+func stopWith(t *testing.T, handler http.Handler, version string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	const retried, conflicted = "envoy_dispatch_write_attempts_retried_total", "envoy_dispatch_write_conflicts_total"
+	for _, form := range []struct {
+		name, version string
+		headers       map[string]string
+		keepsPoint    int64
+	}{
+		{"without a key", "v1", nil, 0},
+		{"with a key", "v2", map[string]string{contracts.IdempotencyKeyHeader: "stop"}, 0},
+		{"under an invocation", "v2", stopUnderAnInvocation, 1},
+	} {
+		for _, record := range []struct {
+			name                             string
+			conflicts, status                int
+			runs, withdrawals, endedConflict int64
+		}{
+			{"one conflict", 1, http.StatusOK, 2, 1, 0},
+			{"a conflict in each run", 3, http.StatusInternalServerError, 3, 0, 1},
+		} {
+			t.Run(form.name+"/"+record.name, func(t *testing.T) {
+				t.Parallel()
+				apitest.ExpectConflict(t)
+				stream, registry := agentstream.NewMemory(), metrics.New()
+				handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+					TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t), Metrics: registry,
+				})
+				apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+				plantWithdrawalConflicts(t, database, record.conflicts)
+				requireRecorded := func(when string, withdrawals int64) {
+					t.Helper()
+					marked := apitest.CountRows(t, database, `select count(*) from message_deliveries where withdrawn_at is not null`)
+					if events := withdrawalEvents(t, database); marked != withdrawals || int64(len(events)) != withdrawals {
+						t.Errorf("%s, %d messages are withdrawn and the events are %+v, want %d of each", when, marked, events, withdrawals)
+					}
+				}
+				response := stopWith(t, handler, form.version, form.headers)
+				if response.Code != record.status {
+					t.Fatalf("the stop answered %d %s, want %d", response.Code, response.Body.String(), record.status)
+				}
+				if runs := apitest.CountRows(t, database, `select last_value from withdrawal_runs`); runs != record.runs {
+					t.Errorf("the withdrawal was written in %d runs, want %d", runs, record.runs)
+				}
+				if attempts := testserver.AttemptsOf(t, handler, http.MethodPost, "/api/"+form.version+apitest.InterruptTestPath); len(attempts) != 1 {
+					t.Errorf("the stop ran %+v, want one attempt", attempts)
+				}
+				if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+					t.Errorf("the session was asked to stop %v, want once", sent)
+				}
+				requireRecorded("after the stop", record.withdrawals)
+				counted := string(registry.Text(retried, conflicted))
+				for name, want := range map[string]int64{retried: record.runs - 1, conflicted: record.endedConflict} {
+					if sample := fmt.Sprintf("%s{route=%q} %d\n", name, "POST /api/"+form.version+"/agents/{session_id}/interrupts", want); !strings.Contains(counted, sample) {
+						t.Errorf("the counters lack %q: %s", sample, counted)
+					}
+				}
+				if form.headers == nil {
+					return
+				}
+				refused := record.status != http.StatusOK
+				keeps, sent := int64(0), []string{"turn"}
+				if refused {
+					keeps, sent = form.keepsPoint, []string{"turn", "turn"}
+				}
+				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where recovery ? 'outside'`); kept != keeps {
+					t.Errorf("%d keys keep the point outside the database, want %d", kept, keeps)
+				}
+				repeat := stopWith(t, handler, form.version, form.headers)
+				if repeat.Code != http.StatusOK || apitest.Replayed(repeat) == refused {
+					t.Errorf("the repeat answered %d %s, replayed %t, want 200, replayed %t", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), !refused)
+				}
+				if again := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(again, sent) {
+					t.Errorf("after the repeat the session was asked to stop %v, want %v", again, sent)
+				}
+				requireRecorded("after the repeat", 1)
+			})
+		}
+	}
+}
+
+func TestAConflictBeforeAStopIsSentRunsItsRequestAgain(t *testing.T) {
+	t.Parallel()
+	apitest.ExpectConflict(t)
+	stream := agentstream.NewMemory()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t),
+	})
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+	apitest.SeedExec(t, database, "end the first store of a point outside the database in a conflict", `
+		create sequence outside_points;
+		create function meet_another_key() returns trigger language plpgsql security definer as $$
+		begin
+			if nextval('outside_points') = 1 then
+				raise exception 'planted conflict' using errcode = '40001';
+			end if;
+			return new;
+		end $$;
+		create trigger meet_another_key before update of recovery on request_keys
+		for each row when (new.recovery ? 'outside') execute function meet_another_key()`)
+	response := stopWith(t, handler, "v2", stopUnderAnInvocation)
+	attempts := testserver.AttemptsOf(t, handler, http.MethodPost, "/api/v2"+apitest.InterruptTestPath)
+	if response.Code != http.StatusOK || len(attempts) != 2 {
+		t.Fatalf("the stop answered %d %s after %+v, want 200 after two attempts", response.Code, response.Body.String(), attempts)
+	}
+	if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+		t.Errorf("the session was asked to stop %v, want once", sent)
+	}
+	if events := withdrawalEvents(t, database); len(events) != 1 {
+		t.Errorf("the stop recorded the events %+v, want one", events)
+	}
 }

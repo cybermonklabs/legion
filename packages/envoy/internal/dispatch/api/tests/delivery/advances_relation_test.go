@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -115,7 +115,7 @@ func TestAdvancesRelation(t *testing.T) {
 	}
 
 	goneID := apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-it-later", "title": "Ship it later"}, "alice").ID
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete the priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	twentyOne := make([]string, 0, contracts.MaxIssueAdvances+1)
@@ -181,11 +181,11 @@ func TestAdvancesRelation(t *testing.T) {
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
 			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Repo, child.Repo) || !apiMoveCore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
+	if !apicore.StringPointersEqualForTest(written.Repo, child.Repo) || !apicore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",
 			written.Repo, written.ResolvedRepo, child.Repo, child.ResolvedRepo)
 	}

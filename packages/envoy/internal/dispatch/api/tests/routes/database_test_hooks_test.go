@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -149,9 +149,10 @@ func TestForgetRecordsTheSessionOwnerAgain(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	ctx := t.Context()
 	caller := ciphertoken.Caller{Session: "ses_forget", Person: "alice@example.com"}
+	presented := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/whoami", nil)
 	record := func() {
 		t.Helper()
-		if err := core.ServerRecordSessionTokenForTest(served.Server, ctx, caller); err != nil {
+		if err := core.ServerRecordSessionTokenForTest(served.Server, presented, caller); err != nil {
 			t.Fatal(err)
 		}
 	}

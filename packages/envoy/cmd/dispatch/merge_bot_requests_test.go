@@ -1,0 +1,401 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	requestsRepo      = "acme/requests"
+	requestsHead      = "3131313131313131313131313131313131313131"
+	requestsGroup     = "2121212121212121212121212121212121212121"
+	requestsStaged    = "5151515151515151515151515151515151515151"
+	requestsStagingID = "019404f0-0000-7000-8000-000000000151"
+	requestsRef       = "automation/merge-bot/" + requestsStagingID + "/1"
+	requestsPasses    = 3
+	requestsPerms     = `{"actions":"read","checks":"read","contents":"read","metadata":"read","pull_requests":"read"}`
+)
+
+type passCount struct{ total, charged, listings, attempts, jobs int }
+
+func mainPass(total, charged, listings, attempts int) passCount {
+	return passCount{total: total, charged: charged, listings: listings, attempts: attempts}
+}
+
+var mainPassCounts = map[string][requestsPasses]passCount{
+	"window/stored":           {mainPass(4, 4, 1, 0), mainPass(1, 0, 1, 0), mainPass(1, 0, 1, 0)},
+	"window/store_lacks_run":  {mainPass(4, 4, 1, 0), mainPass(1, 0, 1, 0), mainPass(1, 0, 1, 0)},
+	"outcome/stored":          {mainPass(4, 4, 1, 1), mainPass(1, 0, 1, 0), mainPass(1, 0, 1, 0)},
+	"outcome/store_lacks_run": {mainPass(4, 4, 1, 1), mainPass(1, 0, 1, 0), mainPass(1, 0, 1, 0)},
+	"staging/stored":          {mainPass(5, 5, 1, 0), mainPass(3, 0, 1, 0), mainPass(3, 0, 1, 0)},
+	"staging/store_lacks_run": {mainPass(5, 5, 1, 0), mainPass(3, 0, 1, 0), mainPass(3, 0, 1, 0)},
+}
+
+type plant int
+
+const (
+	plantNone plant = iota
+	plantFresh
+	plantNotModified
+)
+
+type requestsGitHub struct {
+	t       *testing.T
+	mu      sync.Mutex
+	count   passCount
+	plant   plant
+	planted bool
+}
+
+func (f *requestsGitHub) answer(r *http.Request) (int, string) {
+	const actions = "/repos/" + requestsRepo + "/actions/"
+	path, query := r.URL.Path, r.URL.Query()
+	switch {
+	case r.Method == http.MethodGet && (path == "/repos/"+requestsRepo+"/installation" || path == "/app/installations/1"):
+		return http.StatusOK, `{"id":1,"permissions":` + requestsPerms + `}`
+	case r.Method == http.MethodPost && path == "/app/installations/1/access_tokens":
+		return http.StatusCreated, fmt.Sprintf(`{"token":"ghs_requests","expires_at":%q,"permissions":%s}`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339), requestsPerms)
+	case r.Method == http.MethodGet && path == "/app":
+		return http.StatusOK, `{"id":42,"slug":"merge-bot-requests"}`
+	case r.Method == http.MethodGet && path == actions+"workflows/ci.yaml/runs":
+		var run string
+		switch query.Get("event") + " " + query.Get("head_sha") {
+		case "pull_request " + requestsHead:
+			run = `{"id":31,"run_attempt":1,"head_sha":"` + requestsHead + `","event":"pull_request","path":".github/workflows/ci.yaml","head_branch":"feature",` +
+				`"status":"completed","conclusion":"success","created_at":"2026-12-07T09:00:00Z","run_started_at":"2026-12-07T09:00:00Z","updated_at":"2026-12-07T09:30:00Z"}`
+		case "merge_group " + requestsGroup:
+			run = `{"id":21,"run_attempt":2,"head_sha":"` + requestsGroup + `","event":"merge_group","path":".github/workflows/ci.yaml",` +
+				`"status":"completed","conclusion":"success","created_at":"2026-12-07T09:00:00Z","run_started_at":"2026-12-07T09:20:00Z","updated_at":"2026-12-07T09:30:00Z"}`
+		case "push " + requestsStaged:
+			run = `{"id":501,"run_attempt":1,"head_sha":"` + requestsStaged + `","event":"push","path":".github/workflows/ci.yaml","head_branch":"` + requestsRef + `",` +
+				`"status":"in_progress","created_at":"2026-12-07T09:00:00Z","run_started_at":"2026-12-07T09:00:00Z","updated_at":"2026-12-07T09:05:00Z","actor":{"login":"merge-bot-requests[bot]"}}`
+		default:
+			return http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
+		}
+		return http.StatusOK, `{"total_count":1,"workflow_runs":[` + run + `]}`
+	case r.Method == http.MethodGet && path == actions+"runs/21/attempts/1":
+		return http.StatusOK, `{"id":21,"run_attempt":1,"head_sha":"` + requestsGroup + `","event":"merge_group","status":"completed","conclusion":"failure","updated_at":"2026-12-07T09:10:00Z"}`
+	case r.Method == http.MethodGet && path == actions+"runs/31/attempts/1/jobs":
+		return http.StatusOK, `{"total_count":1,"jobs":[{"name":"` + mergebot.CICheck + `","head_sha":"` + requestsHead + `","run_attempt":1,"status":"completed","conclusion":"success",` +
+			`"check_run_url":"https://api.github.com/repos/acme/requests/check-runs/3101","steps":[{"name":"Set up job","status":"completed","conclusion":"success"}]}]}`
+	case r.Method == http.MethodGet && path == actions+"runs/501/attempts/1/jobs":
+		return http.StatusOK, `{"total_count":1,"jobs":[{"name":"shard","head_sha":"` + requestsStaged + `","run_attempt":1,"status":"in_progress",` +
+			`"check_run_url":"https://api.github.com/repos/acme/requests/check-runs/5011","steps":[]}]}`
+	}
+	f.t.Logf("the fake GitHub answers 404 to %s %s", r.Method, r.URL)
+	return http.StatusNotFound, `{"message":"Not Found"}`
+}
+
+func (f *requestsGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	status, body := f.answer(r)
+	notModified := false
+	if r.Method == http.MethodGet && status == http.StatusOK {
+		digest := sha256.Sum256([]byte(body))
+		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+		w.Header().Set("ETag", etag)
+		notModified = r.Header.Get("If-None-Match") == etag
+	}
+	f.mu.Lock()
+	f.count.total++
+	if !notModified {
+		f.count.charged++
+	}
+	if strings.HasSuffix(r.URL.Path, "/actions/workflows/ci.yaml/runs") {
+		f.count.listings++
+	}
+	if strings.HasSuffix(r.URL.Path, "/jobs") {
+		f.count.jobs++
+	}
+	if strings.Contains(r.URL.Path, "/attempts/") && !strings.HasSuffix(r.URL.Path, "/jobs") {
+		f.count.attempts++
+	}
+	f.mu.Unlock()
+	if notModified {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = fmt.Fprint(w, body)
+}
+
+func (f *requestsGitHub) startPass(planting plant) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count, f.plant, f.planted = passCount{}, planting, false
+}
+
+func (f *requestsGitHub) endPass() passCount {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.count
+}
+
+func (f *requestsGitHub) takePlant(r *http.Request) plant {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	listing := strings.HasSuffix(r.URL.Path, "/actions/workflows/ci.yaml/runs")
+	if f.planted || r.Method != http.MethodGet || f.plant == plantNone || f.plant == plantNotModified && !listing {
+		return plantNone
+	}
+	f.planted = true
+	return f.plant
+}
+
+type plantingTransport struct {
+	base http.RoundTripper
+	fake *requestsGitHub
+}
+
+func (p plantingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := p.base.RoundTrip(r)
+	if err != nil {
+		return response, err
+	}
+	again := r.Clone(r.Context())
+	switch p.fake.takePlant(r) {
+	case plantNone:
+		return response, nil
+	case plantFresh:
+		again.Header.Del("If-None-Match")
+	case plantNotModified:
+		again.Header.Set("If-None-Match", response.Header.Get("ETag"))
+	}
+	if extra, err := p.base.RoundTrip(again); err == nil {
+		_, _ = io.Copy(io.Discard, extra.Body)
+		_ = extra.Body.Close()
+	}
+	return response, nil
+}
+
+func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCount {
+	t.Helper()
+	stored, serving := record != "store_lacks_run", record != "lane_not_serving"
+	database := storetest.Open(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("seed: %v\n%s", err, sql)
+		}
+	}
+	storeRun := func(run int64, attempt int, sha, event, branch, status, conclusion string) {
+		t.Helper()
+		exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch, status, conclusion,
+			run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values ($1::bigint, $2::int, $1::bigint + 1000, $3, $4, '.github/workflows/ci.yaml', $5, $6, $7, $8, now() - interval '10 minutes',
+			now() - interval '5 minutes', now(), now(), now(), now(), 1, 1, 'requests')`, run, attempt, requestsRepo, sha, event, branch, status, conclusion)
+	}
+	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+		values (1, 'activate', 'requests', 'test', now() - interval '1 day', 1, 0, 'lane-control:1:requests', '{}', $1::boolean,
+		case when $1::boolean then now() - interval '1 hour' end)`, serving)
+
+	fake := &requestsGitHub{t: t}
+	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
+	own := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(own.CloseIdleConnections)
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.requests", PEM: pem}, server.URL,
+		githubapp.WithHTTPClient(&http.Client{Transport: plantingTransport{base: own, fake: fake}}))
+	if err != nil || client == nil {
+		t.Fatalf("the App client: %v", err)
+	}
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the request harness serves no conflict worker", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(refusing.Close)
+	mode := mergebot.ModePrint
+	if kind == "staging" {
+		mode = mergebot.ModeStage
+	}
+	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{requestsRepo: mode}, MergeBotGroupSizes: mergebot.GroupSizes{requestsRepo: 4}},
+		database.Pool, client, core.Deps{Store: database}, conflicts.NewClient(refusing.URL, nil), mergeBotWriter{}, nil)
+
+	var pass func()
+	switch kind {
+	case "window":
+		if stored {
+			storeRun(31, 1, requestsHead, "pull_request", "feature", "completed", "success")
+		}
+		pass = func() {
+			if fact := bot.OwnCI(t.Context(), requestsRepo, 7, requestsHead, "main"); fact.State != mergebot.OwnCIPassed || fact.Run != 31 {
+				t.Errorf("the own-CI read answered %+v, want run 31 passed", fact)
+			}
+		}
+	case "outcome":
+		if stored {
+			storeRun(21, 1, requestsGroup, "merge_group", "gh-readonly-queue/main/pr-7", "completed", "failure")
+			storeRun(21, 2, requestsGroup, "merge_group", "gh-readonly-queue/main/pr-7", "completed", "success")
+		}
+		pass = func() {
+			if runs, err := bot.GitHub.MergeGroupRuns(t.Context(), requestsRepo, requestsGroup); err != nil || len(runs) != 2 {
+				t.Errorf("the merge group's runs read %+v, %v; want both attempts of run 21", runs, err)
+			}
+		}
+	case "staging":
+		id := uuid.MustParse(requestsStagingID)
+		stagings := mergebotstore.New(database.Pool)
+		if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: requestsRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
+			Members: []mergebot.Member{{Number: 7, Head: requestsHead}}}, nil); err != nil || !ok {
+			t.Fatalf("seed the staging: %t, %v", ok, err)
+		}
+		if ok, err := stagings.RecordStagingBuild(t.Context(), requestsRepo, id, requestsStaged, strings.Repeat("b", 40), []string{requestsStaged}); err != nil || !ok {
+			t.Fatalf("seed the staging's build: %t, %v", ok, err)
+		}
+		exec(`insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run) values ($1, $2, 1, $3, 'first', now(), 501)`,
+			requestsRepo, requestsStagingID, requestsRef)
+		if stored {
+			storeRun(501, 1, requestsStaged, "push", requestsRef, "in_progress", "")
+		}
+		pass = func() {
+			exec(`delete from merge_bot_outcome_claims`)
+			exec(`delete from merge_bot_staging_claims`)
+			bot.OnPass(t.Context(), requestsRepo)
+			bot.Step(t.Context())
+		}
+	}
+	counts := make([]passCount, requestsPasses)
+	for i := range counts {
+		fake.startPass(planting)
+		pass()
+		counts[i] = fake.endPass()
+	}
+	if kind == "staging" {
+		var running bool
+		if err := database.Pool.QueryRow(t.Context(), `select ended_at is null from merge_bot_stagings where repo = $1 and id = $2`,
+			requestsRepo, requestsStagingID).Scan(&running); err != nil || !running {
+			t.Errorf("the staging of the running push run ended (running %t, %v), want it still waiting on run 501", running, err)
+		}
+	}
+	return counts
+}
+
+func exceeded(c, bound passCount) []string {
+	var over []string
+	for _, counter := range []struct {
+		name      string
+		got, most int
+	}{{"total", c.total, bound.total}, {"charged", c.charged, bound.charged}, {"listings", c.listings, bound.listings}} {
+		if counter.got > counter.most {
+			over = append(over, counter.name)
+		}
+	}
+	return over
+}
+
+func overBound(counts []passCount, bound []passCount) []string {
+	var over []string
+	for i, c := range counts {
+		b := bound[i]
+		if names := exceeded(c, b); len(names) > 0 {
+			over = append(over, fmt.Sprintf("pass %d sent total %d, charged %d, listings %d; the bound is %d, %d, %d (over: %s)",
+				i+1, c.total, c.charged, c.listings, b.total, b.charged, b.listings, strings.Join(names, ", ")))
+		}
+	}
+	return over
+}
+
+func logPassCounts(t *testing.T, name string, counts []passCount) {
+	t.Helper()
+	for i, c := range counts {
+		t.Logf("%s pass %d: total %d, charged %d, listings %d, attempt reads %d, jobs reads %d", name, i+1, c.total, c.charged, c.listings, c.attempts, c.jobs)
+	}
+}
+
+// Bot.OwnCI, Bot.GitHub.MergeGroupRuns, and Bot.OnPass followed by Bot.Step on an in-flight
+// staging whose push run is bound and running send no more GitHub requests per pass than main
+// does, against a fake GitHub that answers 304 to a matching If-None-Match. Where the CI record
+// holds the runs whole and the CI lane serves (stored) they list no runs and read no attempt. Where
+// the record holds none (store_lacks_run), or holds them while the lane is active and not serving
+// (lane_not_serving), each pass lists the runs once; lane_not_serving is bounded by main's
+// store_lacks_run counts, since main never reads the record, so the rows it holds cannot change
+// main's requests. Each Step pass reads the run's jobs, so a Step that does nothing fails. A case
+// with no recorded main count fails. Two planted controls check the bound: a pass that sends its
+// first request again without If-None-Match (planted_excess) is over it, and a pass that sends one
+// runs listing again with the ETag GitHub answered (planted_not_modified) is over it in total and
+// listings alone, its charged count unchanged.
+func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"window", "outcome", "staging"} {
+		for _, record := range []string{"stored", "store_lacks_run", "lane_not_serving"} {
+			name := kind + "/" + record
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				counts := runRequestsCase(t, kind, record, plantNone)
+				logPassCounts(t, name, counts)
+				for i, c := range counts {
+					if record == "stored" && (c.listings != 0 || c.attempts != 0) {
+						t.Errorf("%s pass %d listed runs %d times and read %d attempts, want neither from a whole CI record", name, i+1, c.listings, c.attempts)
+					}
+					if record != "stored" && c.listings != 1 {
+						t.Errorf("%s pass %d listed runs %d times, want once where the CI record may lack the run", name, i+1, c.listings)
+					}
+					if kind == "staging" && c.jobs == 0 {
+						t.Errorf("%s pass %d read no jobs, want the bound run's jobs read", name, i+1)
+					}
+				}
+				bound := name
+				if record == "lane_not_serving" {
+					bound = kind + "/store_lacks_run"
+				}
+				measured, recorded := mainPassCounts[bound]
+				if !recorded {
+					t.Errorf("%s: no count of main's is recorded", bound)
+					return
+				}
+				for _, over := range overBound(counts, measured[:]) {
+					t.Errorf("%s sends more than main's %s: %s", name, bound, over)
+				}
+			})
+		}
+	}
+	const planted = "window/store_lacks_run"
+	t.Run("planted_excess", func(t *testing.T) {
+		t.Parallel()
+		bound, recorded := mainPassCounts[planted]
+		if !recorded {
+			t.Fatalf("%s: no count of main's is recorded", planted)
+		}
+		counts := runRequestsCase(t, "window", "store_lacks_run", plantFresh)
+		logPassCounts(t, planted+" with one request planted", counts)
+		over := overBound(counts, bound[:])
+		t.Logf("the bound check reports %q", over)
+		if len(over) != requestsPasses {
+			t.Errorf("the bound check found %d of %d passes over it, though each sent one request more", len(over), requestsPasses)
+		}
+	})
+	t.Run("planted_not_modified", func(t *testing.T) {
+		t.Parallel()
+		bound, recorded := mainPassCounts[planted]
+		if !recorded {
+			t.Fatalf("%s: no count of main's is recorded", planted)
+		}
+		counts := runRequestsCase(t, "window", "store_lacks_run", plantNotModified)
+		logPassCounts(t, planted+" with one 304 listing planted", counts)
+		t.Logf("the bound check reports %q", overBound(counts, bound[:]))
+		for i, c := range counts {
+			if names := exceeded(c, bound[i]); !slices.Equal(names, []string{"total", "listings"}) {
+				t.Errorf("pass %d sent one 304 listing more, and the bound check found it over in %q, want total and listings alone", i+1, names)
+			}
+		}
+	})
+}

@@ -8,10 +8,10 @@ body: |-
   check for that before they are stored. A comment or an ask on an existing mark reads that mark
   again where the open document it first read is not the one it writes to. The close of an issue
   checks each of its documents too, so it no longer stores a version with text that Dispatch never
-  saved. Each of them answers `503`, and a repeat works on the document as it is stored. A comment
-  or an ask on a mark that is not saved yet can answer `503` with no failed save too, while another
-  process's edit has not reached the open document. The page repeats it by itself. The `dispatch`
-  command names no mark, so it never gets this answer.
+  saved. A request that would store what was lost answers `503`, and a repeat works on the document
+  as it is stored. A comment or an ask on a mark that is not saved yet can answer `503` with no
+  failed save too, while another process's edit has not reached the open document. The page repeats
+  it by itself. The `dispatch` command names no mark, so it never gets this answer.
 
   A caller who joins an architecture sync that a Legion daemon started no longer gets that daemon's
   `409 STALE_EPOCH`, whose text named the daemon's project and epoch. Dispatch runs the sync again

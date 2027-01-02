@@ -82,15 +82,6 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}
 }
 
-func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Front matter", "---\ntitle: a spec\n---\n\n"+strings.Repeat("# a\n", 16_384))
-	if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.HasPrefix(text, "---\ntitle: a spec\n---\n") || strings.Count(text, "# a\n") != 16_384 {
-		t.Fatalf("the spec reads back %d bytes opening %q, want its front matter and 16,384 headings", len(text), text[:min(len(text), 40)])
-	}
-}
-
 func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -118,11 +109,21 @@ func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Accepted growth", strings.Repeat("# a\n", 16_383)+"# target\n")
+	const last, added = "\n\n# target\n", " **and more**"
+	words := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-len(last)-len(added)/2)/len("word "))
+	spec := strings.TrimSuffix(words, " ") + "." + last
+	if room := pmdoc.MaxDocumentBytes - len(spec); room < 0 || room >= len(added) {
+		t.Fatalf("the document has room for %d bytes, want fewer than the %d the suggestion adds", room, len(added))
+	}
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Accepted growth", "# target\n")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(spec), "alice")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload of the %d-byte text: status=%d body=%.500s, want 201", len(spec), uploaded.Code, uploaded.Body.String())
+	}
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":       "more",
 		"anchor":     map[string]any{"artifact": "spec", "quote": "target"},
-		"suggestion": map[string]string{"replace_with": "target **and more**"},
+		"suggestion": map[string]string{"replace_with": "target" + added},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("suggest: status=%d body=%.300s", created.Code, created.Body.String())
@@ -142,7 +143,7 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	prose := strings.Repeat("word ", (contracts.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
 	handler, _ := testserver.BlockAskHandler(t)
-	const asks = 3
+	const asks = 2
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask growth", openAsksSpecWithRoomForOne(asks))
 	refused := 0
 	for index := range asks {
@@ -223,7 +224,7 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 		t.Parallel()
 		prose := apitest.BoundedAnswer()
 		handler, _ := testserver.BlockAskHandler(t)
-		const asks = 3
+		const asks = 2
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answer growth", openAsksSpecWithRoomForOne(asks))
 		for index := range asks {
 			blockID := fmt.Sprintf("ask-%d", index)

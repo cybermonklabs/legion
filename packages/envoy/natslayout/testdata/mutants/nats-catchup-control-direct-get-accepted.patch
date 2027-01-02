@@ -6,8 +6,8 @@
 # must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/control-direct-get
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -100,9 +100,6 @@
- 		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
+@@ -160,9 +160,6 @@
+ 		case c.Response != ResponseSingleton && c.Response != ResponseStream:
  			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
  		}
 -		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {

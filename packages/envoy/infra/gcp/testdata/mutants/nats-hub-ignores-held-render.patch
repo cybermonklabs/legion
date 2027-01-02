@@ -3,8 +3,8 @@
 # must fail: TestTheClusteredHubHeldRenderRollsThePods
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -455,7 +455,6 @@
- 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
+@@ -572,7 +572,6 @@
+ 		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
  	}
  	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 -	auth.Held = args.HeldRender

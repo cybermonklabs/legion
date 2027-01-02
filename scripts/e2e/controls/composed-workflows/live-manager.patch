@@ -13,4 +13,4 @@
 +	if !slot.Ready && slot.Key != PlanningTaskKey || slot.ReadinessRevision != take.ReadinessRevision {
  		return report.TaskGrant{}, false, ErrTaskStale
  	}
- 	inputs, ready := w.taskInputs(*task)
+ 	inputs, ready := w.taskInputs(*task, false)

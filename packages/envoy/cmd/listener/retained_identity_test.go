@@ -112,7 +112,7 @@ func TestRetainedFramesKeepLegacyDeliveryThroughTakeoverAndRelay(t *testing.T) {
 					harness := newListenerDeliveryHarnessOn(t, client)
 					if route == "relay" {
 						rig = relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, uri, uri, nil, nil), uri, relayPauseFirst, relayPauseMax, nil)
-						rig.relays.setOwned(true)
+						rig.relays.setOwned(endlessTerm())
 						stand = startSessionStandIn(t, uri, previous, answerDone)
 						rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 					}
@@ -320,7 +320,7 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 			}
 			rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, uri, uri, nil, nil), uri, relayPauseFirst, relayPauseMax, nil)
 			rig.relays.nakDelay = 20 * time.Millisecond
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			stand := startSessionStandIn(t, uri, previous, answerDone)
 			rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 			claimRoleFor(t, harness.registry, harness.sessions, holder, retainedIdentityRole, nil)

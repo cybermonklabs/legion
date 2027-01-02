@@ -19,6 +19,7 @@ import {
   WRITE_REFUSED_TEXT,
 } from "./sends";
 import { expect, type Page, test } from "./test";
+import { expectTintedShadow } from "./tinted-shadow";
 import { asUser } from "./users";
 
 const spec = "The quick brown fox";
@@ -386,6 +387,7 @@ test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", as
     const margin = page.getByTestId("margin-sheet");
     await page.getByRole("button", { name: /Open review panel/ }).click();
     await expect(margin, "the margin sheet did not open").toHaveAttribute("data-expanded", "true");
+    await expectTintedShadow(margin, "--color-sheet-shadow");
     await margin
       .locator(`[data-margin-item="${root.id}"]`)
       .getByRole("button", { expanded: false })

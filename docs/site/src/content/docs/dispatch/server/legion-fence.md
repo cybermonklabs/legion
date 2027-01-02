@@ -19,15 +19,15 @@ The database does not refuse a roll back past the later release that repaired th
 The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
 It brings these faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
-Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.
+Callers who share an architecture sync can all get the `409 STALE_EPOCH` of the daemon that started it.
 A comment, an ask or a named version that waited behind a write whose commit failed, such as a refused close, can keep the id of a block that Dispatch never stored.
 The close of an issue can store a version with text that Dispatch never saved.
-A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
+A refused close of an issue can move the next settlement of a document at its item limit by ten minutes.
 A close that the fence refuses in one of its steps can answer `409 ISSUE_CHANGED`, a `503`, or `200` for an issue that the new leader closed, in place of `409 STALE_EPOCH`.
-A Rewrite of a decision can keep words that its document lost because its save failed.
+A Rewrite or an edit of a decision can keep words that its document lost because its save failed.
 So stop every Legion daemon that names an epoch before such a roll back.
 
-Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.
+Finish the one-time fills of an older database before `legion-envoy-v59.0.0` or a later release first runs on it, as [Migrations](/legion/dispatch/running-dispatch/#migrations) requires.
 Once a fence stands it is too late: `legion-envoy-v51.1.1`, which runs the fills, cannot start then.
 
 ## A raise waits for every server process
@@ -58,6 +58,8 @@ A write with the daemon's own token stores the use of the daemon's session whate
 
 Open each transaction of a daemon's write through the store's pool, at read committed.
 The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.
+That check waits while a raise holds the project's gate, and the write keeps its row locks meanwhile.
+So a write of another session that inserts a row which the daemon's write inserted too, such as the graph node of a person whom both mention first, waits with it; nothing is refused for that wait.
 A refused commit can fail a document room, which then reloads the stored document; until it has, other operations on that document can answer `503 DOC_SERVICE_UNAVAILABLE`.
 
 ## The same write from the next leader

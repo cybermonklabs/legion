@@ -249,7 +249,9 @@ func storeLatestVersionMarkdown(t *testing.T, database *store.Store, artifactID,
 
 func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 	t.Parallel()
-	for _, question := range []string{
+	handler, _ := testserver.BlockAskHandler(t)
+	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask block-marker line", "decision", apitest.TransportAsk, "Which transport?")
+	for index, question := range []string{
 		"Which transport?\n==",
 		"Which transport?\n--",
 		"Which transport?\n~~~",
@@ -261,9 +263,6 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 		"Which transport?\n\n::: not a block",
 	} {
 		t.Run(question, func(t *testing.T) {
-			handler, _ := testserver.BlockAskHandler(t)
-			issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask block-marker line", "decision", apitest.TransportAsk, "Which transport?")
-
 			edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 				"question": question,
 				"actor":    apitest.SessionActor(),
@@ -271,7 +270,7 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit with %q: status=%d body=%s", question, edited.Code, edited.Body.String())
 			}
-			apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-block-marker-line")
+			apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, fmt.Sprintf("after-block-marker-line-%d", index))
 
 			if ask := testserver.ReadBlockAsk(t, handler, askID); ask.Question != question {
 				t.Fatalf("question = %q, want %q", ask.Question, question)

@@ -245,7 +245,9 @@ func TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain(t *testi
 	}
 	requireOpaqueProofID(t, first)
 	cfg := harness.config
-	cfg.now = func() time.Time { return first.Time.Add(keptCopyWindow(first) + time.Minute) }
+	cfg.now = func() time.Time {
+		return first.Time.Add(bus.KeptCopyWindow(first, listenerRoleKeepWindow) + time.Minute)
+	}
 	if err := drainKeptRole(testwait.Context(t), cfg, role, cfg.now); err != nil {
 		t.Fatal(err)
 	}

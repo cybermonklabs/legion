@@ -29,10 +29,14 @@ type StoreSource struct {
 	beforeID       string
 	window         *CommentWindow
 	artifactOrders map[string]string
+	placed         map[branchOwner]bool
 }
 
+type branchOwner struct{ kind, id string }
+
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
-	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer)}
+	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer),
+		placed: map[branchOwner]bool{}}
 }
 
 func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
@@ -149,7 +153,52 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		}
 		return Position{}, err
 	}
+	s.placed[branchOwner{kind, id}] = true
 	return Position{Kind: kind, ID: id}, nil
+}
+
+var placedIssue = `select exists(select from issues i where i.key=$1 and ` + visibleIssue("i", "$2", "$3") + `)`
+
+var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
+
+// place decides, once for the source's snapshot, whether each position stands in the reader's
+// visible tree. A row that a placed branch lists is placed by that listing. Children answers a
+// position that is not placed with no rows, and arguments sends it with no kind, which no arm of
+// candidates reads.
+func (s *StoreSource) place(ctx context.Context, positions []Position) error {
+	defer access.Span(ctx)()
+	var kinds, ids []string
+	for _, p := range positions {
+		owner := branchOwner{p.Kind, p.ID}
+		if _, known := s.placed[owner]; known {
+			continue
+		}
+		if p.Kind == "issue" && p.ID == s.issue {
+			var placed bool
+			if err := s.q.QueryRow(ctx, placedIssue, s.issue, s.actor, s.viewer).Scan(&placed); err != nil {
+				return fmt.Errorf("read the visible issue of a tree: %w", err)
+			}
+			s.placed[owner] = placed
+			continue
+		}
+		s.placed[owner] = false
+		kinds, ids = append(kinds, p.Kind), append(ids, p.ID)
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer)
+	if err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	var owner branchOwner
+	if _, err := pgx.ForEachRow(rows, []any{&owner.kind, &owner.id}, func() error {
+		s.placed[owner] = true
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	return nil
 }
 
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
@@ -177,7 +226,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case role == "decisions" || doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -185,25 +234,61 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 	return roles, list, rows.Err()
 }
 
+var treeIndexOwed = `with behind as materialized (
+	select a.id,a.issue_key,a.slug,a.ref_key,true as named
+	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed(`(
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
+)`)
+
+// IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
+// whose newest version the block index does not hold yet. Beside the branch's own document those are
+// the documents with checks or requirements, because a check stands under a requirement only
+// while it serves no other one.
+func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
+	switch position.Kind {
+	case "issue", "artifact", "block":
+	default:
+		return nil, nil
+	}
+	if s.beforeTime != nil {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, treeIndexOwed, s.issue, s.actor, s.viewer, position.Kind, position.ID)
+}
+
+func (s *StoreSource) indexOwed(ctx context.Context, statement string, args ...any) (*displaymodel.IndexOwed, error) {
+	var owed *displaymodel.IndexOwed
+	if err := s.q.QueryRow(ctx, statement, args...).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read the documents of the tree that the block index is behind of: %w", err)
+	}
+	return owed, nil
+}
+
 func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }
+
+var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
+
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
 
 func eligibleBlock(alias, actor string) string {
 	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +
 		refs.VisibleKind("block", alias+".node_id", actor)
 }
 
-const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+func visibleIssue(alias, actor, viewer string) string {
+	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
+}
 
 func visibleTreePosition(position, issue, actor, viewer string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
 		when 'issue' then exists (
 			select from issues placement_issue where placement_issue.key=` + id + ` and placement_issue.key=` + issue + `
-			and ` + refs.VisibleKind("issue", "placement_issue.key", actor) + `
-			and ` + access.ProjectClause("placement_issue.project_key", viewer) + `)
+			and ` + visibleIssue("placement_issue", actor, viewer) + `)
 		when 'artifact' then exists (
 			select from artifacts placement_document
 			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `
@@ -284,10 +369,7 @@ var selectedRequirementParent = `(select min(eligible.node_id)
 		)
 	having count(distinct eligible.node_id)=1)`
 
-var candidates = `select eligible.* from (
-	select 1 where ` + visiblePlacement("p.kind", "p.id", "$6", "$4", "$5") + ` offset 0
-	) placement cross join lateral (
-	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
+var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
 	and ` + visible("comment", "c.id::text") + `
 	and ($7::timestamptz is null or (c.created_at,c.id)<($7,$8::uuid))
@@ -346,8 +428,7 @@ var candidates = `select eligible.* from (
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
-	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5") + `
-	) eligible`
+	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
 const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
 
@@ -360,7 +441,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version,a.id::text,c.author
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -370,10 +451,11 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
+	left join lateral (select ` + refs.BlockTextVersion("d", "indexed") + ` as version) stands on true
 	left join artifacts da on da.id=d.artifact_id
 	left join lateral (
 		select t.text from document_block_history t
-		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=indexed.version
+		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=stands.version
 		order by t.version desc limit 1
 	) bt on true
 	order by p.position,k.order_key collate "C"`
@@ -381,7 +463,9 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 func (s *StoreSource) arguments(positions []Position) []any {
 	kinds, ids, after := make([]string, len(positions)), make([]string, len(positions)), make([]string, len(positions))
 	for i, p := range positions {
-		kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		if s.placed[branchOwner{p.Kind, p.ID}] {
+			kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		}
 	}
 	var before any
 	if s.beforeTime != nil {
@@ -417,6 +501,9 @@ func (s *StoreSource) counts(ctx context.Context, positions []Position, answers 
 
 func (s *StoreSource) Children(ctx context.Context, positions []Position, limit int) ([]Children, error) {
 	result := make([]Children, len(positions))
+	if err := s.place(ctx, positions); err != nil {
+		return nil, err
+	}
 	if err := s.counts(ctx, positions, result); err != nil {
 		return nil, err
 	}
@@ -433,10 +520,10 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var actor, attrs, commentAuthor []byte
 		var block, document, slug *string
 		var artifactID *string
-		var position, indexedVersion *int
+		var position, textVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion, &artifactID, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		if n.Kind == "artifact" && artifactID != nil {
@@ -481,11 +568,11 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			n.Attributes[key] = text
 		}
 		if block != nil && document != nil && slug != nil {
-			if position == nil || indexedVersion == nil {
+			if position == nil || textVersion == nil {
 				return nil, ErrDocumentOrderOwed
 			}
 			n.BlockID = *block
-			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position}
+			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position, TextVersion: *textVersion}
 		}
 		result[i-1].Rows = append(result[i-1].Rows, child)
 	}
@@ -496,6 +583,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 	for i := range result {
 		for j := range result[i].Rows {
 			n := &result[i].Rows[j].Node
+			s.placed[branchOwner{n.Kind, n.ID}] = true
 			next = append(next, Position{Kind: n.Kind, ID: n.ID})
 			loaded = append(loaded, n)
 		}

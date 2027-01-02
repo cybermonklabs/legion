@@ -35,6 +35,14 @@ export const SESSION_CALLS = {
     verb: "refuse",
     request: { mailbox_id: "m1", session: SESSION, seq: 1n, reason: { kind: "unreadable" } },
   },
+  read: {
+    verb: "read",
+    request: {
+      log_id: "l1",
+      log_seq: 1n,
+      copy: { mailbox_id: "m1", session: SESSION, seq: 1n },
+    },
+  },
 } as const satisfies Record<string, SessionRequest>;
 
 export function linked(pathChange?: () => bigint | undefined) {

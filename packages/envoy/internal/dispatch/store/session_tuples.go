@@ -19,12 +19,6 @@ type SessionTuplesState struct {
 	Updated int
 }
 
-// SessionTuplesMarkedSQL is a boolean expression that looks up sessionExpr in the mark's primary key.
-// Only the owner may read it; sessionExpr must be trusted SQL, not a session identifier's value.
-func SessionTuplesMarkedSQL(sessionExpr string) string {
-	return "exists (select from public.session_tuple_marks session_tuple_mark where session_tuple_mark.session_id = (" + sessionExpr + ")::text)"
-}
-
 type sessionTuplePlace struct {
 	list string
 	kind *string
@@ -59,13 +53,13 @@ func sessionTupleBatchSQL(list string, after bool) string {
 		selectRows + " and kind > $3" + ordered + ")" + ordered
 }
 
-// StepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction, within the
+// stepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction, within the
 // key fill's bounds. Another step or a session change that holds what it needs for longer ends it with that lock's error.
-// Where the tuples themselves take too long, it tries half as many after a pause, down to one.
-func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionTuplesState, error) {
-	return s.stepSessionTuples(ctx, session, "")
-}
-
+// It locks the mark and advances a committed cursor over graph_tuples_as_of_in, then graph_tuples_as_of_out excluding
+// values. Both lists order by kind, at desc, seq desc after their fixed session address. The step updates by seq, waits
+// for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock
+// check. A step whose tuples take longer than that tries half as many after one second, in a new transaction that may
+// take another connection of the pool, down to one tuple, which it tries eight times.
 func (s *Store) stepSessionTuples(ctx context.Context, session, turn string) (SessionTuplesState, error) {
 	ctx = poolguard.WithTransactionTracking(WithSystemWork(ctx))
 	limit := sessionStepRows(ctx, sessionTupleStepRows)

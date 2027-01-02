@@ -28,7 +28,7 @@ func (c *queryCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (*queryCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestAStoredPassBehindABusyIssueStillJudgesItsWholeBatch(t *testing.T) {
+func TestAStoredPassBehindABusyPullRequestStillJudgesItsWholeBatch(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
 	numbers := []int{2331, 2332, 2333, 2334, 2335, 2336}
@@ -56,13 +56,20 @@ func TestAStoredPassBehindABusyIssueStillJudgesItsWholeBatch(t *testing.T) {
 	limits := pool.TurnLimits()
 	limits.GiveWay, limits.Round, limits.Partial = -1, time.Millisecond, 20*time.Millisecond
 	pool.SetTurnLimitsForTest(limits)
-	holder := holdIssueOwnerLock(t, m.ctx, m.pool, m.issues.own)
+	holder, err := m.pool.Begin(m.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := LockPullRequestHead(m.ctx, holder, "acme/gadgets", numbers[2]); err != nil {
+		t.Fatal(err)
+	}
 	passed := make(chan error, 1)
 	go func() {
 		_, err := attributor.AttributePullRequests(m.ctx, pool, m.broker, AttributionResolveBatch)
 		passed <- err
 	}()
-	testwait.Eventually(t, "the pass to begin again behind the busy issue", func() bool { return judged.seen.Load() >= 2 })
+	testwait.Eventually(t, "the pass to begin again behind the busy pull request", func() bool { return judged.seen.Load() >= 2 })
 	if err := holder.Commit(m.ctx); err != nil {
 		t.Fatal(err)
 	}

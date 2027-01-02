@@ -37,5 +37,5 @@ func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, is
 				"If the pull request reopens, its checks decide the report again. Otherwise give the test new inputs; on the same inputs it does not run again.",
 			test.Receipt, test.Task)})
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, notices)
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, notices)
 }

@@ -333,9 +333,9 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 	}
 }
 
-// A rebuild from given Markdown leaves a document that nobody has open owing its settlement: a settle
-// that waited for a room to make it would hold its world until the recorder's deadline. The side names
-// that document, once, and not the one an edit's own settlement settled.
+// A server that stopped leaves a document that nobody has open owing its settlement: a settle that
+// waited for a room to make it would hold its world until the recorder's deadline. The side names that
+// document, once, and not one that an edit's or a rebuild's own settlement settled.
 func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	t.Parallel()
 	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
@@ -356,21 +356,24 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	for _, write := range []struct {
 		path string
 		body map[string]any
-		want []string
 	}{
-		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}, nil},
-		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}, []string{rebuilt}},
+		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}},
+		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
 	} {
 		answer := apitest.DispatchRequest(t, w.handler, http.MethodPost, write.path, write.body, "alice")
 		if answer.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", write.path, answer.Code, apitest.CutBody(answer.Body.String()))
 		}
-		if got := resumed(write.path); !slices.Equal(got, write.want) {
-			t.Errorf("after %s the side resumed %q, want %q", write.path, got, write.want)
+		if got := resumed(write.path); len(got) != 0 {
+			t.Errorf("after %s the side resumed %q, want none", write.path, got)
 		}
-		if again := resumed("nothing"); len(again) != 0 {
-			t.Errorf("a settle after %s was settled resumed %q, want none", write.path, again)
-		}
+	}
+	apitest.SeedExec(t, w.database, "a stopped server leaves a settlement owed", `insert into doc_settlements_pending (artifact_id) values ($1)`, rebuilt)
+	if got := resumed("a stopped server left a settlement"); !slices.Equal(got, []string{rebuilt}) {
+		t.Errorf("after a stopped server left a settlement the side resumed %q, want %q", got, rebuilt)
+	}
+	if again := resumed("nothing"); len(again) != 0 {
+		t.Errorf("a settle after that document was settled resumed %q, want none", again)
 	}
 	for _, document := range []string{edited, rebuilt} {
 		if apitest.DocumentOwesSettlement(t, w.database, document) {

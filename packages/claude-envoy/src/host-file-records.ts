@@ -13,6 +13,7 @@ import {
   type DurableEffect,
   type DurableReceipt,
   DurableReceiptSchema,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostWrite,
@@ -33,11 +34,7 @@ export interface HostFileRecordsOptions {
   readonly file: string
   readonly binding: Binding
   readonly journal: () => Promise<HostRead<JournalIdentity>>
-  readonly findRow: (
-    binding: Binding,
-    identity: HandledIdentity,
-    asOf: number,
-  ) => Promise<HostRead<RowReference>>
+  readonly findRow: (binding: Binding, identity: HandledIdentity, asOf: number) => Promise<FoundRow>
   readonly confirmRows: (
     binding: Binding,
     rows: readonly RowReference[],
@@ -200,6 +197,62 @@ interface FileState {
 interface FileDraft extends FileState {
   readonly pending: readonly string[]
   readonly batch: PreparedRecordBatch
+}
+
+export function readHostFileRecords({
+  binding,
+  file: path,
+  findRow,
+}: Pick<HostFileRecordsOptions, "binding" | "file" | "findRow">): HostFileRecords {
+  const unavailable = (error: unknown): Unavailable => ({
+    kind: "unavailable",
+    reason: messageFor(error),
+  })
+  const refuse = async (): Promise<Unavailable> =>
+    unavailable(new Error("this session only reads the records of another session"))
+  const wholeLines = async (): Promise<readonly string[]> => {
+    const file = await open(path, constants.O_RDONLY | OPEN)
+    try {
+      const bytes = await file.readFile()
+      const whole = bytes.subarray(0, bytes.lastIndexOf(10) + 1).toString("utf8")
+      return (whole.match(/[^\n]*\n/g) ?? []).filter((raw) => raw !== "\n")
+    } finally {
+      await file.close()
+    }
+  }
+  const search = async (
+    address: Binding,
+    identity: HandledIdentity,
+    asOf: number,
+  ): Promise<FoundRow> => {
+    if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
+      return unavailable(new Error("Row lookup belongs to another binding"))
+    return await findRow(address, identity, asOf).catch(unavailable)
+  }
+  return {
+    capability: "confirmed",
+    async read(address) {
+      if (!sameBinding(binding, address))
+        return unavailable(new Error("Host records belong to another binding"))
+      try {
+        const lines = await wholeLines()
+        return lines.length === 0
+          ? unavailable(new Error("Host record file holds no whole record"))
+          : projectRecords(binding, lines)
+      } catch (error) {
+        return unavailable(error)
+      }
+    },
+    findRow: (address, identity) => search(address, identity, Infinity),
+    findRepeat: search,
+    readRaw: refuse,
+    ensureMetadata: refuse,
+    append: refuse,
+    appendIf: refuse,
+    recoverLegacyRecords: refuse,
+    confirmRows: refuse,
+    confirmRow: refuse,
+  }
 }
 
 export function createHostFileRecords(options: HostFileRecordsOptions): HostFileRecords {
@@ -575,7 +628,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     address: Binding,
     identity: HandledIdentity,
     asOf: number,
-  ): Promise<HostRead<RowReference>> {
+  ): Promise<FoundRow> {
     if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
       return unavailable(new Error("Row lookup belongs to another binding"))
     try {

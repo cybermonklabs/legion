@@ -142,7 +142,7 @@ check "exits 0" "$(is "$status" 0)"
 want=$(printf '%s\n' --config=remote --remote_executor=grpcs://buildbarn.private.test:443 --remote_instance_name=rocq/legion-ci \
   "--tls_certificate=$runner/build-service/ca-certificate" "--credential_helper=buildbarn.private.test=$runner/build-service/helper" \
   --remote_default_exec_properties=container-image=docker://registry.private.test/runner@sha256:0123 \
-  --build_event_json_file_path_conversion=false)
+  --build_event_json_file_path_conversion=false --remote_cache_compression)
 check "prints the options" "$(is "$out" "$want")"
 for value in projects/1/providers/p ci@private.test private-project docker://registry.private.test/runner@sha256:0123 \
   github-token federated-token access-token grpcs://buildbarn.private.test:443 private-audience buildbarn.private.test id-token; do

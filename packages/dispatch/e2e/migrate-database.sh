@@ -11,4 +11,8 @@ export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
 export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
 export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
 [ "$#" -eq 0 ] || export "$@"
+if [[ -n ${DISPATCH_E2E_MIGRATION_CWD:-} ]]; then
+  cd -- "$DISPATCH_E2E_MIGRATION_CWD"
+fi
+unset DISPATCH_E2E_MIGRATION_CWD
 exec "$server_bin" migrate

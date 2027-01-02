@@ -7,11 +7,13 @@ package substrate
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
 
-// Ref names one actor. UID is empty only before the actor exists; every lifecycle call needs it.
+// Ref names one actor. UID is empty before the actor exists, or for a read by name alone; every
+// lifecycle call needs it.
 type Ref struct{ Atespace, Name, UID string }
 
 // State is an actor's lifecycle state. Its values are those of ateapi.ActorState, so a state that
@@ -29,20 +31,9 @@ const (
 	StateReverting   = State(ateapi.ActorState_ACTOR_STATE_REVERTING)
 )
 
-var stateNames = map[State]string{
-	StateUnspecified: "UNSPECIFIED",
-	StateResuming:    "RESUMING",
-	StateRunning:     "RUNNING",
-	StateSuspending:  "SUSPENDING",
-	StateSuspended:   "SUSPENDED",
-	StateCrashed:     "CRASHED",
-	StateDeleting:    "DELETING",
-	StateReverting:   "REVERTING",
-}
-
 func (s State) String() string {
-	if name, ok := stateNames[s]; ok {
-		return name
+	if name, ok := ateapi.ActorState_name[int32(s)]; ok && State(int32(s)) == s {
+		return strings.TrimPrefix(name, "ACTOR_STATE_")
 	}
 	return "State(" + strconv.Itoa(int(s)) + ")"
 }
@@ -51,9 +42,10 @@ func (s State) String() string {
 //
 // Version is the actor's metadata version: it changes on every change to the actor, and
 // UpdateActor takes it as its precondition. Template is the name of the actor's template, in the
-// actor's atespace. ActivationUID names the actor's current activation, and is empty unless the
-// actor runs. Volumes are the names of the ExternalVolumes that back the template's external
-// volumes; Agent Substrate names them when the actor first resumes.
+// actor's atespace. ActivationUID names the actor's current activation: it is set while the actor
+// runs, and empty once the actor is SUSPENDED or CRASHED. Volumes are the names of the
+// ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
+// actor's first resume, also one that finds no worker.
 type Actor struct {
 	Ref
 	Version       string
@@ -121,10 +113,19 @@ type FormEntry struct{ Key, Value string }
 // Client is the daemon's view of Agent Substrate's Control API. Its errors wrap ErrExists,
 // ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
 //
-// CreateActor creates a suspended actor from a template in the same atespace; a second create of
-// the name is ErrExists. The client sends each call once. After an answer that does not say
-// whether the actor was made, such as UNAVAILABLE or DEADLINE_EXCEEDED, the caller may create
-// again, and must then read ErrExists as an actor that may be its own.
+// CreateActor creates a suspended actor from a template in the same atespace. It is ErrExists only
+// when Agent Substrate reaches the insert of the actor and finds the name taken. At the pinned fork,
+// checks before that insert can answer first (cmd/ateapi/internal/controlapi/actor.go:47-163):
+// INVALID_ARGUMENT for a request that fails validation, or for a template with an external volume
+// while the server's ExternalVolumes gate is off; FAILED_PRECONDITION when the template is gone,
+// when the source tag or the template's golden tag does not resolve or cannot be used, or when the
+// ExternalVolumeClass or CsiDriver of an external volume is gone (controlapi/volumes.go:97-124);
+// and INTERNAL when the actor that the server builds fails validation. So a refusal with another
+// code does not show that the name holds no actor. When its connection has no retry policy, as a
+// DialControl connection has none (see New), the client never sends again a call that the server
+// may have acted on. After an answer that does not say whether the actor was made, such as
+// UNAVAILABLE or DEADLINE_EXCEEDED, the caller reads the name with GetActor to learn whether it
+// holds an actor, which may be the one that its create made, and does not rely on ErrExists.
 //
 // CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
 // create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132

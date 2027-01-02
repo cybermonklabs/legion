@@ -97,6 +97,8 @@ func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 
 func stackedOn(p mergewindow.PullRequest, lower mergewindow.PullRequest) mergewindow.PullRequest {
 	p.BaseRef, p.Stack, p.StackKnown = lower.HeadRef, &mergewindow.StackPlace{Number: 7, Trunk: botBranch}, true
+	setStagingGitHubInputs(&p, lower.Head)
+	p.GitHubReadiness.Rules.Ref = botBranch
 	return p
 }
 

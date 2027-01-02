@@ -17,19 +17,128 @@ import (
 )
 
 func verdictTimeCommand() subcommand {
-	command := newSubcommand("verdict-time", "Checks that Dispatch decides each source event within 30 seconds at the 95th percentile. While the label writer is deployed, checks the required held-label state or a qualifying App repair for each decision, including unchanged verdicts. Checks that the App leaves the held label alone during a peer-read gap. Unresolved label evidence gives UNKNOWN.\nEvidence: an independent source manifest for the full UTC day, the merge-window decisions and label-write journals, GitHub repository activity, issue events, reviews, checks required at each head, the Dispatch event log, plan and acceptance writes, design-gate changes, stagings by start and end day, and the pull requests credited to the issues named by those sources.",
+	command := newSubcommand("verdict-time", "Checks that Dispatch decides each source event within 30 seconds at the 95th percentile. While the label writer is deployed, checks the required held-label state or a qualifying App repair for each decision, including unchanged verdicts. Checks that the App leaves the held label alone during a peer-read gap. Unresolved label evidence gives UNKNOWN.\nEvidence: an independent source manifest for the full UTC day, the merge-window decisions and label-write journals, GitHub repository activity, issue events, reviews, checks required at each head, the Dispatch event log, plan and acceptance writes, design-gate changes, stagings by start and end day, and the pull requests credited to the issues named by those sources.\nA live run requires --repo, --branch (the branch the bot merges into; give the repository's default branch when a ruleset selects ~DEFAULT_BRANCH) and --merge-bot-app-id (the App that posts the bot check and writes the held label), and records them. A replay reads them from the record; a flag that names another value is UNKNOWN.",
 		collectVerdictTime, checkVerdictTime)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; required for a live run")
+		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check and writes the "+heldLabel+" label; required for a live run")
+		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal, or empty for no cutoff. A day that ended at or before the cutoff expects no label write. A 404 from the labels route gives UNKNOWN for a later day or when the cutoff is unset.")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
 			return errors.New("--day must be YYYY-MM-DD")
 		}
-		return nil
+		return o.verdictTime.validate()
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		_, labelsFromErr := o.verdictTime.labelsFrom()
+		return validateReplayArguments(fs,
+			replayArgument{"day", validReplayTime(o.day, time.DateOnly), "be YYYY-MM-DD"},
+			replayArgument{"branch", validBranch(o.verdictTime.Branch) == nil, "name a GitHub branch without refs/heads/"},
+			replayArgument{"merge-bot-app-id", o.verdictTime.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"labels-from", labelsFromErr == nil, "be empty or an RFC 3339 time"},
+		)
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		if o.fromFile == "" {
+			return nil
+		}
+		return data.(*verdictTimeRecord).replayTarget(o.verdictTime, fs)
 	}
 	return command
+}
+
+// verdictTimeTarget is the operator's side of a verdict-time read: the branch the bot merges
+// into, the App that posts its check and writes the held label, and the time from which this
+// Dispatch serves label writes.
+type verdictTimeTarget struct {
+	Branch        string `json:"branch,omitempty"`
+	MergeBotAppID int64  `json:"merge_bot_app_id,omitempty"`
+	LabelsFrom    string `json:"labels_from,omitempty"`
+}
+
+func (t verdictTimeTarget) validate() error {
+	switch {
+	case t.Branch == "" || strings.HasPrefix(t.Branch, "-") || strings.HasPrefix(t.Branch, "refs/") || strings.ContainsAny(t.Branch, " \t\r\n~^:?*[\\"):
+		return errors.New("--branch must name a GitHub branch without refs/heads/")
+	case t.MergeBotAppID <= 0:
+		return errors.New("--merge-bot-app-id must be a positive GitHub App ID")
+	}
+	if _, err := t.labelsFrom(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// labelsFrom reads the time this Dispatch began to serve label writes. An unset value gives a
+// zero time, which dates no label writer.
+func (t verdictTimeTarget) labelsFrom() (time.Time, error) {
+	if t.LabelsFrom == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, t.LabelsFrom)
+	if err != nil {
+		return time.Time{}, errors.New("--labels-from must be an RFC 3339 time")
+	}
+	return at.UTC(), nil
+}
+
+// replayTarget holds a replay to the repository, branch and App the record was read under. A
+// flag that names another value is refused. A record made before verdict-time recorded a
+// setting takes it from the flag, and without the flag the required settings cannot be judged.
+func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, fs *flag.FlagSet) error {
+	if suppliedFlag(fs, "repo") {
+		repo := fs.Lookup("repo").Value.String()
+		if !strings.EqualFold(repo, r.Repo) {
+			return fmt.Errorf("--repo=%q differs from recorded %q", repo, r.Repo)
+		}
+	}
+	var absent, needed []string
+	for _, setting := range []struct {
+		flag, name, recorded string
+		unrecorded           bool
+	}{
+		{flag: "day", recorded: r.Day},
+		{flag: "branch", name: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
+		{flag: "merge-bot-app-id", name: "merge bot App ID", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
+	} {
+		explicit := suppliedFlag(fs, setting.flag)
+		switch {
+		case !setting.unrecorded:
+			if explicit {
+				if value := fs.Lookup(setting.flag).Value.String(); value != setting.recorded {
+					return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
+				}
+			}
+		case !explicit:
+			absent, needed = append(absent, setting.name), append(needed, "--"+setting.flag)
+		}
+	}
+	if len(absent) > 0 {
+		return fmt.Errorf("the record holds no %s, so its replay needs %s", strings.Join(absent, " or "), strings.Join(needed, " and "))
+	}
+	if r.Branch == "" {
+		r.Branch = flags.Branch
+	}
+	if r.MergeBotAppID == 0 {
+		r.MergeBotAppID = flags.MergeBotAppID
+	}
+	if suppliedFlag(fs, "labels-from") {
+		if r.LabelsFrom == "" {
+			r.LabelsFrom = flags.LabelsFrom
+		} else {
+			recorded, err := r.labelsFrom()
+			if err != nil {
+				return err
+			}
+			if err := matchReplayTime("--labels-from", flags.LabelsFrom, recorded); err != nil {
+				return err
+			}
+		}
+	}
+	return r.verdictTimeTarget.validate()
 }
 
 const (
@@ -37,7 +146,6 @@ const (
 	verdictJoinSlack = 2 * time.Second
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
-	labelWriterAppID = legionAppID
 )
 
 var (
@@ -52,8 +160,9 @@ var (
 )
 
 type verdictTimeRecord struct {
-	Repo                 string                    `json:"repo"`
-	Day                  string                    `json:"day"`
+	Repo string `json:"repo"`
+	Day  string `json:"day"`
+	verdictTimeTarget
 	CollectionStartedAt  time.Time                 `json:"collection_started_at,omitzero"`
 	Decisions            []journalRow              `json:"decisions"`
 	LabelWrites          []labelWrite              `json:"label_writes"`
@@ -95,6 +204,27 @@ func (row journalRow) inPeerGap() bool {
 	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
 }
 
+const peerReadDecisionKind = "peer_read_decision"
+
+func (row journalRow) peerReadDecision() bool {
+	return row.Source == "dispatch" && row.Kind == peerReadDecisionKind
+}
+
+func (r *verdictTimeRecord) derivedRowFaults() []string {
+	var faults []string
+	for _, row := range r.Decisions {
+		if row.peerReadDecision() && (row.DecidedAt == nil || !row.DecidedAt.Equal(row.EventAt)) {
+			decided := "no decided_at"
+			if row.DecidedAt != nil {
+				decided = "decided_at " + row.DecidedAt.Format(time.RFC3339Nano)
+			}
+			faults = append(faults, fmt.Sprintf("the derived %s row of #%d at event_at %s has %s, not its event_at",
+				peerReadDecisionKind, row.Number, row.EventAt.Format(time.RFC3339Nano), decided))
+		}
+	}
+	return faults
+}
+
 type pullHead struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
@@ -108,26 +238,74 @@ type labelWrite struct {
 	Outcome   string    `json:"outcome"`
 }
 
-const (
-	labelWriterRepo = "cybermonklabs/legion"
-	labelWriterPull = 11123
-)
-
+// labelWriter is the state of the label writer's pull request that records made before
+// verdict-time judged a 404 from the labels route by the App's own label writes carry. Such a
+// record replays by it.
 type labelWriter struct {
 	PullRequest int        `json:"pull_request"`
 	State       string     `json:"state"`
 	MergedAt    *time.Time `json:"merged_at"`
 }
 
+// labelReading tells whether the day's label writes are judged. A 404 from the labels route
+// answers the same way for a Dispatch that serves no label-write journal and for one whose
+// journal is broken, so the day's own evidence alone cannot tell them apart: --labels-from says
+// when this Dispatch began to serve the journal. A day that ended at or before that time expects
+// no label write. A later day, or a day on which the App wrote the held label although the route
+// answers 404, is unread. Without the setting the day is unread too.
 func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, note string) {
-	w := r.LabelWriter
 	switch {
 	case r.LabelWrites != nil:
 		return true, "", ""
 	case !r.LabelsAbsent:
 		return false, "label writes unread", ""
-	case w == nil:
-		return false, "the labels route answered 404, and the label writer's pull request is unread", ""
+	}
+	served, servedErr := r.labelsFrom()
+	if servedErr != nil {
+		return false, servedErr.Error(), ""
+	}
+	// A journal start decides a 404 on its own: the operator says from when this Dispatch
+	// serves label writes, so an older record's label writer is read only without one.
+	if !served.IsZero() && end.After(served) {
+		return false, fmt.Sprintf("the labels route answered 404, though this Dispatch serves label writes from %s, before %s ended",
+			served.Format(time.RFC3339), r.Day), ""
+	}
+	if !served.IsZero() {
+		// The day ended at or before the start, so this Dispatch served no journal on it and
+		// no label write is expected. The App's own writes of the held label say nothing here:
+		// it writes the label whether or not a journal records the write.
+		return false, "", fmt.Sprintf("the labels route answered 404, and this Dispatch serves label writes only from %s, after %s ended, so no label write is judged",
+			served.Format(time.RFC3339), r.Day)
+	}
+	if r.LabelWriter != nil {
+		// Without a start, an older record dates the writer itself, which outranks what the
+		// day's label writes imply.
+		return r.LabelWriter.reading(end)
+	}
+	if number, write, found := r.appHeldLabelWrite(end); found {
+		return false, fmt.Sprintf("the labels route answered 404, though App %d wrote %s on #%d at %s, before the day ended",
+			r.MergeBotAppID, heldLabel, number, write.Format(time.RFC3339Nano)), ""
+	}
+	return false, fmt.Sprintf("the labels route answered 404, and App %d wrote %s on none of the day's %d pull requests before the day ended, so whether this Dispatch served label writes on %s is not known: --labels-from says from when it does",
+		r.MergeBotAppID, heldLabel, len(r.PullRequests), r.Day), ""
+}
+
+// appHeldLabelWrite finds the App's earliest write of the held label before end on the day's
+// pull requests.
+func (r *verdictTimeRecord) appHeldLabelWrite(end time.Time) (number int, at time.Time, found bool) {
+	for _, p := range r.PullRequests {
+		for _, e := range p.IssueEvents {
+			if labelEventKind(e.Event) && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == r.MergeBotAppID &&
+				e.CreatedAt.Before(end) && (!found || e.CreatedAt.Before(at)) {
+				number, at, found = p.Number, e.CreatedAt, true
+			}
+		}
+	}
+	return number, at, found
+}
+
+func (w *labelWriter) reading(end time.Time) (judge bool, unknown, note string) {
+	switch {
 	case w.MergedAt != nil && w.MergedAt.Before(end):
 		return false, fmt.Sprintf("the labels route answered 404, though the label writer, #%d, merged at %s, before the day ended",
 			w.PullRequest, w.MergedAt.Format(time.RFC3339)), ""
@@ -380,6 +558,10 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.unread("verdict-time day %q is unreadable", r.Day)
 		return out
 	}
+	if err := r.verdictTimeTarget.validate(); err != nil {
+		out.unread("the record's branch or merge bot App is unreadable: %v", err)
+		return out
+	}
 	end := day.AddDate(0, 0, 1)
 	for _, reason := range r.ReadErrors {
 		out.unread("%s", reason)
@@ -392,6 +574,9 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.unread("%s", labelsUnknown)
 	}
 	for _, fault := range r.rulesetFaults(day) {
+		out.unread("%s", fault)
+	}
+	for _, fault := range r.derivedRowFaults() {
 		out.unread("%s", fault)
 	}
 	if len(out.unknown) > 0 {
@@ -458,12 +643,17 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
 		}
 	}
-	if !judgeLabels {
-		out.summary = append(out.summary, labelsNote)
+	if !judgeLabels && labelsNote == "" {
 		return out
 	}
+	if labelsNote != "" {
+		// No journal served the day, so no write row is judged. The day's decisions are still
+		// judged from the pull requests' own GitHub events: a decision that changed the verdict
+		// with no matching label change on GitHub is a fault whatever served the journal.
+		out.summary = append(out.summary, labelsNote)
+	}
 	out.decisiveFailure = len(out.failures) > 0 && len(out.unknown) == 0
-	r.checkLabelWrites(day, end, pulls, pushes, &out)
+	r.checkLabelWrites(day, end, pulls, pushes, &out, judgeLabels)
 	return out
 }
 
@@ -523,7 +713,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
 	for _, entry := range r.Activity {
-		if entry.Ref == "refs/heads/main" && slices.Contains(mainPushTypes, entry.ActivityType) && inDay(entry.Timestamp) {
+		if entry.Ref == "refs/heads/"+r.Branch && slices.Contains(mainPushTypes, entry.ActivityType) && inDay(entry.Timestamp) {
 			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp})
 		}
 	}
@@ -554,7 +744,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		}
 		for _, span := range p.heads(branch, day, end) {
 			for _, run := range p.CheckRuns {
-				if run.HeadSHA == span.sha && run.Status == "completed" && within(run.CompletedAt, span.from, span.until) && r.requiredAt(run.CompletedAt).holds(run) {
+				if run.HeadSHA == span.sha && run.Status == "completed" && within(run.CompletedAt, span.from, span.until) && r.verdictFact(run) {
 					events = append(events, sourceEvent{source: "github", kind: "check_run", sourceID: strconv.FormatInt(run.ID, 10), head: span.sha, number: p.Number, at: run.CompletedAt})
 				}
 			}

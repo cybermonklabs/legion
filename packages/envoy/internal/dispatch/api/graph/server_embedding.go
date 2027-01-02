@@ -6,7 +6,3 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/core"
 type Server struct {
 	*core.Server
 }
-
-// Of is for a caller that holds only the server of core. A Server keeps nothing of its own, so each
-// call may make one.
-func Of(s *core.Server) *Server { return &Server{Server: s} }

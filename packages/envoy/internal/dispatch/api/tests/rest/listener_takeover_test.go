@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,47 +35,6 @@ func deliveryReceiptsOf(t *testing.T, database *store.Store, receiptType, field,
 		t.Fatalf("count the receipts of %s: %v", id, err)
 	}
 	return count
-}
-
-func TestTheListenerStepEndsAHeldCallAndCutsNoneOnItsWay(t *testing.T) {
-	t.Parallel()
-	hold := func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-		fake.NewTimer(dispatchenvoy.CallWindow)
-		calls.Took()
-		calls.Holding()
-	}
-	for _, tc := range []struct {
-		name  string
-		arm   func(fake *clocktest.Fake, calls *apitest.ListenerCalls)
-		steps time.Duration
-	}{
-		{name: "the window of the held call", steps: dispatchenvoy.CallWindow, arm: hold},
-		{name: "a wait of the server that began after the call was held", steps: conversationkit.RelayOutcomeBoundForTest,
-			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-				hold(fake, calls)
-				fake.NewTimer(conversationkit.RelayOutcomeBoundForTest)
-			}},
-		{name: "the next call's window while a call that timed out still counts as held",
-			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
-				hold(fake, calls)
-				fake.Advance(dispatchenvoy.CallWindow)
-				fake.NewTimer(dispatchenvoy.CallWindow)
-			}},
-		{name: "the window of a call on its way with none open",
-			arm: func(fake *clocktest.Fake, _ *apitest.ListenerCalls) { fake.NewTimer(dispatchenvoy.CallWindow) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := clocktest.New(time.Now())
-			var calls apitest.ListenerCalls
-			calls.On(fake)
-			tc.arm(fake, &calls)
-			before := fake.Now()
-			apitest.StepListenerWaits(fake, &calls)
-			if stepped := fake.Now().Sub(before); stepped != tc.steps {
-				t.Fatalf("the step moved the clock %s, want %s", stepped, tc.steps)
-			}
-		})
-	}
 }
 
 // A listener being replaced refuses connections, answers 503, or does not hold a session yet for

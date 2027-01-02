@@ -241,3 +241,73 @@ func scannedCodeLines(markdown string) []bool {
 	}
 	return read
 }
+
+func TestDrawRemovalKeepsThePageAndParserReadingOfRetainedSource(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, answer string
+		prose, code  []string
+	}{
+		{
+			"literal indented quote",
+			"- ~~~draw\n  ~~~\n      >\n      x\n",
+			nil, []string{">", "x"},
+		},
+		{
+			"implicit quote close before SQL",
+			"-   > ~~~draw\n    > {}\n      ~~~sql\n    SELECT 1;\n    ~~~\n    Keep\n",
+			[]string{"Keep"}, []string{"SELECT 1;"},
+		},
+		{
+			"nested ordered list after paragraph",
+			"Intro\n- ~~~draw\n  ~~~\n  10. Item\n\n      Keep\n",
+			[]string{"Intro", "Item", "Keep"}, nil,
+		},
+		{
+			"partly consumed tab after new markers",
+			"123. >\t~~~draw\n     > {}\n     > ~~~\n     > Keep\n",
+			[]string{"Keep"}, nil,
+		},
+		{
+			"unused tab after new quote marker",
+			"> \t~~~draw\n> {}\n> ~~~\n> Keep\n",
+			[]string{"Keep"}, nil,
+		},
+		{
+			"unused tab after matched list",
+			"- Before\n  \t~~~draw\n  {}\n  ~~~\n  Keep\n",
+			[]string{"Before", "Keep"}, nil,
+		},
+		{
+			"partly consumed tab in matched list",
+			"- Before\n\t~~~draw\n  {}\n  ~~~\n  Keep\n",
+			[]string{"Before", "Keep"}, nil,
+		},
+		{
+			"leading thematic breaks",
+			"~~~draw\n{}\n~~~\n---\nKept\n---\n",
+			[]string{"Kept"}, nil,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := text.DropFences(row.answer, func(info, _ string) bool { return info == "draw" })
+			for _, reader := range []struct {
+				name string
+				read markdownReader
+			}{{"page", displayReader}, {"parser", blockReader}} {
+				before, after := parsedPlaces(t, reader.read, row.answer), parsedPlaces(t, reader.read, got)
+				for _, group := range []struct {
+					words []string
+					place place
+				}{{row.prose, inText}, {row.code, inCode}} {
+					for _, word := range group.words {
+						first, last := strings.LastIndex(row.answer, word), strings.LastIndex(got, word)
+						if first < 0 || last < 0 || before[first] != group.place || after[last] != group.place {
+							t.Errorf("%s does not keep %q at place %d: %q -> %q", reader.name, word, group.place, row.answer, got)
+						}
+					}
+				}
+			}
+		})
+	}
+}

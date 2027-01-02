@@ -4,10 +4,7 @@ package core
 
 import (
 	"container/list"
-
 	"sync"
-
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -16,10 +13,6 @@ import (
 const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
-
-type AuthTimeFieldsForTest struct {
-	Seconds *metrics.Histogram
-}
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
@@ -46,8 +39,6 @@ const CredentialBrokerTokenForTest = CredentialBrokerToken
 const CredentialPersonalTokenForTest = CredentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
-
-const CredentialSignInForTest = CredentialSignIn
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -81,10 +72,6 @@ type LiveStreamFrameFieldsForTest struct {
 }
 
 type MountKeyForTest = MountKey
-
-func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
-	return &AuthTime{Seconds: f.Seconds}
-}
 
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
 	return &IssueWaitsInput{Field: f.Field, Provided: f.Provided, Targets: f.Targets}
@@ -127,8 +114,6 @@ type ParentStatusConflictIssueForTest = ParentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-var ReadNoHistoryForTest = ReadNoHistory
-
 type RefusedBatchFieldsForTest struct {
 	Err error
 }
@@ -136,8 +121,6 @@ type RefusedBatchFieldsForTest struct {
 const RelationParentForTest = RelationParent
 
 var ReplayedBodyForTest = ReplayedBody
-
-type RouteAnswerForTest = RouteAnswer
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
@@ -173,17 +156,9 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = SightClassForAPI
-
-const SightDeploymentForTest = SightDeploymentForAPI
-
-const SightOwnForTest = SightOwnForAPI
-
 func SightRowNounForTest(v *sightRow) string { return v.Noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
-
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -196,11 +171,6 @@ var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 var VerifyServiceTokenForTest = verifyServiceToken
 
 var WithoutAuthTimeForTest = WithoutAuthTime
-
-type WriteScopeForTest = writeScope
-
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

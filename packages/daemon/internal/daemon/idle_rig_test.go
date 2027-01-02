@@ -828,6 +828,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	}
 	tools := r.toolsDir()
 	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+	opts.LaunchersClosed = listener.Closed()
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
@@ -989,6 +990,49 @@ func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token
 		r.t.Fatal(err)
 	}
 	return token
+}
+
+// reportTask has Dispatch take the report of the task of the issue's role, so that the task is no
+// longer unfinished, and waits until the daemon has read the issue's workflow with that report.
+func (r *idleWakeRig) reportTask(issue idleRigIssue) {
+	r.t.Helper()
+	if none := r.reportRoleTask(issue, issue.role); none != "" {
+		r.t.Fatalf("report the task of %s: %s", issue.key, none)
+	}
+}
+
+// reportRunningTasks reports the task of each running role of the rig's issues to which the daemon
+// bound a launch, but for the issues it is told to leave: a started agent's task with no report holds
+// its pod in a release with no bound, and the release tests weigh turns and background work. A task with
+// no launch bound was not started, so it holds no pod.
+func (r *idleWakeRig) reportRunningTasks(leave ...idleRigIssue) {
+	r.t.Helper()
+	claims := r.claimsByToken()
+	for _, issue := range r.issues {
+		if slices.ContainsFunc(leave, func(left idleRigIssue) bool { return left.key == issue.key }) {
+			continue
+		}
+		for _, role := range issue.roles {
+			if c, ok := claims[r.roleToken(issue, role)]; !ok || !idleRigRunningWord(c.State) {
+				continue
+			}
+			if none := r.reportRoleTask(issue, role); none != "" {
+				r.t.Logf("no report of the %s task of %s: %s", role, issue.key, none)
+			}
+		}
+	}
+}
+
+func (r *idleWakeRig) reportRoleTask(issue idleRigIssue, role claim.Role) string {
+	r.t.Helper()
+	attempt, none := r.tasks.reportTask(issue.key, role)
+	if none != "" {
+		return none
+	}
+	idleRigEventually(r.t, "the daemon's read of the report of the "+string(role)+" task of "+issue.key, func() bool {
+		return r.tasks.reportReadsOf(issue.key, attempt) > 0
+	})
+	return ""
 }
 
 func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {

@@ -91,7 +91,7 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 				rig := &sizedRig{harness: harness, cfg: harness.config, writer: setupPublishTestClientOn(t, url)}
 				const role, previous, successor = "source-sized-takeover", "ses_sized_source_previous", "ses_sized_source_successor"
 				const origin = "envoy.roles.v1.send.dispatch.caller"
-				relays := &sessionRelays{cfg: rig.cfg, logger: rig.cfg.logger}
+				relays := &sessionRelays{cfg: rig.cfg, logger: rig.cfg.logger, term: endlessTerm()}
 				deliveries := 0
 				deliver := func(item contracts.Envelope) {
 					t.Helper()

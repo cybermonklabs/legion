@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -63,6 +64,63 @@ func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...
 		t.Fatalf("commit the batch: %v", err)
 	}
 	return results
+}
+
+func TestBuildTargetReportChunkChecksMatchIntake(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const repo = "octo-org/octo-repo"
+	const constraint = "merge_bot_target_report_chunks_"
+	for _, row := range []struct {
+		name, constraint         string
+		push, index, count, size int
+		valid                    bool
+	}{
+		{"first push", "push_check", 1, 0, 1, 1, true},
+		{"zero push", "push_check", 0, 0, 1, 1, false},
+		{"last index", "check", 1, contracts.MaxBuildTargetReportChunks - 1, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"negative index", "check", 1, -1, 1, 1, false},
+		{"index equal to count", "check", 1, 1, 1, 1, false},
+		{"largest count", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"zero chunks", "chunk_count_check", 1, 0, 0, 1, false},
+		{"too many chunks", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks + 1, 1, false},
+		{"largest chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes, true},
+		{"empty chunk", "data_check", 1, 0, 1, 0, false},
+		{"oversize chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			chunk := contracts.BuildTargetReportChunk{
+				Run: fmt.Sprintf("01940000-0000-7000-8000-000000000001/%d", row.push), Digest: strings.Repeat("b", 64),
+				Index: row.index, Count: row.count, Data: make([]byte, row.size),
+			}
+			body, err := json.Marshal(chunk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyBuildTargetReportChunk(t.Context(), tx, Message{
+				ID: chunk.MessageID(repo), Subject: contracts.GithubCIRepairSubject("octo-org", "octo-repo"),
+				Envelope: contracts.Envelope{Source: contracts.CIRepairSource},
+				Repair:   &contracts.CIRepair{Repo: repo, HeadSHA: strings.Repeat("a", 40), Reason: contracts.RepairColdStart, Body: body},
+			})
+			if rollback := tx.Rollback(t.Context()); rollback != nil {
+				t.Fatal(rollback)
+			}
+			if (err == nil) != row.valid || err != nil && !errors.Is(err, ErrPoison) {
+				t.Fatalf("intake error = %v, want valid=%t", err, row.valid)
+			}
+			values := map[string]map[string]any{
+				"push_check": {"push": row.push}, "check": {"chunk_index": row.index, "chunk_count": row.count},
+				"chunk_count_check": {"chunk_count": row.count}, "data_check": {"data": chunk.Data},
+			}
+			storetest.HoldCheckRows(t, db, constraint+row.constraint, []storetest.CheckRow{
+				{Name: row.name, Values: values[row.constraint], Go: err == nil},
+			})
+		})
+	}
 }
 
 type handlerCalls struct {
@@ -360,11 +418,11 @@ func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: fakeKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-7",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
-		Body:     json.RawMessage(`{"object":"run-1"}`),
-	})
+	replay := contractstest.Replay{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Delivery: "delivery-7",
+		Of:   contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body: json.RawMessage(`{"object":"run-1"}`),
+	}.Envelope()
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
 	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))

@@ -415,7 +415,11 @@ func (p *Publisher) confirm(ctx context.Context, subject string, answer error) e
 	if err != nil {
 		return unconfirmed(subject, answer, err)
 	}
-	subjects := stream.CachedInfo().Config.Subjects
+	captured := stream.CachedInfo().Config
+	if err := bus.RefuseOtherStream(bus.Stream, captured.Name); err != nil {
+		return unconfirmed(subject, answer, err)
+	}
+	subjects := captured.Subjects
 	if !slices.ContainsFunc(subjects, func(pattern string) bool { return bus.SubjectContains(pattern, subject) }) {
 		return &Refused{Reason: ReasonUncaptured, Subject: subject,
 			Err: fmt.Errorf("%w: stream %s captures %s, and not the subject", answer, bus.Stream, strings.Join(subjects, ", "))}

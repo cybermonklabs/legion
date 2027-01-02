@@ -130,6 +130,9 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (m *upgradeModel) roleOf(system string) string {
+	if strings.TrimSpace(system) == "" {
+		return ""
+	}
 	switch ownTopic(system, func(token string) bool { return strings.HasPrefix(token, m.implementer) || token == m.controller }) {
 	case m.implementer:
 		return "implementer"

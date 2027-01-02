@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -123,7 +123,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
+	approvalAsk := apitest.DecodeBody[apidocuments.ApprovalRequestResponseForTest](t, approved).Ask
 	if approvalAsk == nil {
 		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
 	}
@@ -220,12 +220,11 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 	}
 }
 
-// A stored list that holds the retired `decisions` step stays on the row until the decisions step
-// rewrites it, and this build answers the row without that step wherever it answers it: the
-// project list does (above), and so do the patches of proven_sessions and default_repository, which
-// answer the row and carry it as project.updated's payload. A list of that step alone reads as
-// [spec], never as none, which would gate nothing. Each write changes the row, so each appends one
-// event.
+// A stored list that holds the retired `decisions` step stays on the row, and this build answers
+// the row without that step wherever it answers it: the project list does (above), and so do the
+// patches of proven_sessions and default_repository, which answer the row and carry it as
+// project.updated's payload. A list of that step alone reads as [spec], never as none, which would
+// gate nothing. Each write changes the row, so each appends one event.
 func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -268,7 +267,7 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 			t.Fatalf("read the stored list of %s: %v", held.project, err)
 		}
 		if !slices.Equal(stored, held.stored) {
-			t.Fatalf("%s now stores %v, want %v: only the decisions step rewrites a stored list", held.project, stored, held.stored)
+			t.Fatalf("%s now stores %v, want %v: these writes leave the stored list as it was", held.project, stored, held.stored)
 		}
 	}
 }
@@ -302,7 +301,7 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := envoybustest.ConnectOwningStream([]string{uri})
+	broker, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}

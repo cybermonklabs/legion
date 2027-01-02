@@ -50,7 +50,7 @@ type relayTooLargePayload struct {
 var errOversizeNoticeDeferred = errors.New("the oversized frame remains pending without a replacement notice")
 var errOversizeNoticeDeclined = errors.New("the oversized automatic frame is declined")
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
 	class := item.DispatchDeliveryClass()
 	if class != contracts.ControllerDeliveryDeliberate && (class != "" || item.Source != "agent" && item.Source != "human") {
 		epoch, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, frame.Header.Get(bus.ControllerDeliveryEpochHeader), "oversize_notice_refused")
@@ -80,7 +80,7 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 		return errors.Join(refusal, err)
 	}
 	frame.Data = notice
-	if err := m.delivery.consumers.Publish(ctx, frame); err != nil {
+	if err := m.delivery.publishRelayFrame(ctx, frame, bound); err != nil {
 		return errors.Join(refusal, fmt.Errorf("publish its notice: %w", err))
 	}
 	m.logger.Warn("session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message",

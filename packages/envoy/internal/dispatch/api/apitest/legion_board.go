@@ -169,3 +169,12 @@ func LegionStateOf(project, issues string) string {
 		"settings":{"dispatch_url":"http://dispatch.internal.example"},
 		"issues":{%s}}`, project, issues)
 }
+
+func SeedLegionBoards(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
+	t.Helper()
+	SeedLegionProjects(t, handler, projects...)
+	for _, project := range projects {
+		NameLegionDaemon(t, handler, project, "http://legion-hub.invalid:13370")
+		SeedLegionBoard(t, database, project, now)
+	}
+}

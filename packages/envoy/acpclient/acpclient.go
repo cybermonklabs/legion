@@ -122,7 +122,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Steer, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -226,6 +226,9 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
+
+// Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
+func (c *Conn) Steers() bool { return c.steering }
 
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.

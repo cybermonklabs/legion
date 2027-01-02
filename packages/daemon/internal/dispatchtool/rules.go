@@ -144,9 +144,7 @@ func itemID(value, kind string) string {
 	if !ok {
 		return value
 	}
-	if hash := strings.IndexByte(ref, '#'); hash >= 0 && strings.HasPrefix(ref[hash+1:], "b-") {
-		ref = ref[:hash]
-	}
+	ref, _, _ = strings.Cut(ref, "#b-")
 	at := strings.LastIndex(ref, "/"+kind+"/")
 	if at < 0 {
 		return value

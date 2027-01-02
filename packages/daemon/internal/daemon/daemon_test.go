@@ -1879,7 +1879,16 @@ func (s *shim) send(frame shimwire.Frame) {
 
 func (s *shim) next() shimwire.Frame {
 	s.t.Helper()
-	if err := s.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	deadline, bounded := s.t.Deadline()
+	if bounded {
+		deadline = deadline.Add(-testwait.Margin())
+	}
+	return s.nextBefore(deadline)
+}
+
+func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(deadline); err != nil {
 		s.t.Fatalf("set the read deadline: %v", err)
 	}
 	line, err := s.lines.ReadBytes('\n')
@@ -2514,6 +2523,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
 		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-failures") {
+		w.WriteHeader(http.StatusCreated)
 		return true
 	}
 	if r.Method != http.MethodGet {

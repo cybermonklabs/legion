@@ -29,14 +29,14 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	}
 	placed := func(when, block string) (string, bool) {
 		drawn := map[int]graphkit.DrawnText{0: {Block: refs.DocumentBlock{ArtifactID: "document", BlockID: "c1"}, Text: block, Ambiguous: true}}
-		_, prefixes, err := graphkit.DocumentFootnoteContext(versions.Stored{Text: markdown}, drawn, true)
+		_, prefixes, err := graphkit.DocumentFootnoteContext(t.Context(), versions.Stored{Text: markdown}, drawn, true)
 		if err != nil {
 			t.Fatalf("read the footnote context of the document %s the install: %v", when, err)
 		}
 		prefix, found := prefixes[0]
 		return prefix, found
 	}
-	before := graphkit.FootnoteParseOfForTest(markdown, "document", true)
+	before := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "document", true)
 	if len(before.Nested) == 0 {
 		t.Fatalf("before the install the parse of %q places no nested block, so the row proves nothing", markdown)
 	}
@@ -55,7 +55,7 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if slices.Equal(want, before.Nested) {
 		t.Fatalf("the install leaves the nested blocks of %q as they were, %v, so the row proves nothing", markdown, want)
 	}
-	if got := graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested; !slices.Equal(got, want) {
+	if got := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested; !slices.Equal(got, want) {
 		t.Errorf("after the install the parse places the nested blocks %v, want the installed schema's %v", got, want)
 	}
 	if prefix, found := placed("after", callout); found != (len(want) > 0) {

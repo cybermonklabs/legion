@@ -50,7 +50,7 @@ func TestSessionOwnerLocksExcludeThePreviousRelease(t *testing.T) {
 			Previous:   previousSessionOwnersExclusive,
 			Args:       []any{[]string{carol}},
 			Current: func(ctx context.Context, tx pgx.Tx) error {
-				if err := TieSessionIn(ctx, tx, "ses_mixed_release", carol); err != nil {
+				if _, err := TieSessionIn(ctx, tx, "ses_mixed_release", carol, ProofHeld); err != nil {
 					return err
 				}
 				var tied bool

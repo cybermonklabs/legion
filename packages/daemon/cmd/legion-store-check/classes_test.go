@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -346,6 +347,27 @@ func unreadTask(columns string) string {
 
 func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t *testing.T) {
 	t.Parallel()
+	aStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t, 0)
+}
+
+func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesItPart2(t *testing.T) {
+	t.Parallel()
+	aStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t, 1)
+}
+
+func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesItPart3(t *testing.T) {
+	t.Parallel()
+	aStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t, 2)
+}
+
+func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesItPart4(t *testing.T) {
+	t.Parallel()
+	aStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t, 3)
+}
+
+const settledStartParts = 4
+
+func aStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t *testing.T, part int) {
 	const starts = `where kind = 'supervise' and issue = 'FIX-8' and payload->>'op' = 'start'`
 	said := func(payload string) string {
 		return `update outbox set payload = payload || '` + payload + `' ` + starts + `;`
@@ -393,7 +415,7 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 			` update plan_tasks set block_text = ` + text + ` where issue = 'FIX-8';`
 	}
 	const owed, named = "outbox.start-owed", "outbox.start-named"
-	for name, c := range map[string]struct {
+	cases := map[string]struct {
 		before, after, entry string
 		holds                bool
 		differs, issue       string
@@ -501,7 +523,12 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 		"its agent, which began a later entry":                                    {after: alsoRuns("default", "4"), entry: owed, holds: true},
 		"its agent, which began another task later":                               {after: alsoRuns("another", "3"), entry: owed, holds: true},
 		"its agent, which began another task later, in a start that stood before": {before: stood, after: alsoRuns("another", "3"), entry: named, holds: true},
-	} {
+	}
+	for i, name := range slices.Sorted(maps.Keys(cases)) {
+		if i%settledStartParts != part {
+			continue
+		}
+		c := cases[name]
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -200,6 +201,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:              proofs,
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
+		AsksStoredPath:      true,
 		Address:             listenerSourceAddress,
 		HTTP:                httpClient,
 		WaitArm:             arm,
@@ -284,6 +286,40 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 		return ciphertoken.Verified{}, errBrokerTokensStarting
 	}
 	return verifier.VerifyHeld(r.Context(), r)
+}
+
+var errCheckWaitCredentialRefused = errors.New("the broker credential no longer authorizes this wait")
+
+func (b *brokerTokens) recheckWaitCredential(ctx context.Context, r *http.Request, admitted ciphertoken.Caller) error {
+	verifier := b.verifier.Load()
+	if verifier == nil {
+		return errBrokerTokensStarting
+	}
+	current, err := verifier.RecheckCurrent(ctx, r, admitted.KeyThumbprint)
+	if err != nil {
+		if errors.Is(err, ciphertoken.ErrNotActive) || errors.Is(err, ciphertoken.ErrNotASession) ||
+			errors.Is(err, ciphertoken.ErrKeyMismatch) || errors.Is(err, ciphertoken.ErrNotPresented) {
+			return fmt.Errorf("%w: %w", errCheckWaitCredentialRefused, err)
+		}
+		return err
+	}
+	if current.Held {
+		return fmt.Errorf("%w: membership is held", errCheckWaitCredentialRefused)
+	}
+	if !sameCheckWaitBrokerCaller(current, admitted) {
+		return fmt.Errorf("%w: caller or rights changed", errCheckWaitCredentialRefused)
+	}
+	return nil
+}
+
+func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
+	if !slices.Equal(current.Projects, admitted.Projects) || !slices.Equal(current.Consented, admitted.Consented) {
+		return false
+	}
+	current.Projects, admitted.Projects = nil, nil
+	current.Consented, admitted.Consented = nil, nil
+	current.NotHeldUntil, admitted.NotHeldUntil = time.Time{}, time.Time{}
+	return reflect.DeepEqual(current, admitted)
 }
 
 func (b *brokerTokens) registerGauges(met *metrics.Registry) {
@@ -441,15 +477,12 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
-type brokerTokenExpiresKey struct{}
-
 func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
-	return context.WithValue(ctx, brokerTokenExpiresKey{}, expires)
+	return withVerifiedCredentialExpires(ctx, expires)
 }
 
 func brokerTokenExpires(r *http.Request) (time.Time, bool) {
-	expires, ok := r.Context().Value(brokerTokenExpiresKey{}).(time.Time)
-	return expires, ok
+	return verifiedCredentialExpires(r)
 }
 
 func daemonCaller(r *http.Request) bool {

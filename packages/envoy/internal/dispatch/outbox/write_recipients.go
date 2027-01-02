@@ -17,17 +17,22 @@ import (
 
 func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+eventRecipientsSQL+`,
 		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
-		       coalesce(e.owed_keys = `+architectFactOnly+`, false)
+		       `+access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`,
+		       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
+		       coalesce((select d.owed_keys from event_delivery d where d.id = e.id) = `+architectFactOnly+`, false)
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
 		left join issues ai on ai.key = ar.issue_key
+		`+eventShownJoin+`
 		where e.id = any($1::bigint[])
 		order by e.id
 	`, ids)
@@ -36,16 +41,21 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*batchEvent, error) {
 		item := &batchEvent{}
-		var actor, payload []byte
+		var actor, payload, recorded []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.anyPrivate, &item.somebodyMisses, &item.architectOnly); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
+			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses,
+			&item.protected.Keys, &item.protected.Undecided, &item.protected.Login, &item.protected.Own, &item.architectOnly); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
 		item.event.Payload = storedPayload(deps, item.event, payload)
+		if err := decodeRecipients(recorded, &item.recipients); err != nil {
+			return nil, err
+		}
 		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
@@ -63,9 +73,9 @@ func storedPayload(deps Deps, event model.Event, stored []byte) any {
 
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // session and role information within the context that envoy returns, and the database within
-// ctx. It asks for that context only when it needs session or role information. An event whose
-// payload does not decode gives an error beside the destinations that are known, its own and those
-// of the other events.
+// ctx. It asks for that context only when it needs session or role information. An event with no
+// recorded recipients whose payload does not decode gives an error beside the destinations that
+// are known, its own and those of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
@@ -76,11 +86,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	}
 	var failures []error
 	for _, item := range items {
-		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded && !item.marked {
 			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
-		}
-		if item.event.Type == model.ControllerFeedEventType {
-			continue
 		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
@@ -143,7 +150,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	for _, item := range items {
-		answer := model.WriteEventDestinations{Event: item.event}
+		limited := item.protected.Login != nil
+		answer := model.WriteEventDestinations{Event: item.event, Login: item.protected.LoginEntry()}
 		answer.AwaitingArchitect = item.awaitingArchitect != architectAvailable
 		for _, dest := range item.destinationsOf {
 			if dest.unjudged != nil {
@@ -173,8 +181,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 			}
 			resolution := resolved[dest.role]
 			forward := eventRoleForward(deps, item, dest.role, resolution)
-			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
-			if forward.holder != "" {
+			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
+			if forward.holder != "" && !limited {
 				recipient.SessionID = new(forward.holder)
 			}
 			switch {
@@ -187,6 +195,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				recipient.State = "skipped"
 			case forward.err != nil:
 				recipient.State = "pending"
+			case limited:
+				recipient.State = "will_keep"
 			}
 			answer.Items = append(answer.Items, recipient)
 		}
@@ -202,6 +212,6 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 	}
 	id, ok := subjectnames.AgentSession(subject)
 	if ok {
-		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+		answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 	}
 }

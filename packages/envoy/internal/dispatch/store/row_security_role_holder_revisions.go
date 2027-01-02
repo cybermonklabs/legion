@@ -1,8 +1,8 @@
+//go:build testhooks
+
 package store
 
 import "strings"
-
-const roleHolderRevisions = "issue_role_holder_revisions"
 
 const roleHolderRevisionsHeader = `-- A row of issue_role_holder_revisions stores its issue's project, as the role holders that it counts do.
 --

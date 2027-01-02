@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -38,10 +40,10 @@ type object interface {
 	metav1.Object
 }
 
-// Kube is a Kubernetes API over the objects of one hub. It tells the deploy from the comparison's Job by
-// their tokens, and lets the Job do no more than its Role: get the StatefulSet, the Endpoints of its Service
-// and the ConfigMaps of its namespace. It speaks TLS, because client-go sends a kubeconfig's token to no
-// other server.
+// Kube is a Kubernetes API over the objects of one hub. It adds a container to each Job's pod, as some
+// clusters do. It tells the deploy from the comparison's Job by their tokens, and lets the Job do no
+// more than its Role: get the StatefulSet, the Endpoints of its Service and the ConfigMaps of its
+// namespace. It speaks TLS, because client-go sends a kubeconfig's token to no other server.
 type Kube struct {
 	Kubeconfig string
 
@@ -58,7 +60,11 @@ type Kube struct {
 	byJob    []string
 	refused  map[string]int
 	early    int
+	stuck    []corev1.ContainerStatus
+	shownOf  int
 	raced    int
+	readings int
+	end      func()
 }
 
 // NewKube is an API that holds no object. Kubeconfig is the deploy's.
@@ -84,8 +90,21 @@ func pathOf(resource, namespace, name string) string {
 	return path.Join(group, "namespaces", namespace, resource, name)
 }
 
-func resourceOf(held object) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%T", held), "*v1."), "s")) + "s"
+func (k *Kube) resourceOf(held object) string {
+	switch held.(type) {
+	case *appsv1.StatefulSet:
+		return "statefulsets"
+	case *batchv1.Job:
+		return "jobs"
+	case *corev1.ConfigMap:
+		return "configmaps"
+	case *corev1.Endpoints:
+		return "endpoints"
+	case *corev1.Pod:
+		return "pods"
+	}
+	k.t.Errorf("the test's Kubernetes API does not hold a %T", held)
+	return ""
 }
 
 // Put makes held, or replaces it, as another program than the one under test does.
@@ -101,7 +120,7 @@ func (k *Kube) put(held object) {
 	if held.GetUID() == "" {
 		held.SetUID(types.UID("example-uid-" + strconv.Itoa(k.version)))
 	}
-	k.objects[pathOf(resourceOf(held), held.GetNamespace(), held.GetName())] = held
+	k.objects[pathOf(k.resourceOf(held), held.GetNamespace(), held.GetName())] = held
 }
 
 // Delete removes an object, as another program than the one under test does.
@@ -134,6 +153,9 @@ func (k *Kube) JobRequests() []string {
 	return slices.Clone(k.byJob)
 }
 
+// NoAnswer is the code for which Refuse ends the connection of each request in place of an answer.
+const NoAnswer = -1
+
 // Refuse answers each request of method for an object with code, and with the object again where code
 // is 0.
 func (k *Kube) Refuse(method, resource, namespace, name string, code int) {
@@ -155,6 +177,15 @@ func (k *Kube) EndJobsLate(reads int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.early = reads
+}
+
+// StopJobsAt has Kubernetes run no container of each Job's pod to its end from now on. Each read of the Job
+// brings the pod to the next of states. The Job has failed in the last of them, but where a container waits there:
+// then the Job runs until its deadline, and its pod is gone. No state ends this.
+func (k *Kube) StopJobsAt(states ...corev1.ContainerStatus) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.stuck = states
 }
 
 func read[T any, P interface {
@@ -193,11 +224,14 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	job := r.Header.Get("Authorization") == "Bearer "+jobToken
 	if job {
 		k.byJob = append(k.byJob, at)
+		k.countReading(r)
 	} else {
 		k.requests = append(k.requests, at)
 	}
 	resource := path.Base(path.Dir(r.URL.Path))
 	switch code := k.refused[at]; {
+	case code == NoAnswer:
+		panic(http.ErrAbortHandler)
 	case code != 0:
 		k.fail(out, code, "the test refuses it")
 		return
@@ -211,7 +245,7 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path.Base(r.URL.Path) == "pods":
 		k.pods(out, r)
 	case r.Method == http.MethodGet && path.Base(r.URL.Path) == "log":
-		k.log(out, path.Dir(r.URL.Path))
+		k.log(out, path.Dir(r.URL.Path), r.URL.Query().Get("container"))
 	case held == nil:
 		k.fail(out, http.StatusNotFound, r.URL.Path+" is not here")
 	case r.Method == http.MethodGet:
@@ -226,6 +260,26 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (k *Kube) endAfter(readings int, end func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.readings, k.end = readings, end
+	if readings == 0 {
+		k.end = nil
+	}
+}
+
+func (k *Kube) countReading(r *http.Request) {
+	if k.end == nil || r.URL.Path != pathOf("endpoints", Namespace, Service) {
+		return
+	}
+	if k.readings == 0 {
+		k.end()
+	} else {
+		k.readings--
+	}
+}
+
 func roleGives(r *http.Request) bool {
 	at, config := r.URL.Path, pathOf("configmaps", Namespace, "any")
 	return r.Method == http.MethodGet && (at == pathOf("statefulsets", Namespace, StatefulSet) || at == pathOf("endpoints", Namespace, Service) || path.Dir(at) == path.Dir(config))
@@ -233,14 +287,46 @@ func roleGives(r *http.Request) bool {
 
 func (k *Kube) shown(held object) object {
 	job, ok := held.(*batchv1.Job)
-	if !ok || k.early == 0 || k.logs[job.UID] == "" {
+	if !ok || job.Name != accountgate.JobName || len(job.Status.Conditions) == 0 {
 		return held
 	}
-	k.early--
+	if k.ended(job) {
+		return held
+	}
 	job = job.DeepCopy()
 	job.Status = batchv1.JobStatus{Active: 1}
 	return job
 }
+
+func (k *Kube) ended(job *batchv1.Job) bool {
+	if len(k.stuck) == 0 {
+		if k.early == 0 {
+			return true
+		}
+		k.early--
+		return false
+	}
+	if k.shownOf == len(k.stuck) {
+		if k.stuck[k.shownOf-1].State.Waiting != nil {
+			k.take(job)
+		}
+		return true
+	}
+	state := k.stuck[k.shownOf]
+	k.shownOf++
+	pod := k.objects[pathOf("pods", job.Namespace, podName(job))].(*corev1.Pod)
+	pod.Status = corev1.PodStatus{}
+	if state.Name == pod.Spec.Containers[0].Name {
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{state}
+	} else {
+		waits := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{state}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: pod.Spec.Containers[0].Name, State: waits}}
+	}
+	return k.shownOf == len(k.stuck) && state.State.Waiting == nil
+}
+
+func podName(job *batchv1.Job) string { return job.Name + "-example" }
 
 func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 	var job batchv1.Job
@@ -260,10 +346,21 @@ func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 		own = map[string]string{}
 	}
 	own[batchv1.ControllerUidLabel] = uid
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-example", Namespace: job.Namespace, Labels: own,
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName(&job), Namespace: job.Namespace, Labels: own,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&job, batchv1.SchemeGroupVersion.WithKind("Job"))}}, Spec: job.Spec.Template.Spec}
+	pod.Spec.Containers = append(slices.Clone(pod.Spec.Containers), corev1.Container{Name: "example-of-the-cluster"})
 	k.put(pod)
 	started := job.DeepCopy()
+	if len(k.stuck) > 0 {
+		k.shownOf = 0
+		reason := batchv1.JobReasonBackoffLimitExceeded
+		if k.stuck[len(k.stuck)-1].State.Waiting != nil {
+			reason = batchv1.JobReasonDeadlineExceeded
+		}
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason}}
+		k.answer(out, http.StatusCreated, started)
+		return
+	}
 	var output strings.Builder
 	code := func() int {
 		k.mu.Unlock()
@@ -294,10 +391,18 @@ func (k *Kube) pods(out http.ResponseWriter, r *http.Request) {
 	k.answer(out, http.StatusOK, list)
 }
 
-func (k *Kube) log(out http.ResponseWriter, at string) {
+func (k *Kube) log(out http.ResponseWriter, at, container string) {
 	pod, ok := k.objects[at].(*corev1.Pod)
 	if !ok {
 		k.fail(out, http.StatusNotFound, at+" is not here")
+		return
+	}
+	if len(pod.Spec.Containers) > 1 && container != pod.Spec.Containers[0].Name {
+		k.fail(out, http.StatusBadRequest, "the pod has more than one container, and the request names none that ran")
+		return
+	}
+	if len(pod.Status.ContainerStatuses) > 0 {
+		k.fail(out, http.StatusBadRequest, "the container "+container+" waits to start")
 		return
 	}
 	_, _ = io.WriteString(out, k.logs[pod.OwnerReferences[0].UID])
@@ -335,12 +440,16 @@ func (k *Kube) remove(out http.ResponseWriter, r *http.Request, held object) {
 		return
 	}
 	delete(k.objects, r.URL.Path)
+	k.take(held)
+	k.answer(out, http.StatusOK, held)
+}
+
+func (k *Kube) take(owner metav1.Object) {
 	for at, object := range k.objects {
-		if metav1.IsControlledBy(object, held) {
+		if metav1.IsControlledBy(object, owner) {
 			delete(k.objects, at)
 		}
 	}
-	k.answer(out, http.StatusOK, held)
 }
 
 func (k *Kube) decode(out http.ResponseWriter, r *http.Request, into runtime.Object) bool {
