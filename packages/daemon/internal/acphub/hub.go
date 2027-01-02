@@ -200,9 +200,6 @@ func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
 		h.log.Error("the agent's clients do not see who wrote a message", "message", message.ID, "error", err)
 		known = params
 	}
-	if sent.Meta.At != 0 {
-		at = time.Time{}
-	}
 	h.addAt(known, at)
 }
 
