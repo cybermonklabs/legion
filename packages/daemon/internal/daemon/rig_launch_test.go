@@ -456,7 +456,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if err != nil {
 		t.Fatalf("compose the label's prompts: %v", err)
 	}
-	byCommand, err := prompts.NewFor(req.StateDir, prompts.Options{TaskByCommand: true})
+	byCommand, err := prompts.NewFor(req.StateDir, prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatalf("compose the label's prompts of roles that work by command: %v", err)
 	}
