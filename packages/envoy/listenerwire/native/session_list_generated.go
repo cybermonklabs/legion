@@ -3,7 +3,10 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // SessionCallVerbList is the verb of the call by which a session says what it follows (SessionServiceSubject).
 // Generated from SESSION_LIST_VERB.
@@ -17,7 +20,7 @@ const SessionListMaxReplaces = 1000
 // Generated from SESSION_PATH_CHANGE_SAVED_MAX_BYTES.
 const SessionPathChangeSavedMaxBytes = 256
 
-var sessionPathChangeSavedPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
+var sessionPathChangeSavedPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`) })
 
 // Generated from SESSION_LIST_STATUSES.
 const (

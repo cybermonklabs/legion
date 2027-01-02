@@ -182,7 +182,7 @@ func (r *recordReader) matching(key string, valid func(string) bool, what string
 }
 
 func (r *recordReader) visibleText(key string, max int, what string) string {
-	return r.matching(key, func(value string) bool { return len(value) <= max && visibleASCII.MatchString(value) }, what)
+	return r.matching(key, func(value string) bool { return len(value) <= max && visibleASCII().MatchString(value) }, what)
 }
 
 func (r *recordReader) streamIdentity(key string) string {
