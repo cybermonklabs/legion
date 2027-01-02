@@ -163,7 +163,7 @@ const systemComment = {
   author: { kind: "system", id: "parent-status-rule" },
   body: "Dispatch removed this issue from ACME-2, because alice's status change of ACME-2 passed `unlink_children`. Dispatch keeps a parent's status in line with its children's: a closed issue has no open issue below it.",
   anchor: null,
-  state: "open",
+  resolved: false,
   reply_to: null,
   created_at: AT,
   updated_at: AT,
@@ -210,7 +210,7 @@ const server = Bun.serve({
         }
         return answer(dry_run === true ? statusDryRun : statusChange);
       }
-      const reasons = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/comments$/);
+      const reasons = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/comments$/);
       if (reasons !== null && request.method === "POST") {
         return Response.json(
           {
@@ -326,7 +326,7 @@ function requestOrder(): string[] {
 
 describe("dispatch issue-update closes with a reason", () => {
   const issuePath = "/api/v2/issues/ACME-4";
-  const notePost = "POST /api/v1/issues/ACME-4/comments";
+  const notePost = "POST /api/v2/issues/ACME-4/comments";
   const closePatch = `PATCH ${issuePath}`;
   const closePreview = `${closePatch} as a dry run`;
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
@@ -598,7 +598,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v1/issues/ACME-4/comments",
+      "POST /api/v2/issues/ACME-4/comments",
       "PATCH /api/v2/issues/ACME-4",
     ]);
     const [check, body] = statusChanges("ACME-4");
@@ -668,7 +668,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v1/issues/ACME-4/comments",
+      "POST /api/v2/issues/ACME-4/comments",
       "PATCH /api/v2/issues/ACME-4",
     ]);
     expect(stdout).toContain(`ACME-4: reason posted as comment ${REASON_ID}`);

@@ -145,7 +145,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
         select id::text from comments where issue_key = ${closing} and body = ${reason}`
       );
       expect(comments).toHaveLength(1);
-      expect(wrote(mark, `/api/v1/issues/${closing}/comments`)).toHaveLength(1);
+      expect(wrote(mark, `/api/v2/issues/${closing}/comments`)).toHaveLength(1);
       expectNoMessageRoute(mark, "the close reason");
     }
   );

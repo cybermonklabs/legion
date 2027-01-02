@@ -37,6 +37,7 @@ import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
+import { normalizeUUID } from "../uuid";
 import {
   handBackApprovalCommand,
   legionRunsPostedIssue,
@@ -74,7 +75,7 @@ import { anchor, type DocumentTargets, documentTargets, resolveArtifact } from "
 import { DocumentNotFoundError } from "./failures";
 import { comparedByMeaning } from "./meaning-check";
 import { refuseUnplacedAsk } from "./older-server";
-import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import { askId, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
   askOwnerDetails,

@@ -168,9 +168,9 @@ const server = Bun.serve({
         storedIssue = { ...storedIssue, ...(Object.fromEntries(sent) as Partial<StoredIssue>) };
         return Response.json(routeAnswer(ISSUE_ROUTE, storedIssue));
       }
-      if (pathname === "/api/v1/issues/ACME-1/comments" && request.method === "POST") {
+      if (pathname === "/api/v2/issues/ACME-1/comments" && request.method === "POST") {
         return Response.json(
-          routeAnswer("POST /api/v1/issues/{key}/comments", {
+          routeAnswer("POST /api/v2/issues/{key}/comments", {
             id: "comment-1",
             issue_key: "ACME-1",
           }),

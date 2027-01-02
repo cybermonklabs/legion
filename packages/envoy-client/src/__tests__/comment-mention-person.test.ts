@@ -9,7 +9,7 @@ import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("comment-mention-person");
 const TOKEN = fixtureSecret("dsp");
-const COMMENT_PATH = "/api/v1/issues/DSP-1/comments";
+const COMMENT_PATH = "/api/v2/issues/DSP-1/comments";
 const COMMENT = ["comment", "--issue", "DSP-1", "--body", "Over to you."] as const;
 
 async function run(argv: readonly string[]) {

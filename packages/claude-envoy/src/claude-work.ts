@@ -4,8 +4,10 @@ import {
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
   type AgentStreamSubagentState,
+  readAgentStreamToolEnd,
 } from "@legion/contracts"
 import { activeSubagentsFirst } from "@legion/pi-shared/agent-stream"
+import type { AgentStreamWorkEnd } from "@legion/pi-shared/agent-stream-tools"
 import {
   type Fields,
   fields,
@@ -55,15 +57,16 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
   ["completed", "completed"],
   ["failed", "failed"],
   ["killed", "incomplete"],
+  ["stopped", "incomplete"],
 ])
 
-const NOTIFICATION_OPEN = "<task-notification>"
 const NOTIFICATION_CLOSE = "</task-notification>"
+const NOTIFICATION = /<task-notification>([\s\S]*?)(?:<\/task-notification>|$)/g
 const QUEUED_HEAD =
   /^<task-notification>(?:\n<task-id>[^<\n]+<\/task-id>)*(?:\n<tool-use-id>[^<\n]+<\/tool-use-id>)?(?:\n<task-type>[^<\n]+<\/task-type>)?(?:\n<output-file>[^<\n]+<\/output-file>)?\n<status>[^<\n]+<\/status>/
 const ELEMENT_OPEN = /\n<([\w-]+)>/y
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
-const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
+const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/gm
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
@@ -75,7 +78,6 @@ const SYNTHETIC_MODEL = "<synthetic>"
 const COMMAND_OPEN = "<command-name>"
 
 function isOneNotice(content: string): boolean {
-  if (content.lastIndexOf(NOTIFICATION_OPEN) !== 0) return false
   const last = content.length - NOTIFICATION_CLOSE.length
   if (content.indexOf(NOTIFICATION_CLOSE) !== last) return false
   let at = QUEUED_HEAD.exec(content)?.[0].length ?? -1
@@ -103,28 +105,30 @@ function ids(value: unknown): string[] {
 interface Notice {
   readonly digest: string
   readonly status: string
-  readonly task: string | undefined
+  readonly tasks: readonly string[]
   readonly toolCount: number | undefined
   readonly toolUse: string | undefined
 }
 
+interface AwayNotice {
+  readonly at: number
+  readonly notice: Notice
+  readonly queued: boolean
+}
+
 function notices(prompt: string): Notice[] {
-  return prompt
-    .split(NOTIFICATION_OPEN)
-    .slice(1)
-    .map((notification) => {
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const status = NOTIFIED_STATUS.exec(element)
-      const head = element.slice(0, status?.index ?? 0)
-      const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-      return {
-        digest: createHash("sha256").update(element).digest("base64"),
-        status: status?.[1]?.trim() ?? "",
-        task: NOTIFIED_TASK.exec(head)?.[1]?.trim(),
-        toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
-        toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
-      }
-    })
+  return [...prompt.matchAll(NOTIFICATION)].map(([, element = ""]) => {
+    const status = NOTIFIED_STATUS.exec(element)
+    const head = element.slice(0, status?.index ?? 0)
+    const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+    return {
+      digest: createHash("sha256").update(element).digest("base64"),
+      status: status?.[1]?.trim() ?? "",
+      tasks: [...head.matchAll(NOTIFIED_TASK)].flatMap((match) => match[1]?.trim() ?? []),
+      toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
+      toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
+    }
+  })
 }
 
 function promptText(content: unknown): string | undefined {
@@ -198,18 +202,22 @@ function folded(facts: Fact[], startedAt: number) {
   for (const fact of facts.sort(earlier)) {
     if (fact.id !== undefined && applied.has(fact.id)) continue
     applied.add(fact.id)
-    if (fact.kind !== "kill" || state === "running") latest = Math.max(latest, fact.at)
-    if (fact.kind === "kill" ? state !== "running" : fact.kind === "own" && state === "incomplete")
-      continue
+    const killed =
+      fact.kind === "kill" && state === "running" && !(ran < startedAt && startedAt <= fact.at)
+    if (fact.kind !== "kill" || killed) latest = Math.max(latest, fact.at)
+    if (fact.kind === "kill" ? !killed : fact.kind === "own" && state === "incomplete") continue
     if (fact.state === "running") ran = fact.at
     else if (fact.state !== state) endedAt = fact.at
     state = fact.state
     toolCount = fact.toolCount ?? toolCount
   }
+  const lapsed = state === "running" && ran < startedAt
   return {
     latest,
-    state: state !== "running" || ran >= startedAt ? state : "incomplete",
-    ...(state !== "running" && Number.isFinite(endedAt) && { endedAt }),
+    state: lapsed ? "incomplete" : state,
+    ...(lapsed
+      ? { endedAt: startedAt }
+      : state !== "running" && Number.isFinite(endedAt) && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
   }
 }
@@ -347,6 +355,7 @@ function applyTaskChange(state: TaskState, change: TaskChange): boolean {
 
 export interface ClaudeWorkDeps extends WorkDeps {
   readonly transcriptCursor?: (agentId: string) => string | undefined
+  readonly ended?: (ends: readonly AgentStreamWorkEnd[]) => void
 }
 
 export function isSubagentRow(row: Fields): boolean {
@@ -377,6 +386,7 @@ export class ClaudeWork {
   readonly #named = new Map<string, string>()
   readonly #facts = new Map<string, Map<string, Fact>>()
   readonly #kills = new Map<string, number>()
+  readonly #away = new Map<string, readonly AwayNotice[]>()
   #startedAt: number
   #shown = ""
   #batch = 0
@@ -386,6 +396,10 @@ export class ClaudeWork {
     this.#deps = deps
     this.#startedAt = deps.startedAt
     this.#subagents = new Subagents(deps.startedAt)
+  }
+
+  get startedAt(): number {
+    return this.#startedAt
   }
 
   row(raw: Fields): void {
@@ -440,7 +454,11 @@ export class ClaudeWork {
       const at = row.startedAt
       while (at !== undefined && (nested[0]?.startedAt ?? Number.POSITIVE_INFINITY) <= at)
         rows.push(...nested.splice(0, 1))
-      rows.push({ ...row, toolCallId: row.id })
+      const lapsed =
+        row.state === "incomplete" &&
+        row.endedAt === undefined &&
+        (at ?? this.#startedAt) < this.#startedAt
+      rows.push({ ...row, ...(lapsed && { endedAt: this.#startedAt }), toolCallId: row.id })
     }
     rows.push(...nested)
     const mint = this.#deps.transcriptCursor
@@ -670,12 +688,14 @@ export class ClaudeWork {
   }
 
   #told(found: readonly Notice[], at: number | undefined): void {
-    for (const { digest, status, task, toolCount, toolUse } of found) {
+    for (const { digest, status, tasks, toolCount, toolUse } of found) {
+      const [task] = tasks
       if (toolUse !== undefined && task !== undefined) this.#named.set(toolUse, task)
-      const key = toolUse ?? task
       const state = NOTIFIED_ENDS.get(status)
-      if (key === undefined || state === undefined || at === undefined) continue
-      this.#fact(key, digest, { at, state, toolCount })
+      if (state === undefined || at === undefined) continue
+      const kind = status === "stopped" ? "kill" : undefined
+      for (const key of toolUse === undefined ? tasks : [toolUse])
+        this.#fact(key, digest, { at, state, toolCount, ...(kind && { kind }) })
     }
   }
 
@@ -751,6 +771,8 @@ export class ClaudeWork {
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      for (const told of this.#away.get(id) ?? [])
+        this.#notified([told.notice], told.at, told.queued)
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
           this.#waiting.delete(agentId)
@@ -861,30 +883,56 @@ export class ClaudeWork {
 
   #notified(found: readonly Notice[], at: number | undefined, queued = false): void {
     this.#told(found, at)
-    for (const { digest, status, task, toolCount, toolUse } of found) {
-      const id =
+    const ends = found.flatMap(({ status, tasks }) => {
+      const end = readAgentStreamToolEnd(NOTIFIED_ENDS.get(status))
+      return end === undefined || at === undefined
+        ? []
+        : tasks.map((id) => ({ at, id, status: end }))
+    })
+    if (ends.length > 0) this.#deps.ended?.(ends)
+    for (const notice of found) {
+      const { digest, status, tasks, toolCount, toolUse } = notice
+      const ids =
         toolUse === undefined
-          ? this.#agents.get(task ?? "")
-          : this.#subagents.has(toolUse)
-            ? toolUse
-            : this.#resumes.get(toolUse)
-      const state = NOTIFIED_ENDS.get(status)
-      if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const news = toolUse === undefined ? queued : !this.#notices.has(digest)
-      if (news) {
-        if (toolUse !== undefined) rememberBounded(this.#notices, digest, WORK_ROWS_MAX)
-        if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
-        const record = state === "incomplete" ? undefined : { at }
-        this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
+          ? tasks.map((task) => this.#agents.get(task))
+          : [this.#subagents.has(toolUse) ? toolUse : this.#resumes.get(toolUse)]
+      for (const id of ids) {
+        if (id === undefined || !this.#subagents.has(id)) {
+          if (toolUse !== undefined && at !== undefined)
+            this.#heardAway(toolUse, { at, notice, queued })
+          continue
+        }
+        const stale =
+          status === "stopped" &&
+          !this.#subagents.list().some((row) => row.id === id && row.state === "running")
+        const state = stale ? undefined : NOTIFIED_ENDS.get(status)
+        if (state === undefined) continue
+        const news = toolUse === undefined ? queued : !this.#notices.has(digest)
+        if (news) {
+          if (toolUse !== undefined) rememberBounded(this.#notices, digest, WORK_ROWS_MAX)
+          if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+          const record = state === "incomplete" ? undefined : { at }
+          this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
+        }
+        if (queued) this.#subagents.queued(id)
+        else this.#subagents.delivered(id)
       }
-      if (queued) this.#subagents.queued(id)
-      else this.#subagents.delivered(id)
     }
+  }
+
+  #heardAway(toolUse: string, heard: AwayNotice): void {
+    const known = this.#away.get(toolUse) ?? []
+    const same = ({ notice, queued }: AwayNotice) =>
+      notice.digest === heard.notice.digest && queued === heard.queued
+    if (!known.some(same))
+      rememberBoundedEntry(this.#away, toolUse, [...known, heard], WORK_ROWS_MAX)
   }
 
   #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {
     const taskId =
       text(outcome?.["task_id"]) ?? text(input?.["task_id"]) ?? text(input?.["shell_id"])
+    if (taskId !== undefined && at !== undefined)
+      this.#deps.ended?.([{ at, id: taskId, status: "incomplete" }])
     const id = taskId === undefined ? undefined : this.#agents.get(taskId)
     if (id === undefined) return
     rememberBounded(this.#halted, id, WORK_ROWS_MAX)
