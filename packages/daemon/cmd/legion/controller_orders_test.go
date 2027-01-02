@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -405,5 +409,31 @@ func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
 	}
 	if got := len(d.requests()); got != before {
 		t.Errorf("%d requests reached the daemon, want none", got-before)
+	}
+}
+
+func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := composer.ControllerPromptPaths(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile("(?:`legion|\"\\$\\(which legion\\)\") controller ([a-z-]+)").FindAllStringSubmatch(string(text), -1)
+	if len(named) < 6 {
+		t.Fatalf("the text names %q, want the read of the state, four orders and the shell of a repository", named)
+	}
+	root := newRoot(io.Discard, io.Discard, processWorkspace())
+	for _, name := range named {
+		if found, _, err := root.Find([]string{"controller", name[1]}); err != nil || found.Name() != name[1] {
+			t.Errorf("the text names `legion controller %s`, which does not exist", name[1])
+		}
 	}
 }
