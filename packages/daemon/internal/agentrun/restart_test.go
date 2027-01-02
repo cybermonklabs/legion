@@ -1088,6 +1088,58 @@ func TestPromptAfterTheLauncherDiedSaysThatACallCanBeMissing(t *testing.T) {
 	})
 }
 
+type leavesOut struct {
+	agentrun.Program
+	unanswered func() ([]journal.Call, error)
+}
+
+func (l leavesOut) Unanswered(string) ([]journal.Call, error) { return l.unanswered() }
+
+func TestACallThatTheProgramLeavesOutOfTheConversationIsNamedOnce(t *testing.T) {
+	t.Parallel()
+	ends := func(r *rig) {
+		r.crash()
+		r.launch()
+	}
+	for name, tc := range map[string]struct {
+		end        func(*rig)
+		unreadable error
+	}{
+		"the launcher died": {end: (*rig).dies},
+		"the program ended": {end: ends},
+		"the program ended, and nobody can read its conversation": {end: ends, unreadable: errors.New("the disk is full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var open []journal.Call
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return leavesOut{program, func() ([]journal.Call, error) { return open, tc.unreadable }}
+				}
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						open = []journal.Call{{ID: turn.Announce("send the report"), Title: "send the report"}}
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				tc.end(r)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "was interrupted")
+				if prompt := r.prompts()[1]; strings.Count(prompt, "- `send the report`") != 1 {
+					t.Fatalf("the prompt after the end is %q, want it to name the call without an answer once", prompt)
+				}
+			})
+		})
+	}
+}
+
 func TestInterruptedWorkIsStillOwedWhenTheLauncherDiesAfterATurnOfTheProgram(t *testing.T) {
 	t.Parallel()
 	for name, sameKey := range map[string]bool{"in a new run": false, "in the same run": true} {

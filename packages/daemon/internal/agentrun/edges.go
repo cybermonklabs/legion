@@ -297,6 +297,13 @@ type Compacter interface {
 	Compacted() bool
 }
 
+// Unanswerer is a Program that leaves a tool call without an answer out of the conversation that it sends again. Unanswered
+// gives those of the last turn, as the program keeps the conversation on the disk. The runner calls it before Open, when
+// that turn was interrupted.
+type Unanswerer interface {
+	Unanswered(conversation string) ([]journal.Call, error)
+}
+
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
 // change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
 // answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
