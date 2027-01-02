@@ -60,8 +60,10 @@ export function attemptParts(attempt: AttemptWords, targetName: AgentPart): Agen
   if (attempt.withdrawnAt != null) return [withdrawnText];
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.acceptedAs === "user_turn") return acceptedParts(targetName, attempt.delivery);
-  if (attempt.state === "queued")
-    return queuedAttemptParts(targetName, attempt.keptForRole === true);
+  if (attempt.state === "queued") {
+    const kept = attempt.keptForRole === true;
+    return queuedAttemptParts(kept ? (attempt.target ?? targetName) : targetName, kept);
+  }
   if (attempt.state === "sent" && attempt.duplicate === true) return [duplicateText];
   const verb = attempt.state === "pending" ? "Sending" : "Sent";
   const waits = attempt.state === "sent" && attempt.awaitsAccept === true;

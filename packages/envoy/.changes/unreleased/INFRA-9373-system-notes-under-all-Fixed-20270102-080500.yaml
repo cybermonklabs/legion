@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The note that Dispatch leaves on an issue about events that reached no agent stands under All in the
+  issue's threads again. It stood under Agents.
+time: 2027-01-02T08:05:00Z
+custom:
+  Issue: INFRA-9373
