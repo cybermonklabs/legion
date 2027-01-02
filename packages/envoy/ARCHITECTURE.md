@@ -6073,6 +6073,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
   An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
 
+- The auth service writes one line to its log for each sign-in that it answered (`internal/cipher/signinlog`), so that two programs that judge the same sign-ins can be compared by their logs.
+  The line has hashes of the rights and of the labels, without what the signature adds and without the ids that the login's database gives, since a program that only judges neither signs nor stores.
+  The hash of the rights has the key of the labels: a session's rights hold a plain hash of its projects and its person, so without a key a reader of the log could try out whom and what they name.
+
 ## Group members
 
 - The secrets broker reads each group's members from Google Workspace (`groups.Reader`), and every admission check reads that reader.
