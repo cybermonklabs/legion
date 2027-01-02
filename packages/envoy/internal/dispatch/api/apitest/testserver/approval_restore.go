@@ -11,7 +11,7 @@ import (
 
 func AgentEdit(t *testing.T, handler http.Handler, artifactID string, number int, ops ...map[string]string) *TestWriteAdvice {
 	t.Helper()
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   ops,
 	})
