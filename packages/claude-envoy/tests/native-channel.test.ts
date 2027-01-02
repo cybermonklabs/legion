@@ -329,12 +329,12 @@ test("a person's message counts as held while the session's records do not answe
   await until("the native path to open", () => channel.stands())
   isSilent = true
   const word = envoy.library.give("m-1", personMail()).catch(() => undefined)
+  await until("the message to count as held", () => waiting.size === 1)
+  expect(rowsAsked).toBe(0)
+  store.resolve()
   await until("the conversation to be asked", () => rowsAsked > 0)
   expect(waiting.size).toBe(0)
   rows.resolve()
-  await until("the message to count as held", () => waiting.size === 1)
-  isSilent = false
-  store.resolve()
   await word
   expect(waiting.size).toBe(0)
   await channel.close()

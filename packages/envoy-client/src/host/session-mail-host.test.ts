@@ -6759,8 +6759,14 @@ describe("the report of a message that waits for the session's records", () => {
     expect(waiting.size).toBe(0);
   });
 
-  test("counts no message of another agent", async () => {
-    const { waiting } = await heldBehind(message("m-1", "hello"));
+  test.each([
+    ["message", message("m-1", "hello")],
+    [
+      "side question",
+      personsMessage("m-1", "why?", {}, { by: { kind: "session", id: "sender-b" }, mode: "btw" }),
+    ],
+  ] as const)("counts no %s of another agent", async (_kind, item) => {
+    const { waiting } = await heldBehind(item);
     expect(waiting.size).toBe(0);
   });
 
