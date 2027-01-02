@@ -411,7 +411,9 @@ test("copy from a sorted and filtered document preserves only its seven visible 
       text: await (await item.getType("text/plain")).text(),
     };
   });
-  expect(engineTables(clipboard.text)[0]?.map((row) => row[0])).toEqual(["Item", ...order]);
+  const plainTables = engineTables(clipboard.text);
+  expect(plainTables).toHaveLength(1);
+  expect(plainTables[0]?.map((row) => row[0])).toEqual(["Item", ...order]);
   expect(clipboard.text).toContain(`dispatch://${reference.key}`);
   expect(clipboard.text).toContain("**Shipment**");
   expect(clipboard.text).not.toMatch(/Search and filter|of 30 rows|Sorted by/);

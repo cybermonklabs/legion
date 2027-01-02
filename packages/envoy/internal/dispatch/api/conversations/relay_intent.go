@@ -174,6 +174,12 @@ func (s *Server) tryIntent(
 			return settle(*instead)
 		}
 	}
+	if prepared.private, _, err = core.ProjectVisibility(ctx, s.Deps.Store.Pool, prepared.project); err != nil {
+		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
+		}
+		return model.IntentOutcome{}, err
+	}
 	beforeClock := time.Now()
 	now, err := s.relayNow(ctx)
 	if err != nil {
@@ -488,6 +494,9 @@ func (s *Server) settleRelayIntentAttempt(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+		return model.IntentOutcome{}, err
+	}
 
 	var receipt *settledAttempt
 	var wrote bool
@@ -573,6 +582,9 @@ func (s *Server) endUnreadableIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+		return model.IntentOutcome{}, err
+	}
 	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -763,6 +775,9 @@ func (s *Server) deferHeldIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+		return model.IntentOutcome{}, err
+	}
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set next_attempt_at = $2
@@ -839,6 +854,9 @@ func (s *Server) recordIntentRetry(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+		return model.IntentOutcome{}, err
+	}
 	if outcome.answerLost() {
 		if err := attempt.nameHolder(ctx, tx); err != nil {
 			return model.IntentOutcome{}, err
