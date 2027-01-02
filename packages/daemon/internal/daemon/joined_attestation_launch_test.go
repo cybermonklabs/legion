@@ -340,6 +340,35 @@ Review the join.
 	}
 }
 
+func TestAnUnjoinedAttestationHoldsTheLaunchAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	check := dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, Attests: []string{"a", "b"}}
+	p := newPacedLaunchRig(t, check, func(snapshot *dispatch.WorkflowSnapshot) {
+		a := dispatch.WorkflowTask{ID: "a", Role: "implementer", Repository: pacedLaunchRepo}
+		b := dispatch.WorkflowTask{ID: "b", Role: "implementer", Repository: pacedLaunchRepo}
+		snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{a, b, check}}
+		snapshot.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: "a", Attests: true}, {Attempt: "b", Attests: true}}
+		snapshot.Attempts = append(snapshot.Attempts,
+			dispatch.WorkflowAttempt{ID: "a", Task: "a", Definition: a, Report: &report.Receipt{Facts: report.Facts{Commit: pacedLaunchHead}}},
+			dispatch.WorkflowAttempt{ID: "b", Task: "b", Definition: b, Report: &report.Receipt{Facts: report.Facts{Commit: pacedLaunchNextHead}}},
+		)
+	})
+	const reason = "different revisions and none contains the others. Add a task that joins them"
+	p.deliverSettled()
+	p.waiting(1, reason)
+	p.nextPacedRead(0)
+	p.waiting(2, reason)
+	if sent := p.dispatch.asked(); sent != 0 {
+		t.Fatalf("a held launch sent %d confirmations", sent)
+	}
+	heard := noticesOfKind(t, p.st.Pool(), p.issue, "worker-died")
+	if len(heard) != 1 || heard[0].Role != claim.RoleTester || heard[0].Failure == nil ||
+		heard[0].Failure.Cause != string(supervise.CauseLaunchRefused) ||
+		!strings.Contains(heard[0].Failure.Detail, `task "check" attests inputs a, b at `+reason) {
+		t.Fatalf("architect notices = %+v, want one refusal naming check and its inputs a, b", heard)
+	}
+}
+
 func TestSandboxWorktreeCheckCarriesConfirmedPlacement(t *testing.T) {
 	t.Parallel()
 	f := newSelectedReviewRange(t, false)

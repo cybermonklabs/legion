@@ -524,6 +524,7 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
+	s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "Dispatch has not confirmed it", s.bindingErr)
 	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
 }
 
