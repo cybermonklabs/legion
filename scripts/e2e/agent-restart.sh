@@ -1482,13 +1482,21 @@ fault_off() {
   faulty=''
 }
 
+# knows_work writes the task and the conversation of the agent to before.json, and says whether both are known.
+# shellcheck disable=SC2016
+knows_work() {
+  take work agents
+  jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
+    "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
+  jq -e 'all(.task, .conversation; (. // "") != "")' "$dir/before.json" >/dev/null
+}
+
 # hung does the run of $what. The longest limit is 8 minutes, and each call that only takes long answers within 6.
 # shellcheck disable=SC2016
 hung() {
   talks 1800 'place($run) != null' || unknown "the agent did not begin the call"
-  take work agents
-  jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
-    "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
+  # A new agent can begin the call before the launcher's state names its conversation.
+  within 60 "the work of the agent before the call is known" knows_work || true
   if [ "$what" = daemon-down ]; then
     order_daemon stop
     down_at=$(date +%s.%N)
