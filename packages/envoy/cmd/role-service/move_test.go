@@ -121,7 +121,7 @@ func (r *moveRig) send(side *rolemovetest.Side, ids ...string) {
 	r.t.Helper()
 	for _, id := range ids {
 		time.Sleep(time.Millisecond)
-		sent := side.Send(rolemovetest.NewMessage(reviewer, "a sender", id, time.Now()), side.Cutoff(side.MailStore(reviewer)).Revision)
+		sent := side.Send(rolemovetest.NewMessage(reviewer, "a-sender", id, time.Now()), side.Cutoff(side.MailStore(reviewer)).Revision)
 		require.Equal(r.t, rolemove.WriteDone, sent.State, sent.Cause)
 	}
 }
@@ -541,7 +541,7 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 		require.Equal(t, 4, stopped.code, stopped.out)
 		require.Equal(t, "service", stopped.side)
 		first := r.leaveLine(stopped.out)
-		require.Contains(t, first, `"message":"m2","sender":"a sender"`)
+		require.Contains(t, first, `"message":"m2","sender":"a-sender"`)
 		require.Contains(t, first, `"sender":"sender unknown"`)
 		require.NotContains(t, first, "m1")
 
