@@ -280,6 +280,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"verification_owe_group_on_merge_window_queues":         {},
 	"verification_owe_group_on_pull_request_heads":          {},
 	"verification_owe_group_on_verification_decisions":      {},
+	"verification_owe_head":                                 {},
 	"verification_owe_on_check_state_sets":                  {},
 	"verification_owe_on_check_states":                      {},
 	"verification_owe_on_design_gate_publications":          {},

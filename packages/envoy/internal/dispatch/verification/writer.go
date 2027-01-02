@@ -85,10 +85,11 @@ const openIssueHeads = `
 // (no running writer reads it), the marks of issues that own no open pull request of its
 // repositories, and every mark of an issue but its newest, which a running round may not have read
 // yet. Then it marks owed, tagged with AppID, each issue that owns an open pull request of its
-// repositories whose head has no stored decision, or whose confirmed run of Dispatch verification
-// at that head is another App's, so that the restart of an App switch owes each head a run of the
-// new App. An issue whose open heads all have a stored decision and a run of this App gets no mark,
-// so a restart holds no merge.
+// repositories whose head has no stored decision, or has no confirmed run of Dispatch verification of
+// this App that carries the newest stored decision of the open pull requests there: an App switch
+// owes each head a run of the new App, and a decision whose post never went out (its mark was of
+// the App before) is posted. An issue whose open heads all have a stored decision and a current run
+// of this App gets no mark, so a restart holds no merge.
 func (w *Writer) CatchUp(ctx context.Context) error {
 	if len(w.Repos) == 0 {
 		return nil
@@ -118,10 +119,15 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 				not exists (
 					select 1 from verification_decisions d
 					where lower(d.repo) = heads.repo and d.number = heads.number and d.head_sha = heads.head_sha)
-				or exists (
+				or not exists (
 					select 1 from check_run_verdicts v
 					where v.repo = heads.repo and v.head_sha = heads.head_sha and v.check_name = $3
-					  and v.confirmed and v.app_id <> $2))`,
+					  and v.confirmed and v.app_id = $2
+					  and v.decision_revision >= (
+						select max(d.revision) from verification_decisions d
+						join pull_request_heads o on lower(o.repo) = lower(d.repo) and o.number = d.number
+						  and o.head_sha = d.head_sha and o.state = 'open'
+						where lower(d.repo) = heads.repo and d.head_sha = heads.head_sha)))`,
 			w.repos(), w.AppID, checknames.DispatchVerificationCheck)
 		if err != nil {
 			return fmt.Errorf("mark the undecided heads owed: %w", err)
@@ -327,25 +333,26 @@ func (w *Writer) issueHeads(ctx context.Context, q store.Queryer, issue string) 
 }
 
 type openPull struct {
-	number   int
-	headRef  string
-	headRepo *string
-	issue    *string
-	private  bool
+	number  int
+	headRef string
+	inRepo  bool
+	issue   *string
+	private bool
 }
 
 // planHead decides every pull request that decides at one head. Where any open pull request there
-// has its head branch in the repository itself, those decide, with any whose head repository
-// Dispatch does not hold; where none does, all decide. Each deciding pull request is decided twice,
-// in separate reads, and the head is stable only where both reads agree: Decide's reads are
-// separate statements, so one read can join records of two moments.
+// has its head branch in the repository itself (pull_request_head_in_repo, the rule the merge gate
+// and the results route read, which takes a head Dispatch holds no fact of as in the repository),
+// those decide; where none does, all decide. The claim and window-fact triggers mark a change of
+// that rule. Each deciding pull request is decided twice, in separate reads, and the head is stable
+// only where both reads agree: Decide's reads are separate statements, so one read can join records
+// of two moments.
 func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*headPlan, error) {
 	rows, err := q.Query(ctx, `
-		select h.number, h.head_ref, d.attribution_head_repo, verification_pr_issue(h.repo, h.number),
+		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number), verification_pr_issue(h.repo, h.number),
 			coalesce((select p.visibility = 'private' from issues i join projects p on p.key = i.project_key
 				where i.key = verification_pr_issue(h.repo, h.number)), false)
 		from pull_request_heads h
-		left join delivery_pull_requests d on lower(d.repo) = lower(h.repo) and d.number = h.number
 		where lower(h.repo) = $1 and h.head_sha = $2 and h.state = 'open'
 		order by h.number`, key.repo, key.head)
 	if err != nil {
@@ -353,13 +360,13 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (openPull, error) {
 		var p openPull
-		return p, row.Scan(&p.number, &p.headRef, &p.headRepo, &p.issue, &p.private)
+		return p, row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the open pull requests at %s: %w", key.head, err)
 	}
 	plan := &headPlan{repo: key.repo, head: key.head, stable: true}
-	for _, pull := range decidingPulls(key.repo, pulls) {
+	for _, pull := range decidingPulls(pulls) {
 		decided := DecidedPR{Repo: key.repo, Number: pull.number, Private: pull.private}
 		if pull.issue != nil {
 			decided.Issue = *pull.issue
@@ -395,14 +402,14 @@ func headRefOf(pulls []openPull, number int) string {
 	return ""
 }
 
-func decidingPulls(repo string, pulls []openPull) []openPull {
+func decidingPulls(pulls []openPull) []openPull {
 	var own []openPull
 	for _, pull := range pulls {
-		if pull.headRepo == nil || *pull.headRepo == "" || strings.EqualFold(*pull.headRepo, repo) {
+		if pull.inRepo {
 			own = append(own, pull)
 		}
 	}
-	if slices.ContainsFunc(own, func(pull openPull) bool { return pull.headRepo != nil && *pull.headRepo != "" }) {
+	if len(own) > 0 {
 		return own
 	}
 	return pulls
@@ -447,9 +454,10 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	return revision, stored, nil
 }
 
-// current answers whether each pull request's decision is still the newest stored one at head:
-// the publisher asks it just before it posts a success, so a delayed or repeated input never
-// restores a superseded success.
+// current answers whether each pull request's decision is still the newest stored one at head, and
+// each pull request is still open at head: the publisher asks it just before it posts a success, so
+// a delayed or repeated input never restores a superseded success, and a head a pull request moved
+// off while the round ran gets none.
 func current(repo, head string, prs []DecidedPR) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		for _, decided := range prs {
@@ -457,13 +465,16 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 				return false, nil
 			}
 			var newest int64
+			var open bool
 			if err := q.QueryRow(ctx, `
-				select coalesce(max(revision), 0) from verification_decisions
-				where lower(repo) = lower($1) and number = $2 and head_sha = $3 and issue_key = $4`,
-				repo, decided.Number, head, decided.Issue).Scan(&newest); err != nil {
+				select coalesce((select max(revision) from verification_decisions
+					where lower(repo) = lower($1) and number = $2 and head_sha = $3 and issue_key = $4), 0),
+					exists (select 1 from pull_request_heads
+						where lower(repo) = lower($1) and number = $2 and head_sha = $3 and state = 'open')`,
+				repo, decided.Number, head, decided.Issue).Scan(&newest, &open); err != nil {
 				return false, err
 			}
-			if newest != decided.Revision {
+			if newest != decided.Revision || !open {
 				return false, nil
 			}
 		}
