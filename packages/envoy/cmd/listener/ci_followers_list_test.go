@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -28,6 +30,11 @@ import (
 
 const widgetsJobs = "notifications.github.acme.widgets.ci.workflow_job.completed"
 
+var ciCopyStreams = []natsgo.StreamConfig{
+	{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
+	{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
+}
+
 type ciListRig struct {
 	listLane
 	js      natsgo.JetStreamContext
@@ -44,10 +51,7 @@ func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 	rig := ciListRig{listLane: listLane{client: client}, js: client.JS(), clock: clocktest.New(time.Now())}
 	rig.rights, _ = listRights(t, adasToken)
 	addStreamSubject(t, rig.js, native.SessionListPrefix+">")
-	for _, stream := range []natsgo.StreamConfig{
-		{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
-		{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
-	} {
+	for _, stream := range ciCopyStreams {
 		if _, err := rig.js.AddStream(&stream); err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +108,26 @@ func TestACIEventIsStoredForASessionThatFollowsItByItsListInTheLog(t *testing.T)
 		t.Fatal(err)
 	}
 	rig.requireAnswer(t, "its newest list names the repository's former name alone", rig.deliver(102), http.StatusOK, 2)
+}
+
+func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerName(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	addStreamSubject(t, client.JS(), native.SessionListPrefix+">")
+	for _, stream := range ciCopyStreams {
+		testnats.CreateStreamOn(t, client.Conn, stream)
+	}
+	listener := startCILaneListener(t, client.Conn.ConnectedUrl(), "ci-list-followers", true,
+		ciLaneListenerEnv("ENVOY_GITHUB_CI_COPIES=on", "ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old-widgets=acme/widgets")...)
+	rights, _ := listRights(t, adasToken)
+	list := ownList(rights)
+	list.Topics = []string{"notifications.github.acme.old-widgets.ci.>"}
+	listLane{client: client}.stores(t, "ses_a", list)
+	requireDelivered(t, listener, "workflow_job", uuid.NewString(), []byte(copyEpochJob))
+	want := []string{"notifications.github.acme.widgets.ci.receipt", widgetsJobs, "notifications.github.acme.old-widgets.ci.workflow_job.completed"}
+	if got := githubLaneSubjects(t, client.JS()); !slices.Equal(got, want) {
+		t.Fatalf("the log holds the receipt and the references on %v, want %v", got, want)
+	}
 }
 
 func TestACIEventIsRefusedUntilTheListsInTheLogAreRead(t *testing.T) {
