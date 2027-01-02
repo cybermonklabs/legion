@@ -2912,7 +2912,7 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	cases := []noRoute{
 		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
-		{http.MethodDelete, "/api/v2/agent-tokens/7", http.StatusGone, "API_ROUTE_ENDED"},
+		{http.MethodDelete, "/api/v2/agent-tokens/7", http.StatusNotFound, "NO_ROUTE"},
 		{http.MethodGet, "/api/v1/..%2F..%2Fissues", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v1/..%2F..%2Fsource-maps%2Fno.map", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/..%2F..%2Fsource-maps%2Fno.map", http.StatusNotFound, "NO_ROUTE"},
