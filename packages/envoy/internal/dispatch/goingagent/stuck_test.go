@@ -305,3 +305,77 @@ func TestALostAttemptThatReturnsLeavesTheNewAttemptsLease(t *testing.T) {
 	})
 	r.renewalWhere(t, "holding the second attempt's lease after the lost one returned", func(request agentwire.RenewRequest) bool { return leaseOf(request, "lease-b") })
 }
+
+// TestARefusedRunWhoseEndCallTakesItsFullTimeIsNotStuck: the server refuses a run, and the run's
+// end call takes its full endTime, so the renewals after it come half a second later on the
+// agent's clock. The run did not ignore its context, so the agent counts no stuck goroutine.
+func TestARefusedRunWhoseEndCallTakesItsFullTimeIsNotStuck(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clock := newClock()
+	const run = "run-slow-end"
+	var claimed, refusing, advanced atomic.Bool
+	calling := make(chan struct{})
+	var calls sync.Once
+	stuckAfter := make(chan int, 64)
+	wire := &fakeWire{ended: make(chan agentwire.EndRequest)}
+	wire.claim = func(context.Context) (agentwire.ClaimAnswer, error) {
+		if claimed.Swap(true) {
+			return agentwire.ClaimAnswer{}, nil
+		}
+		return agentwire.ClaimAnswer{Run: &agentwire.ClaimedRun{ID: run, LeaseToken: "lease-slow-end", Words: "close DEMO-1"}}, nil
+	}
+	wire.answer = func(ctx context.Context, _ agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		calls.Do(func() { close(calling) })
+		<-ctx.Done()
+		return agentwire.CallAnswer{}, ctx.Err()
+	}
+	wire.renew = func(ctx context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
+		var answer agentwire.RenewAnswer
+		if refusing.Load() && slices.ContainsFunc(request.Leases, func(held agentwire.Lease) bool { return held.Run == run }) {
+			answer.Refused = []agentwire.RefusedRun{{Run: run}}
+		}
+		if advanced.Load() {
+			select {
+			case stuckAfter <- request.Health.StuckGoroutines:
+			default:
+			}
+		}
+		return answer, clock.Sleep(ctx, 10*time.Millisecond)
+	}
+	agent := &Agent{Wire: wire, Clock: clock}
+	done := make(chan error, 1)
+	go func() { done <- agent.Run(ctx) }()
+	select {
+	case <-calling:
+	case <-time.After(10 * time.Second):
+		t.Fatal("UNKNOWN: the run made no call, so no refusal could reach it")
+	}
+	refusing.Store(true)
+	ending := time.After(10 * time.Second)
+	for !slices.ContainsFunc(wire.seen(), func(e event) bool { return e.end != nil }) {
+		select {
+		case <-ending:
+			t.Fatal("UNKNOWN: the refused run never called end")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	clock.advance(endTime + retryPause)
+	advanced.Store(true)
+	for range 3 {
+		select {
+		case stuck := <-stuckAfter:
+			if stuck != 0 {
+				t.Errorf("with the refused run's end call %s long, the agent counts %d stuck goroutines; want none", endTime, stuck)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the agent stopped renewing")
+		}
+	}
+	<-wire.ended
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run = %v", err)
+	}
+}
