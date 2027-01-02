@@ -107,6 +107,11 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
+	if r.URL.Query().Get("sort") == "status" {
+		if _, err := tx.Exec(ctx, "select 1"); err != nil {
+			return ctx, model.Viewer{}, err
+		}
+	}
 	if project := r.PathValue("key"); project != "" && !viewer.Reads(project) {
 		return ctx, model.Viewer{}, core.ErrProjectNotFound()
 	}
