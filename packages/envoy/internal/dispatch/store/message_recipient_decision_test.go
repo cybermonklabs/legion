@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 var messageRecipientControls = map[string]functionEdit{
@@ -21,6 +23,7 @@ var messageRecipientControl = flag.String("message-recipient-control", "",
 func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('RECPUB', 'recipient public', 'alice', 'public', null),
 		('RECPRIV', 'recipient private', 'alice', 'private', 'alice')`)

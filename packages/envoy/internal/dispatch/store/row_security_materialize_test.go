@@ -107,7 +107,8 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 }
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. A new row and a changed older one get the project of their issue.
+// key. A new row and a changed older one get the project of their issue. The guards of a comment wait for the copy of the
+// older messages, which the release before makes, so the test records that copy as done.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
@@ -131,6 +132,9 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	for _, migration := range shippedMigrations(t) {
 		if migration.Version < first {
 			continue
+		}
+		if migration.Version == itemsFactsCorrected {
+			changeRow(t, database, `update moved_posts_copy set done = true`)
 		}
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version

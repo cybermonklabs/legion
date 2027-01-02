@@ -26,9 +26,7 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 		Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"},
 		Role:     "moved-role",
 	})
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply this release's migrations: %v", err)
-	}
+	storetest.MigrateOverMessages(t, database)
 	done := func() bool {
 		t.Helper()
 		var recorded bool

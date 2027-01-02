@@ -472,6 +472,9 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheAnswersView(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270101000000))
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{20270101153000}); err != nil {
+		t.Fatalf("make the function dispatch_block_live_placement, which the seed's writers call: %v", err)
+	}
 	if err := Seed(t.Context(), Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale), Out: io.Discard}); err != nil {
 		t.Fatalf("Seed on the schema before the view: %v", err)
 	}

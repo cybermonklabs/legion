@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -890,6 +891,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	const moved, saved = "30000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000002"
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	for _, direction := range []string{"down", "up"} {
 		runNotesMigration(t, s, direction)
 		seedSearchItemsExec(t, s, "no right on what a later migration makes", `alter default privileges in schema public revoke all on tables from dispatch_app;
