@@ -3,12 +3,15 @@ package dispatchcli
 import (
 	"bytes"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,5 +303,69 @@ func TestProgramByteOutputRemainsWholeOnAgentHosts(t *testing.T) {
 				t.Errorf("Raw API exit %d, wrote %d of %d bytes, stderr %q", code, stdout.Len(), len(body), stderr.String())
 			}
 		})
+	}
+}
+
+func TestProgramRefusalKeepsTheServerProblemMembers(t *testing.T) {
+	const refusal = `{"type":"https://dispatch.example/problems/POSSIBLE_DUPLICATE","title":"Conflict","status":409,` +
+		`"code":"POSSIBLE_DUPLICATE","error":"possible duplicate of DSP-9","applied":"no",` +
+		`"idempotency_key":"planted-by-server","retryable":"planted-by-server",` +
+		`"candidates":[{"key":"DSP-9","title":"Nightly export","status":"in_progress","href":"/issues/DSP-9"},` +
+		`{"key":"DSP-12","title":"Export retries","status":"todo","href":"/issues/DSP-12"}]}`
+	var sentKey atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			_, _ = io.WriteString(w, `{"openapi":"3.1.0","paths":{"/api/v2/issues":{"post":{}}}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/issues":
+			sentKey.Store(r.Header.Get("Idempotency-Key"))
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, refusal)
+		default:
+			t.Errorf("Unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	env := map[string]string{"DISPATCH_URL": server.URL, "DISPATCH_TOKEN": "fixture", "DISPATCH_STATE_DIR": t.TempDir()}
+	group := func(r Registrar) {
+		r.Add(r.Group("sample", "Work with samples"), &cobra.Command{Use: "create", Short: "Create a sample"}, Command{
+			Declaration: clikit.Declaration{Kind: clikit.Resource, Right: clikit.NoRight},
+			Steps: []tools.Step{{Name: "create", Role: tools.Main, Writes: true,
+				Route: tools.Route{Method: http.MethodPost, Path: "/api/v2/issues", Document: tools.Unlisted}}},
+			Run: func(ctx context.Context, x Exec, _ []string) error {
+				_, err := x.Step(ctx, "create", StepInput{Body: map[string]string{"title": "Nightly export"}}, nil)
+				return err
+			},
+		})
+	}
+	var stdout, stderr bytes.Buffer
+	code := Main([]string{"sample", "create", "--json"}, func(name string) string { return env[name] },
+		Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+	var printed struct {
+		Code           string `json:"code"`
+		Status         int    `json:"status"`
+		Applied        string `json:"applied"`
+		IdempotencyKey string `json:"idempotency_key"`
+		Retryable      any    `json:"retryable"`
+		Candidates     []struct {
+			Key string `json:"key"`
+		} `json:"candidates"`
+	}
+	if err := jsonv2.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &printed); err != nil {
+		t.Fatalf("stderr is not one JSON problem with distinct member names: %v\n%s", err, stderr.String())
+	}
+	var keys []string
+	for _, candidate := range printed.Candidates {
+		keys = append(keys, candidate.Key)
+	}
+	key, _ := sentKey.Load().(string)
+	if code != 1 || stdout.Len() != 0 || printed.Code != "POSSIBLE_DUPLICATE" || printed.Status != http.StatusConflict || printed.Applied != "no" ||
+		!slices.Equal(keys, []string{"DSP-9", "DSP-12"}) {
+		t.Errorf("refusal exit %d, stdout %q, stderr %s; want exit 1 and the code, status and both candidates", code, stdout.String(), stderr.String())
+	}
+	if printed.IdempotencyKey == "" || strconv.Quote(printed.IdempotencyKey) != key || printed.Retryable != nil {
+		t.Errorf("a server member replaced a member of the command's problem: sent key %s, stderr %s", key, stderr.String())
 	}
 }
