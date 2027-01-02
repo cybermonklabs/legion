@@ -35,6 +35,11 @@ Read `local://c1-part-common.md` and `local://c1-part-C-turn.md` first.
 5. A client that leaves can end a line statement with a query-cancel error on a kept connection (`request_abort.go`, about lines 159-186; `batch.go`, about 300-303; `take_keys.go`, about 645-647): that counts as the context's end too. Test both the closed connection and the query cancel.
 6. A refused statement's wait is handed to the turn, which observes one wait at the grant or the give-up, or drops it when a wait in memory follows. For owner keys the line took, the first ask rides on the line's own statement.
 
+**From the fifth spec review of v27 (architect, 08:47Z):**
+7. A lock the server drops and asks for again within the same write or step (`TurnLimits.Release`'s `keepBusyAlone`, `turn.go` about 268-271 and `turn_queue.go` about 258-292; a step leaving a lock out one round and asking again later) keeps ONE wait from its first ask to its grant: the first ask survives Release and restarts and is cleared only at a grant, as main's `w.asked` already does for tree locks (`tree_locks.go` about 93-107). A lock never asked again ends its wait at the moment the server last stopped asking, known at the grant of the rest or the end of the write or step. Test: two issue owners locked in one call, short Release, free the busy one first, then the other: the other's row shows exactly one wait.
+8. Every form of `Pool.BeginInTurn` is covered (`BeginInTurnAt` for an issue PATCH, `BeginInTurnWithin` for bounded writes, `BeginInTurnLoading`), and `Pool.InBackground`.
+9. The spec reviewer's plan list ("Plan matters", items 1-10): see `round-0830/spec-v27-round5-plan-matters.md` beside this brief once the architect sends it.
+
 **Checks:** as in part C's brief: build and vet both tags via `--sh`; one Job with `advisorystore_test`, the store turn and owner-lock tests (`store_test_shard_1` filtered), the new case, the events, textcheck and docs targets you touch, `//:gazelle_test`, both dead-code checks and the 24 keyed-write parts (`/legion/scratch/tmp/keyed-walk-labels.txt`); the control run; the registry search through `/legion/scratch/tmp/regsearch/remote.sh`. Push the scratch branch, and put the body's final text (Change names this commit and R3's sentence) in your reply.
 
 # Part C, the commit after: the LockAdvisory family onto registry takes, with every caller
