@@ -3,7 +3,7 @@
 # must fail: TestACopyingWritesTheRowsOfAnEndedToken
 --- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
 +++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
-@@ -115,10 +115,10 @@
+@@ -133,10 +133,10 @@
  			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
  		}
  	}

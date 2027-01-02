@@ -4,15 +4,16 @@
 # must fail: TestALookGoesOnWithoutTheNames
 --- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
 +++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
-@@ -71,10 +71,7 @@
- func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
- 	ctx, cancel := c.clock.WithTimeout(ctx, copyLate)
- 	defer cancel()
--	if err := c.writeEnded(ctx); err != nil {
--		return err
--	}
+@@ -80,10 +80,10 @@
+ 		return err
+ 	}
+ 	waits, err := c.writeEnded(ctx)
+-	if err != nil || waits {
++	if waits {
+ 		return err
+ 	}
 -	return c.ends.Looked(ctx, ends.PartCopy)
-+	return errors.Join(c.writeEnded(ctx), c.ends.Looked(ctx, ends.PartCopy))
++	return errors.Join(err, c.ends.Looked(ctx, ends.PartCopy))
  }
  
  // writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.

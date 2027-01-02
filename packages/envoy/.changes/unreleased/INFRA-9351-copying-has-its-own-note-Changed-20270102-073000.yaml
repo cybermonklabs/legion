@@ -2,7 +2,8 @@ kind: Changed
 body: |-
   Whoever has copied the alert on a NATS cut that does not look has to add `by (part)` before this release runs
   on a stack that cuts connections: `time() - max by (part) (broker_nats_cut_last_look_timestamp_seconds)`.
-  Without it, a copying that stands still raises no alert. The new form also works with an older release.
+  Without it, a copying that stands still raises no alert. The new form also works with an older release. Let the
+  condition hold for two minutes (`for: 2m`): at the first roll `part="copy"` shows 0 until a look has read its time.
   The secrets broker now copies the rights that ended in its own database (a revoked token or login, a lost
   project) in a loop of its own, every second, and no longer as the first step of a look. So such an end waits at
   most three seconds for its look, where it was two, and its connections still end within ten seconds. Each

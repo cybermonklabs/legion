@@ -1,0 +1,16 @@
+# nats-loss-copying-done-while-a-right-waits: a copying that passes over a right which another broker holds counts as done, so no alarm tells that the right waits.
+# package: ./cmd/cipherd/
+# must fail: TestACopierThatHangsKeepsNoRightFromTheOther/while-it-holds-the-right
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -79,8 +79,8 @@
+ 	if _, _, err := c.ends.LastLook(ctx, ends.PartCopy); err != nil {
+ 		return err
+ 	}
+-	waits, err := c.writeEnded(ctx)
+-	if err != nil || waits {
++	_, err := c.writeEnded(ctx)
++	if err != nil {
+ 		return err
+ 	}
+ 	return c.ends.Looked(ctx, ends.PartCopy)

@@ -31,6 +31,23 @@ func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause st
 	return writeEndedRight(ctx, tx, "credential", id.String(), cause)
 }
 
+// NewestEndedRight answers the number of the newest revoked right that is yet to be handed on, 0 where none is.
+func (s *Store) NewestEndedRight(ctx context.Context) (number int64, err error) {
+	if err := s.pool.QueryRow(ctx, `select coalesce(max(number), 0) from ended_rights`).Scan(&number); err != nil {
+		return 0, fmt.Errorf("read the newest revoked right: %w", err)
+	}
+	return number, nil
+}
+
+// EndedRightWaits is whether a right up to newest is yet to be handed on, also one that another copy of the
+// broker holds. A right that was revoked before newest was read and committed after it counts too.
+func (s *Store) EndedRightWaits(ctx context.Context, newest int64) (waits bool, err error) {
+	if err := s.pool.QueryRow(ctx, `select exists (select from ended_rights where number <= $1)`, newest).Scan(&waits); err != nil {
+		return false, fmt.Errorf("read whether a revoked right waits: %w", err)
+	}
+	return waits, nil
+}
+
 // HandOnEndedRights gives write the newest revoked rights whose connections no copy of the broker has asked
 // yet to be cut, at most limit of them, and forgets them once write has stored the end of each in the
 // login's database. It answers how many they were. Two copies that ask at the same time get different

@@ -1,0 +1,15 @@
+# nats-loss-copying-takes-a-right-unasked: a copying takes the revoked rights before the login's database has answered anything, so a broker that gets no answer there holds them back from the others.
+# package: ./cmd/cipherd/
+# must fail: TestACopierThatHangsKeepsNoRightFromTheOther/before-it-has-the-right
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -76,9 +76,6 @@
+ func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
+ 	ctx, cancel := c.clock.WithTimeout(ctx, copyLate)
+ 	defer cancel()
+-	if _, _, err := c.ends.LastLook(ctx, ends.PartCopy); err != nil {
+-		return err
+-	}
+ 	waits, err := c.writeEnded(ctx)
+ 	if err != nil || waits {
+ 		return err

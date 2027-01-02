@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -31,6 +31,46 @@ func newCopyForTest(t *testing.T) *endedRightsCopy {
 		t.Fatal(err)
 	}
 	return &endedRightsCopy{rights: oauthstore.New(st.Pool), ends: ends.Store{Pool: st.Pool, Schema: schema}, clock: clock.Real()}
+}
+
+// newLoginCopyForTest has no server at the hub's address, and the login's tables in the broker's own database.
+func newLoginCopyForTest(t *testing.T) (*natslogin.Login, *endedRightsCopy) {
+	t.Helper()
+	st := storetest.Open(t, "pool_max_conns=2")
+	login, err := natslogin.Open(t.Context(), natslogin.Options{
+		NATS:     config.NATSCallout{URLs: []string{"nats://127.0.0.1:1"}, ServerNames: []string{"n1"}, PathPoolSize: 1, ServiceTokenFile: writeTempFile(t, "nats-token", nil)},
+		Fallback: st, Registry: metrics.New(), Log: slog.Default(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := login.Database.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openEndedRightsCopy(login, oauthstore.New(st.Pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.close)
+	return login, c
+}
+
+// besides is a copying of another broker on the same tables, for which asked runs each time that it takes a
+// connection to the login's database.
+func (c *endedRightsCopy) besides(t *testing.T, asked func(context.Context) error) *endedRightsCopy {
+	t.Helper()
+	config := c.ends.Pool.Config()
+	config.PrepareConn = func(ctx context.Context, _ *pgx.Conn) (bool, error) {
+		err := asked(ctx)
+		return err == nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(context.WithoutCancel(t.Context()), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return &endedRightsCopy{rights: c.rights, ends: ends.Store{Pool: pool, Schema: c.ends.Schema}, clock: clock.Real()}
 }
 
 func (c *endedRightsCopy) exec(t *testing.T, sql string, args ...any) {
@@ -152,6 +192,9 @@ func TestABacklogOfRevokedRightsHoldsUpNoEnd(t *testing.T) {
 		}
 	}
 	copies(1)
+	if notes, left := c.takeNotes(t), storetest.EndedRights(t, c.ends.Pool); (len(notes) == 0) != (len(left) > 0) {
+		t.Errorf("a copying that left %d of %d rights writes the notes %q, want one only where none is left", len(left), backlog+1, notes)
+	}
 	open, err := c.ends.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -175,26 +218,118 @@ func TestABacklogOfRevokedRightsHoldsUpNoEnd(t *testing.T) {
 	}
 }
 
+// TestACopierThatHangsKeepsNoRightFromTheOther has a first broker that reaches its own database, while the login's
+// gives it some answers and then no more.
+func TestACopierThatHangsKeepsNoRightFromTheOther(t *testing.T) {
+	t.Parallel()
+	for name, answers := range map[string]int{"before-it-has-the-right": 0, "while-it-holds-the-right": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			second := newCopyForTest(t)
+			asked, hangs := 0, make(chan struct{})
+			first := second.besides(t, func(ctx context.Context) error {
+				if asked++; asked <= answers {
+					return nil
+				}
+				select {
+				case hangs <- struct{}{}:
+				case <-ctx.Done():
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			second.revoke(t, "token", "ended", "token_revoked")
+			ended := time.Now()
+			ctx, stop := context.WithCancel(t.Context())
+			ready := make(chan struct{})
+			close(ready)
+			var running sync.WaitGroup
+			t.Cleanup(running.Wait)
+			t.Cleanup(stop)
+			running.Go(func() { first.run(ctx, ready) })
+			testwait.Receive(t, "the first broker to hang", hangs)
+
+			type state struct{ Copied, Noted bool }
+			read := func() (now state) {
+				t.Helper()
+				if err := second.ends.Pool.QueryRow(t.Context(), `select exists (select from nats_cuts where record = 'ended'), exists (select from nats_cut_looks where part = 'copy')`).Scan(&now.Copied, &now.Noted); err != nil {
+					t.Fatal(err)
+				}
+				if now.Noted && !now.Copied {
+					t.Fatal("the copying of the second broker counts as done while the right waits that the first one holds")
+				}
+				return now
+			}
+			if err := second.copyEnds(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if now := read(); answers == 0 {
+				if !now.Copied || !now.Noted {
+					t.Errorf("while the first broker hangs without the right a copying of the second one leaves %+v, want both", now)
+				}
+				return
+			}
+			running.Go(func() { second.run(ctx, ready) })
+			testwait.Until(t, "the note of a copying", func() (state, bool) {
+				now := read()
+				return now, now.Noted
+			})
+			if took, most := time.Since(ended), 10*time.Second-natslogin.LookEvery; took > most {
+				t.Errorf("the right was copied %s after its end, want it within %s, so that the next look is in time", took, most)
+			}
+		})
+	}
+}
+
+// TestRightsThatEndAllTheTimeLeaveTheCopyingDone ends a right at each question to the login's database, so some end
+// while a copying has the ones before them.
+func TestRightsThatEndAllTheTimeLeaveTheCopyingDone(t *testing.T) {
+	t.Parallel()
+	other := newCopyForTest(t)
+	revoked := 0
+	c := other.besides(t, func(ctx context.Context) error {
+		revoked++
+		_, err := other.ends.Pool.Exec(ctx, `insert into ended_rights (kind, record, cause) values ('token', $1::int::text, 'token_revoked')`, revoked)
+		return err
+	})
+	const copyings = 5
+	for copying := range copyings {
+		if err := c.copyEnds(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if notes := other.takeNotes(t); !slices.Equal(notes, []string{"copy"}) {
+			t.Errorf("the copying %d of %d writes the notes %q, want its own", copying+1, copyings, notes)
+		}
+	}
+	if left := other.unwritten(t); len(left) == 0 || len(left) >= revoked {
+		t.Errorf("after %d copyings %d of %d rights wait, want those alone that ended in the last one", copyings, len(left), revoked)
+	}
+}
+
+// TestACopyingNeedsOneConnectionOfTheBrokersPool is red where the rows go over the pool that holds the rights.
+func TestACopyingNeedsOneConnectionOfTheBrokersPool(t *testing.T) {
+	t.Parallel()
+	login, c := newLoginCopyForTest(t)
+	c.revoke(t, "token", "ended", "token_revoked")
+	for range login.Database.Pool.Config().MaxConns - 1 {
+		held, err := login.Database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(held.Release)
+	}
+	if err := c.copyEnds(t.Context()); err != nil {
+		t.Errorf("with one connection left of the broker's pool the copying ends with %v", err)
+	}
+	if written, want := c.takeRows(t), []string{"token ended token_revoked"}; !slices.Equal(written, want) {
+		t.Errorf("with one connection left of the broker's pool the rows %q are written, want %q", written, want)
+	}
+}
+
 // TestALookGoesOnWithoutTheNames has no server at the hub's address: a look is done once it has asked what it can.
 func TestALookGoesOnWithoutTheNames(t *testing.T) {
 	t.Parallel()
-	st := storetest.Open(t)
-	login, err := natslogin.Open(t.Context(), natslogin.Options{
-		NATS:     config.NATSCallout{URLs: []string{"nats://127.0.0.1:1"}, ServerNames: []string{"n1"}, PathPoolSize: 1, ServiceTokenFile: writeTempFile(t, "nats-token", nil)},
-		Fallback: st, Registry: metrics.New(), Log: slog.Default(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(login.Close)
-	if err := login.Database.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	c, err := openEndedRightsCopy(login, oauthstore.New(st.Pool))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.close)
+	login, c := newLoginCopyForTest(t)
 	cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login})
 	if err != nil {
 		t.Fatal(err)
@@ -229,11 +364,20 @@ func TestALookGoesOnWithoutTheNames(t *testing.T) {
 
 type countedTries struct {
 	clock.Clock
-	begun atomic.Int64
+	mu    sync.Mutex
+	begun []time.Time
+}
+
+func (c *countedTries) times() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.begun)
 }
 
 func (c *countedTries) WithTimeout(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-	c.begun.Add(1)
+	c.mu.Lock()
+	c.begun = append(c.begun, c.Now())
+	c.mu.Unlock()
 	return c.Clock.WithTimeout(ctx, limit)
 }
 
@@ -262,10 +406,15 @@ func TestACopyingThatHangsIsGivenUpAndSaysSoOnce(t *testing.T) {
 				defer close(ended)
 				c.run(ctx, ready)
 			}()
-			testwait.Until(t, "a third copying after two that hung", func() (int64, bool) {
-				begun := tries.begun.Load()
-				return begun, begun >= 3
+			begun := testwait.Until(t, "a third copying after two that hung", func() ([]time.Time, bool) {
+				times := tries.times()
+				return times, len(times) >= 3
 			})
+			for i, hung := range begun[:2] {
+				if after := begun[i+1].Sub(hung); after < copyLate+copyEvery {
+					t.Errorf("%s after a copying that hung the next one begins, want at least %s, so that another broker can take the rights in between", after, copyLate+copyEvery)
+				}
+			}
 			if err := hanging.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}

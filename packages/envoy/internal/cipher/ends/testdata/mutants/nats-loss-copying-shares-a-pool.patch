@@ -1,0 +1,17 @@
+# nats-loss-copying-shares-a-pool: the copying writes its rows over the pool that holds the rights which it copies, so a busy pool leaves it without a second connection.
+# package: ./cmd/cipherd/
+# must fail: TestACopyingNeedsOneConnectionOfTheBrokersPool
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -38,10 +38,7 @@
+ // one of the broker's pool until its rows stand, and where the login has no other database they would be written over
+ // that same pool.
+ func openEndedRightsCopy(login *natslogin.Login, rights *oauthstore.Store) (*endedRightsCopy, error) {
+-	pool, err := login.Database.OpenPool("the copying of ended rights", 1, func(context.Context, *pgx.Conn) error { return nil })
+-	if err != nil {
+-		return nil, err
+-	}
++	pool := login.Database.Pool
+ 	return &endedRightsCopy{rights: rights, ends: ends.Store{Pool: pool, Schema: login.Database.Schema}, clock: clock.Real()}, nil
+ }
+ 
