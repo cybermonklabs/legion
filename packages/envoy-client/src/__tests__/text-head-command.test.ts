@@ -32,7 +32,7 @@ describe("Dispatch command open ask hints preserve scalars", () => {
     return (async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-99") {
+      if (pathname === "/api/v2/issues/DSP-99") {
         return Response.json({ key: "DSP-99", open_asks: openAsks });
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -61,7 +61,7 @@ describe("Dispatch command open ask hints preserve scalars", () => {
     expect(failure.problems).toEqual([
       `ask ids are uuids. Write the whole id, or at least its first 8 characters. The open asks of this issue are: 01234567\u2026 ${questionPrefix}\u2026, 89abcdef\u2026 A short ask..`,
     ]);
-    expect(requests).toEqual(["/api/v1/issues/DSP-99"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-99"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -86,6 +86,6 @@ describe("Dispatch command open ask hints preserve scalars", () => {
     expect(failure.problems).toEqual([
       `reply_to_ask deadbeef names no open ask of this issue. The open asks of this issue are: 01234567\u2026 ${questionPrefix}\u2026, 89abcdef\u2026 A short ask..`,
     ]);
-    expect(requests).toEqual(["/api/v1/issues/DSP-99"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-99"]);
   });
 });
