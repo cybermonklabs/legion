@@ -26,6 +26,7 @@ exits 2 $CLI_BINARY route check --fields unknown --json
 stderr '"code":"USAGE"'
 fake-idle dispatch
 
+# leaf: route check stderr
 fake-route dispatch GET /api/internal/openapi absent.route
 exits 1 $CLI_BINARY route check --json
 ! stdout .

@@ -33,7 +33,7 @@ fake-idle dispatch
 
 # leaf: api stderr
 fake-route dispatch GET /api/v2/openapi refused.route
-exits 3 $CLI_BINARY api --path /api/v2/openapi --json
+exits 1 $CLI_BINARY api --path /api/v2/openapi --json
 ! stdout .
 stderr '"code":"NO_ROUTE"'
 
