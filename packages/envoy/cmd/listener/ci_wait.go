@@ -70,10 +70,10 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			refuseCheckWait(w, status, refusal)
 			return
 		}
-		keptConsumer := ""
+		keptConsumer, keptSettles := "", time.Time{}
 		defer func() {
 			if keptConsumer != "" {
-				releaseOnceGone(d.client, keptConsumer, release)
+				releaseOnceGone(d.client, keptConsumer, keptSettles, release)
 				return
 			}
 			release()
@@ -125,7 +125,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			}, func(name string) { keptConsumer = name })
+			}, func(name string, settles time.Time) { keptConsumer, keptSettles = name, settles })
 			if cleanup != nil {
 				defer func() {
 					if r.Context().Err() == nil {
@@ -198,7 +198,7 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, kept func(string)) (_ string, cleanup func(), err error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, kept func(string, time.Time)) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return "", nil, context.Cause(ctx)
 	}
@@ -209,11 +209,16 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer stopSetup()
 	name := "ci-wait-" + id.New()
+	made, unanswered := false, time.Time{}
 	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
-		if client.DeleteNotificationConsumer(cleanup, name) != nil {
-			kept(name)
+		deleted := client.DeleteNotificationConsumer(cleanup, name) == nil
+		switch {
+		case !unanswered.IsZero():
+			kept(name, unanswered.Add(bus.UnansweredCreateSettles))
+		case made && !deleted:
+			kept(name, time.Time{})
 		}
 	}
 	refused := false
@@ -226,6 +231,7 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
 		}
 	}()
+	sent := time.Now()
 	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
 		Name:              name,
 		FilterSubject:     subject,
@@ -235,8 +241,12 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		InactiveThreshold: checkWaitInactive,
 	})
 	if err != nil {
+		if !checkWaitCreateMadeNothing(err) {
+			unanswered = sent
+		}
 		return "", cleanup, err
 	}
+	made = true
 	err = pull.CheckInfo(setup)
 	stopSetup()
 	if err != nil {

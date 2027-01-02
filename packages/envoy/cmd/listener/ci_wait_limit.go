@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -63,8 +66,8 @@ func refuseCheckWait(w http.ResponseWriter, status int, refusal listenerwire.API
 	writeJSON(w, status, refusal)
 }
 
-func releaseOnceGone(client *bus.Client, name string, release func()) {
-	time.AfterFunc(checkWaitRetryAfter, func() {
+func releaseOnceGone(client *bus.Client, name string, settles time.Time, release func()) {
+	time.AfterFunc(max(checkWaitRetryAfter, time.Until(settles)), func() {
 		select {
 		case <-client.Stopped():
 			return
@@ -74,8 +77,13 @@ func releaseOnceGone(client *bus.Client, name string, release func()) {
 			release()
 			return
 		}
-		releaseOnceGone(client, name, release)
+		releaseOnceGone(client, name, time.Time{}, release)
 	})
+}
+
+func checkWaitCreateMadeNothing(err error) bool {
+	var answer *jetstream.APIError
+	return errors.As(err, &answer) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrUnsent) || bus.RequestUnsent(err)
 }
 
 func checkWaitConsumerGone(client *bus.Client, name string) bool {

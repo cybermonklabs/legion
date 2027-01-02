@@ -169,6 +169,70 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 	}
 }
 
+// A create of a wait's consumer that brought no answer can still make the consumer after the wait
+// ends, when the wait's own delete has already found nothing. Its slot stays taken until a read
+// UnansweredCreateSettles after the create finds the consumer gone, so the consumer it makes counts.
+func TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	admin := setupPublishTestClientOn(t, url)
+	proxy := testnats.StartProxy(t, url)
+	client, err := bus.Connect([]string{proxy.URL()}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
+	settled := publishCIWaitFixture(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+
+	create := proxy.Withhold("", `"name":"ci-wait-`)
+	first, endFirst := startCIWaitLimitRequest(t, routes, "ada@example.com", 42, "20s")
+	testwait.Receive(t, "the proxy to hold the create of ada's first wait's consumer", create.Held())
+	endFirst()
+	testwait.Receive(t, "ada's first wait to end while its create is held", first)
+	if got := ciWaitConsumers(t, admin); got != 0 {
+		t.Fatalf("the stream holds %d check wait consumers while the create is held, want 0", got)
+	}
+	create.Release()
+	testwait.Until(t, "the held create to make ada's first wait's consumer", func() (int, bool) {
+		got := ciWaitConsumers(t, admin)
+		return got, got == 1
+	})
+
+	kept := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	requireCIWaitRefusal(t, "ada's wait while the consumer of her first wait's unanswered create stays", kept, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+	admitted := askCIWaitLimit(routes, "bob@example.com", 43, "3s")
+	if admitted.Code != http.StatusOK || strings.TrimSpace(admitted.Body.String()) != settled {
+		t.Fatalf("bob's wait answered HTTP %d %s, want HTTP 200 %s", admitted.Code, admitted.Body, settled)
+	}
+}
+
+// A create that NATS denies makes no consumer, so the wait gives its slot back at once: each wait on
+// a listener whose grant may not make check wait consumers answers check_wait_unavailable, never the
+// caller's limit, and leaves nothing to check again.
+func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
+	t.Parallel()
+	server, adminURL, deniedURL, _, _ := grantedHub(t)
+	publisher := setupPublishTestClientOn(t, adminURL)
+	publishCIWaitFixture(t, publisher, ciWaitLimitSubject(42), "example/repo", 42, ciWaitLimitHead)
+	client, err := bus.Connect([]string{deniedURL}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
+	for i := range 3 {
+		reply := askCIWaitLimit(routes, "ada@example.com", 42, "2s")
+		const want = `{"code":"check_wait_unavailable","error":"check subscription unavailable"}`
+		if reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != want {
+			t.Fatalf("ada's wait %d on a listener NATS denies check wait consumers answered HTTP %d %s, want HTTP 503 %s", i+1, reply.Code, reply.Body, want)
+		}
+	}
+	testwait.Eventually(t, "NATS to deny the creates of the waits' consumers", func() bool {
+		return strings.Contains(strings.Join(violations(server.Log()), "\n"), "$JS.API.CONSUMER.CREATE."+bus.Stream+".ci-wait-")
+	})
+}
+
 // An identity token's principal is the service the broker names for a token of that same identity,
 // so a service that waits with both kinds of token counts against one limit.
 func TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller(t *testing.T) {

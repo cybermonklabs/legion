@@ -289,6 +289,11 @@ func (c *Client) NotificationConsumerMissing(ctx context.Context, name string) (
 	return false, response.Error
 }
 
+// UnansweredCreateSettles is how long after a consumer create that brought no answer a read that
+// finds no such consumer shows that the create was lost: a younger "not found" proves nothing, as
+// the server also answers it for a consumer it is still making (SessionConsumers.CreateUnderWay).
+const UnansweredCreateSettles = unansweredCreateSettles
+
 // Stopped is closed once the client's Close or Drain begins.
 func (c *Client) Stopped() <-chan struct{} {
 	return c.stopCh
