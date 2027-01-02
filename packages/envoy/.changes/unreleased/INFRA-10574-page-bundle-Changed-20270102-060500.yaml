@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's pages read linked items together from `GET /api/v2/reference-reads`. Each item answers as it did at the `/api/v1` address.
+time: 2027-01-02T06:05:00Z
+custom:
+  Issue: INFRA-10574

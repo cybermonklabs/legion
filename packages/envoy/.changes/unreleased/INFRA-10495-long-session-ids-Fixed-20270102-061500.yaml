@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A post to a session id too long for a NATS protocol line no longer breaks the listener's
+  connection. Before, the listener asked on that session's subject, the server closed the
+  connection, and each new try closed it again, so mail to other sessions stopped for that time.
+  The listener now takes such an id as a session that nobody runs. The bus refuses each request
+  whose subject fits no line, before it sends anything.
+  Dispatch answers 400 to a mention, one in an edited comment too, a direct post, a broadcast, an
+  issue's route and a session of new issues that name a session id longer than 1,024 bytes, and
+  stores nothing. No session has such an id.
+time: 2027-01-02T06:15:00Z
+custom:
+    Issue: INFRA-10495

@@ -218,6 +218,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// arch: sends id=dispatch-pg-auth in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="People, browser sessions, agent credentials and project access" direction="two-way"
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)

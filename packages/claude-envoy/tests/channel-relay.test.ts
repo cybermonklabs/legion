@@ -296,14 +296,13 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     server.refuseOwnSubject = true
     server.close(1012, "listener_stopping")
     await waitFor(
-      async () =>
-        stderr.some((line) => line.includes("this session receives nothing")),
+      async () => stderr.some((line) => line.includes("this session receives nothing")),
       "the outage told on stderr",
       () => JSON.stringify(stderr),
     )
-    expect(
-      stderr.find((line) => line.includes("this session receives nothing")),
-    ).toContain(`the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`)
+    expect(stderr.find((line) => line.includes("this session receives nothing"))).toContain(
+      `the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`,
+    )
     const refusedOnce = server.refusedSubs.length
     await waitFor(
       async () => server.refusedSubs.length > refusedOnce,
@@ -311,8 +310,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     )
     server.refuseOwnSubject = false
     await waitFor(
-      async () =>
-        stderr.some((line) => line.includes("this session receives again")),
+      async () => stderr.some((line) => line.includes("this session receives again")),
       "the restored outage told on stderr",
       () => JSON.stringify(stderr),
     )

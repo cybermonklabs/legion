@@ -475,11 +475,12 @@ func (r *taskFinishedBoundRig) wantAttempts(stage string, n int) {
 }
 
 // wantKept fails the test unless the notice is still queued, the close it holds is not due, and
-// the bound has freed nothing and posted nothing.
+// the bound has freed nothing and posted nothing. An earlier notice the rig queued to the same issue
+// (earlier) is not counted: the notice waits behind it, and that it is queued too is the case.
 func (r *taskFinishedBoundRig) wantKept(stage string) {
 	r.t.Helper()
-	if rows, due := r.noticeRows(), r.closeIsDue(); rows != 1 || due {
-		r.t.Fatalf("%s: %d notice rows with the close due=%t, want the notice kept and the close held", stage, rows, due)
+	if rows, due := r.noticeRows()-r.earlierQueuedOfIssue(), r.closeIsDue(); rows != 1 || due {
+		r.t.Fatalf("%s: %d notice rows, the rig's earlier notice aside, with the close due=%t, want the notice kept and the close held", stage, rows, due)
 	}
 	if freed := linesOf(r.t, r.logs, taskFinishedUndeliveredLine); len(freed) != 0 {
 		r.t.Fatalf("%s the notice logged %v, want no freed close: the bound is not spent", stage, freed)
@@ -487,6 +488,21 @@ func (r *taskFinishedBoundRig) wantKept(stage string) {
 	if got := r.comments(); len(got) != 0 {
 		r.t.Fatalf("%s the outbox holds the comments %q, want none while the notice can still be delivered", stage, got)
 	}
+}
+
+// earlierQueuedOfIssue is 1 while the rig's earlier notice is a queued row of the rig's issue, and
+// 0 otherwise: where there is none, it is gone, or it is queued to another issue.
+func (r *taskFinishedBoundRig) earlierQueuedOfIssue() int {
+	r.t.Helper()
+	if r.earlier == 0 {
+		return 0
+	}
+	var queued int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where id = $1 and issue = $2 and kind = $3`,
+		r.earlier, taskFinishedBoundIssue, string(record.OutboxKindNotice)).Scan(&queued); err != nil {
+		r.t.Fatalf("read whether the earlier notice %d is queued: %v", r.earlier, err)
+	}
+	return queued
 }
 
 // wantFreed fails the test unless the bound freed the teardowns the notice held and kept the

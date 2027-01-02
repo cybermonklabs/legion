@@ -67,7 +67,7 @@ type Values struct {
 	clock   clock.Clock
 	stopped *metrics.FixedGauge
 
-	stored, again, refused, ended, faults, forged *metrics.FixedCounter
+	stored, again, refused, ended, faults, forged, setAside *metrics.FixedCounter
 
 	mu   sync.Mutex
 	ages map[int]ages
@@ -94,6 +94,9 @@ func New(registry *metrics.Registry, c clock.Clock) *Values {
 			"Things that the slice met and that never happen in good order, by what it met.", partition, metrics.Label{Name: "fault", Values: faults}),
 		forged: registry.NewFixedCounter("envoy_fanout_forged_messages_total",
 			"Log messages that no session gets because they count as forged, each at one slice, by reason.", partition, metrics.Label{Name: "reason", Values: forgedReasons}),
+		setAside: registry.NewFixedCounter("envoy_fanout_partition_sessions_set_aside_total",
+			"Sessions that the slice set aside to go on for all others, each time again, by what made it do so.",
+			partition, metrics.Label{Name: "cause", Values: slice.SetAsideCauses}),
 	}
 	registry.NewGaugeSetFunc("envoy_fanout_partition_late_seconds",
 		"Age of the oldest log message of which a required copy is missing, 0 for none. A slice that cannot know it has no series.",
@@ -202,6 +205,9 @@ func (s *Slice) count() {
 	s.v.faults.Add(now.NoBorder-before.NoBorder, s.partition, noBorder)
 	for reason, forged := range now.Forged {
 		s.v.forged.Add(forged-before.Forged[reason], s.partition, reason)
+	}
+	for cause, sessions := range now.SetAside {
+		s.v.setAside.Add(sessions-before.SetAside[cause], s.partition, cause)
 	}
 	s.counted = now
 }

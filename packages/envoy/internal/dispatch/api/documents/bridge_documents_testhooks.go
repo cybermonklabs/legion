@@ -42,6 +42,10 @@ func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.C
 	return &fileTextExtractor{database: database, commit: commit, clock: c}
 }
 
+func NewPausedFileTextExtractorForTest(database *store.Store, pause func(context.Context) error, c clock.Clock) *fileTextExtractor {
+	return &fileTextExtractor{database: database, pause: pause, clock: c}
+}
+
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
 func ReadCutVersionForTest(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
