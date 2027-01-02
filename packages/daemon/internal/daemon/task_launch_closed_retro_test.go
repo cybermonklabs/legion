@@ -1052,6 +1052,12 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		running(p)
 		p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{} })
 	}
+	setToTodo := func(then func(*pacedLaunchRig)) func(*pacedLaunchRig) {
+		return func(p *pacedLaunchRig) {
+			then(p)
+			p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "todo" })
+		}
+	}
 	type podCase struct {
 		refused, kept, gone bool
 		then                func(*pacedLaunchRig)
@@ -1064,6 +1070,8 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 			running(p)
 			p.dispatch.change(func() { p.dispatch.unread = contradictedLaunch })
 		}},
+		"the retro is idle and a session's todo leaves the issue closed":      {then: setToTodo(running), kept: true},
+		"the retro has reported and a session's todo leaves the issue closed": {then: setToTodo(reported)},
 		"the retro has reported": {then: reported},
 		"the retro has reported and its turn goes on": {kept: true, then: func(p *pacedLaunchRig) {
 			reported(p)
