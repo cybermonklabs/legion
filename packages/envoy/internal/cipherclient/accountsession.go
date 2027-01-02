@@ -182,6 +182,12 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 			return releaseAnswer{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w", cancelErr)
 		}
 		return releaseAnswer{}, errors.New("the broker held the request for an approver, so it was cancelled")
+	case answer.State == "denied":
+		denied := &RequestDeniedError{State: s.cfg.Broker.Words(answer.State)}
+		if answer.Detail != nil {
+			denied.Detail = s.cfg.Broker.Words(*answer.Detail)
+		}
+		return releaseAnswer{}, denied
 	default:
 		detail := ""
 		if answer.Detail != nil {

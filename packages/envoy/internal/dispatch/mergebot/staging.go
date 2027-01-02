@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -65,64 +64,6 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	}
 	b.stagingLogs.refused[key] = now
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
-}
-
-const workflowDir = ".github/workflows/"
-
-func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
-	if b.StagingGitHub == nil {
-		return false, errors.New("the bot reads no member's changed files")
-	}
-	inWorkflowDir := func(path string) bool { return strings.HasPrefix(path, workflowDir) }
-	for _, m := range members {
-		change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
-		if err != nil {
-			return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
-		}
-		if change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
-			slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (b *Bot) baseLagsWorkflows(ctx context.Context, repo, base string) bool {
-	branch := b.latest[repo].snapshot.DefaultBranch
-	if branch == "" {
-		return true
-	}
-	lags, err := b.workflowsDiffer(ctx, repo, base, branch)
-	if err != nil {
-		b.log().WarnContext(ctx, "dispatch: merge bot: could not compare the staging base's workflows with the default branch's; the staging write takes the workflows profile",
-			"repo", repo, "base", base, "branch", branch, "error", err)
-		return true
-	}
-	return lags
-}
-
-func (b *Bot) workflowsDiffer(ctx context.Context, repo, base, branch string) (bool, error) {
-	head, err := b.StagingGitHub.BranchHead(ctx, repo, branch)
-	if err != nil || head == base {
-		return false, err
-	}
-	baseTree, err := b.StagingGitHub.WorkflowsTree(ctx, repo, base)
-	if err != nil {
-		return false, err
-	}
-	headTree, err := b.StagingGitHub.WorkflowsTree(ctx, repo, head)
-	if err != nil {
-		return false, err
-	}
-	return baseTree != headTree, nil
-}
-
-func (b *Bot) stagingWorkflows(ctx context.Context, repo, base string, members []Member) (bool, error) {
-	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
-	if err != nil || workflows {
-		return workflows, err
-	}
-	return b.baseLagsWorkflows(ctx, repo, base), nil
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
@@ -354,66 +295,6 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-type stagingAccessOutcome int
-
-const (
-	accessLater stagingAccessOutcome = iota
-	accessRefused
-	accessGiven
-)
-
-func (b *Bot) membersAccess(ctx context.Context, repo, base string, members []Member) (access StagingAccess, workflows bool, outcome stagingAccessOutcome) {
-	workflows, err := b.stagingWorkflows(ctx, repo, base, members)
-	if err != nil {
-		b.logTokenRefusal(repo, "its members' changed files", err)
-		return StagingAccess{}, false, accessLater
-	}
-	access, outcome = b.stagingAccess(ctx, repo, workflows)
-	return access, workflows, outcome
-}
-
-func (b *Bot) stagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, stagingAccessOutcome) {
-	access, err := b.Tokens.StagingAccess(ctx, repo, workflows)
-	if err != nil {
-		permission := "Contents: write"
-		if workflows {
-			permission += " and Workflows: write"
-		}
-		b.logTokenRefusal(repo, permission, err)
-		if brokertokens.Unanswered(err) {
-			return StagingAccess{}, accessLater
-		}
-		return StagingAccess{}, accessRefused
-	}
-	return access, accessGiven
-}
-
-func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	req, _, outcome := b.profiledStagingRequest(ctx, s)
-	return req, outcome == accessGiven
-}
-
-func (b *Bot) profiledStagingRequest(ctx context.Context, s Staging) (req conflicts.StageRequest, workflows bool, outcome stagingAccessOutcome) {
-	members := make([]conflicts.StageMember, 0, len(s.Members))
-	for _, m := range s.Members {
-		below := ""
-		if m.Lower != 0 {
-			lower, found := memberNumber(s.Members, m.Lower)
-			if !found || lower.Head == "" {
-				b.log().WarnContext(ctx, "dispatch: merge bot: staging request has no lower-layer head",
-					"repo", s.Repo, "staging", s.ID, "number", m.Number, "lower", m.Lower)
-				return conflicts.StageRequest{}, false, accessLater
-			}
-			below = lower.Head
-		}
-		members = append(members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
-	}
-	access, workflows, outcome := b.membersAccess(ctx, s.Repo, s.BaseSHA, s.Members)
-	if outcome != accessGiven {
-		return conflicts.StageRequest{}, workflows, outcome
-	}
-	return conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: members}, workflows, accessGiven
-}
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
@@ -499,18 +380,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 	}
 	if s.SHA == "" {
-		req, ok := b.stagingRequest(ctx, s)
-		if !ok {
-			return false, nil
-		}
-		answer, err := b.Builder.Stage(ctx, req)
-		if err != nil {
-			return b.stagingWorkerError(ctx, s, err)
-		}
-		if answer.Conflict != nil {
-			return b.endStaging(ctx, s, 0, 0, StagingConflict, stagingLefts(s, []int{answer.Conflict.Number}, LeftConflict, 0, strings.Join(answer.Conflict.Files, ", "), nil), nil)
-		}
-		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
+		return b.buildStaging(ctx, s)
 	}
 	if len(s.Pushes) == 0 {
 		return b.intendStagingPush(ctx, s, 0, 0, PushFirst)
@@ -523,79 +393,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.sendStagingPush(ctx, s, push, dbNow)
 	}
 	return b.stepTester(ctx, s, push, dbNow, cache)
-}
-
-func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) (bool, error) {
-	req, workflows, outcome := b.profiledStagingRequest(ctx, s)
-	switch {
-	case outcome == accessRefused && workflows:
-		return b.endWorkflowsRefused(ctx, s, "the broker refused the _WORKFLOWS grant the staging push needs")
-	case outcome != accessGiven:
-		return false, nil
-	}
-	req.Push = true
-	req.Ref = push.Ref
-	req.ExpectSHA = s.SHA
-	answer, err := b.Builder.Stage(ctx, req)
-	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
-		access, grant := b.stagingAccess(ctx, s.Repo, true)
-		switch grant {
-		case accessRefused:
-			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker refused the _WORKFLOWS grant",
-				"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-			return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push without the workflows permission ("+refused.Detail+"), and the broker refused the _WORKFLOWS grant")
-		case accessLater:
-			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker did not answer for the _WORKFLOWS grant",
-				"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-			return b.workflowsRetryLater(ctx, s, push, dbNow, nil, "the broker did not answer for the _WORKFLOWS grant", refused.Detail)
-		}
-		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission; sending it again with the workflows profile",
-			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-		req.Token, req.Proxy = access.Token, access.Proxy
-		answer, err = b.Builder.Stage(ctx, req)
-		if err == nil && unconfirmedPush(s, answer) {
-			err = errUnconfirmedStagingPush
-		}
-		if _, again := errors.AsType[*conflicts.WorkflowsRefusedError](err); err != nil && !again && !errors.As(err, new(*conflicts.StaleStackError)) {
-			return b.workflowsRetryLater(ctx, s, push, dbNow, err, "the send with the workflows profile failed: "+err.Error(), refused.Detail)
-		}
-	}
-	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok {
-		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile",
-			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-		return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push with the workflows profile: "+refused.Detail)
-	}
-	if err != nil {
-		return b.stagingWorkerError(ctx, s, err)
-	}
-	if answer.Changed {
-		return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
-	}
-	if unconfirmedPush(s, answer) {
-		return false, errUnconfirmedStagingPush
-	}
-	return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
-}
-
-var errUnconfirmedStagingPush = errors.New("staging worker did not confirm the intended SHA push")
-
-func unconfirmedPush(s Staging, answer conflicts.StageAnswer) bool {
-	return !answer.Changed && (!answer.Pushed || answer.SHA != s.SHA)
-}
-
-func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, err error, last, refusal string) (bool, error) {
-	if stagingStallReason(s, dbNow) == "" {
-		return false, err
-	}
-	b.log().WarnContext(ctx, "dispatch: merge bot: the workflows push was not sent within its 30-minute send budget",
-		"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last, "refusal", refusal)
-	return b.endWorkflowsRefused(ctx, s, "workflows push not sent within its 30-minute send budget: "+last+"; GitHub had refused the plain push: "+refusal)
-}
-
-func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {
-	ended, err := b.Stagings.EndWorkflowsRefusedStaging(ctx, s.Repo, s.ID, s.Progress(), strings.ToValidUTF8(strings.ReplaceAll(reason, "\x00", ""), "\uFFFD"), b.endMode(s))
-	b.retireBuild(s, ended, err)
-	return true, err
 }
 
 func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {

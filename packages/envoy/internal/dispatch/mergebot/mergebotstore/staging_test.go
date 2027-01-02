@@ -483,7 +483,7 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 // permission ends the staging workflows_refused only while the push is still unsent: where another
 // pod recorded its own send of the push in between, the end is refused and the staging goes on. A
 // progress that holds a sent push ends nothing either, nor does a built staging with no push. A
-// staging not yet built, whose build the broker refused the _WORKFLOWS grant, ends while no pod has
+// staging not yet built, whose build the broker denied the _WORKFLOWS grant, ends while no pod has
 // recorded its build. The end stores the refusal as its reason, tells no member, and its members
 // wait out the infrastructure cooldown.
 //
