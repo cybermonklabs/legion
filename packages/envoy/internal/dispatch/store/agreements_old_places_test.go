@@ -408,3 +408,72 @@ func TestReviewerAnyHistoryCrossesTheDeletion(t *testing.T) {
 		})
 	}
 }
+
+const reviewerOlderTakesBack = `
+create function older_takes_back(issue int, block text, person text) returns void language plpgsql as $$
+declare
+  document artifacts;
+  address text;
+begin
+  perform from issues where key = 'PP-' || issue for no key update;
+  select * into document from artifacts where issue_key = 'PP-' || issue;
+  address := document.ref_key || '#' || block;
+  delete from decision_keeps k where k.artifact_id = document.id and k.block_id = block and k.kept_by = person;
+  if found then
+    insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+    select 'block', address, link.kind, link.to_kind, link.to_id, clock_timestamp(), actor_of(person, null), 0, false
+    from (select distinct on (kind, to_id) kind, to_kind, to_id, asserted from graph_tuples where from_kind = 'block' and from_id = address and kind in ('kept_by', 'kept_text_sum') order by kind, to_id, seq desc) link
+    where link.asserted;
+    delete from wanted w where w.artifact_id = document.id and w.block_id = block;
+  end if;
+end $$;
+create function reviewer_node(issue int, block text, tag text, condition text) returns void language sql as $$
+  select from issues where key = 'PP-' || issue for no key update;
+  update graph_nodes n set supertag = tag, state = condition from artifacts a
+  where a.issue_key = 'PP-' || issue and n.kind = 'block' and n.id = a.ref_key || '#' || block $$;`
+
+func TestReviewerOneMigrateFromBeforeTheAgreements(t *testing.T) {
+	t.Parallel()
+	for run := range 12 {
+		t.Run(fmt.Sprint(run), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openMigratedTestStore(t, agreementsVersion-1)
+			execScript(t, ctx, database, "load the acts", reviewerActs+reviewerOlderTakesBack)
+			seed := uint64(time.Now().UnixNano())
+			random := rand.New(rand.NewPCG(seed, uint64(run)))
+			pick := func(of ...string) string { return of[random.IntN(len(of))] }
+			for range 120 {
+				issue, block, person := 1+random.IntN(2), pick("d1", "d2", "d3", "d4", "d5", "h1", "h2"), pick("p1", "p2", "p3", "p4")
+				act := ""
+				switch random.IntN(10) {
+				case 0, 1, 2, 3, 4:
+					act = fmt.Sprintf(`select older_agrees(%d, '%s', '%s', '%s', %s, %d);`, issue, block, person, pick("A", "B", "C"), pick("null", "'session-a'", "'token-a'"), 1+random.IntN(3))
+				case 5:
+					act = fmt.Sprintf(`select older_restores(%d, '%s', '%s', clock_timestamp());`, issue, pick("d1", "d2", "d3", "d4", "d5"), person)
+				case 6, 7:
+					act = fmt.Sprintf(`select older_takes_back(%d, '%s', '%s');`, issue, block, person)
+				default:
+					act = fmt.Sprintf(`select reviewer_node(%d, '%s', '%s', '%s');`, issue, block, pick("decision", "decision", "callout", "paragraph"), pick("live", "gone"))
+				}
+				if err := runScript(ctx, database, act); err != nil {
+					t.Fatalf("seed %d: %s: %v", seed, act, err)
+				}
+			}
+			if run%3 == 0 {
+				contentExec(t, database, `delete from artifacts where issue_key = 'PP-2'`)
+			}
+			held := readText(t, database, `select jsonb_agg(jsonb_build_array(artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at) order by artifact_id, block_id)::text from decision_keeps`)
+			t.Logf("seed %d: %s", seed, readText(t, database, `select format('%s old rows, %s links, %s values', (select count(*) from decision_keeps), (select count(*) from graph_tuples where kind = 'kept_by'), (select count(*) from graph_tuples where kind = 'kept_text_sum'))`))
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			contentWant(t, database, storedKeptTuples, "0")
+			newest := readText(t, database, `select jsonb_agg(jsonb_build_array(artifact_id, block_id, text_sha256, changed_version, login, agreed_at) order by artifact_id, block_id)::text
+				from (select distinct on (artifact_id, block_id) * from agreements order by artifact_id, block_id, agreed_at desc, id desc) held`)
+			if newest != held {
+				t.Errorf("seed %d: the newest agreements are\n%s\nwant the old rows\n%s", seed, newest, held)
+			}
+		})
+	}
+}
