@@ -65,7 +65,7 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 	if ciOverReference < 1 {
 		t.Fatalf("ci takes %g times as long as the machine of the reference; want 1 or more", ciOverReference)
 	}
-	const figureOfTheReference = 2_096_188
+	const figureOfTheReference = 2_453_265
 	for _, row := range []struct {
 		name            string
 		r               Record
@@ -79,23 +79,23 @@ func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 			Set:    Migration{Files: 342, Time: 10_351_209_280, Blocks: 1_037_501},
 			Replay: Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008},
 			Newest: Migration{Files: 300, Time: 8_612_781_696, Blocks: 307_542},
-		}, 1, figureOfTheReference, 1_783_747, 1_337_401, false},
+		}, 1, figureOfTheReference, 2_062_713, 1_337_401, false},
 		{"a machine with a load average of 84.94", Record{
 			Set:    Migration{Files: 342, Time: 10_098_898_513, Blocks: 1_037_606},
 			Replay: Migration{Files: 1223, Time: 24_507_977_278, Blocks: 1_238_559},
 			Newest: Migration{Files: 300, Time: 7_835_342_375, Blocks: 303_617},
-		}, 1.085457, 2_074_234, 1_761_869, 1_315_632, false},
+		}, 1.085457, 2_431_224, 2_040_767, 1_315_632, false},
 		{"a machine with a load average of 59.84", Record{
 			Set:    Migration{Files: 342, Time: 8_285_729_338, Blocks: 1_044_888},
 			Replay: Migration{Files: 1223, Time: 18_058_814_049, Blocks: 1_230_478},
 			Newest: Migration{Files: 300, Time: 5_511_627_947, Blocks: 315_570},
-		}, 1.463484, 2_135_390, 1_793_067, 1_304_034, false},
-		{"a machine of ubuntu-24.04, whose own figure is 3,676,235", Record{
+		}, 1.463484, 2_526_616, 2_098_712, 1_304_034, false},
+		{"a machine of ubuntu-24.04, whose own figure is 4,434,931", Record{
 			Set:    Migration{Files: 342, Time: 5_261_600_477, Blocks: 1_040_650},
 			Replay: Migration{Files: 1223, Time: 12_826_416_960, Blocks: 1_232_133},
 			Newest: Migration{Files: 300, Time: 4_107_802_105, Blocks: 311_657},
-		}, 2.063268, 2_112_315, 1_790_565, 1_330_921, false},
-		{"another set", measured(), 1.330665, 2_426_396, 2_024_114, 1_449_425, true},
+		}, 2.063268, 2_480_031, 2_077_842, 1_330_921, false},
+		{"another set", measured(), 1.330665, 2_886_146, 2_383_294, 1_449_425, true},
 	} {
 		over := row.r.LoadFactor() / ciOverReference
 		if math.Abs(over-row.overThisMachine) > 0.00001 {

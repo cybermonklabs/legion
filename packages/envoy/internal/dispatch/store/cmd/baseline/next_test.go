@@ -465,7 +465,7 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 	if recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is %q, %v; want the record with the lowest bound", recorded, err)
 	}
-	requireWords(t, stdout, "500000 blocks", calibration.Path, fmt.Sprintf("cut: the 40 s figure is %d blocks", lowest.Figure(40)), fmt.Sprintf("the 24 s figure is %d blocks", lowest.Figure(24)))
+	requireWords(t, stdout, "500000 blocks", calibration.Path, fmt.Sprintf("cut: the 50 s figure is %d blocks", lowest.Figure(50)), fmt.Sprintf("the 24 s figure is %d blocks", lowest.Figure(24)))
 	requireNoWords(t, stdout, "a new cut is due")
 	if want := []string{"M " + calibration.Path}; !slices.Equal(c.changes(), want) {
 		t.Errorf("the run changed %q; want %q", c.changes(), want)

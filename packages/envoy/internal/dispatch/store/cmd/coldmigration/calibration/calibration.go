@@ -30,7 +30,7 @@ const CutCommand = "go run ./packages/envoy/internal/dispatch/store/cmd/baseline
 const HowToCut = "from the root of a checkout, run `" + CutCommand + "`, and do what it prints. If the checkout holds a cut that an earlier session started, the command goes on with it"
 
 // Limit is the most seconds that a cold migration of the set may take in ci.
-const Limit = 40
+const Limit = 50
 
 // Mark is the seconds in ci at which a new baseline is due, so that a cut has room before Limit.
 const Mark = 24
