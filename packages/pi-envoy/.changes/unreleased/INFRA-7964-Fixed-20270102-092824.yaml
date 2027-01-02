@@ -5,7 +5,9 @@ body: |-
   to call `wait` only while a background job or service its task needs runs. Otherwise the subagent
   hands the pull request, the head, the topic and the awaited event back to its parent, which
   subscribes to that topic itself. The reference also holds the subagent reply-address text that was
-  in `SKILL.md`, and the wait steps now name the topic to follow for a merge.
+  in `SKILL.md`, and the wait steps now name the topic to follow for a merge. The check settlement
+  reference is split into `references/settlement-fields.md` and `references/distinct-runs.md`, and
+  the Envoy tools' topic guide names `settlement-fields.md` for the check and status fields.
 time: 2027-01-02T09:28:24Z
 custom:
   Issue: INFRA-7964
