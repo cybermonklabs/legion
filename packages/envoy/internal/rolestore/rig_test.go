@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -44,6 +45,8 @@ func rights() []string {
 		"$KV." + bus.RoleOutcomesBucket + ".>",
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		"$KV." + bus.RoleGroupsCopyBucket + ".>",
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".*." + bus.HolderFenceSubjectPrefix + ">",
+		bus.HolderFenceSubjectPrefix + ">",
 		storetest.NoticeSubject,
 		testnats.StoreFailureSubject,
 	}
@@ -84,6 +87,7 @@ type rig struct {
 	reader  string
 	half    string
 	blind   string
+	storage string
 	pusher  string
 	writer  string
 }
@@ -95,20 +99,23 @@ func start(t *testing.T) *rig {
 	blindSeed, blind := testnats.User(t)
 	pusherSeed, pusher := testnats.User(t)
 	writerSeed, writer := testnats.User(t)
+	storageSeed, storage := testnats.User(t)
 	_, all := testnats.User(t)
 	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
-	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	grant := natsgrant.RoleStorage()
+	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, storage: storageSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>", "%s.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
-  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
-  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>", "%s.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", %q] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"], deny: ["%s"] }, subscribe: { allow: ["%s"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), natsgrant.RoleStorageMarkInbox, reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), blind, strings.Join(sightless, `", "`), natsgrant.RoleStorageMarkInbox, pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), storage, strings.Join(grant.Publish, `", "`), strings.Join(grant.PublishDeny, `", "`), strings.Join(grant.Subscribe, `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	r.calls = r.clientAs(t, r.cluster.Servers[0].URL(), r.pusher)

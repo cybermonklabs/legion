@@ -181,6 +181,12 @@ func init() {
 			}
 			return RoleProject(rest[0]), ""
 		}},
+		{family: "notifications.envoy.holder.>", read: func(rest []string) (string, string) {
+			if len(rest) == 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return RoleProject(rest[0]), ""
+		}},
 		{family: native.SessionMailboxPrefix + ">", read: noProject},
 		{family: native.RoleMailboxPrefix + ">", read: noProject},
 		{family: native.MailboxFencePrefix + ">", read: noProject},

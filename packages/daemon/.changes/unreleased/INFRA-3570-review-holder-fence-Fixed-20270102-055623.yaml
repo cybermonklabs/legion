@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A pull request review now reaches the session that holds the branch's role when Envoy stores it.
+  When Envoy answers that the role's holder changed before it stored the review,
+  the daemon looks up the holder once more and sends once more.
+  When the holder changes again, the review goes to the architect of the tree that owns the task.
+  The architect send follows the same rule.
+
+  A review of a task from another project now reaches the tree of the task's current assignment,
+  also when the task is prepared but not launched,
+  or when its last launch has no session or is retired, ended or out of scope.
+  When no worker of that task can receive the review, it goes to that tree's architect at once.
+  Before, such a review reached nobody.
+  A launch bound before the daemon recorded branches gets its branch from its placement.
+
+  A review does not start or wake a stopped worker or the stopped architect of a finished tree.
+time: 2027-01-02T05:56:23Z
+custom:
+  Issue: INFRA-3570

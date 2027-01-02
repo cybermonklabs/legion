@@ -30,6 +30,12 @@ func recordParent(types []string) RowSecurityParent {
 
 const recordIssueOn = " and p.key = t.payload ->> 'issue'"
 
+const githubReviewEventType = "issue.github_review_submitted"
+
+func judgedBeforeGitHubReview() []string {
+	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return kind == githubReviewEventType })
+}
+
 var judgedEventTypes = []string{
 	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
@@ -41,6 +47,7 @@ var judgedEventTypes = []string{
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", commentWrittenType, "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
+	githubReviewEventType,
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",

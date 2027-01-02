@@ -508,6 +508,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		reviewRoute := r.URL.Path == listenerwire.ReviewSendPath
+		reviewRole := ""
+		if reviewRoute {
+			reviewRole, request.Role = request.Role, ""
+		}
 		if refusal := projectRefusal(r, d.dispatchPrincipal, request); refusal != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, projectField)
 			return
@@ -599,6 +604,23 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if err := sendRefusal(d, item, placed.subject, placed.msgID, ofCaller); err != nil {
 			record.refuseSend(w, err)
 			return
+		}
+		reviewAttempt := strings.HasPrefix(body.IdempotencyKey, reviewSendKeyPrefix)
+		if reviewRoute != reviewAttempt {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key and route")
+			return
+		}
+		var reviewCreated time.Time
+		if reviewAttempt {
+			project, sender := reviewSendCaller(r, body.IdempotencyKey)
+			var valid bool
+			reviewCreated, valid = reviewSendTime(body.IdempotencyKey, project)
+			if !valid || item.SourceSession != sender || item.Source != "agent" ||
+				!request.ConnectedOnly || !optedOutOfHandoff(body) || request.Project != "" || request.DirectSend != nil ||
+				!roles.Valid(reviewRole) || contracts.RoleProject(reviewRole) != project {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key, role and exact connected session")
+				return
+			}
 		}
 		chargeItem := item
 		if aliasSource {
@@ -735,7 +757,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" {
+		if item.Role == "" && !reviewAttempt {
 			var answered bool
 			if target.repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, target.unplaced(entryRead, hold)); answered {
 				return
@@ -745,6 +767,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		decision, err := decideSend(ctx, d, &target, sendDuty{
 			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
+				if reviewAttempt {
+					return false, nil, nil
+				}
 				var stored *keyedRepeat
 				var answered bool
 				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
@@ -834,6 +859,36 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return
 			}
+			var reviewFence bus.HolderFence
+			if reviewAttempt {
+				if err := reviewSendWindow(ctx, d.client, reviewCreated); err != nil {
+					if errors.Is(err, errReviewHistoryUnavailable) {
+						record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewHistoryUnavailable.Error())
+						return
+					}
+					record.refuseBusUnavailable(w, err)
+					return
+				}
+				read := d.reviewHolderUnderFence(ctx, r, reviewRole)
+				switch {
+				case read.fenceErr != nil:
+					record.refuseBusUnavailable(w, read.fenceErr)
+					return
+				case read.holderErr != nil:
+					refuseRoleClaimRead(w, record, reviewRole, read.holderErr)
+					return
+				case read.moved():
+					refuseReviewHolderMoved(w, record, reviewRole)
+					return
+				case read.holder.Holder != targetSession || read.holder.State != roles.Live:
+					refuseConnectedRoleMiss(w, record, reviewRole)
+					return
+				}
+				reviewFence = read.fence
+				if d.afterReviewHolderLookup != nil {
+					d.afterReviewHolderLookup(reviewRole)
+				}
+			}
 			var original bus.StoredAck
 			publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 				if item.Role != "" {
@@ -843,10 +898,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 				if epoch != "" {
 					var err error
-					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
+					original, err = d.client.PublishEnrolledDirectSendFenced(ctx, placed.subject, item, placed.msgID, *send, epoch, reviewFence)
 					return original, err
 				}
-				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				if !reviewAttempt {
+					return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				}
+				ack, err := d.client.PublishFencedAsKeptFor(ctx, placed.subject, item, placed.msgID, keep, reviewFence)
+				if err == nil && ack.Duplicate {
+					var sealed bool
+					sealed, err = reviewMarkerAt(ctx, d.client, reviewMarkerSubject(targetSession, body.IdempotencyKey), placed.msgID, ack.Sequence)
+					if sealed {
+						err = errReviewRoutedToArchitect
+					}
+				}
+				return ack, err
 			}
 			var handed *legionHandedOff
 			handed, duplicate, err = publishSend(ctx, d.client, placed.subject, publish, record, sender, &item, keyed != "")
@@ -867,6 +933,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 				cancel()
 			}
+			if errors.Is(err, errReviewRoutedToArchitect) {
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewRoutedToArchitect.Error())
+				return
+			}
+			if reviewAttempt && errors.Is(err, bus.ErrHolderMoved) {
+				refuseReviewHolderMoved(w, record, reviewRole)
+				return
+			}
 			if err != nil {
 				wake()
 				record.refuseBusUnavailable(w, err)
@@ -876,6 +950,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		wake()
 		if target.state == session.Unresponsive && !duplicate {
 			d.sendsToUnresponsive.Inc()
+		}
+		if reviewAttempt {
+			record.accept(w, listenerwire.ReviewSendResponse{Recipient: targetSession, EventID: item.EventID, IdempotencyKey: body.IdempotencyKey})
+			return
 		}
 		answered := target.judged.recipient(target.state)
 		record.accept(w, listenerwire.SendResponse{
@@ -2042,6 +2120,9 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				if mutation.mayHaveWritten.Load() && !storeAnswer(err) && removed != nil {
 					_ = removed(ctx, sessionID, true)
 				}
+				if writeHolderMarkerUnwritten(ctx, w, err) {
+					return
+				}
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 				return
 			}
@@ -2485,6 +2566,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
 				writeRoleAway(w, away, roleActClaim)
+				return
+			}
+			if errors.Is(err, store.ErrHolderMarkerUnwritten) {
+				logger.Warn("listener role claim refused: the role's holder marker did not store, so the role stays with its holder",
+					slog.String("role", body.Role),
+					slog.String("session_id", body.SessionID),
+					slog.String("error", err.Error()))
+				writeHolderMarkerUnwritten(ctx, w, err)
 				return
 			}
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
@@ -4327,6 +4416,9 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			return
 		}
 		if err != nil {
+			if writeHolderMarkerUnwritten(ctx, w, err) {
+				return
+			}
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
@@ -4358,6 +4450,8 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ReviewSendPath, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ResolveReviewSendPath, resolveReviewSendHandler(d))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

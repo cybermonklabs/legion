@@ -90,6 +90,7 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	afterReviewHolderLookup      func(role string)
 	probeRequest                 coreRequest
 	lookupLaneWarnings           *lookupLaneWarnings
 }
@@ -1152,6 +1153,9 @@ func main() {
 			}
 			return time.Time{}
 		})}
+	if !cfg.HostListener {
+		registryOptions = append(registryOptions, store.WithHolderMarkers(client))
+	}
 	if deliveryLease != nil {
 		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
 	}

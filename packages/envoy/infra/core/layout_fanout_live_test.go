@@ -40,7 +40,7 @@ func fixture(identity, account string) *rigStatic {
 }
 
 func roleStorageFixture() *rigStatic {
-	return &rigStatic{name: "fixture-role-storage", account: natslayout.RoleAccount, grant: natsgrant.RoleStorage()}
+	return &rigStatic{name: "fixture-role-storage", account: natslayout.RoleAccount, grant: natsgrant.RoleStorage(), inbox: natsgrant.RoleStorageInbox}
 }
 
 func fanoutFixture() *rigStatic {
@@ -49,9 +49,13 @@ func fanoutFixture() *rigStatic {
 
 func connectStatic(t *testing.T, url string, u *rigStatic) *rigClient {
 	t.Helper()
+	inbox := u.inbox
+	if inbox == "" && len(u.grant.Subscribe) == 1 && strings.HasSuffix(u.grant.Subscribe[0], ".>") && u.grant.Subscribe[0] != "_INBOX.>" {
+		inbox = strings.TrimSuffix(u.grant.Subscribe[0], ".>")
+	}
 	opts := []natsgo.Option{}
-	if len(u.grant.Subscribe) == 1 && strings.HasSuffix(u.grant.Subscribe[0], ".>") && u.grant.Subscribe[0] != "_INBOX.>" {
-		opts = append(opts, natsgo.CustomInboxPrefix(strings.TrimSuffix(u.grant.Subscribe[0], ".>")))
+	if inbox != "" {
+		opts = append(opts, natsgo.CustomInboxPrefix(inbox))
 	}
 	return static(t, url, u.name, u.seed, opts...)
 }

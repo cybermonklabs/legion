@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -402,7 +403,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	t.Parallel()
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure}
-	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindGitHubReviewNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove,
 		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
@@ -463,6 +464,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 	decided := map[OutboxKind]string{
 		OutboxKindSupervise:                "op start",
 		OutboxKindNotice:                   "every row",
+		OutboxKindGitHubReviewNotice:       "every row",
 		OutboxKindHookPrompt:               "every row",
 		OutboxKindCapPrompt:                "every row",
 		OutboxKindPhaseEnded:               "every row",
@@ -1689,6 +1691,10 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 					Refused: "caches/uv/.../locked (depth 2)", Refusals: 3}},
 				SizesAt: answered, SizesPartial: true, SizesMissing: []VolumeMissing{{Path: "workspaces/LEGION-209", Reason: "openat: permission denied"}},
 				Faults: []string{"read the volume: panic: runtime error\nmain.go:1"}}},
+		{Kind: GitHubReviewNoticeKind, Role: claim.RoleArchitect, GitHubReview: &GitHubReviewNotice{SourceIssue: "LEGION-208", SourceEvent: 11, SourceRevision: 3,
+			GitHubReviewSubmitted: wireevents.GitHubReviewSubmitted{Repo: "acme/widgets", Number: 7, RepositoryID: 800, PullID: 900, Branch: "legion/LEGION-208",
+				ReviewID: 701, Author: "octocat", State: "COMMENTED", Body: "Please rename the helper.", ReviewedCommit: strings.Repeat("c", 40),
+				WebhookHead: strings.Repeat("c", 40), CurrentHead: strings.Repeat("c", 40), SubmittedAt: answered, DeliveryID: "review-701"}}},
 	}
 
 	byKind := make(map[NoticeKind]Notice, len(every))

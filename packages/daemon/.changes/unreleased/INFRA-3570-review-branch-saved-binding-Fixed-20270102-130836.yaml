@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A pull request review now reaches the session that holds the role of its branch for a task of the issue itself. Dispatch serves no launch binding for those tasks, so the daemon takes the binding from the launch it saved and compares it with Dispatch's binding only when Dispatch serves one. Before, each such review went to the architect.
+time: 2027-01-02T13:08:36Z
+custom:
+  Issue: INFRA-3570

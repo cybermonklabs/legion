@@ -9,13 +9,17 @@ import (
 // fields their remaining readers take, with the identity Of reads (action, and the repository's
 // full_name, name and owner's login). Their readers are Dispatch's merge window, which decodes them
 // with PullRequestOf, ReviewOf and PushOf (internal/dispatch/delivery/window_apply.go,
-// windowPullRequestFields, windowReviewFields, windowPushFields and windowPushOwesCodeOwners), and
-// the deploy probe of the listener's bodies, which reads a pull request's action. A reader of
-// anything else of these reads the delivery's body copy (Project). They leave out the html_url of a
-// pull request or a review and a push's compare, which ctx-memory reads as the mark of a whole
-// body: it builds no record from an envelope whose body lacks them, and reads the delivery from its
-// body copy. An issue, a comment and a sub-issue change carry their whole projection (Project) on
-// their own envelopes, and have no copy.
+// windowPullRequestFields, windowReviewFields, windowPushFields and windowPushOwesCodeOwners),
+// Dispatch's review intake, which decodes a review with ReviewOf for GitHub's ids of the review's
+// pull request, repository and author, the author's type and the pull request's updated_at
+// (internal/dispatch/delivery/review_notice.go, recordReviewNotice), and the deploy probe of the
+// listener's bodies, which reads a pull request's action. The review intake takes the review's
+// text from the envelope's capped payload, not from this cut, so a long review keeps its cut small.
+// A reader of anything else of these reads the delivery's body copy (Project). They leave out the
+// html_url of a pull request or a review and a push's compare, which ctx-memory reads as the mark
+// of a whole body: it builds no record from an envelope whose body lacks them, and reads the
+// delivery from its body copy. An issue, a comment and a sub-issue change carry their whole
+// projection (Project) on their own envelopes, and have no copy.
 
 type slimPullRequestEvent struct {
 	Action, Before, Reason string
@@ -60,15 +64,20 @@ type slimReviewEvent struct {
 		CommitID    string     `json:"commit_id"`
 		SubmittedAt *time.Time `json:"submitted_at"`
 		User        struct {
+			ID     int64
+			Type   string
 			Login  string
 			NodeID string `json:"node_id"`
 		}
 	}
 	PullRequest struct {
-		Number int64
-		Head   struct{ SHA string }
+		ID        int64
+		Number    int64
+		UpdatedAt *time.Time `json:"updated_at"`
+		Head      struct{ SHA string }
 	} `json:"pull_request"`
 	Repository struct {
+		ID       int64
 		FullName string `json:"full_name"`
 	}
 }

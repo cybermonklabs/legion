@@ -8,8 +8,11 @@ import (
 
 	"strconv"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -71,8 +74,9 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
+	reviewRead := len(read.Ids) > 0 && basis.hasReview
 	var kept core.ListAnswerKey
-	if !limited {
+	if !limited && !reviewRead {
 		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "", basis.begun)
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
@@ -87,11 +91,23 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if len(read.Ids) > 0 {
+		for i, event := range events.Items {
+			if event.Type != wireevents.GitHubReviewSubmittedEvent {
+				continue
+			}
+			if events.Items[i], err = delivery.ReadIssueReview(r.Context(), s.Deps.Store.Pool, key, event); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			reviewRead = true
+		}
+	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
 	page := core.ScopedEventPage(events)
-	if limited {
+	if limited || reviewRead {
 		w.Header().Set("Cache-Control", "private, no-store")
 		core.WriteTreesJSON(w, r, page)
 		return

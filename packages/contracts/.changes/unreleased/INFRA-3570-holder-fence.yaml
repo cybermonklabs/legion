@@ -1,0 +1,4 @@
+kind: Fixed
+body: The subject `notifications.envoy.holder.<role>` names the project of its role, as a takeover record does.
+custom:
+  Issue: INFRA-3570

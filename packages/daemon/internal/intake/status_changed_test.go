@@ -441,3 +441,25 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubReviewWakeIsActionableOnlyForTheTrackedOutsideIssue(t *testing.T) {
+	t.Parallel()
+	const issue = "SOURCE-102"
+	topic := "notifications.dispatch.issue.SOURCE." + issue + "." + GitHubReviewSubmittedEvent
+	raw, err := json.Marshal(envoyEnvelope{
+		EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: topic,
+		DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: issue, TraceID: "test-trace",
+		Payload: `{"id":21,"seq":3,"type":"` + GitHubReviewSubmittedEvent + `","issue_key":"` + issue + `"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ours, err := taskIssueHint("LEGION", topic, raw, nil); ours || err != nil {
+		t.Fatalf("a wake of an untracked outside issue: ours = %t, err = %v", ours, err)
+	}
+	hint, ours, err := taskIssueHint("LEGION", topic, raw, func(key string) bool { return key == issue })
+	want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: GitHubReviewSubmittedEvent}
+	if !ours || err != nil || hint != want {
+		t.Fatalf("outside review wake decoded as %+v, ours = %t, err = %v, want %+v", hint, ours, err, want)
+	}
+}

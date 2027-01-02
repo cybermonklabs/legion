@@ -43,7 +43,7 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 			}
 		}
 		if next := decision.Next; next != nil {
-			landed, err := e.writeLease(ctx, *next, revision)
+			landed, err := e.writeLease(ctx, f.Lease, *next, revision)
 			if err != nil {
 				return native.RoleClaimAnswer{}, err
 			}
@@ -58,17 +58,11 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 }
 
 func (e *Engine) changed(ctx context.Context, before, after rolelease.Lease) {
-	session := func(l rolelease.Lease) string {
-		if l.Holder == nil {
-			return ""
-		}
-		return l.Holder.Session
-	}
-	if before.Epoch == after.Epoch && session(before) == session(after) {
+	if before.Epoch == after.Epoch && holderOf(before) == holderOf(after) {
 		return
 	}
 	e.logger.InfoContext(ctx, "role holder changed", "role", after.Role.Key(),
-		"from", session(before), "from_epoch", before.Epoch, "to", session(after), "to_epoch", after.Epoch)
+		"from", holderOf(before), "from_epoch", before.Epoch, "to", holderOf(after), "to_epoch", after.Epoch)
 }
 
 // Release gives a role up at once, or hands it back.
@@ -99,7 +93,7 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 		if decision.Next == nil {
 			return decision.Answer, nil
 		}
-		landed, err := e.writeLease(ctx, *decision.Next, revision)
+		landed, err := e.writeLease(ctx, f.Lease, *decision.Next, revision)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}

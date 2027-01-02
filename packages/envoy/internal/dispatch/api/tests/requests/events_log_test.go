@@ -3,10 +3,13 @@
 package requests_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -219,6 +222,221 @@ func TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes(t *testing.T)
 	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/events/log", nil); response.Code != http.StatusOK {
 		t.Fatalf("bearer event log: status=%d body=%s", response.Code, response.Body.String())
 	}
+}
+
+func storeGitHubReview(t *testing.T, rig *testserver.PrivateProjectRig, issue string) (model.Event, wireevents.GitHubReviewSubmitted) {
+	t.Helper()
+	head := strings.Repeat("a", 40)
+	at := time.Now().UTC().Truncate(time.Second)
+	fact := wireevents.GitHubReviewSubmitted{Repo: "acme/widgets", Number: 7, RepositoryID: 800, PullID: 900,
+		Branch: "legion/" + issue, ReviewID: 701, Author: "octocat", State: "COMMENTED", Body: "Private review body of the verified pull request.",
+		ReviewedCommit: head, WebhookHead: strings.Repeat("c", 40), WebhookHeadAt: &at, CurrentHead: head, SubmittedAt: at, DeliveryID: "review-701"}
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	actor := model.Actor{Kind: "system", ID: wireevents.GitHubReviewIntakeActor}
+	metadata := fact
+	metadata.Body = ""
+	stored, err := rig.Deps.Events.Append(ctx, tx, model.GitHubReviewSubmitted.New(model.Event{IssueKey: &issue}, actor, metadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into github_review_intake (repository_id, pull_id, review_id, repo, number, review, event_id)
+		values (800, 900, 701, 'acme/widgets', 7, $1, $2)`, fact, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+			attribution_source, attribution_complete, pull_repository_id, pull_request_id, event_at,
+			verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
+			verified_repository_pull_repository_id, verified_repository_pull_request_id)
+		values ($1, 7, $2, $3, 'main', 'open', $4, 'branch', true, 800, 900, $5, $1, $2, $5, 800, 900)`,
+		fact.Repo, head, fact.Branch, issue, at.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return stored, fact
+}
+
+func TestGitHubReviewReadbackIsHeldToItsIssue(t *testing.T) {
+	t.Parallel()
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Pull request with a private review", nil)
+	stored, fact := storeGitHubReview(t, rig, issue)
+	text, head, webhookHead, at := fact.Body, fact.ReviewedCommit, fact.WebhookHead, fact.SubmittedAt
+	ctx := t.Context()
+	path := fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, stored.ID)
+	for _, reader := range readers[1:] {
+		response := rig.Serve(reader.request(path))
+		authorized := reader.name == "the private project's owner"
+		if got := strings.Contains(response.Body.String(), text); got != authorized {
+			t.Errorf("%s read review body = %t, want %t (HTTP %d)", reader.name, got, authorized, response.Code)
+		}
+		if authorized && (response.Code != http.StatusOK || !strings.Contains(response.Body.String(), wireevents.GitHubReviewSubmittedEvent)) {
+			t.Fatalf("the issue owner did not read stored review event %d: HTTP %d %s", stored.ID, response.Code, response.Body)
+		}
+		if authorized && !strings.Contains(response.Body.String(), `"current_head":"`+webhookHead+`"`) {
+			t.Errorf("a newer webhook head %s lost to the old head cache: %s", webhookHead, response.Body)
+		}
+	}
+	wrongIssue := rig.Issue(t, apitest.PrivateTestProject, "Another issue in the same project", nil)
+	response := rig.Serve(readers[1].request(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", wrongIssue, stored.ID)))
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), text) {
+		t.Fatalf("the wrong issue returned review %d: HTTP %d %s", stored.ID, response.Code, response.Body)
+	}
+	for _, path := range []string{"/api/v1/issues/" + issue + "/events", "/api/v1/events/log"} {
+		response := rig.Serve(readers[1].request(path))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), text) {
+			t.Fatalf("timeline %s exposed the review body: HTTP %d %s", path, response.Code, response.Body)
+		}
+	}
+	t.Run("current head advances without a new issue event", func(t *testing.T) {
+		moved := strings.Repeat("b", 40)
+		if _, err := rig.Database.Pool.Exec(ctx, `
+			update pull_request_heads set head_sha = $2, event_at = $3, verified_repository_head_sha = $2,
+				verified_repository_event_at = $3 where repo = $1 and number = 7`,
+			fact.Repo, moved, at.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		response := rig.Serve(readers[1].request(path))
+		var page []struct {
+			Payload wireevents.GitHubReviewSubmitted
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page) != 1 ||
+			page[0].Payload.CurrentHead != moved || page[0].Payload.ReviewedCommit != head {
+			t.Fatalf("exact review readback after head advanced returned HTTP %d %s, want current head %s and reviewed commit %s",
+				response.Code, response.Body, moved, head)
+		}
+	})
+}
+
+// TestGitHubReviewReadbackOnTheV2EventLogIsPrivateAndNeverKept: the Legion daemon reads a review
+// event by its id on GET /api/v2/issues/{key}/events and takes it only with scoped_read and the
+// review's body. That read answers both, with its author, state and reviewed commit, under
+// Cache-Control: private, no-store, and no list answer that Dispatch keeps for its readers holds the
+// body: a later read by id, by the same caller or another, is read again from the store, and the page
+// without ids, which the kept answers do serve, holds the event without its body.
+func TestGitHubReviewReadbackOnTheV2EventLogIsPrivateAndNeverKept(t *testing.T) {
+	t.Parallel()
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Pull request with a private review", nil)
+	stored, fact := storeGitHubReview(t, rig, issue)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	feed := "/api/v2/issues/" + issue + "/events"
+	byID := fmt.Sprintf("%s?ids=%d", feed, stored.ID)
+	kept := rig.Served.ListAnswers
+	fromKept := func(read func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, uint64) {
+		before := core.ListAnswerCacheAnsweredForTest(kept)
+		response := read()
+		return response, core.ListAnswerCacheAnsweredForTest(kept) - before
+	}
+	keptOfIssue := func(when string) int {
+		t.Helper()
+		var keys []core.ListAnswerKey
+		kept.DeleteFunc(func(key core.ListAnswerKey) bool {
+			keys = append(keys, key)
+			return false
+		})
+		held := 0
+		for _, key := range keys {
+			body, ok := kept.Get(key)
+			if !ok {
+				continue
+			}
+			answer := []byte(body)
+			if key.Gzip {
+				unzipped, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					t.Fatalf("open the kept gzip answer of %s for %s: %v", key.Route, key.Owner, err)
+				}
+				if answer, err = io.ReadAll(unzipped); err != nil {
+					t.Fatalf("read the kept gzip answer of %s for %s: %v", key.Route, key.Owner, err)
+				}
+			}
+			if bytes.Contains(answer, []byte(fact.Body)) {
+				t.Errorf("%s, the kept list answer of %s for %s holds the review body: %s", when, key.Route, key.Owner, answer)
+			}
+			if key.Owner == issue {
+				held++
+			}
+		}
+		return held
+	}
+	requireReview := func(who string, response *httptest.ResponseRecorder, answeredFromKept uint64) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s's read of %s: HTTP %d %s", who, byID, response.Code, response.Body)
+		}
+		if got := response.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Errorf("%s's read of %s answered Cache-Control %q, want %q", who, byID, got, "private, no-store")
+		}
+		if answeredFromKept != 0 {
+			t.Errorf("%s's read of %s was answered from the kept list answers", who, byID)
+		}
+		page := apitest.DecodeBody[struct {
+			Items []struct {
+				ID      int64                            `json:"id"`
+				Type    string                           `json:"type"`
+				Payload wireevents.GitHubReviewSubmitted `json:"payload"`
+			} `json:"items"`
+		}](t, response)
+		if len(page.Items) != 1 || page.Items[0].ID != stored.ID || page.Items[0].Type != wireevents.GitHubReviewSubmittedEvent {
+			t.Fatalf("%s's read of %s answered %s, want review event %d alone", who, byID, response.Body, stored.ID)
+		}
+		review := page.Items[0].Payload
+		if !review.ScopedRead || review.Body != fact.Body || review.Author != fact.Author || review.State != fact.State || review.ReviewedCommit != fact.ReviewedCommit {
+			t.Errorf("%s's read of %s answered scoped_read %t, body %q, author %q, state %q and reviewed commit %q; want scoped_read true, body %q, author %q, state %q and reviewed commit %q",
+				who, byID, review.ScopedRead, review.Body, review.Author, review.State, review.ReviewedCommit, fact.Body, fact.Author, fact.State, fact.ReviewedCommit)
+		}
+	}
+	owner := func(target string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder { return rig.Serve(readers[1].request(target)) }
+	}
+
+	response, answered := fromKept(owner(byID))
+	requireReview(readers[1].name, response, answered)
+	if held := keptOfIssue("after the read by id"); held != 0 {
+		t.Errorf("the read of %s left %d list answers of %s kept, want none", byID, held, issue)
+	}
+
+	for read, want := range []uint64{0, 1} {
+		response, answered := fromKept(owner(feed))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), wireevents.GitHubReviewSubmittedEvent) ||
+			strings.Contains(response.Body.String(), fact.Body) {
+			t.Fatalf("read %d of %s: HTTP %d %s, want the review event without its body", read+1, feed, response.Code, response.Body)
+		}
+		if answered != want {
+			t.Errorf("read %d of %s was answered from the kept list answers %d times, want %d", read+1, feed, answered, want)
+		}
+	}
+	if held := keptOfIssue("after the reads without ids"); held != 1 {
+		t.Errorf("after two reads of %s, %d list answers of %s are kept, want its one page", feed, held, issue)
+	}
+
+	response, answered = fromKept(owner(byID))
+	requireReview(readers[1].name+", again,", response, answered)
+	response, answered = fromKept(func() *httptest.ResponseRecorder {
+		return rig.Send(t, apitest.NamingToken, http.MethodGet, byID, nil)
+	})
+	requireReview("the owner's token naming the private project", response, answered)
+	if held := keptOfIssue("after the later reads by id"); held != 1 {
+		t.Errorf("the later reads of %s left %d list answers of %s kept, want the page without ids alone", byID, held, issue)
+	}
+	for _, reader := range readers[2:] {
+		response, answered := fromKept(func() *httptest.ResponseRecorder { return rig.Serve(reader.request(byID)) })
+		if strings.Contains(response.Body.String(), fact.Body) || answered != 0 {
+			t.Errorf("%s's read of %s answered HTTP %d %s, %d of them from the kept list answers; want no review body and none kept",
+				reader.name, byID, response.Code, response.Body, answered)
+		}
+	}
+	keptOfIssue("after the reads of callers outside the private project")
 }
 
 type eventLogReader struct {

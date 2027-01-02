@@ -2047,6 +2047,11 @@ func (m *Machine) Decided() {
 
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
+	return m.SendToLiveSession(ctx, issue, generation, session, send)
+}
+
+// SendToLiveSession tells only the session still running under the given process generation.
+func (m *Machine) SendToLiveSession(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
 		return ErrMachineBusy
 	}
@@ -2057,7 +2062,7 @@ func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation
 		return nil
 	}
 	if m.rereadOwed != "" {
-		return wait.Errorf("the report return waits for the record of claim %s to be read again", c.Token)
+		return wait.Errorf("the send waits for the record of claim %s to be read again", c.Token)
 	}
 	if err := m.HoldsItsSession(ctx); err != nil {
 		var refusal claim.Refusal

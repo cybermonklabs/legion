@@ -13,7 +13,11 @@ const commentWrittenType = "comment.written"
 var commentActTables = []string{"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"}
 
 func judgedBeforeCommentActs() []string {
-	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
+	return slices.DeleteFunc(judgedBeforeGitHubReview(), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
+}
+
+func everyProjectAfterCommentActs(judged []string) string {
+	return eventsOfEveryProject(judged, slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes))
 }
 
 // placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
@@ -27,7 +31,7 @@ func placeCommentActs(classes RowSecurityList) {
 			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, commentActTypes)) + ")").On
 		}
 	}
-	events.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes))
+	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedEventTypes)
 	classes["events"] = events
 	for _, name := range commentActTables {
 		table := RowSecurityTable{Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true}

@@ -84,6 +84,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js, calls},
+		Holders:   holderMarks{conn: conn, js: js},
 	}, held.end, nil
 }
 

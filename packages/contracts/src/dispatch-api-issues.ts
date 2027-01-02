@@ -310,6 +310,38 @@ export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
 
+export const IssueGitHubReviewSubmittedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueGitHubReviewSubmittedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      repo: z.string(),
+      number: z.number().int().positive(),
+      repository_id: z.number().int().positive(),
+      pull_id: z.number().int().positive(),
+      branch: z.string(),
+      review_id: z.number().int().positive(),
+      review_node_id: z.string().optional(),
+      author: z.string(),
+      author_id: z.number().int().positive().optional(),
+      author_node_id: z.string().optional(),
+      author_type: z.string().optional(),
+      state: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]),
+      body: z.string().optional(),
+      body_truncated: z.literal(true).optional(),
+      scoped_read: z.literal(true).optional(),
+      reviewed_commit: z.string(),
+      webhook_head: z.string(),
+      webhook_head_at: z.iso.datetime({ offset: true }).optional(),
+      current_head: z.string(),
+      submitted_at: z.iso.datetime(),
+      delivery_id: z.string(),
+    })
+);
+
+export type IssueGitHubReviewSubmittedEventPayload = z.output<
+  typeof IssueGitHubReviewSubmittedEventPayloadSchema
+>;
+
 /** The causes an `issue.stopped` notice may carry: envoy's `DispatchStopCauses`. */
 export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as const;
 

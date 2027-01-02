@@ -38,9 +38,10 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
-// are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, and
-// cleans up if no engine of the process did so within the hour. An error at one role stops nothing at another,
-// and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
+// are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, marks
+// the holder again where the last mark names another one and its writer has given up, and cleans up if no
+// engine of the process did so within the hour. An error at one role stops nothing at another, and is returned
+// at the end: the pass was not whole then. An engine runs one pass at a time.
 //
 // It ends the old messages of a role that a listener serves too: they stay here when the group of the role goes
 // back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
@@ -58,7 +59,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 	}
 	mailErr := e.passMail(ctx)
 	held, _, heldErr := e.heldLeases(ctx)
-	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held))
+	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held), e.passHolderMarks(ctx, held))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}
@@ -66,6 +67,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 		e.signals.wholePass.Set(unixSeconds(e.now()))
 	}
 	return err
+}
+
+func (e *Engine) passHolderMarks(ctx context.Context, held []rolelease.Lease) error {
+	return e.each(ctx, len(held), func(i int) error {
+		role := held[i].Role
+		return e.serve(ctx, role, func(ctx context.Context, _ Group) error { return e.settleLastMark(ctx, role) })
+	})
 }
 
 func (e *Engine) passGroups(ctx context.Context) (Groups, error) {

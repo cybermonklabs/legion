@@ -76,7 +76,7 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 | Program | Entry | What it adds |
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends and questions who holds a role over, answers them, and tells a holder that mail waits. |
-| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, marks each change of a holder, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs, and passes calls of its own callers on. |
@@ -577,6 +577,24 @@ Where a listener calls for a session, the scope never holds the word, and the se
 | A held role whose project the caller sees, and of which nobody can say now whether the caller may see its holder, such as while the list of private projects cannot be read | `unavailable` with a wait of 5 seconds to a session's `read`, with the epoch (`holder_epoch`), and a hard claim gets the role |
 | A message of which nobody can say now whether the reader may see it, such as while the list of private projects cannot be read | A page of a `catchup` ends before it, with `more: true`. A `catchup` that would begin with it gets `unavailable` with a wait of 5 seconds |
 | A claim of a role without a lease, less than 30 seconds after the noted loss of the leases | `unavailable` with a wait of 5 seconds |
+
+### The mark of each change of a holder
+
+Before a `claim`, a `release` or the clean-up changes which session holds a role, the service stores a mark on `notifications.envoy.holder.<role>` in `ENVOY_NOTIFICATIONS` (`bus.HolderMove`).
+`<role>` is the role's key (`rolelease.Role.Key`): the role itself where its name says its project, as each role of a Legion project does, and else `<project>.<name>`.
+A listener's review of a role of this service names the same key.
+Each mark expects the role's last mark, or none for the first, so two writers cannot both mark one change.
+A listener that sends a review to the role's holder reads the last mark before it asks who holds the role, and its copy is stored only while that mark is still the last one.
+A write that keeps the holder's session, such as a renewal, a gap or the time at which the holder went, writes no mark.
+
+- The service writes the lease only while the mark is the last one and it has read the same lease before and after it read that mark: else it reads both again.
+- A failed mark leaves the lease as it is, and the call hears `unavailable`.
+- The service sends no write of the lease later than 5 seconds after the time of its mark.
+  The mark's `give_up_at` is 15 seconds after that time: the 5 seconds and the 10 that two clocks may differ.
+- Where the write of the lease loses to another write, or comes too late, the service marks the session that holds the role then.
+- Each minute pass marks the holder again where the last mark of a role with a lease names another session and its `give_up_at` has passed.
+
+The login `role-storage` publishes on `notifications.envoy.holder.>` and reads a role's last mark with `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (`natsgrant.RoleStorage`).
 
 ### Calls that a listener passes on
 

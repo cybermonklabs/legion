@@ -59,31 +59,37 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 	})
 }
 
+func (req RoleClaimRequest) refusal(standing RoleClaim) error {
+	if req.IfClaimRevision != nil && *req.IfClaimRevision != standing.Revision {
+		return &ErrRoleClaimRevisionMismatch{
+			Role:        req.Role,
+			Expected:    *req.IfClaimRevision,
+			Actual:      standing.Revision,
+			Holder:      standing.HolderSessionID,
+			HolderEpoch: standing.HolderEpoch(),
+		}
+	}
+	if holder := standing.HolderSessionID; req.Soft && holder != "" && !slices.Contains(req.Supersedable, holder) {
+		return &ErrRoleHeld{
+			Role:        req.Role,
+			Holder:      holder,
+			HolderEpoch: standing.HolderEpoch(),
+		}
+	}
+	return nil
+}
+
 func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest) (Interest, RoleClaim, error) {
 	roleTopic := contracts.RoleTopicPrefix + req.Role
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
+	fence := r.readHolderFence(tries, req.Role)
 	oldClaim, writeRev, floorEpoch, err := r.readRoleRecordFromLeader(tries, req.Role)
 	if err != nil {
 		return Interest{}, RoleClaim{}, err
 	}
-	if req.IfClaimRevision != nil && *req.IfClaimRevision != oldClaim.Revision {
-		return Interest{}, RoleClaim{}, &ErrRoleClaimRevisionMismatch{
-			Role:        req.Role,
-			Expected:    *req.IfClaimRevision,
-			Actual:      oldClaim.Revision,
-			Holder:      oldClaim.HolderSessionID,
-			HolderEpoch: oldClaim.HolderEpoch(),
-		}
-	}
-
-	oldSessionID := oldClaim.HolderSessionID
-	if req.Soft && oldSessionID != "" && !slices.Contains(req.Supersedable, oldSessionID) {
-		return Interest{}, RoleClaim{}, &ErrRoleHeld{
-			Role:        req.Role,
-			Holder:      oldSessionID,
-			HolderEpoch: oldClaim.HolderEpoch(),
-		}
+	if refusal := req.refusal(oldClaim); refusal != nil {
+		return Interest{}, RoleClaim{}, refusal
 	}
 
 	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
@@ -147,17 +153,44 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		if err != nil {
 			return Interest{}, RoleClaim{}, err
 		}
+		writes, move, markErr := r.markHolderMove(tries, fence, req.Role, oldClaim.HolderSessionID, req.SessionID)
+		if errors.Is(markErr, bus.ErrHolderMoved) {
+			var readErr error
+			if tries.Err() == nil {
+				fence = r.readHolderFence(tries, req.Role)
+				var (
+					nextClaim    RoleClaim
+					nextWriteRev uint64
+					nextFloor    uint64
+				)
+				if nextClaim, nextWriteRev, nextFloor, readErr = r.readRoleRecordFromLeader(tries, req.Role); readErr == nil {
+					oldClaim, writeRev, floorEpoch = nextClaim, nextWriteRev, nextFloor
+					if refusal := req.refusal(oldClaim); refusal != nil {
+						r.rollBackClaimTopic(ctx, req, roleTopic)
+						return Interest{}, RoleClaim{}, refusal
+					}
+					continue
+				}
+			}
+			r.rollBackClaimTopic(ctx, req, roleTopic)
+			return Interest{}, RoleClaim{}, fmt.Errorf("%w: role %s: %w", ErrRoleClaimContended, req.Role, errors.Join(markErr, readErr))
+		}
+		if markErr != nil {
+			r.rollBackClaimTopic(ctx, req, roleTopic)
+			return Interest{}, RoleClaim{}, markErr
+		}
 		epoch = r.roleViewEpoch()
 		var (
 			answered    bool
 			disposition bus.WriteDisposition
 		)
-		revision, answered, disposition, err = bus.BoundedWriteOn(tries, roles, func(sends context.Context) (uint64, error) {
+		revision, answered, disposition, err = bus.BoundedWriteOn(writes, roles, func(sends context.Context) (uint64, error) {
 			if writeRev == 0 {
 				return r.createRoleClaim(sends, roles, req.Role, data)
 			}
 			return roles.UpdateWithin(sends, req.Role, data, writeRev)
 		})
+		move.done()
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
 		}
@@ -165,10 +198,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			claim.Revision = revision
 			break
 		}
+		r.settleHolderMove(ctx, move, answered, err)
 		conflicted := answered && bus.IsCASConflict(err)
 		if conflicted && !req.Soft && req.IfClaimRevision == nil {
 			var readErr error
 			if tries.Err() == nil {
+				fence = r.readHolderFence(tries, req.Role)
 				var (
 					nextClaim    RoleClaim
 					nextWriteRev uint64
@@ -243,7 +278,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 		return Interest{}, RoleClaim{}, err
 	}
-	oldSessionID = oldClaim.HolderSessionID
+	oldSessionID := oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
 	ensureCtx, _, cancelEnsure := r.claimCleanupContext(ctx)
 	if ensured, ensureErr := r.mergeStoredRow(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {

@@ -390,7 +390,7 @@ func TestTheDeployProbeReadsThePullRequestsOwnEnvelope(t *testing.T) {
 // fields their readers take; on its body copy, the whole projection with the fields ctx-memory
 // reads.
 var (
-	cutOwnBound  = map[string]int{"pull_request": 640, "pull_request_review": 512, "push": 400}
+	cutOwnBound  = map[string]int{"pull_request": 640, "pull_request_review": 576, "push": 400}
 	cutCopyBound = map[string]int{"pull_request": 1408, "pull_request_review": 768, "push": 640}
 )
 

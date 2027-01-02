@@ -96,6 +96,7 @@ func writeHeadAttributionAndLinkRead(
 	if locked != nil && slices.ContainsFunc(changes, func(change model.Event) bool { return !slices.Contains(locked, *change.IssueKey) }) {
 		return nil, ErrIssueNotLocked
 	}
+	var reviewPending bool
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
 			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
@@ -120,9 +121,19 @@ func writeHeadAttributionAndLinkRead(
 		}
 		queueJoinedDeliveryRankWakes(batch, joined)
 		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		if broker != nil {
+			queueReviewPending(batch, head.Repo, head.Number, &reviewPending)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if reviewPending {
+		reviews, err := appendReadyReviews(ctx, tx, broker, head.Repo, head.Number, nil)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, reviews...)
 	}
 	return changes, nil
 }

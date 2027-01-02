@@ -38,7 +38,7 @@ func beforeCommentWritten(classes RowSecurityList) RowSecurityList {
 			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, acts)) + ")").On
 		}
 	}
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentWritten(judgedEventTypes), slices.Concat(ownerlessEventTypes, directPostEventTypes, acts))
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentWritten(judgedBeforeGitHubReview()), slices.Concat(ownerlessEventTypes, directPostEventTypes, acts))
 	earlier["events"] = events
 	return earlier
 }
@@ -105,7 +105,7 @@ const commentWrittenEventsHead = "-- " + commentWrittenEventsMigration + ".up.sq
 
 // RowSecurityCommentWrittenSQL renders the stamp of events with comment.written among commentActTypes.
 func RowSecurityCommentWrittenSQL() (string, error) {
-	return eventsStampSQL(commentWrittenEventsHead, contentNewestRegistry())
+	return eventsStampSQL(commentWrittenEventsHead, contentBeforeGitHubReview())
 }
 
 // RowSecurityCommentWrittenDownSQL restores the stamp of events as 20270102002800_comment_act_tables made it.

@@ -240,7 +240,7 @@ type composedPull struct {
 	object                    map[string]any
 }
 
-func (f *composedOutside) deliveryListener() *statesListener {
+func (f *composedOutside) deliveryListener(env ...string) *statesListener {
 	f.t.Helper()
 	conn, err := pgx.Connect(f.t.Context(), f.board.database)
 	if err != nil {
@@ -264,7 +264,7 @@ func (f *composedOutside) deliveryListener() *statesListener {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		f.t.Fatal(err)
 	}
-	return startStatesListener(f.t, f.board.natsURL, dir)
+	return startStatesListener(f.t, f.board.natsURL, dir, env...)
 }
 
 func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {

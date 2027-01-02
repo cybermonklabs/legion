@@ -349,6 +349,8 @@ func (w *admissionWarnings) forgetPassed(now time.Time) []admissionWindow {
 	return passed
 }
 
+type verifiedSharedBearerKey struct{}
+
 func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 	if auth.logger == nil {
 		panic("listener API auth built without its logger")
@@ -482,6 +484,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			[]byte(authorization),
 			[]byte(bearerPrefix+auth.token),
 		) == 1 {
+			r = r.WithContext(context.WithValue(r.Context(), verifiedSharedBearerKey{}, true))
 			admit(w, r, credentialSharedToken)
 			return
 		}

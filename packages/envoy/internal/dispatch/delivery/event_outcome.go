@@ -18,17 +18,18 @@ import (
 type eventPart string
 
 const (
-	partEnvelope    eventPart = "envelope"
-	partPullRequest eventPart = "pull_request"
-	partPush        eventPart = "push"
-	partChecks      eventPart = "checks"
-	partDeployRun   eventPart = "deploy_run"
-	partMergeWindow eventPart = "merge_window"
-	partMergeGroup  eventPart = "merge_group"
-	partAuthority   eventPart = "authority"
+	partEnvelope     eventPart = "envelope"
+	partPullRequest  eventPart = "pull_request"
+	partPush         eventPart = "push"
+	partChecks       eventPart = "checks"
+	partDeployRun    eventPart = "deploy_run"
+	partMergeWindow  eventPart = "merge_window"
+	partMergeGroup   eventPart = "merge_group"
+	partAuthority    eventPart = "authority"
+	partReviewNotice eventPart = "review_notice"
 )
 
-var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
+var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority, partReviewNotice}
 
 type partFailure struct {
 	part eventPart
@@ -53,7 +54,7 @@ func fateOf(f partFailure, spent bool) fate {
 	case errors.Is(f.err, errMalformedPayload), store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
-	case f.part == partAuthority, errors.Is(f.err, errWindowLegacyUnread):
+	case f.part == partAuthority || f.part == partReviewNotice, errors.Is(f.err, errWindowLegacyUnread):
 		return handBack
 	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, ErrRunRefused),
 		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound),

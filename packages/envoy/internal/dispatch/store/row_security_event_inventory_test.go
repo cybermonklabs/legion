@@ -131,6 +131,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "issue.created", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.deployed", sample: model.IssueDeployedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.eligibility_changed", sample: model.IssueEligibilityChangedEventPayload{}},
+	{kind: events.GitHubReviewSubmittedEvent, sample: events.GitHubReviewSubmitted{}, repoHandling: "follows the issue the pull request is attributed to; the review body stays in github_review_intake"},
 	{kind: "issue.pull_request_attribution_changed", sample: model.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.pull_request_closed", sample: model.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.released", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},

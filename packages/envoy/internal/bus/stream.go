@@ -821,6 +821,7 @@ var listenerOwnStreamLanes = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
+	HolderFenceSubjectPrefix + ">",
 }
 
 var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
@@ -848,6 +849,7 @@ var streamRootReach = map[string]programReach{
 	SessionResumeSubjectPrefix + ">":                        rootProtected,
 	TakeoverSubjectPrefix + ">":                             rootProtected,
 	DirectSendReceiptPrefix + ">":                           rootProtected,
+	HolderFenceSubjectPrefix + ">":                          rootProtected,
 	contracts.GithubRateTopicPrefix + ">":                   rootProtected,
 	native.BrokerWakePrefix + ">":                           rootProtected,
 	native.NoticePrefix + ">":                               rootProtected,
@@ -922,6 +924,7 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
+	HolderFenceSubjectPrefix + ">",
 	native.SessionListPrefix + ">",
 	native.DeadLetterPrefix + ">",
 }
@@ -1113,7 +1116,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
 // the writer keeps allow_batched as the stream holds it, which a writer of a lower generation drops.
 // A writer leaves the stream of a higher generation alone (newerBuild).
-const streamConfigGeneration = 11
+const streamConfigGeneration = 12
 
 const streamGenerationKey = "dispatch.stream-generation"
 

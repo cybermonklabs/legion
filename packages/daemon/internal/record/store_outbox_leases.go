@@ -334,6 +334,20 @@ func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, le
 	return reading, nil
 }
 
+// ReplaceReviewDirectPublish changes the exact destination only while resolving one review publication under its current lease.
+func (s *Postgres) ReplaceReviewDirectPublish(ctx context.Context, tx pgx.Tx, row OutboxRow, first FirstPublish) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = $3
+		where id = $1 and `+heldUnder("$2")+` and kind = $4 and payload->>'kind' = $5 and first_publish = $6`,
+		row.ID, row.LeaseToken, first, OutboxKindGitHubReviewNotice, GitHubReviewNoticeKind, row.FirstPublish)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("pin architect publication of review outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
 	told, err := s.Processed(ctx, tx, KeptToldSource, withholding.Key)
 	if err != nil || told {

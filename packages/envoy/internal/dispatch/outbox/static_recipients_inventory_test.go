@@ -575,7 +575,11 @@ func walkTheWholeSet(t *testing.T) {
 			for _, variant := range worldPayloads(eventType, w) {
 				for _, actor := range worldActors {
 					walked := fmt.Sprintf("%s (%s) by %s %s on %s", eventType, variant.name, actor.Kind, actor.ID, w.key)
-					event := appendWorldEvent(t, database, broker, walked, model.Event{IssueKey: new(w.key), Type: eventType, Actor: actor, Payload: variant.payload})
+					payload := variant.payload
+					if eventType == wireevents.GitHubReviewSubmittedEvent {
+						payload = wireevents.GitHubReviewSubmitted{ReviewID: int64(len(appended) + 1)}
+					}
+					event := appendWorldEvent(t, database, broker, walked, model.Event{IssueKey: new(w.key), Type: eventType, Actor: actor, Payload: payload})
 					appended = append(appended, written{event: event, walked: walked})
 					ids = append(ids, event.ID)
 				}

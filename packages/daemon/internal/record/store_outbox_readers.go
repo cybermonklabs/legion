@@ -444,7 +444,8 @@ func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project
 
 func waitingNotices(ctx context.Context, tx pgx.Tx, of, project string, now time.Time, more ...any) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2`+of+` order by id`, append([]any{now, project}, more...)...)
+		where kind in ('`+string(OutboxKindNotice)+`', '`+string(OutboxKindGitHubReviewNotice)+`')
+		and next_at > $1 and project = $2`+of+` order by id`, append([]any{now, project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}
@@ -471,8 +472,8 @@ func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, i
 	rows, err := tx.Query(ctx, `select `+outboxColumns+`, o.attempts > 0 and exists (select 1 from processed_events p
 			where p.source = $4 and p.event_id = `+noticeSendState+`)
 		from outbox o
-		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
-		order by id`, string(OutboxKindNotice), id, tree, noticeFailsForItselfSource)
+		where kind = any($1) and id < $2 and issue in (select key from issues where tree = $3)
+		order by id`, kindNames([]OutboxKind{OutboxKindNotice, OutboxKindGitHubReviewNotice}), id, tree, noticeFailsForItselfSource)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
 	}

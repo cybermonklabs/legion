@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -59,6 +60,7 @@ type Notice struct {
 	OwnerStep        *NoticeStep         `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time          `json:"heldSince,omitempty"`
 	TaskFinished     *NoticeTaskFinished `json:"taskFinished,omitempty"`
+	GitHubReview     *GitHubReviewNotice `json:"github_review,omitempty"`
 }
 
 func NewWorkerWarningRow(ctx context.Context, tx pgx.Tx, records Store, worker claim.Token, issue, reason string, at time.Time) (OutboxRow, error) {
@@ -101,6 +103,14 @@ func NewWorkerWarningRow(ctx context.Context, tx pgx.Tx, records Store, worker c
 
 func (n Notice) WorkerWarningFor(architect claim.Token) bool {
 	return n.Kind == MessageRefusedNotice && n.Topic == core.RoleTopicPrefix+string(architect)
+}
+
+// GitHubReviewNotice keeps the full review and the issue its attribution named.
+type GitHubReviewNotice struct {
+	SourceIssue    string `json:"source_issue"`
+	SourceEvent    int64  `json:"source_event,omitempty"`
+	SourceRevision int64  `json:"source_revision,omitempty"`
+	wireevents.GitHubReviewSubmitted
 }
 
 type ClosedChildNoticeProof struct {
@@ -344,7 +354,12 @@ type CatchUpIssue struct {
 	Status   string      `json:"status"`
 }
 
-func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
+func (n Notice) OutboxKind() OutboxKind {
+	if n.Kind == GitHubReviewNoticeKind {
+		return OutboxKindGitHubReviewNotice
+	}
+	return OutboxKindNotice
+}
 
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.unpaced()

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A host's listener (`ENVOY_LISTENER_ROLE=host`) stores no holder marker: its grant, which the
+  sessions of its host share, refuses the marker's subject. So a claim, a release or a reap through
+  it changes the role's holder without a marker, and does not answer `503` with
+  `code: "role_claim_not_written"`. After such a change the last marker can name another session
+  than the holder, and a review send answers `409` with `reason: "holder_moved"` until that
+  marker's give-up time has passed.
+time: 2027-01-02T12:27:25Z
+custom:
+  Issue: INFRA-3570

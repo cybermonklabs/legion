@@ -3,6 +3,7 @@ package natslayout
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -846,8 +847,9 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // CLIENTS, which the webhook listener host watches; the account that holds ENVOY_NOTIFICATIONS
 // exports the MSG_TERMINATED and MAX_DELIVERIES advisories of each of its consumers to CLIENTS,
 // where the wake-advisories subscriber watches the wake readers'; the account that holds the leases
-// exports the one inbox prefix of their watch to ROLE; and the account that holds ENVOY_MAILBOXES
-// exports the live names of the copies it stores to CLIENTS.
+// exports the one inbox prefix of their watch to ROLE; the account that holds ENVOY_NOTIFICATIONS
+// exports the one inbox prefix of the role storage's reads of a holder's mark to ROLE; and the
+// account that holds ENVOY_MAILBOXES exports the live names of the copies it stores to CLIENTS.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -858,7 +860,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
 		{"JETSTREAM", "export", "envoy.live.session.>", "CLIENTS"},
 		{"CLIENTS", "import", "envoy.live.session.>", "JETSTREAM"},
-	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"))...), streamRows(first))
+	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"), markReadRows())...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -878,13 +880,21 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"))
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"), markReadRows())
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
 func leaseWatchRows(holder string) []streamRow {
 	const inbox = "_INBOX_envoy.role-storage.service.roleleases.>"
 	return []streamRow{{holder, "export", inbox, "ROLE"}, {"ROLE", "import", inbox, holder}}
+}
+
+// markReadRows are the export and import of the inbox prefix under which the role storage reads a
+// holder's mark (natsgrant.RoleStorageMarkInbox), from JETSTREAM, which holds ENVOY_NOTIFICATIONS
+// at each step.
+func markReadRows() []streamRow {
+	const inbox = "_INBOX_envoy.role-storage.service.notifications.>"
+	return []streamRow{{"JETSTREAM", "export", inbox, "ROLE"}, {"ROLE", "import", inbox, "JETSTREAM"}}
 }
 
 func ciCopyAdvisoryRows(holder string) []streamRow {
@@ -1170,6 +1180,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.holder.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
@@ -1244,6 +1255,7 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
+	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(JetStreamAccount), natsgrant.RoleStorageMarkInbox)
 	want := map[string]string{
 		"$JS.API.INFO": "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
@@ -1261,6 +1273,10 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"notifications.legion.wake":                      "ENVOY_NOTIFICATIONS",
 		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
+		"notifications.envoy.holder.>":                   "ENVOY_NOTIFICATIONS",
+	}
+	for k := range 8 {
+		want["$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-"+strconv.Itoa(k)+".notifications.envoy.holder.>"] = "ENVOY_NOTIFICATIONS"
 	}
 	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
@@ -1304,7 +1320,10 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			}
 			role := mustAccount(t, l, "ROLE")
 			require.ElementsMatch(t, imports, role.ServiceImports)
-			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
+			require.Equal(t, []StreamImport{
+				{Subject: "_INBOX_envoy.role-storage.service.notifications.>", From: containmentHolderAt(step, "ENVOY_NOTIFICATIONS")},
+				{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")},
+			}, role.StreamImports)
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
 				require.Equal(t, entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)

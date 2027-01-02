@@ -3,6 +3,7 @@ package model
 import (
 	"time"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
@@ -15,6 +16,9 @@ var WorkflowTaskChanged = declareEventPayload[report.TaskChanged](report.TaskCha
 // WorkflowTaskGitHubReadinessChanged binds workflow.task.github_readiness.changed writers and readers
 // to its payload type.
 var WorkflowTaskGitHubReadinessChanged = declareEventPayload[report.TaskGitHubReadinessWake](report.TaskGitHubReadinessChangedEvent)
+
+// GitHubReviewSubmitted binds the persisted review to its issue event type.
+var GitHubReviewSubmitted = declareEventPayload[wireevents.GitHubReviewSubmitted](wireevents.GitHubReviewSubmittedEvent)
 
 // WorkflowWaitDeclaredEventPayload is `workflow.wait.declared`: the wait, the revision of the ask it
 // waits on, and its deadline, which a wait with none leaves out.

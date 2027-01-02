@@ -42,7 +42,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving
 		earlier[name] = table
 	}
-	return beforeEventTypes(earlier, milestoneRecordType)
+	return beforeMilestoneEvents(earlier)
 }
 
 func contentBeforeDirectPosts() RowSecurityList {

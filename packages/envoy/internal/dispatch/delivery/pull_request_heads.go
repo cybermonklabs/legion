@@ -233,12 +233,14 @@ const storeWindowClaim = `
 // stores the issue the row already held moved nothing — none of the three appends anything.
 //
 // An applied upsert batches its commit-key/read-input metadata, any attribution-effect claim,
-// sorted primary owner locks, event appends and the unpark of the owed link read. A complete one
-// then writes the head row's issue to the pull request's delivery row (followHeadIssue) in a
-// statement of its own, after that batch and every other write, as the last statement before the
-// commit. An issue PATCH locks its owner before writing that same owed row, and
-// RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes its sorted primary owner locks before the appends and unpark execute.
+// sorted primary owner locks, event appends, the unpark of the owed link read and the read of
+// whether a GitHub review waits for its issue event (queueReviewPending); only where one waits
+// does it append the review's events after that batch. A complete upsert then writes the head
+// row's issue to the pull request's delivery row (followHeadIssue) in a statement of its own, after
+// that batch and every other write, as the last statement before the commit. An issue PATCH locks
+// its owner before writing that same owed row, and RecordDeployedEvents locks its owner before it
+// writes the delivery row, so the head write takes its sorted primary owner locks before the
+// appends and unpark execute.
 //
 // An event, a refresh or a results read-through also supplies the attribution inputs it read. After
 // taking the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A

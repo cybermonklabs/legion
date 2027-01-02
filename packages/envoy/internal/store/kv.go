@@ -142,6 +142,7 @@ type Registry struct {
 	subjectGuard    bus.JetStreamAPI
 	roleGuard       bus.KeyGuard
 	holderElsewhere HolderElsewhere
+	markers         HolderMarkers
 	roleFreeing     RoleFreeing
 }
 
@@ -163,6 +164,7 @@ type openOpts struct {
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
 	sharedFailures string
+	markers        HolderMarkers
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -324,6 +326,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		serviceSince:   opts.serviceSince,
 		legacySubjects: opts.legacySubjects,
 		reaperCounters: opts.reaperCounters,
+		markers:        opts.markers,
 	}
 	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
 	r.subjectGuard.RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,12 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -158,6 +161,148 @@ func TestARepeatedSendWhoseFirstCopyLiesOnDispatchsFormIsADuplicate(t *testing.T
 	repeat.requireHeld(t, "the repeated send", first, true)
 	if stored := rig.storedOn(t, agent); stored != 0 {
 		t.Fatalf("the stream holds %d messages on %s after the repeat, want none", stored, agent)
+	}
+}
+
+func reviewSendRole(t *testing.T, rig *senderLimitRig, target string) string {
+	t.Helper()
+	const role = "legion-infra-infra-1-implementer"
+	rig.register(t, target, nil)
+	rig.live(t, target, nil)
+	if _, _, err := rig.deps.registry.SetRole(target, "test-machine", role, false); err != nil {
+		t.Fatalf("assign the branch role: %v", err)
+	}
+	return role
+}
+
+func TestReviewSendResolutionEitherKeepsTheOriginalOrPrecludesALateSend(t *testing.T) {
+	t.Parallel()
+	rig := newSenderLimitRig(t)
+	const target = "ses_review_resolution"
+	const sender = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+	proven := ciphertoken.Caller{Session: sender, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Projects: []string{"INFRA"}, LegionStatus: true}
+	role := reviewSendRole(t, rig, target)
+	key := func(id int) string { return fmt.Sprintf("legion-review:INFRA:%d:%d", id, time.Now().UnixMicro()) }
+	send := func(key string) int {
+		t.Helper()
+		req := rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "connected_only": true, "handoff": false, "role": role})
+		req.URL.Path = listenerwire.ReviewSendPath
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, req.WithContext(withBrokerCaller(req.Context(), proven)))
+		return response.Code
+	}
+	resolve := func(key string, trusted bool, status int, accepted bool) {
+		t.Helper()
+		data, err := json.Marshal(map[string]string{"target_session": target, "idempotency_key": key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := postJSON("/v1/messages/resolve-review-send", string(data))
+		if trusted {
+			req = req.WithContext(withBrokerCaller(req.Context(), proven))
+		}
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, req)
+		if response.Code != status {
+			t.Fatalf("review resolve answered %d %s, want %d", response.Code, response.Body, status)
+		}
+		var got struct{ Accepted *bool }
+		if status == http.StatusOK && (json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Accepted == nil || *got.Accepted != accepted) {
+			t.Fatalf("review resolve answered %s, want accepted=%t", response.Body, accepted)
+		}
+	}
+	if status := send("ordinary-key"); status != http.StatusForbidden {
+		t.Fatalf("a review send without a review key answered %d, want 403", status)
+	}
+	first := key(5501)
+	resolve(first, false, http.StatusForbidden, false)
+	if status := send(first); status != http.StatusOK {
+		t.Fatalf("original review send answered %d", status)
+	}
+	resolve(first, true, http.StatusOK, true)
+	second := key(5502)
+	resolve(second, true, http.StatusOK, false)
+	resolve(second, true, http.StatusOK, false)
+	if status := send(second); status == http.StatusOK {
+		t.Fatal("the stream accepted a late direct review after resolving it for architect delivery")
+	}
+	if moved := reviewSendRole(t, rig, "ses_review_replacement"); moved != role {
+		t.Fatal("the fixture assigned a different role")
+	}
+	third := key(5503)
+	if status := send(third); status != http.StatusConflict {
+		t.Fatalf("a direct review of the displaced session answered %d, want 409", status)
+	}
+	resolve(third, true, http.StatusOK, false)
+	resolve(first, true, http.StatusOK, true)
+	if n := rig.storedOn(t, contracts.LegacyAgentSubject(target)); n != 1 {
+		t.Fatalf("the branch's subject holds %d messages, want only the first review", n)
+	}
+}
+
+func TestReviewSendResolutionReportsUnavailableHistory(t *testing.T) {
+	t.Parallel()
+	rig := newSenderLimitRig(t)
+	const target = "ses_review_history_unavailable"
+	const sender = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+	role := reviewSendRole(t, rig, target)
+	proven := ciphertoken.Caller{Session: sender, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Projects: []string{"INFRA"}, LegionStatus: true}
+	call := func(req *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, req.WithContext(withBrokerCaller(req.Context(), proven)))
+		return response
+	}
+	for _, age := range []time.Duration{time.Hour, 73 * time.Hour} {
+		key := fmt.Sprintf("legion-review:INFRA:5504:%d", time.Now().Add(-age).UnixMicro())
+		req := rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "connected_only": true, "handoff": false, "role": role})
+		req.URL.Path = listenerwire.ReviewSendPath
+		if got := call(req); got.Code != http.StatusConflict {
+			t.Errorf("the old direct key answered %d %s, want refusal without replay", got.Code, got.Body)
+		}
+		got := call(postJSON("/v1/messages/resolve-review-send", fmt.Sprintf(`{"target_session":%q,"idempotency_key":%q}`, target, key)))
+		var disposition struct {
+			Accepted  *bool
+			Uncertain bool
+		}
+		if err := json.Unmarshal(got.Body.Bytes(), &disposition); err != nil || got.Code != http.StatusOK ||
+			disposition.Accepted != nil || !disposition.Uncertain {
+			t.Errorf("resolve the old direct key: %d %s, want the original delivery to remain uncertain", got.Code, got.Body)
+		}
+	}
+	if n := rig.storedOn(t, contracts.LegacyAgentSubject(target)); n != 0 {
+		t.Fatalf("the listener replayed %d direct reviews under expired keys", n)
+	}
+}
+
+func TestReviewSendResolutionPreservesTheSharedListenerCredential(t *testing.T) {
+	t.Parallel()
+	rig := newSenderLimitRig(t)
+	const target, credential = "ses_review_shared", "example-review-listener-bearer"
+	const sender = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+	key := fmt.Sprintf("legion-review:INFRA:5503:%d", time.Now().UnixMicro())
+	role := reviewSendRole(t, rig, target)
+	server := apiAuth(listenerAPIAuth{token: credential, logger: listenerRigLogger(t, "review shared credential")}, rig.mux)
+	request := func(req *http.Request, token string) *httptest.ResponseRecorder {
+		req.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, req)
+		return response
+	}
+	resolve := func(token string) *httptest.ResponseRecorder {
+		return request(postJSON("/v1/messages/resolve-review-send", fmt.Sprintf(`{"target_session":%q,"idempotency_key":%q}`, target, key)), token)
+	}
+	if response := resolve("wrong-token"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("an invalid listener bearer resolved a send: %d %s", response.Code, response.Body)
+	}
+	send := rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "connected_only": true, "handoff": false, "role": role})
+	send.URL.Path = listenerwire.ReviewSendPath
+	if response := request(send, credential); response.Code != http.StatusOK {
+		t.Fatalf("the configured shared listener bearer could not send the original review: %d %s", response.Code, response.Body)
+	}
+	if response := resolve(credential); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"accepted":true}` {
+		t.Fatalf("the configured shared listener bearer could not confirm the original review: %d %s", response.Code, response.Body)
 	}
 }
 

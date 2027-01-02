@@ -70,6 +70,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.unseen", "notifications.envoy.kept.unseen", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
 		{"notifications.envoy.resume.>", "notifications.envoy.resume.>", slices.Concat(edge, sessionListeners)},
 		{"notifications.envoy.takeover.>", "notifications.envoy.takeover.>", writers(nil)},
+		{"notifications.envoy.holder.>", "notifications.envoy.holder.>", writers(slices.Concat([]string{"kind:role-storage"}, edge))},
 		{"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", writers(edge)},
 		{"notifications.envoy.exceptions.notifications.team.>", "notifications.envoy.exceptions.notifications.team.>", writers(nil)},
 		{"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.exceptions.notifications.role.>", writers(edge)},
@@ -136,6 +137,7 @@ func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	for _, lane := range []string{
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
 		"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
+		"notifications.envoy.holder.>",
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.deliver.>", relayReceipts, "notifications.legion.wake",
 	} {

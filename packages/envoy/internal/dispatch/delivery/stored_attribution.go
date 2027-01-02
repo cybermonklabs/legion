@@ -73,8 +73,19 @@ func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker
 				moved = moveEventsOf(judged)
 			}
 			writes = storedWrites(judged)
-			if err := writeStoredAttribution(ctx, tx, broker, judged, moved, writes); err != nil {
+			reviewPending, err := writeStoredAttribution(ctx, tx, broker, judged, moved, writes)
+			if err != nil {
 				return err
+			}
+			for i, j := range judged {
+				if !reviewPending[i] {
+					continue
+				}
+				reviews, err := appendReadyReviews(ctx, tx, broker, j.head.repo, j.number, nil)
+				if err != nil {
+					return err
+				}
+				moved = append(moved, reviews...)
 			}
 			finalized, err = appendStoredFinalized(ctx, tx, broker, judged)
 			return err
@@ -88,24 +99,29 @@ func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker
 	return writes.changed, left, nil
 }
 
-func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, writes storedRowWrites) error {
-	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, writes storedRowWrites) ([]bool, error) {
+	reviewPending := make([]bool, len(judged))
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
 				return fmt.Errorf("record a stored pull request's attribution move: %w", err)
 			}
 		}
-		for _, j := range judged {
+		for i, j := range judged {
 			if j.write == writeMoveHead {
 				issue, source := j.verdict()
 				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
 					j.head.repo, j.number, issue, string(source))
+				if broker != nil {
+					queueReviewPending(batch, j.head.repo, j.number, &reviewPending[i])
+				}
 			}
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
 			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	})
+	return reviewPending, err
 }
 
 func upToLocks(judged []storedJudgement, most int) []storedJudgement {

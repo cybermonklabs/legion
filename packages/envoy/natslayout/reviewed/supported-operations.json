@@ -62,6 +62,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -652,6 +658,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -1090,6 +1102,12 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -1523,6 +1541,12 @@
   {
     "kind": "dispatch-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -1822,6 +1846,12 @@
     "kind": "edge-listener",
     "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
     "crosses": true
   },
   {
@@ -2940,6 +2970,12 @@
   {
     "kind": "role-storage",
     "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-0.notifications.envoy.holder.P1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
     "crosses": true
   },
@@ -3067,6 +3103,12 @@
     "kind": "role-storage",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.daemon.P1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.P1.r1",
     "crosses": true
   },
   {

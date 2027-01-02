@@ -406,10 +406,15 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	return beforeCheckIns(classes, "node.changed", roleFailedEventType)
 }
 
-var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
+var milestoneAndLaterEventTypes = []string{milestoneRecordType, githubReviewEventType}
+var checkInAndLaterEventTypes = slices.Concat([]string{"check_in.changed", "check_in.reminded"}, milestoneAndLaterEventTypes)
 
 func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
-	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType}, checkInEventTypes, other)...)
+	return beforeEventTypes(classes, slices.Concat(checkInAndLaterEventTypes, other)...)
+}
+
+func beforeMilestoneEvents(classes RowSecurityList) RowSecurityList {
+	return beforeEventTypes(classes, milestoneAndLaterEventTypes...)
 }
 
 func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
@@ -484,7 +489,34 @@ func RowSecurityMilestoneEventsSQL() (string, error) {
 func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
-	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
+	return eventsStampSQL(head, beforeMilestoneEvents(contentBeforeCommentActs()))
+}
+
+const githubReviewEventKeysMigration = "20270102141031_github_review_event_keys"
+
+func beforeGitHubReview(classes RowSecurityList) RowSecurityList {
+	earlier := cloneRowSecurityClasses(classes)
+	events := earlier["events"]
+	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedBeforeGitHubReview())
+	earlier["events"] = events
+	return earlier
+}
+
+// contentBeforeGitHubReview is what every file before githubReviewEventKeysMigration installs, with no GitHub review judged.
+func contentBeforeGitHubReview() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeGitHubReview(RowSecurityClasses))))
+}
+
+func rowSecurityGitHubReviewSQL() (string, error) {
+	const head = "-- " + githubReviewEventKeysMigration + ".up.sql: a signed GitHub review takes the project of its owning issue.\n" +
+		"-- This replaces the stamp function and takes no locks on tables.\n"
+	return eventsStampSQL(head, contentNewestRegistry())
+}
+
+func rowSecurityGitHubReviewDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as " + commentWrittenEventsMigration + ".up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes " + githubReviewEventType + ".\n"
+	return eventsStampSQL(head, contentBeforeGitHubReview())
 }
 
 func withRecordParent(parents from, types []string) from {

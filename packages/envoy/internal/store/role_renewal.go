@@ -428,28 +428,42 @@ func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim Role
 	fail := func(err error) (RoleClaim, error) {
 		return RoleClaim{}, fmt.Errorf("give role %s's claim back to %s: %w", role, claim.HolderSessionID, err)
 	}
-	standing, revision, epoch, err := r.readRoleRecordFromLeader(ctx, role)
-	if err != nil {
-		return fail(err)
-	}
-	if standing.Revision != 0 || epoch > claim.epochFloor() {
-		return RoleClaim{}, nil
-	}
 	data, err := encodeRoleClaim(claim)
 	if err != nil {
 		return fail(err)
 	}
-	view := r.roleViewEpoch()
-	written, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, revision) })
-	switch {
-	case answered && bus.IsCASConflict(err):
-		return RoleClaim{}, nil
-	case err != nil:
-		return fail(err)
+	for attempt := 1; ; attempt++ {
+		fence := r.readHolderFence(ctx, role)
+		standing, revision, epoch, err := r.readRoleRecordFromLeader(ctx, role)
+		if err != nil {
+			return fail(err)
+		}
+		if standing.Revision != 0 || epoch > claim.epochFloor() {
+			return RoleClaim{}, nil
+		}
+		writes, move, err := r.markHolderMove(ctx, fence, role, "", claim.HolderSessionID)
+		switch {
+		case errors.Is(err, bus.ErrHolderMoved) && attempt < roleClaimReleaseAttempts:
+			continue
+		case err != nil:
+			return fail(err)
+		}
+		view := r.roleViewEpoch()
+		written, answered, err := bus.BoundedOn(writes, r.roles(), func() (uint64, error) { return r.roles().UpdateWithin(writes, role, data, revision) })
+		move.done()
+		if err != nil {
+			r.settleHolderMove(ctx, move, answered, err)
+		}
+		switch {
+		case answered && bus.IsCASConflict(err):
+			return RoleClaim{}, nil
+		case err != nil:
+			return fail(err)
+		}
+		r.setOwnRoleHolder(role, claim.HolderSessionID, written, view)
+		claim.Revision = written
+		return claim, nil
 	}
-	r.setOwnRoleHolder(role, claim.HolderSessionID, written, view)
-	claim.Revision = written
-	return claim, nil
 }
 
 func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {

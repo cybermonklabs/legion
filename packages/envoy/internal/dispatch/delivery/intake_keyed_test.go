@@ -204,7 +204,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -769,6 +769,25 @@ func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool)
 	return intakeKey(msg, nil, nil)
 }
 
+func TestSubmittedAppReviewReachesIntakeWithoutMergeWindowEnrollment(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	raw, err := json.Marshal(windowReviewBody(7, 31, "ci[bot]", "changes_requested", head, head, "2026-09-03T12:03:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := row831SignedGitHubEnvelope(t, "pull_request_review", raw, false)
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "pr acme/widgets#7"
+	if key, observed, wanted := intakeKey(&natsgo.Msg{Subject: envelope.Topic, Data: encoded}, nil, nil); !wanted || key != want || observed == nil {
+		t.Fatalf("signed CI App review on %s: intake wanted=%t, key=%q, want handed to %q even with no merge-window enrollment",
+			envelope.Topic, wanted, key, want)
+	}
+}
+
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -792,7 +811,12 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		envelope  bool
 		windowOff bool
 	}{
-		{name: "a review with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload, windowOff: true},
+		{
+			name:    "a review with the window off",
+			subject: "notifications.github.cybermonklabs.legion.pr.42.review",
+			payload: `{"kind":"review","repo":"cybermonklabs/legion","number":"42"}`, windowOff: true,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
 		{
 			name:    "the checks of a pull request with the window off",
 			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: checksPayload, windowOff: true,
@@ -830,6 +854,12 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{
 			name:    "a review of a repository outside the window",
 			subject: "notifications.github.acme.widgets.pr.42.review", payload: `{"kind":"review","repo":"acme/widgets","number":"42"}`,
+			key: "pr acme/widgets#42", wanted: true, envelope: true,
+		},
+		{
+			name:    "a review under a foreign repository's subject",
+			subject: "notifications.github.acme.widgets.pr.42.review",
+			payload: `{"kind":"review","repo":"cybermonklabs/legion","number":"42"}`,
 		},
 		{
 			name:    "a pull request under its payload's repository",

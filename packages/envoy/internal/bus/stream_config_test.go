@@ -188,6 +188,23 @@ func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	}
 }
 
+// The review send fences its copy on the holder marker's last sequence, so a marker the stream
+// dropped would let a copy land for a holder that moved. The stream carries the marker lane and the
+// retention durable keeps it, as it does every lane of the listener's own.
+func TestStreamKeepsHolderMarkers(t *testing.T) {
+	t.Parallel()
+	lane := HolderFenceSubjectPrefix + ">"
+	if !slices.Contains(StreamCarriedSubjects(), lane) {
+		t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
+	}
+	if !slices.Contains(RetentionDurableConfig().FilterSubjects, lane) {
+		t.Errorf("retention durable %s does not keep %s", RetentionDurable, lane)
+	}
+	if !StreamCaptures(HolderFenceSubject("legion-infra-infra-12-architect")) {
+		t.Errorf("the stream takes no holder marker of a role")
+	}
+}
+
 func TestNoListenerConsumerFilterTakesTheGithubRateLane(t *testing.T) {
 	t.Parallel()
 	lane := contracts.GithubRateTopicPrefix + ">"

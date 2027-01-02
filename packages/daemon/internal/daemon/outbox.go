@@ -90,6 +90,8 @@ type outbox struct {
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
 	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)
+	reviewSender          func(context.Context, notify.Message) error
+	resolveReviewSend     func(context.Context, string, string) (bool, error)
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
 	owed                  map[int64]roleNotice
@@ -453,7 +455,7 @@ func validateFirstPublish(row record.OutboxRow, first record.FirstPublish) error
 		field = "dedupe_key"
 	case first.Message == "":
 		field = "message"
-	case row.Kind == record.OutboxKindNotice:
+	case row.Kind == record.OutboxKindNotice || row.Kind == record.OutboxKindGitHubReviewNotice:
 		// savedNotice's decode refuses a payload that is not JSON, as json.Valid does.
 		if err := savedNotice(row, first); err != nil {
 			field = "payload"
@@ -1293,6 +1295,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.ClosedChildCheckNotice:
 		return r.deliverClosedChildCheckNotice(ctx, row, value)
 	case record.Notice:
+		if value.GitHubReview != nil {
+			return r.deliverGitHubReview(ctx, row, value)
+		}
 		if err := r.waitRetainedTaskNotice(ctx, row); err != nil {
 			return err
 		}
@@ -3050,6 +3055,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
 		notice.Reason = payload.Reason
+	}
+	if payload.GitHubReview != nil {
+		return r.deliverReviewArchitect(ctx, row, payload, notice, tree, architect)
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {

@@ -25,3 +25,4 @@ Add the new migration's way back before the earlier one in every test that selec
 Add it too wherever a test builds a database of a release that never ran the earlier migration by leaving migrations out (`notOnMainVersions` in `internal/store`, and the helpers in `internal/daemon` that list what the release before lacks).
 
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.
+One index is the exception: `outbox_pause_due` lists each kind that `record.pauseHolds` holds, so a new kind that a pause holds also takes a migration that rebuilds that index with it, as `20270102103321_outbox_pause_due_github_review_notice` does (`TestPauseDueIndexMatchesPauseHolds` in `internal/record` refuses a predicate that differs from `pauseHolds`).

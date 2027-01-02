@@ -206,18 +206,23 @@ func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleCl
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   deletes,
-		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
-			if record != nil {
-				if err := record(ctx, role, claim.HolderSessionID); err != nil {
-					return nil, err
-				}
-				record = nil
+		before: func(ctx context.Context, claim RoleClaim) error {
+			if record == nil {
+				return nil
 			}
+			if err := record(ctx, role, claim.HolderSessionID); err != nil {
+				return err
+			}
+			record = nil
+			return nil
+		},
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			return func() (uint64, error) {
 				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
 			}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
+		next:   func(RoleClaim) string { return "" },
 	})
 }
 
@@ -288,21 +293,47 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 			return failed(err)
 		}
 	}
-	epoch := r.roleViewEpoch()
-	roles := r.roles()
-	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-		return struct{}{}, roles.DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
-	})
-	switch {
-	case err == nil:
-		r.forgetRoleHolder(role, claim.Revision, epoch)
-		return ExpiredRoleClaimReleased, nil
-	case errors.Is(err, nats.ErrKeyNotFound):
-		return ExpiredRoleClaimMissing, nil
-	case bus.IsCASConflict(err):
-		return ExpiredRoleClaimSuperseded, nil
-	default:
-		return failed(err)
+	for attempt := 1; ; attempt++ {
+		var fence holderFenceRead
+		if r.markers != nil {
+			fence = r.readHolderFence(ctx, role)
+			standing, err := r.RoleClaimFromLeader(ctx, role)
+			switch {
+			case err != nil:
+				return failed(err)
+			case standing.Revision == 0:
+				return ExpiredRoleClaimMissing, nil
+			case standing.Revision != claim.Revision:
+				return ExpiredRoleClaimSuperseded, nil
+			}
+		}
+		writes, move, err := r.markHolderMove(ctx, fence, role, claim.HolderSessionID, "")
+		switch {
+		case errors.Is(err, bus.ErrHolderMoved) && attempt < roleClaimReleaseAttempts:
+			continue
+		case err != nil:
+			return failed(err)
+		}
+		epoch := r.roleViewEpoch()
+		roles := r.roles()
+		_, answered, err := bus.BoundedOn(writes, roles, func() (struct{}, error) {
+			return struct{}{}, roles.DeleteWithHeader(writes, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+		})
+		move.done()
+		if err != nil {
+			r.settleHolderMove(ctx, move, answered, err)
+		}
+		switch {
+		case err == nil:
+			r.forgetRoleHolder(role, claim.Revision, epoch)
+			return ExpiredRoleClaimReleased, nil
+		case errors.Is(err, nats.ErrKeyNotFound):
+			return ExpiredRoleClaimMissing, nil
+		case bus.IsCASConflict(err):
+			return ExpiredRoleClaimSuperseded, nil
+		default:
+			return failed(err)
+		}
 	}
 }
 

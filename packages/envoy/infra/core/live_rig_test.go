@@ -124,6 +124,7 @@ type rigStatic struct {
 	name, account string
 	grant         natsgrant.Permissions
 	seed, key     string
+	inbox         string
 }
 
 func withStatic(t *testing.T, text string, users ...*rigStatic) string {

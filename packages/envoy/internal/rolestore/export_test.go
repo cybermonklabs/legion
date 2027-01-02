@@ -37,6 +37,21 @@ func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map
 	return held.All, held.end, err
 }
 
+// LastHolderMark reads the role's last mark on conn as holderMarks.Last does.
+func LastHolderMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.HolderMark, error) {
+	return holderMarks{conn: conn}.Last(ctx, role)
+}
+
+// HolderMarkRefusal is what a refused write of a mark of a holder answers, as holderMarks.Write maps it.
+func HolderMarkRefusal(subject string, after uint64, err error) error {
+	return holderMarkRefusal(subject, after, err)
+}
+
+// MarkOf reads a delivery of the reader consumer as the mark on subject, as holderMarks.Last does.
+func MarkOf(delivered *nats.Msg, consumer, subject string) (roleservice.HolderMark, error) {
+	return markOf(delivered, consumer, subject)
+}
+
 // FollowAfter is Follow in a process that has seen the lease older of key, and whose copy still has it.
 func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, revision uint64) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
 	seen := NewSeen(time.Now)

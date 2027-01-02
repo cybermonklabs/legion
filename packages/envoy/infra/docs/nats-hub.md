@@ -3013,7 +3013,8 @@ Production supplies one row for each call that the grant of `catchup-store` publ
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
-`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the inbox prefix that the leases' account exports to it.
+The read of a role's last holder marker delivers through a second prefix, `_INBOX_envoy.role-storage.service.notifications`, which the account of the notification stream exports to `ROLE`.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListenerReads`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
@@ -3039,6 +3040,7 @@ At the containment cut nothing but the tool's login, and the operator while the 
 
 The first two hold at the first hold too, but a client of `CLIENTS` that may create or update a stream in `JETSTREAM` can still aim the stream's republish at a record's key, and one that may create a consumer there can aim its deliveries, which start once somebody in that account subscribes to exactly that key.
 The role service's storage login, in `ROLE`, can aim deliveries the same way, since it may create consumers on the role leases, which sit in `JETSTREAM` until the containment cut gives them the account `ROLELEASES`.
+It may also create a consumer on the notification stream under one of the names `role-storage-mark-0` to `role-storage-mark-7` (`natsgrant.RoleStorageMarkReaders`) whose one filter is the subject of a holder marker, and that consumer's deliveries start in `JETSTREAM` at every step.
 With no step every client sits in one account, where the grants alone keep the records, and an aimed answer can land in them.
 
 `FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
@@ -3621,7 +3623,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3639,6 +3641,14 @@ The order in which the session watch goes live, this raise included, is in [the 
 The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
 How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+Level 9 is level 8 with the deny of the holder markers, `notifications.envoy.holder.>`, added.
+A holder marker says that a role's holder moves, and the listener stores a review copy for a role only while the marker it read is still the role's last one.
+Only the listeners, Dispatch, the edge listener and the role service's storage login are exempt.
+Below level 9 the user that a host's sessions share can publish on that subject,
+so a session there can store a marker that names a holder which lost the role, and a review copy can then reach that holder.
+To raise a hub to level 9, deploy the `envoy-infra` release that holds record 9 and an auth service that offers level 9 on each deployment that answers the hub,
+then raise the level by the steps below.
 
 **Before you raise the level,** check these:
 
@@ -3722,6 +3732,9 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it fails on a hub whose ENVOY_NOTIFICATIONS is at stream generation 12 or later:
+that stream captures `notifications.envoy.holder.>`, and the listener's own list of the stream's subjects holds it, but level 8 does not deny it.
+Never take that step there.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
