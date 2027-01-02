@@ -71,15 +71,17 @@ type SessionParts = activity.TimelineParts
 // SessionAgent is one session of the tree below this one inside the window: its identity, the
 // role it worked in, when it ran, and how many compactions it recorded. A page draws one lane for
 // each of them under their agent. A session that no issue of the viewer's scope ties carries its
-// identity alone, with no title.
+// identity alone: its role, title and times are null, and its compactions are null beside an
+// Unknown with ReasonSessionNotInScope.
 type SessionAgent struct {
-	Host        string     `json:"host"`
-	SessionID   string     `json:"session_id"`
-	Role        *string    `json:"role"`
-	Title       *string    `json:"title"`
-	StartedAt   *time.Time `json:"started_at"`
-	EndedAt     *time.Time `json:"ended_at"`
-	Compactions int        `json:"compactions"`
+	Host               string            `json:"host"`
+	SessionID          string            `json:"session_id"`
+	Role               *string           `json:"role"`
+	Title              *string           `json:"title"`
+	StartedAt          *time.Time        `json:"started_at"`
+	EndedAt            *time.Time        `json:"ended_at"`
+	Compactions        *int              `json:"compactions"`
+	CompactionsUnknown *activity.Unknown `json:"compactions_unknown"`
 }
 
 // SessionEvent is one moment of the session inside the window: a compaction, with the identity

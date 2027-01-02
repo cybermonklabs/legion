@@ -3,40 +3,75 @@ package activity
 import "time"
 
 // TimelinePage is the part of a Page that the Timeline adds with view=timeline: the facts of the
-// whole page, which are the bucket the window is divided into, in milliseconds, and how many
-// buckets it holds. Every row of the page counts its activity in those buckets. Every other
-// reader leaves it nil, and the answer leaves it out.
+// whole scope, which are the bucket the window is divided into, in milliseconds, how many buckets
+// it holds, the totals over every issue of the scope, and the density, which is the activity of
+// the whole scope in each bucket. Every row of the page counts its activity in those buckets. The
+// totals and the density are the same on every page of one scope and window. Every other reader
+// leaves it nil, and the answer leaves it out.
 type TimelinePage struct {
-	BucketMs int64 `json:"bucket_ms"`
-	Buckets  int   `json:"buckets"`
+	BucketMs       int64            `json:"bucket_ms"`
+	Buckets        int              `json:"buckets"`
+	Totals         TimelineTotals   `json:"totals"`
+	Density        []TimelineBucket `json:"density" nullable:"false"`
+	DensityUnknown *Unknown         `json:"density_unknown"`
+}
+
+// TimelineTotals is the sum over every issue of the scope inside the window: how many issues it
+// holds, how many sessions worked on them, the time those sessions spent, how many of them the
+// store measured only in part, and the instant through which the store holds their activity. A
+// session tied to two issues of the scope counts once. Every figure that only the store gives is
+// null beside an Unknown that says why.
+type TimelineTotals struct {
+	Issues                     int              `json:"issues"`
+	Sessions                   *int             `json:"sessions"`
+	SessionsUnknown            *Unknown         `json:"sessions_unknown"`
+	ActiveMs                   *int64           `json:"active_ms"`
+	ActiveMsUnknown            *Unknown         `json:"active_ms_unknown"`
+	TimeByPart                 *TimelineParts   `json:"time_by_part"`
+	TimeByPartUnknown          *Unknown         `json:"time_by_part_unknown"`
+	TimeByState                map[string]int64 `json:"time_by_state"`
+	TimeByStateUnknown         *Unknown         `json:"time_by_state_unknown"`
+	PartialWorkSessions        *int             `json:"partial_work_sessions"`
+	PartialWorkSessionsUnknown *Unknown         `json:"partial_work_sessions_unknown"`
+	ActivityThrough            *time.Time       `json:"activity_through"`
+	ActivityThroughUnknown     *Unknown         `json:"activity_through_unknown"`
 }
 
 // TimelineRow is the part of an IssueRow that the Timeline adds with view=timeline: whether the
 // issue is finished and when, the agents, subagents and sessions that worked on it inside the
-// window, the time they spent, the activity of each bucket of the window, the marks its events
-// draw, and the claim of each figure. Every figure that only the store gives is null beside an
-// Unknown that says why, never 0: a row of an issue whose membership the store cannot prove still
-// names the issue, its state and its marks, which Dispatch's own data give.
+// window, the time they spent by part and by the classifier's state, how many of its sessions the
+// store measured only in part, the instant through which the store holds their activity, the
+// activity of each bucket of the window, the marks its lane draws, and the claim of each figure.
+// Every figure that only the store gives is null beside an Unknown that says why, never 0: a row
+// of an issue whose membership the store cannot prove still names the issue, its state and its
+// marks, which Dispatch's own data give. Marks holds at most one mark for each bucket, the event
+// the lane draws there; the issue's marks route lists every event.
 type TimelineRow struct {
-	Finished           bool             `json:"finished"`
-	FinishedAt         *time.Time       `json:"finished_at"`
-	LastEventAt        *time.Time       `json:"last_event_at"`
-	Agents             *int             `json:"agents"`
-	AgentsUnknown      *Unknown         `json:"agents_unknown"`
-	Subagents          *int             `json:"subagents"`
-	SubagentsUnknown   *Unknown         `json:"subagents_unknown"`
-	Sessions           *int             `json:"sessions"`
-	SessionsUnknown    *Unknown         `json:"sessions_unknown"`
-	Compactions        *int             `json:"compactions"`
-	CompactionsUnknown *Unknown         `json:"compactions_unknown"`
-	ActiveMs           *int64           `json:"active_ms"`
-	ActiveMsUnknown    *Unknown         `json:"active_ms_unknown"`
-	TimeByPart         *TimelineParts   `json:"time_by_part"`
-	TimeByPartUnknown  *Unknown         `json:"time_by_part_unknown"`
-	Activity           []TimelineBucket `json:"activity" nullable:"false"`
-	ActivityUnknown    *Unknown         `json:"activity_unknown"`
-	Marks              []TimelineMark   `json:"marks" nullable:"false"`
-	Coverage           []Coverage       `json:"coverage" nullable:"false"`
+	Finished                   bool             `json:"finished"`
+	FinishedAt                 *time.Time       `json:"finished_at"`
+	LastEventAt                *time.Time       `json:"last_event_at"`
+	Agents                     *int             `json:"agents"`
+	AgentsUnknown              *Unknown         `json:"agents_unknown"`
+	Subagents                  *int             `json:"subagents"`
+	SubagentsUnknown           *Unknown         `json:"subagents_unknown"`
+	Sessions                   *int             `json:"sessions"`
+	SessionsUnknown            *Unknown         `json:"sessions_unknown"`
+	Compactions                *int             `json:"compactions"`
+	CompactionsUnknown         *Unknown         `json:"compactions_unknown"`
+	ActiveMs                   *int64           `json:"active_ms"`
+	ActiveMsUnknown            *Unknown         `json:"active_ms_unknown"`
+	TimeByPart                 *TimelineParts   `json:"time_by_part"`
+	TimeByPartUnknown          *Unknown         `json:"time_by_part_unknown"`
+	TimeByState                map[string]int64 `json:"time_by_state"`
+	TimeByStateUnknown         *Unknown         `json:"time_by_state_unknown"`
+	PartialWorkSessions        *int             `json:"partial_work_sessions"`
+	PartialWorkSessionsUnknown *Unknown         `json:"partial_work_sessions_unknown"`
+	ActivityThrough            *time.Time       `json:"activity_through"`
+	ActivityThroughUnknown     *Unknown         `json:"activity_through_unknown"`
+	Activity                   []TimelineBucket `json:"activity" nullable:"false"`
+	ActivityUnknown            *Unknown         `json:"activity_unknown"`
+	Marks                      []TimelineMark   `json:"marks" nullable:"false"`
+	Coverage                   []Coverage       `json:"coverage" nullable:"false"`
 }
 
 // TimelineBucket is one bucket of the window in which something happened on the row: its number
@@ -50,17 +85,23 @@ type TimelineBucket struct {
 	Compactions int `json:"compactions"`
 }
 
-// TimelineMark is one event the row draws in the window: its identity, when it happened, the
-// bucket it falls in, its kind, the words beside it and the address a reader opens. Href is null
-// for an event that Dispatch draws without a link.
+// TimelineMark is one event of an issue in the window: its identity, when it happened, the bucket
+// it falls in, its kind, the words beside it and the address a reader opens. Href is null for an
+// event that Dispatch draws without a link. Label holds at most TimelineMarkLabelRunes characters,
+// and Truncated says that the words were longer and were cut.
 type TimelineMark struct {
-	ID     string    `json:"id"`
-	At     time.Time `json:"at"`
-	Bucket int       `json:"bucket"`
-	Kind   string    `json:"kind"`
-	Label  string    `json:"label"`
-	Href   *string   `json:"href"`
+	ID        string    `json:"id"`
+	At        time.Time `json:"at"`
+	Bucket    int       `json:"bucket"`
+	Kind      string    `json:"kind"`
+	Label     string    `json:"label"`
+	Href      *string   `json:"href"`
+	Truncated bool      `json:"truncated"`
 }
+
+// TimelineMarkLabelRunes is the most characters the label of a mark holds, as the prototype's
+// markerLabelCharacters gives it.
+const TimelineMarkLabelRunes = 600
 
 // TimelineParts is the time of a row's sessions inside the window by what they were doing, in
 // milliseconds, as the store's classifier names it. Work is the model and tool time that orders
