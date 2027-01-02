@@ -274,11 +274,24 @@ const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
       )
       .optional(),
     omitted_issues: z.number().int().nonnegative().optional(),
+    ask_details: z
+      .array(
+        z.looseObject({
+          id: z.string(),
+          title: z.string(),
+          state: z.string(),
+          recipient: z.string().nullable(),
+          issue_key: z.string(),
+        })
+      )
+      .optional(),
     waits_for: z
       .looseObject({
         milestones: z.array(z.string()),
         issues: z.array(z.string()),
         omitted_issues: z.number().int().nonnegative(),
+        asks: z.array(z.string()).optional(),
+        omitted_asks: z.number().int().nonnegative().optional(),
       })
       .optional(),
     expected_at: z.string().nullable().optional(),

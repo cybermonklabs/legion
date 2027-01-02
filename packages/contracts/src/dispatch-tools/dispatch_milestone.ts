@@ -14,8 +14,8 @@ export function dispatch_milestone() {
       expected_at: "2030-04-05T12:00:00Z",
     },
     description:
-      "A milestone is something a person can use or see. Use set to record the owner's expected delivery time. " +
-      "Leave the estimate out when you have no basis. Record a deadline with due only when a person gave it to you. " +
+      "A milestone is something a person can use or see. Record your own honest delivery estimate with set and update it when facts change. " +
+      "Leave the estimate out when you have no basis. Use due only for a date a person gave you. " +
       "Use list to read milestones, set to change one, done to mark one done, reopen to clear completion, and remove to delete one.",
     arguments: (z) => ({
       action: z.enum(MILESTONE_ACTIONS).describe("What to do with the milestone."),
@@ -41,28 +41,30 @@ export function dispatch_milestone() {
       issues: z
         .array(z.string({ min: 1 }))
         .describe(
-          "All member issue keys, in order. Repeat --issue-member; use --clear-issues for none."
+          "Ordered issue keys. Repeat --issue-member to replace the visible members. Use --clear-issues to clear the visible members."
         )
         .optional(),
       wait_for_milestones: z
         .array(z.string({ min: 1 }), { min: 1 })
-        .describe(
-          "Other milestone IDs of this issue to wait for. Replaces all waits with --wait-for-issue."
-        )
+        .describe("Other milestone IDs of this issue to wait for. Give all visible waits to keep.")
         .optional(),
       wait_for_issues: z
         .array(z.string({ min: 1 }), { min: 1 })
-        .describe("Issue keys to wait for. Replaces all waits with --wait-for-milestone.")
+        .describe("Other issue keys to wait for. Give all visible waits to keep.")
         .optional(),
-      clear_waits: z.boolean().describe("Clear both lists of milestone waits.").optional(),
+      wait_for_asks: z
+        .array(z.string({ min: 1 }), { min: 1 })
+        .describe("Ask IDs to wait for. An answered or withdrawn ask fulfills the wait.")
+        .optional(),
+      clear_waits: z.boolean().describe("Clear visible milestone, issue and ask waits.").optional(),
       expected_at: z
         .string()
-        .describe("The owner's expected delivery time in RFC 3339 format for set.")
+        .describe("Your honest delivery estimate in RFC 3339 format. Update it when facts change.")
         .optional(),
       clear_expected: z.boolean().describe("Clear the expected delivery time for set.").optional(),
       due_date: z
         .string()
-        .describe("The date for due (YYYY-MM-DD). Pass an empty string to clear it.")
+        .describe("A date a person gave you (YYYY-MM-DD). Pass an empty string to clear it.")
         .optional(),
     }),
     strict: true,

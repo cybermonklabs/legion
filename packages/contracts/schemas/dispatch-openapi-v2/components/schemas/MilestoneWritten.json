@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "ask_details": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneAsk"
+      },
+      "type": "array"
+    },
     "created": {
       "type": "boolean"
     },
@@ -142,6 +148,7 @@
     "expected_set_by",
     "missing_tasks",
     "issue_details",
+    "ask_details",
     "omitted_issues",
     "waits_for"
   ],

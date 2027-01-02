@@ -166,7 +166,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "Usage: dispatch milestone list --issue KEY",
       "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
       "       set also takes [--issue-member KEY ... | --clear-issues]",
-      "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... | --clear-waits]",
+      "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
       "                     [--expected-at TIME | --clear-expected]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
@@ -174,7 +174,8 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       dispatch milestone remove --issue KEY --id ID",
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
-    introduction: "List, write or remove the milestones of an issue.",
+    introduction:
+      "Give your own honest delivery estimate with --expected-at and update it when facts change. Use --due-date only for a date a person gave you.",
   },
 };
 

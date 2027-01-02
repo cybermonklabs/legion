@@ -126,7 +126,7 @@ describe("the dispatch command surface", () => {
     expect(help).toContain("The list replaces the previous tasks.");
   });
 
-  test("milestone set takes ordered issue keys, both kinds of waits and an expected delivery time", () => {
+  test("milestone set takes ordered issue keys, waits and an expected delivery time", () => {
     const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
     const argv = [
       ...target,
@@ -138,6 +138,10 @@ describe("the dispatch command surface", () => {
       "prototype",
       "--wait-for-issue",
       "OPEN-8",
+      "--wait-for-ask",
+      "86529d41-f4dd-4981-8498-758675c04298",
+      "--wait-for-ask",
+      "850c7871-66ed-45c4-bcc5-798c07db6891",
       "--expected-at",
       "2030-04-05T12:00:00Z",
     ];
@@ -152,6 +156,10 @@ describe("the dispatch command surface", () => {
         issues: ["OPEN-9", "ACME-14"],
         wait_for_milestones: ["prototype"],
         wait_for_issues: ["OPEN-8"],
+        wait_for_asks: [
+          "86529d41-f4dd-4981-8498-758675c04298",
+          "850c7871-66ed-45c4-bcc5-798c07db6891",
+        ],
         expected_at: "2030-04-05T12:00:00Z",
       },
     });

@@ -25,12 +25,15 @@ type milestoneIssueFields struct {
 		ClosedAt *time.Time `json:"closed_at"`
 		DueDate  *string    `json:"due_date"`
 	} `json:"issue_details"`
-	OmittedIssues int      `json:"omitted_issues"`
-	DroppedIssues []string `json:"dropped_issues"`
+	OmittedIssues int                  `json:"omitted_issues"`
+	DroppedIssues []string             `json:"dropped_issues"`
+	AskDetails    []milestoneAskDetail `json:"ask_details"`
 	WaitsFor      struct {
 		Milestones    []string `json:"milestones"`
 		Issues        []string `json:"issues"`
 		OmittedIssues int      `json:"omitted_issues"`
+		Asks          []string `json:"asks"`
+		OmittedAsks   int      `json:"omitted_asks"`
 	} `json:"waits_for"`
 	ExpectedAt      *time.Time `json:"expected_at"`
 	ExpectedFirstAt *time.Time `json:"expected_first_at"`
@@ -84,6 +87,9 @@ func TestMilestoneIssueMembersKeepCrossProjectOrderAndMoveTogether(t *testing.T)
 	}), http.StatusConflict, "MILESTONE_ISSUE_CONFLICT")
 	apitest.RequireRefused(t, patch(map[string]any{
 		"handoff": map[string]any{"name": "Handoff", "issues": []string{parent.Key}},
+	}), http.StatusBadRequest, "MILESTONE_INPUT")
+	apitest.RequireRefused(t, patch(map[string]any{
+		firstMilestone: map[string]any{"waits_for": map[string]any{"milestones": []string{}, "issues": []string{parent.Key}}},
 	}), http.StatusBadRequest, "MILESTONE_INPUT")
 	moved := milestoneAnswer(t, "move one member in the same write", patch(map[string]any{
 		firstMilestone: map[string]any{"issues": []string{second.Key}},
@@ -151,6 +157,20 @@ func TestMilestoneMemberAndWaitIssuesRespectSightInBothWorlds(t *testing.T) {
 					t.Errorf("%s distinguishes a hidden member from a missing one: %s vs %s", field, held.Body, absent.Body)
 				}
 			}
+			replaced := patch(person, firstMilestone, map[string]any{
+				"issues":    []string{},
+				"waits_for": map[string]any{"milestones": []string{}, "issues": []string{}},
+			})
+			got = milestoneChange(t, replaced, firstMilestone)
+			if len(got.Issues) != 0 || got.OmittedIssues != 1 || len(got.WaitsFor.Issues) != 0 ||
+				got.WaitsFor.OmittedIssues != 1 || !slices.Equal(got.DroppedIssues, []string{visible.Key}) ||
+				strings.Contains(replaced.Body.String(), hidden.Key) {
+				t.Errorf("replacing lists lost or exposed unreadable issues: %s", replaced.Body)
+			}
+			held := milestoneInIssue(t, apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path+milestoneInclude, nil, "alice"), firstMilestone)
+			if !slices.Equal(held.Issues, []string{hidden.Key}) || !slices.Equal(held.WaitsFor.Issues, []string{hidden.Key}) {
+				t.Errorf("the authorized read lost the retained member or wait: %+v", held)
+			}
 		})
 	}
 }
@@ -192,7 +212,7 @@ func TestMilestoneWaitsUseTheFinalRecord(t *testing.T) {
 	}
 }
 
-func TestMilestoneMissingWaitTargetDoesNotBlockWrites(t *testing.T) {
+func TestMilestoneRemovalDropsWaitsBeforeRecreatingTheTarget(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	patch := func(milestones map[string]any) *httptest.ResponseRecorder {
@@ -215,11 +235,18 @@ func TestMilestoneMissingWaitTargetDoesNotBlockWrites(t *testing.T) {
 	if got := read(); len(got.WaitsFor.Milestones) != 0 {
 		t.Fatalf("read includes the missing prerequisite: %+v", got)
 	}
-	milestoneChange(t, patch(map[string]any{firstMilestone: map[string]any{"waits_for": waits}}), firstMilestone)
+	apitest.RequireRefused(t, patch(map[string]any{
+		firstMilestone: map[string]any{"waits_for": waits},
+	}), http.StatusBadRequest, "MILESTONE_INPUT")
 	milestoneChange(t, patch(map[string]any{"handoff": map[string]any{"name": "New handoff"}}), "handoff")
 	if got := read(); len(got.WaitsFor.Milestones) != 0 {
-		t.Fatalf("the wait write kept the missing prerequisite: %+v", got)
+		t.Fatalf("recreating a milestone revived the removed wait: %+v", got)
 	}
+	apitest.WantStatus(t, "remove the recreated milestone", patch(map[string]any{"handoff": nil}), http.StatusOK)
+	milestoneChange(t, patch(map[string]any{"handoff": map[string]any{
+		"name":      "Wait for evaluation",
+		"waits_for": map[string]any{"milestones": []string{firstMilestone}, "issues": []string{}},
+	}}), "handoff")
 }
 
 func TestMilestoneExpectedTimeMovesAndClearsIndependentlyOfDueDate(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -28,16 +29,18 @@ type MilestoneIssue struct {
 	DueDate  *string    `json:"due_date" required:"true" format:"date"`
 }
 
-// MilestoneWaitsInput replaces both lists of a milestone's waits.
+// MilestoneWaitsInput replaces the milestone and visible issue waits, and visible ask waits when supplied.
 type MilestoneWaitsInput struct {
 	Milestones []string `json:"milestones" required:"true" nullable:"false"`
 	Issues     []string `json:"issues" required:"true" nullable:"false"`
+	Asks       []string `json:"asks,omitempty" nullable:"false"`
 }
 
-// MilestoneWaitsRead names the visible waits and counts the issues left out.
+// MilestoneWaitsRead names the visible waits and counts the issues and asks left out.
 type MilestoneWaitsRead struct {
 	workflowstore.MilestoneWaits
 	OmittedIssues int `json:"omitted_issues" required:"true"`
+	OmittedAsks   int `json:"omitted_asks" required:"true"`
 }
 
 func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[string]bool) (map[string]MilestoneIssue, error) {
@@ -122,13 +125,16 @@ func (input *MilestoneInput) checkIssueLinks(parent, id string, assigned map[str
 			case other == id:
 				return core.Errorf(apicode.MilestoneInput, "issue %q occurs more than once", key)
 			case other != "":
-				return core.Errorf(apicode.MilestoneIssueConflict, "issue %q is already in milestone %q. First set that milestone's --issue-member list without it. Use --clear-issues if no issues remain", key, other)
+				return core.Errorf(apicode.MilestoneIssueConflict, "issue %q is already in milestone %q. Remove it from that milestone's issues list to move it", key, other)
 			}
 			assigned[key] = id
 		}
 	}
 	if input.WaitsFor != nil {
 		for _, key := range input.WaitsFor.Issues {
+			if key == parent {
+				return core.Errorf(apicode.MilestoneInput, "a milestone cannot wait for its own issue %q", key)
+			}
 			if _, seen := summaries[key]; !seen {
 				return core.IssueNotFoundOf(pgx.ErrNoRows, key)
 			}
@@ -137,57 +143,88 @@ func (input *MilestoneInput) checkIssueLinks(parent, id string, assigned map[str
 	return nil
 }
 
-func (input *MilestoneInput) applyIssueLinks(record *workflowstore.Milestone, summaries map[string]MilestoneIssue) []string {
+func (input *MilestoneInput) checkAskWaits(summaries map[string]MilestoneAsk) error {
+	if input.WaitsFor != nil {
+		for _, id := range input.WaitsFor.Asks {
+			if _, seen := summaries[id]; !seen {
+				return askroutes.NoAsk(id)
+			}
+		}
+	}
+	return nil
+}
+
+func (input *MilestoneInput) applyIssueLinks(record *workflowstore.Milestone, summaries milestoneSummaries) []string {
 	var dropped []string
 	if input.Issues != nil {
-		for _, key := range visibleMilestoneIssues(record.Issues, summaries) {
-			if !slices.Contains(*input.Issues, key) {
+		kept := make(map[string]bool, len(*input.Issues))
+		for _, key := range *input.Issues {
+			kept[key] = true
+		}
+		for _, key := range record.Issues {
+			if _, visible := summaries.issues[key]; visible && !kept[key] {
 				dropped = append(dropped, key)
 			}
 		}
-		record.Issues = *input.Issues
+		record.Issues = replaceVisibleMilestoneLinks(record.Issues, *input.Issues, summaries.issues)
 	}
 	if input.WaitsFor != nil {
-		record.WaitsFor = workflowstore.MilestoneWaits(*input.WaitsFor)
+		record.WaitsFor.Issues = replaceVisibleMilestoneLinks(record.WaitsFor.Issues, input.WaitsFor.Issues, summaries.issues)
+		if input.WaitsFor.Asks != nil {
+			record.WaitsFor.Asks = replaceVisibleMilestoneLinks(record.WaitsFor.Asks, input.WaitsFor.Asks, summaries.asks)
+		}
 	}
 	return dropped
 }
 
-func milestoneWaitGraph(records []workflowstore.Milestone) map[string][]string {
+func replaceVisibleMilestoneLinks[T any](before, replacement []string, summaries map[string]T) []string {
+	merged := make([]string, 0, max(len(before), len(replacement)))
+	for _, old := range before {
+		if _, visible := summaries[old]; !visible {
+			merged = append(merged, old)
+		} else if len(replacement) > 0 {
+			merged = append(merged, replacement[0])
+			replacement = replacement[1:]
+		}
+	}
+	return append(merged, replacement...)
+}
+
+func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[string]*MilestoneInput) (map[string][]string, error) {
 	graph := make(map[string][]string, len(records))
 	for _, record := range records {
 		graph[record.ID] = record.WaitsFor.Milestones
 	}
-	return graph
-}
-
-func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[string]*MilestoneInput) (map[string][]string, error) {
-	before := milestoneWaitGraph(records)
-	graph := maps.Clone(before)
+	removed := false
 	for id, change := range changes {
 		switch {
 		case change == nil:
 			delete(graph, id)
+			removed = true
 		default:
 			if _, exists := graph[id]; !exists {
 				graph[id] = nil
 			}
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(changes)) {
+	ordered := slices.Sorted(maps.Keys(graph))
+	for _, id := range ordered {
 		change := changes[id]
 		if change == nil || change.WaitsFor == nil {
+			if removed {
+				graph[id] = slices.DeleteFunc(slices.Clone(graph[id]), func(target string) bool {
+					_, exists := graph[target]
+					return !exists
+				})
+			}
 			continue
 		}
-		targets := make([]string, 0, len(change.WaitsFor.Milestones))
 		for _, target := range change.WaitsFor.Milestones {
-			if _, alive := graph[target]; alive {
-				targets = append(targets, target)
-			} else if !slices.Contains(before[id], target) {
+			if _, exists := graph[target]; !exists {
 				return nil, core.Errorf(apicode.MilestoneInput, "milestone %q waits for %q, which this issue has no milestone for after the write", id, target)
 			}
 		}
-		change.WaitsFor.Milestones, graph[id] = targets, targets
+		graph[id] = change.WaitsFor.Milestones
 	}
 	pending := map[string]int{}
 	done := map[string]bool{}
@@ -204,9 +241,6 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 		pending[id] = len(path)
 		path = append(path, id)
 		for _, next := range graph[id] {
-			if _, exists := graph[next]; !exists {
-				continue
-			}
 			if err := visit(next); err != nil {
 				return err
 			}
@@ -216,7 +250,7 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 		done[id] = true
 		return nil
 	}
-	for _, id := range slices.Sorted(maps.Keys(graph)) {
+	for _, id := range ordered {
 		if err := visit(id); err != nil {
 			return nil, err
 		}
@@ -237,14 +271,33 @@ func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
 	if err := checkMilestoneIssueNames(input.WaitsFor.Issues); err != nil {
 		return err
 	}
-	for i, key := range input.WaitsFor.Issues {
-		if slices.Contains(input.WaitsFor.Issues[:i], key) {
-			return core.Errorf(apicode.MilestoneInput, "waits_for issue %q occurs more than once", key)
-		}
+	if start, end, present := core.TopLevelMember(raw, "asks"); present && string(raw[start:end]) == "null" {
+		return core.Errorf(apicode.MilestoneInput, "waits_for asks must be an array of ask IDs. Give [] to clear it")
 	}
-	for i, id := range input.WaitsFor.Milestones {
-		if id == "" || slices.Contains(input.WaitsFor.Milestones[:i], id) {
-			return core.Errorf(apicode.MilestoneInput, "waits_for milestones must give distinct milestone IDs")
+	for i, id := range input.WaitsFor.Asks {
+		canonical, valid := access.CanonicalID(id)
+		if !valid {
+			return askroutes.NoAsk(id)
+		}
+		input.WaitsFor.Asks[i] = canonical
+	}
+	for _, wait := range []struct {
+		kind string
+		ids  []string
+	}{
+		{"issue", input.WaitsFor.Issues},
+		{"milestone", input.WaitsFor.Milestones},
+		{"ask", input.WaitsFor.Asks},
+	} {
+		seen := make(map[string]bool, len(wait.ids))
+		for _, id := range wait.ids {
+			if id == "" {
+				return core.Errorf(apicode.MilestoneInput, "waits_for must give a %s ID", wait.kind)
+			}
+			if seen[id] {
+				return core.Errorf(apicode.MilestoneInput, "waits_for %s %q occurs more than once", wait.kind, id)
+			}
+			seen[id] = true
 		}
 	}
 	return nil

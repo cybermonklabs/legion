@@ -1,5 +1,11 @@
 {
   "properties": {
+    "asks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "issues": {
       "items": {
         "type": "string"
