@@ -133,6 +133,7 @@ func ConnectService(urls []string, tokenFile, setting, name string, options ...n
 		return nil, err
 	}
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, setting))
+	// arch: sends id=daemon-broker-nats-admission in="Legion daemon" to="Secrets broker" via="NATS (authorization callout)" crosses="Daemon service credentials and the broker's access decision" direction="two-way" when="NATS_DAEMON_SERVICE_TOKEN_FILE or nats_daemon_service_token_file"
 	conn, err := dial(urls, name, append(options, credential, natsconn.PromptReconnect(nil), reportRefusals(time.Now)))
 	if err != nil {
 		return nil, err

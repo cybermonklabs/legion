@@ -237,6 +237,11 @@ func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) 
 	return nil
 }
 
+const (
+	giveUpOnLock = `set local lock_timeout = '1ms'`
+	waitForLocks = `set local lock_timeout to default`
+)
+
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
 	ctx = store.AsideFromRequest(ctx)
 	if store.FenceStepOf(ctx) == nil {

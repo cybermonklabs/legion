@@ -171,14 +171,12 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + followed, `{}`}},
 		{method: http.MethodPut, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseChoice{Value: "kind"}, cases: map[string]shapedCase{
 			"architecture": {entry: "PUT /projects/{key}/architecture-sources/{owner}/{repo}"},
-			"spec":         {entry: "PUT /projects/{key}/spec-sources/{owner}/{repo}"},
-		}, old: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/spec-sources/acme/one", `{"branch":"main"}`},
-			final: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/sources/acme/one", `{"kind":"spec","branch":"main"}`}},
+		}, old: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/architecture-sources/acme/one", `{"branch":"main"}`},
+			final: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/sources/acme/one", `{"kind":"architecture","branch":"main"}`}},
 		{method: http.MethodDelete, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseChoice{Value: "kind"}, cases: map[string]shapedCase{
 			"architecture": {entry: "DELETE /projects/{key}/architecture-sources/{owner}/{repo}"},
-			"spec":         {entry: "DELETE /projects/{key}/spec-sources/{owner}/{repo}"},
-		}, old: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/spec-sources/acme/one"},
-			final: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/sources/acme/one?kind=spec"}},
+		}, old: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/architecture-sources/acme/one"},
+			final: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/sources/acme/one?kind=architecture"}},
 		{method: http.MethodDelete, address: "/comments/{id}", cases: one("DELETE /comments/{id}"),
 			old: shapedRequest{target: "/api/v2/comments/" + first}, final: shapedRequest{target: "/api/v2/comments/" + second}, status: http.StatusOK},
 		{method: http.MethodDelete, address: "/me/grants/{id}", cases: one("DELETE /credential-grants/{id}"),

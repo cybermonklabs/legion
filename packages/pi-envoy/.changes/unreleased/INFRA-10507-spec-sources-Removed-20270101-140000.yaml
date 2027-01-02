@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The command `dispatch spec-source` and the setting `spec-sources` of `dispatch config` are gone: no project had a spec source. `dispatch spec-source` exits 2, sends no request and prints the call of `dispatch architecture-source` that lists the repositories whose architecture files Dispatch reads. `dispatch config list` leaves `spec-sources` out, and `dispatch config` with `get`, `set` or `unset` answers `Unknown setting` for it, exits 2 and sends no request.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-10507

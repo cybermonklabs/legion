@@ -27,9 +27,9 @@ func projectsTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{"key": tour.Project(t)}, Query: query, Body: body, As: alice}
 		}
 	}
-	onSource := func(source func(*RouteTour, *testing.T) (project, repo string), body func(repo string) any) func(*testing.T, *RouteTour) TourRequest {
+	onSource := func(body func(repo string) any) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
-			project, repo := source(tour, t)
+			project, repo := tour.ArchitectureSource(t)
 			owner, name, _ := strings.Cut(repo, "/")
 			request := TourRequest{Path: map[string]string{"key": project, "owner": owner, "repo": name}, As: alice}
 			if body != nil {
@@ -172,36 +172,20 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusNoContent,
-			Setup: onSource((*RouteTour).ArchitectureSource, nil), Missing: sourceMissing,
+			Setup: onSource(nil), Missing: sourceMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusOK,
 			Setup: putSource, Missing: projectMissing,
 		},
 		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/spec-sources", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project, _ := tour.SpecSource(t)
-				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"limit": {"1"}}, As: alice}
-			},
-			Missing: projectMissing,
-		},
-		{
-			Method: http.MethodDelete, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusNoContent,
-			Setup: onSource((*RouteTour).SpecSource, nil), Missing: sourceMissing,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusOK,
-			Setup: putSource, Missing: projectMissing,
-		},
-		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Status: http.StatusOK,
-			Setup:   onSource((*RouteTour).ArchitectureSource, func(repo string) any { return map[string]any{"repos": []string{repo}} }),
+			Setup:   onSource(func(repo string) any { return map[string]any{"repos": []string{repo}} }),
 			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "every source", Status: http.StatusOK,
-			Setup:   onSource((*RouteTour).ArchitectureSource, func(string) any { return map[string]any{} }),
+			Setup:   onSource(func(string) any { return map[string]any{} }),
 			Missing: projectMissing,
 		},
 		{
@@ -375,17 +359,6 @@ func (tour *RouteTour) ArchitectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
 	PutSource(t, tour.Handler, project, repo, "main")
-	return project, repo
-}
-
-func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
-	t.Helper()
-	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
-	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+project+"/spec-sources/"+repo,
-		map[string]any{"branch": "main"}, "alice")
-	if saved.Code != http.StatusOK {
-		t.Fatalf("save the spec source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
-	}
 	return project, repo
 }
 

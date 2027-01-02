@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch results --reads` and `--no-reads` are still refused, and the refusal now says why: the
+  list of Dispatch's own reads of CI has no new entries. It names the command that lists the results:
+  `dispatch results --project KEY --commit SHA`.
+time: 2027-01-02T04:20:00Z
+custom:
+    Issue: INFRA-10507

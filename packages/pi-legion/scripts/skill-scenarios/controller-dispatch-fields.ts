@@ -140,6 +140,7 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -682,6 +683,16 @@ const SCOPED_BODY = [
     fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
+    fields: exclusions(
+      [
+        "check_in_id fields.tasks.[].task",
+        "references to other records (the check-in the report answers and a task of the issue's plan)",
+      ],
+      ["due_at", "timestamps and cursors"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -773,10 +784,6 @@ const SCOPED_BODY = [
       "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
-  },
-  {
-    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
-    fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];
 

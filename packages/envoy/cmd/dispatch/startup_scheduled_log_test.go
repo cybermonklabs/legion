@@ -28,8 +28,8 @@ func TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld(t *testin
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('HELD', 'Held log', 'alice');
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ('HELD', 'acme/held', 'main', true, 77, '{"kind":"user","id":"alice"}');
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ('HELD', 'acme/held', 'main', 77, '{"kind":"user","id":"alice"}');
 	`); err != nil {
 		t.Fatalf("seed a source no answer of GitHub has reached: %v", err)
 	}
