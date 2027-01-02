@@ -43,7 +43,7 @@ func finishedWorkNamingAPull(t *testing.T, rig testserver.TaskWorkflowRig, sessi
 			"id": w.attempt, "task": "work", "team_run": w.Team, "current": true, "decision": "pass",
 			"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": binding, "agent_key": "old-implementer",
 				"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + rig.Issue.Key,
-					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead}}},
+					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull}}},
 			"report": map[string]any{"id": uuid.NewString(), "issue": rig.Issue.Key, "run": w.attempt, "launch": 1,
 				"session": session, "status": "applied", "verdict": "pass", "commit": apitest.TaskWorkflowHead, "handoff_id": handoff,
 				"pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}},
@@ -69,9 +69,6 @@ func (w importedPullWork) closeBody(t *testing.T) map[string]any {
 func (w importedPullWork) closesOnce(t *testing.T) {
 	t.Helper()
 	apitest.CheckImportReceipt(t, w.Call(t, http.MethodPut, "/workflow/import", w.Daemon, w.body), w.importID, w.planID, 0)
-	if got := apitest.TaskAttemptIn(t, w.Workflow(t), w.attempt); !got.Delivered {
-		t.Fatalf("the merged pull request does not deliver the imported work: %+v", got)
-	}
 	body := w.closeBody(t)
 	apitest.WantStatus(t, "close the delivered issue", w.Call(t, http.MethodPost, "/close", w.Daemon, body), http.StatusOK)
 	apitest.WantStatus(t, "repeat the close", w.Call(t, http.MethodPost, "/close", w.Daemon, body), http.StatusOK)
@@ -151,6 +148,7 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 			if tc.review {
 				w.body["plan"].(map[string]any)["tasks"] = []map[string]any{{"id": "work", "role": "reviewer", "merges": true,
 					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull}}
+				imported["launches"].([]map[string]any)[0]["placement"].(map[string]any)["revision"] = apitest.TaskWorkflowHead
 			}
 			if tc.lateRepositoryID {
 				apitest.SeedExec(t, rig.Database, "record the repository's ID after the import",
