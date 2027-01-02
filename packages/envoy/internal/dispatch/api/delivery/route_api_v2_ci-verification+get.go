@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getCIVerification,
 		Resource: "ci-verification", Kind: core.KindSingletonForAPI,
 		Query: ciVerificationQuery{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: ciVerificationResponse{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: checkkit.CIVerification{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},

@@ -205,6 +205,7 @@ func (rig *originRig) reads() []originRead {
 	}
 	reads := []originRead{
 		{path: "/api/v2/issues/" + rig.issue + "/tree?view=conversation", names: everyone},
+		{path: "/api/v2/issues/" + rig.issue + "?exclude=artifacts&include=collaborators", names: everyone},
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
@@ -708,8 +709,14 @@ func TestAThreadsFollowersKeepTheReaderOfTitles(t *testing.T) {
 			}
 			listed := testserver.ListRead(t, rig.Handler, followers, apitest.ListReadOptions{Login: login})
 			apitest.RequireTaken(t, login+" lists the followers "+when, listed, http.StatusOK)
-			if got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers; !slices.Contains(got, want) {
+			got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers
+			if titled && !slices.Contains(got, want) {
 				t.Errorf("%s: the list names %+v to %s, want %+v in it", when, got, login, want)
+			}
+			if !titled && slices.ContainsFunc(got, func(follower conversations.CommentThreadFollowerForTest) bool {
+				return follower.SessionID == agent.session
+			}) {
+				t.Errorf("%s: the list names %+v to %s, who may not see %s", when, got, login, agent.session)
 			}
 		}
 		apitest.RequireTaken(t, login+" ends the follow of an agent that writes nothing there "+when,

@@ -18,8 +18,9 @@ The route roster and the Envoy listener keep no past state.
 The reference graph combines present projections with tuple history, so it cannot supply past backlink counts or past block links at a cut.
 Imports replace the component rows, so those rows cannot supply a past component model.
 Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
-`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
-`issue_role_session_holders` keeps only the present sessions, so it cannot supply the holders of an issue's roles at a cut.
+`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request or pull requests at a cut, and the listener's CI record keeps only the present stamps of a head, so neither can supply their CI verification.
+`issue_role_session_holders` and `issue_role_holder_revisions` keep only the present holders of an issue's roles, so they cannot supply the holders of an issue's roles at a cut, and an issue's `collaborators` at a cut name its people and not its agents.
+A repeat of a refused close request replaces its record in `issue_close_requests`, so `close` at a cut leaves out the newest request.
 A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
@@ -32,6 +33,8 @@ The migration that filled approval-request documents appended no event, so an as
 An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
 The time at which the outbox settles an event does not show when each topic received it.
 Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
+The `send_*` columns of an attempt are dated by its own row: the key, the event and the number of tries from `send_queued_at` on, the first try from `send_first_tried_at` on, and the end, the last error and the receipt from `send_ended_at` on.
+No record dates each try, its holder, the time of the next one or the end of a kept copy, so a read at a cut gives the number of tries as it is now, and `send_holder`, `send_holder_epoch`, `send_next_try_at` and `send_ended_envelopes` as `null`.
 
 ## Tables read as they stand now
 
