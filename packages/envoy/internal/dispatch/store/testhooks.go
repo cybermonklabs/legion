@@ -245,9 +245,18 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 // StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
 // wait on p and let the writes go first, and how many wait at their place in the order.
 func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	return p.stepsWaitingFor(turnLock{owner: owner})
+}
+
+// StepsWaitingForLockForTest is StepsWaitingForOwnerForTest for an advisory lock that is no owner's.
+func (p *Pool) StepsWaitingForLockForTest(lock AdvisoryLock) (givingWay, placed int) {
+	return p.stepsWaitingFor(turnLock{advisory: lock})
+}
+
+func (p *Pool) stepsWaitingFor(lock turnLock) (givingWay, placed int) {
 	p.turns.mu.Lock()
 	defer p.turns.mu.Unlock()
-	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+	for _, turn := range p.turns.byLock[lock] {
 		switch {
 		case !turn.step || turn.state == turnWorking:
 		case turn.number == stepWithoutNumber:

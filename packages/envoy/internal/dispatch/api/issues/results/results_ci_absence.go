@@ -128,7 +128,7 @@ func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 	if err != nil {
 		return err
 	}
-	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: sha, Number: tested.PullRequests[0].Number}
+	head := delivery.NewestHead{Repo: tested.Repo, PullRepo: tested.PullRequests[0].RowRepo, HeadSHA: sha, Number: tested.PullRequests[0].Number}
 	answers, _ := checkkit.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
@@ -159,7 +159,7 @@ func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, c
 	if err != nil {
 		return err
 	}
-	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
+	head := delivery.NewestHead{Repo: tested.Repo, PullRepo: tested.PullRequests[0].RowRepo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
 	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
 	if problem != "" {
 		return refused(problem)

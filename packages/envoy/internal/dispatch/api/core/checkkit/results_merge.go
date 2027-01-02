@@ -662,7 +662,9 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 		}
 	}
 	c.mergesCompared = c.mergesCompared || len(candidates) > 1
-	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.Deps.Store.Pool, at.walked, candidates)
+	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.Deps.Store.Pool, at.walked, candidates, func(commit, merge string) bool {
+		return c.HoldAnswers[holdKeyOf(at.walked, commit, merge)].Answer == delivery.Holds
+	})
 	if err != nil {
 		slog.Warn("dispatch: read stored containment of branch merge candidates", append([]any{"repo", at.walked}, apirefusal.LogFields(err)...)...)
 		return delivery.MergedPullRequest{}, mergeUnknown
@@ -808,18 +810,31 @@ func (c *ComparisonReader) holds(ctx context.Context, repo, commit, merge string
 	return c.holdOf(ctx, repo, commit, merge).Answer
 }
 
+func holdKeyOf(repo, commit, merge string) [3]string {
+	return [3]string{strings.ToLower(repo), commit, merge}
+}
+
+func (c *ComparisonReader) holdStore(ctx context.Context) *delivery.StoreReads {
+	if c.storeReads == nil {
+		c.storeReads = delivery.NewStoreReads(ctx, c.server.Deps.ConflictWorker)
+	}
+	return c.storeReads
+}
+
 func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge string) core.HoldRead {
 	if commit == merge {
 		return core.HoldRead{Answer: delivery.Holds}
 	}
-	key := [3]string{strings.ToLower(repo), commit, merge}
+	key := holdKeyOf(repo, commit, merge)
 	if read, memoized := c.HoldAnswers[key]; memoized {
 		return read
 	}
-	if c.storeReads == nil {
-		c.storeReads = delivery.NewStoreReads(ctx, c.server.Deps.ConflictWorker)
+	fetched := c.holdFetches[key]
+	if fetched == nil {
+		fetched = delivery.ReadStoredHold(ctx, c.server.Deps.Store.Pool, c.holdStore(ctx), repo, commit, merge)
 	}
-	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.storeReads, repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
+	delete(c.holdFetches, key)
+	answer, err := fetched.Answer(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).ResultsNow(), c.ReadOnly)
 	read := core.HoldRead{Answer: answer, NoReader: errors.Is(err, githubapp.ErrNoAppKey)}
 	c.HoldAnswers[key] = read
 	return read

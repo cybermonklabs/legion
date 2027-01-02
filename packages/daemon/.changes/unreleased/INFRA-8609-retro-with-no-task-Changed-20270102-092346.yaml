@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A retro that no Dispatch task holds, such as the retro at the close of an issue whose run began
+  before its move to Dispatch's task workflow, tells an agent that gets its tasks by command to send
+  its rating of the plan and the reason to the architect's role with Envoy, and not to use
+  `dispatch report`. Before, it told the agent to report as the end of its task's text says, and
+  no report form ends that text.
+time: 2027-01-02T09:23:46Z
+custom:
+  Issue: INFRA-8609

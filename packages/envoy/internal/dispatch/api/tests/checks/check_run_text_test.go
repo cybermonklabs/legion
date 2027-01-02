@@ -154,6 +154,7 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 				apitest.WriteHead(t, rig.Database, repo, number, fmt.Sprintf("%040x", 5000+number), "open", hidden)
 			}},
 		{name: "a hidden number of the repository whose fork it is read through", title: fmt.Sprintf("Conflict with #%d", hiddenUpstream), forked: true, withheld: true},
+		{name: "a hidden number of the fork that the pull request is read through", title: fmt.Sprintf("Conflict with #%d", hiddenPull), forked: true, withheld: true},
 	}
 	storeCIJobMap(t, rig.Database, ciMapUnit, ciMapRace)
 	issues := make([]string, len(rows))
@@ -187,8 +188,8 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 		"with the row rules off": rig.Handler, "with the row rules on": testserver.RoutesOnRequests(t, rig.Database, rig.Served, routes...),
 	} {
 		for i, row := range rows {
-			for _, route := range routes {
-				path := strings.Replace(strings.TrimPrefix(route, "GET "), "{key}", issues[i], 1)
+			for _, route := range append(routes, routes[0]+"?at={head}", routes[1]+"?at={head}") {
+				path := strings.NewReplacer("GET ", "", "{key}", issues[i], "{head}", fmt.Sprintf("%040x", 100+i)).Replace(route)
 				for _, login := range []string{apitest.BrokerTestPerson, apitest.UnlistedPerson} {
 					answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
 					apitest.RequireTaken(t, login+" reads "+path, answer, http.StatusOK)

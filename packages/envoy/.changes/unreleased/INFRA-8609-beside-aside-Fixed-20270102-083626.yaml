@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An agent that Legion's launcher runs with Envoy's program beside it now takes a message with the delivery `aside`, as it takes one with `steer`: the message goes into the turn that runs, or starts a turn.
+  Before, the program listed only `steer`, so Envoy refused each aside to such an agent, also the notes that Dispatch sends of a task, such as a new finding for a CI fix.
+time: 2027-01-02T08:36:26Z
+custom:
+  Issue: INFRA-8609-beside-aside

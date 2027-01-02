@@ -60,7 +60,11 @@ func (s *Server) withholdCheckRunTexts(ctx context.Context, checks []displaymode
 }
 
 func checkRunTextsWithheld(ctx context.Context, q store.Queryer, said []saidRun) ([]bool, error) {
-	tested, err := readCheckRunCommits(ctx, q, said)
+	commits := make([]testedCommit, len(said))
+	for i, text := range said {
+		commits[i] = testedCommit{repo: *text.result.CommitRepo, sha: text.result.CommitSHA}
+	}
+	tested, err := readCheckRunCommits(ctx, q, commits)
 	if err != nil {
 		return nil, err
 	}
@@ -93,37 +97,40 @@ func checkRunTextsWithheld(ctx context.Context, q store.Queryer, said []saidRun)
 	withheld := make([]bool, len(said))
 	for i, name := range named {
 		own, stored := sights[name.own]
-		withheld[i] = tested[i] || !stored || own.Hidden ||
+		withheld[i] = tested[commits[i]] || !stored || own.Hidden ||
 			slices.ContainsFunc(name.pulls, func(pull delivery.PullRequestKey) bool { return sights[pull].Hidden }) ||
 			slices.ContainsFunc(name.keys, func(key string) bool { return !seen[key] })
 	}
 	return withheld, nil
 }
 
-func readCheckRunCommits(ctx context.Context, q store.Queryer, said []saidRun) ([]bool, error) {
+type testedCommit struct{ repo, sha string }
+
+func readCheckRunCommits(ctx context.Context, q store.Queryer, commits []testedCommit) (map[testedCommit]bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	repos, commits := make([]string, len(said)), make([]string, len(said))
-	for i, text := range said {
-		repos[i], commits[i] = *text.result.CommitRepo, text.result.CommitSHA
+	repos, shas := make([]string, len(commits)), make([]string, len(commits))
+	for i, commit := range commits {
+		repos[i], shas[i] = commit.repo, commit.sha
 	}
 	rows, err := q.Query(ctx, `
-		select coalesce(runs.grouped, false)
+		select asked.repo, asked.commit, coalesce(runs.grouped, false)
 				or exists (select 1 from merge_window_merge_groups held where held.repo in (asked.repo, lower(asked.repo)) and held.head_sha = asked.commit),
 			coalesce(runs.branches, '{}')
-		from unnest($1::text[], $2::text[]) with ordinality asked(repo, commit, place) cross join lateral (
+		from (select distinct * from unnest($1::text[], $2::text[]) named(repo, commit)) asked cross join lateral (
 			select bool_or(run.event = 'merge_group') as grouped, array_agg(distinct run.head_branch) as branches
 			from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit
-		) runs order by asked.place`, repos, commits)
+		) runs`, repos, shas)
 	if err != nil {
 		return nil, fmt.Errorf("read what the commits of check runs are: %w", err)
 	}
 	var (
-		tested   []bool
+		tested   = map[testedCommit]bool{}
+		commit   testedCommit
 		group    bool
 		branches []string
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&group, &branches}, func() error {
-		tested = append(tested, group || slices.ContainsFunc(branches, conflicts.IsStagingRef))
+	if _, err := pgx.ForEachRow(rows, []any{&commit.repo, &commit.sha, &group, &branches}, func() error {
+		tested[commit] = group || slices.ContainsFunc(branches, conflicts.IsStagingRef)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read what the commits of check runs are: %w", err)

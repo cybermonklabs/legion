@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's sessions, lent connections and background keys take their advisory locks through the registry's rows (`store/advisorystore`): the migration key, the ClickHouse migration key, the shared key of a migration run, the workflow task attempt keys fill, the try of a person's machine-login approvals, the recipients catch-up try, a session's first use, the session owners of a lost project and a GitHub installation's GraphQL slot. Every key, mode and scope is the one the running release takes, so both releases still exclude each other.
+time: 2027-01-02T05:40:00Z
+custom:
+  Issue: INFRA-7303

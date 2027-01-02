@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A listener that signs in for every project hears the role service's answer to `successors`, under the
+  reply prefix of its other calls, and the listener beside Dispatch may ask too. An edge listener no
+  longer holds the call, and gets no answer to one: a chain names sessions of projects that it does not
+  serve. The service must run this version before a listener asks: an older one gives no answer.
+time: 2026-12-31T21:30:00Z
+custom:
+  Issue: INFRA-8537
