@@ -7,26 +7,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type buildOptions struct {
-	limits               delivery.IntakeLimits
-	grace                time.Duration
-	githubRateFirstAfter time.Duration
-	holds                testHolds
+	grace time.Duration
+	holds testHolds
 }
 
 func mustBuildSettings() buildOptions {
 	build := buildOptions{grace: stopGrace}
-	if err := build.readTestSettings(); err != nil {
-		slog.Error("dispatch: read the build's settings", "error", err)
-		os.Exit(1)
-	}
+	build.applyTestSettings()
 	return build
 }
-
-const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
 
 func main() {
 	setDefaultLogger(os.Stderr)
@@ -69,7 +61,7 @@ func (state *startupState) exit(code int) {
 	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
 		receipts.Close()
 	}
-	state.closeLogLines()
+	state.stopping.wait("log lines", state.closeLogLines)
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -82,14 +74,14 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 }
 
 func runDispatch(startup *startupState) {
-	defer startup.startLogLines()()
+	defer startup.stopping.end()
+	defer startup.stopping.wait("log lines", startup.startLogLines())
 	defer startup.holds.stopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
-	defer startup.startAccessLines()()
-	closeStream, closeNATS := startup.connectMessageBus()
-	defer closeNATS()
-	defer closeStream()
+	defer startup.stopping.wait("access lines", startup.startAccessLines())
+	closeNATS := startup.connectMessageBus()
+	defer startup.stopping.wait("NATS connections", closeNATS)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -108,16 +100,18 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closeTogether(closePrivateProjects, startup.closeRooms)
+	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
+		closeTogether(closePrivateProjects, startup.closeRooms)
+	})
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		stopGitHubLoops()
-		startup.stopGitHubRate()
+		startup.stopping.wait(jobs[jobCIReconcile].name+", "+jobs[jobCIVerify].name, stopGitHubLoops)
+		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
 	}()
-	waitIntakes := startup.startDelivery()
+	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, waitIntakes)
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

@@ -62,6 +62,10 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 const AgentTopicPrefix = "notifications.agent."
 const RoleTopicPrefix = "notifications.role."
 
+// ShortTopicNamespaces are the first words of a topic that an agent may name without "notifications.".
+// Generated from SHORT_TOPIC_NAMESPACES in packages/contracts.
+var ShortTopicNamespaces = []string{"github", "dispatch", "agent", "role", "team", "slack", "legion", "ghostwispr", "whatsapp", "envoy"}
+
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
@@ -98,12 +102,14 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
-// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
-// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
-// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
-// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
-// the message may have been stored, so the listener and the client cannot word it apart.
+// /v1/messages/publish answer for a message the listener never published: one the bus refused
+// before it sent anything, because the deployed stream does not capture a topic this build stores
+// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
+// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
+// the same message may be sent again: after a refused topic once the stream captures it, after a
+// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
+// been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -166,6 +172,11 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = "the delivery failed"
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -221,18 +232,23 @@ const ProjectKeyRule = "an uppercase letter, then 1 to 9 uppercase letters or di
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 
-// SearchKindDepth is how many of its best matches each kind of content lists before
-// GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
-// returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
-// `dispatch search` command's account of it cannot drift apart.
+// SearchKindDepth is how many of its best matches each kind of content puts into a list of
+// GET /api/v1/search that is cut by kind; a match that no list holds counts in the total and no
+// offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
+
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the `dispatch search` command's help names are one number.
+const SearchRankedWordsMax = 150
 
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap. A count that runs out of the search's time also sets total_capped, and total is
+// then the reachable hits. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the `dispatch search` command's account of it cannot drift apart.
 const SearchTotalCap = 1000
 
@@ -315,18 +331,21 @@ const GoingEventEnd = "end"
 const GoingEventError = "error"
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
-// the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, and the run ended with no model call waiting on its reply,
-// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
-// model service answered that agentloop did not or could not wait out, left the call no time.
+// the deployment has no text model configured, the model service refused or failed, the run's own
+// search or a read of the items it found failed, a post the run was given was deleted after it, and
+// the run ended with no model call waiting on its reply, Dispatch too busy to finish its answer: its
+// window ended so, or the quota's pacer, or a 429 the model service answered that agentloop did not
+// or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SEARCH_FAILED,
+// GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
+const GoingErrorSearchFailed = "SEARCH_FAILED"
 const GoingErrorServerBusy = "SERVER_BUSY"
 const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
@@ -458,7 +477,7 @@ const IssueTitleMax = 1000
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = 300
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
@@ -510,6 +529,8 @@ var DispatchEventTypes = []string{
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",
+	"check_in.changed",
+	"check_in.reminded",
 	"child.added",
 	"child.removed",
 	"child.status",
@@ -536,6 +557,7 @@ var DispatchEventTypes = []string{
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
+	"issue.role_failed",
 	"issue.role_holders_changed",
 	"issue.stopped",
 	"issue.updated",
@@ -581,6 +603,11 @@ var DispatchEventTypes = []string{
 	"workflow.wait.acknowledged",
 	"workflow.wait.declared",
 }
+
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
@@ -809,8 +836,10 @@ const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 // It does not send that refusal for a deletion, a child count or order rule, an update that only
 // waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
 // part closes no page. No server sends the other reasons yet.
-// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
-// Dispatch cannot serve for now. No server sends that code yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser whose
+// document does not fit within the process's memory limit for open documents for now, and one past
+// the process's cap on document connections, whose document may be open. Either close comes before
+// any other frame. The browser is to connect again by itself.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -853,16 +882,29 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
-// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
-// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
-// reconnect is admitted again and reads the document the store holds.
+// on it is out, one that they alone held read-only once they admit its page, an open document
+// socket whose upgrade's Identity-Aware Proxy assertion has expired, every document socket of a
+// room whose store failed, or did not hold within the delivery limit, an edit the socket was to
+// receive, and an earlier page's socket whose document was deleted since its admission. The
+// Hocuspocus provider reconnects on the code, and the reconnect is admitted again and reads the
+// document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
 const DocumentAdmissionRevokedCloseCode = 4412
 const DocumentAdmissionRevokedCloseReason = "DOC_ADMISSION_REVOKED"
+
+// UncountedImageAttributes are the attributes of an image that schema_creatable leaves out
+// (pmdoc.SchemaCreatable), although a build creates them: the link around a picture and its title.
+// An editor built before them drops them from its copy of a document and takes no text with them,
+// so it is judged by the document: it is read-only where one held a linked picture when its page
+// connected, and writes everywhere else. This is an exception for these two. The number guards
+// every other element, and an attribute whose loss costs text does not belong here. Generated from
+// UNCOUNTED_IMAGE_ATTRIBUTES in packages/contracts, so each server and each page count alike.
+var UncountedImageAttributes = []string{
+	"link",
+	"linkTitle",
+}
 
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
@@ -888,6 +930,21 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = "Dispatch-Web-Browser"
+const DispatchWebTabHeader = "Dispatch-Web-Tab"
+const DispatchWebReadHeader = "Dispatch-Web-Read"
+const SocketWebBrowserParam = "web_browser"
+const SocketWebTabParam = "web_tab"
+
+var DispatchWebReads = []string{"initial", "interactive", "background", "write"}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:
@@ -971,6 +1028,11 @@ var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
 
 const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
 
+// UserTurnAcceptLongest is the longest a session waits for the accept of a post before the post
+// arrives as a card: the listener tries that long to record a first handling, and Dispatch waits
+// for the record no longer. Generated from USER_TURN_ACCEPT_TIMEOUT_MS in packages/contracts.
+const UserTurnAcceptLongest = 18750 * time.Millisecond
+
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the
@@ -978,6 +1040,14 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
+	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
+	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
+)
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
@@ -1096,10 +1166,11 @@ const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond
 const ListenerCallAttempts = 2
 
-// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
-// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
-// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
-// tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
+// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
+// which published nothing and opens with MessageNotSentPrefix. Generated from
+// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
+// words the listener writes and the words a client tells that answer by cannot drift apart.
 const BusUnansweredPrefix = "envoy: the message bus did not answer"
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login
@@ -1270,10 +1341,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return "notifications.legion." + token + ".mergebot.run." + event
 }
@@ -1296,7 +1366,7 @@ func GithubSubject(owner string, repo string, kind string) string {
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
@@ -1314,16 +1384,22 @@ func SlackSubject(team string, channel string, kind string) string {
 	return "notifications.slack." + team + "." + channel + "." + kind
 }
 
-// SanitizeSubjectSegment makes a value one NATS subject segment: a dot, which a subject splits on,
-// and whitespace and the wildcards * and >, which a published subject may not hold, each become an
-// underscore. A slash is kept. Generated from SUBJECT_SEGMENT_REPLACED in packages/contracts, which
-// `sanitizeSubjectSegment` reads too, so what the listener publishes and what a consumer expects
-// cannot drift apart.
+// SanitizeSubjectSegment makes a value one NATS subject segment: each character that
+// native.ValidSubjectToken refuses, a dot, the wildcards * and >, white space and control
+// characters, becomes an underscore, and so does each run of bytes that are not UTF-8. A slash is
+// kept, and an empty value stays empty. Generated from SUBJECT_SEGMENT_REPLACED in
+// packages/contracts, which `sanitizeSubjectSegment` reads too, so what the listener publishes and
+// what a consumer expects cannot drift apart.
 func SanitizeSubjectSegment(value string) string {
-	return subjectSegmentSanitizer.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(value, "_"))
 }
 
-var subjectSegmentSanitizer = strings.NewReplacer(".", "_", " ", "_", "\t", "_", "\r", "_", "\n", "_", "*", "_", ">", "_")
+const subjectSegmentReplaced = ".*>\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f \u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
 func SlackThreadSubject(team, channel, threadTs, kind string) string {
 	return "notifications.slack." + team + "." + channel + ".thread." + SanitizeSubjectSegment(threadTs) + "." + kind

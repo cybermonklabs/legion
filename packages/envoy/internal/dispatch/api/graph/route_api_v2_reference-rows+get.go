@@ -5,19 +5,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-rows", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightFilteredForAPI,
-		Read:  core.ReadNoHistoryNoted("Writes nothing itself. For a caller that sent Dispatch-Trees: 1, the document of each excerpt of the page that is cut from a document's block and calls a footnote, where that document is one of the first 16 such documents of the issue's whole list, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
+		Method: http.MethodGet, Pattern: "/reference-rows", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightFiltered,
+		Read:  core.ReadNoHistoryNoted("Writes nothing itself. For a caller that sent Dispatch-Trees: 1, the document of each excerpt of the page that is cut from a document's block and calls a footnote, where that document is one of the first 16 such documents of the issue's whole list, is read through the document service, whose cold read may queue a compaction (DocsCompactionNote)."),
 		Description: "One page of an issue's Referenced by list as one surface of the dashboard draws it. to=dispatch://<KEY> names " +
 			"the issue, and any other target is 400 INVALID_REFERENCE; surface=header lists every edge the page draws and " +
 			"surface=details also leaves out each edge whose citing item (its node, or the ask, comment or message a block of one " +
 			"belongs to) is an ask, a comment or a message of the issue itself; kind=<kind>,<kind>... names the edge kinds and " +
 			"node_kind=<kind>,<kind>... the citing node kinds the page draws, each required (400 INVALID_QUERY), and a member " +
-			"named again counts once; a member that is no edge kind GET /api/v1/references reads, or no node kind the graph " +
+			"named again counts once; kind takes either name of an edge that has two, as GET /api/v2/references does, and the " +
+			"row holds the name asked for; a member that is no edge kind GET /api/v1/references reads, or no node kind the graph " +
 			"resolves, names no row, and an edge of any other kind is no row. The list is the edges of " +
 			"GET /api/v1/references?to=<the issue> the surface draws, less " +
 			"each edge whose source belongs to a project or a conversation the caller may not read, or that is a person, a " +
@@ -33,11 +35,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whether the list holds a row after the page. 404 NOT_FOUND for an issue that does not exist, the caller may " +
 			"not see, or of a project the caller may not read.",
 		Handler:  (&Server{Server: s}).listReferenceRowsV2,
-		Resource: "reference-rows", Kind: core.KindCollectionForAPI,
+		Resource: "reference-rows", Kind: routing.KindCollection,
 		Query: referencedByRowsV2Query{},
 		List:  referencedByRowsList,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencedByRowsV2{}},
-		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ActingSessionMismatchRefusal,
-			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}),
+		Refusals: core.ListRefusals(referenceInvalidRefusal, referencedByIncompleteRefusal, core.ActingSessionMismatchRefusal,
+			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}, core.DocumentServiceDownRefusal),
 	}
 })

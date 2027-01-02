@@ -14,19 +14,22 @@ import {
   createMessage,
   createProject,
   devSignInPath,
+  editArtifact,
+  getArtifact,
   getAsk,
   getIssue,
   getIssueEvents,
   getMyState,
-  patchIssue,
+  latestVersion,
   requestApproval,
   slowWrites,
   userHeaders,
   withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
-import { expectStillOnBody, scrollOffsets } from "./frames";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { openWithRefusedMoves, seedRefusedMoves } from "./foot-floats";
+import { expectStillOnBody, paintedBox, scrollOffsets } from "./frames";
+import { askControls, inboxPane, selectRow } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -43,10 +46,14 @@ import {
 } from "./keyed-writes";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
+
+const AFTER_A_NEW_VERSION_MS = 1_100;
 
 test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({
   browser,
@@ -237,18 +244,18 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
 
     await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(
-        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
-      )
-    );
+    const expiredStatus = `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`;
+    await runClockUntil(page, expect(indicator).toContainText(expiredStatus));
 
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
+    await indicator.getByText(expiredStatus, { exact: true }).click();
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(attempts).toHaveLength(spent);
     await page.clock.runFor(60_000);
     expect(attempts).toHaveLength(spent);
     expect((await getIssue(issue.key)).status).toBe(before);
@@ -465,6 +472,216 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     await alice.close();
   }
 });
+
+for (const way of ["its Retry", "a reload"] as const) {
+  // SLOW(>=2s): an issue page load with its document, a second one in the reload's row, and between them a real edit of the document, which Dispatch must have saved before the review goes again.
+  test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and says so until a later review is recorded`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "KW", name: "Keyed writes" });
+    const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A new version" });
+    const spec = issue.primary_artifact_id;
+    await requestApproval(spec, {}, agent);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      page.on("dialog", (dialog) => void dialog.accept());
+      const network = await outage(page, `**/api/v1/artifacts/${spec}/**reviews`, "POST");
+      await page.clock.install();
+      await page.goto(`/issues/${issue.key}`);
+      const title = page.getByTestId("issue-header");
+      const approve = title.getByRole("button", { exact: true, name: "Approve" });
+      await approve.click();
+      await expect(pendingWrites(page)).toBeVisible();
+      if (way === "its Retry") {
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await stopTrying(page, "Approval on spec.md").click();
+        await expect(title).toContainText("Dispatch has not confirmed your review");
+      }
+
+      await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+      await expect.poll(() => latestVersion(spec)).toBe(2);
+      const refused = page.waitForResponse(
+        (response) => response.request().method() === "POST" && response.url().endsWith("/reviews")
+      );
+      if (way === "its Retry") {
+        network.end();
+        await title.getByRole("button", { exact: true, name: "Retry" }).click();
+      } else {
+        await page.reload();
+        network.end();
+      }
+      const answer = await refused;
+      const reread = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+      );
+      expect(answer.url()).toContain(`/artifacts/${spec}/versions/1/reviews`);
+      expect(answer.status()).toBe(409);
+      await expect(title.getByRole("alert")).toHaveText(
+        "Nothing was recorded, because a newer version of spec.md was saved. Read it, then review again."
+      );
+      await expect(pendingWrites(page)).toContainText(
+        "Not saved because a newer version of the document was saved: Approval on spec.md"
+      );
+      expect((await getArtifact(spec)).approval).toMatchObject({
+        latest_version: 2,
+        state: "awaiting",
+      });
+
+      await (await reread).finished();
+      await approve.click();
+      await expect
+        .poll(async () => (await getArtifact(spec)).approval)
+        .toMatchObject({ state: "approved", version: 2 });
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(title.getByRole("alert")).toHaveCount(0);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+const REVIEW_REASON = "Name the rollback step.";
+
+// SLOW(>=2s): an Inbox load with its card and its document, and a second load, after which the kept Approve is sent again and waits out its deadline.
+test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons under it each take a press of 44 px that meets no other", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A kept Approve" });
+  const spec = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await outage(page, `**/api/v1/asks/${ask.id}/answer`, "POST");
+    await page.clock.install();
+    await page.goto("/");
+    const card = await askControls(page, ask.id);
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.reload();
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.clock.fastForward(SEND_DEADLINE_MS);
+    await stopTrying(page, "Approval of spec.md").click();
+
+    const discard = card.getByRole("button", { exact: true, name: "Discard" });
+    const changes = card.getByRole("button", { exact: true, name: "Request changes" });
+    await expect(discard).toBeVisible();
+    const [above, under] = await Promise.all([paintedBox(discard), paintedBox(changes)]);
+    expect(
+      (under?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0)),
+      "the space from Discard down to Request changes"
+    ).toBeGreaterThanOrEqual(16);
+    await expectClearPresses(discard.or(changes), "under an unconfirmed Approve");
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const { label, press, recorded, refusal, stopped } of [
+  {
+    label: "Approval of spec.md",
+    press: "Approve",
+    recorded: "approved",
+    refusal: "Nothing was approved: a document of this request changed after it was drawn here.",
+    stopped: "Dispatch has not confirmed your approval",
+  },
+  {
+    label: "Answer to",
+    press: "Send request for changes",
+    recorded: "changes_requested",
+    refusal: "Your answer was not saved, because the question changed.",
+    stopped: "Dispatch has not confirmed your answer",
+  },
+] as const) {
+  for (const way of ["its Retry", "a reload"] as const) {
+    // SLOW(>=2s): an Inbox load with its card, a second one in the reload's row, and between them a real edit of the document, which Dispatch must have saved before the answer goes again.
+    test(`${press} on the Inbox card that never reached Dispatch, sent again by ${way} once a newer version was saved, records nothing for the old version`, async ({
+      browser,
+    }) => {
+      await createProject({ key: "KW", name: "Keyed writes" });
+      const issue = await createIssue({
+        project: "KW",
+        spec: "The plan.\n",
+        title: "A new version",
+      });
+      const spec = issue.primary_artifact_id;
+      const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        page.on("dialog", (dialog) => void dialog.accept());
+        await page.setViewportSize({ height: 900, width: 1440 });
+        const path = `/api/v1/asks/${ask.id}/answer`;
+        const network = await outage(page, `**${path}`, "POST");
+        await page.clock.install();
+        await page.goto("/");
+        const card = await askControls(page, ask.id);
+        await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+        if (press !== "Approve") {
+          await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+          await card
+            .getByRole("textbox", { exact: true, name: "Reason (required)" })
+            .fill(REVIEW_REASON);
+        }
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect(pendingWrites(page)).toBeVisible();
+        if (way === "its Retry") {
+          await page.clock.fastForward(SEND_DEADLINE_MS);
+          await stopTrying(page, label).click();
+          await expect(card).toContainText(stopped);
+        }
+
+        await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+        await expect
+          .poll(async () =>
+            (await getAsk(ask.id)).ask.approval?.documents?.map(({ version }) => version)
+          )
+          .toEqual([2]);
+        const refused = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" && new URL(response.url()).pathname === path
+        );
+        if (way === "its Retry") {
+          network.end();
+          await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+          await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
+          await card.getByRole("button", { exact: true, name: "Retry" }).click();
+        } else {
+          await page.reload();
+          network.end();
+        }
+        const answer = await refused;
+        expect(answer.status()).toBe(409);
+        expect(await answer.json()).toMatchObject({ code: "ASK_EDITED" });
+        if (way === "its Retry") await expect(card).toContainText(refusal);
+        else await expect(pendingWrites(page)).toContainText(`Not saved: ${label}`);
+        await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+        expect((await getArtifact(spec)).approval).toMatchObject({
+          latest_version: 2,
+          state: "awaiting",
+        });
+        expect((await getAsk(ask.id)).ask.state).toBe("open");
+
+        await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect
+          .poll(async () => (await getArtifact(spec)).approval)
+          .toMatchObject({ state: recorded, version: 2 });
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+}
 
 async function twoAsks(
   kind: "answer" | "approval"
@@ -992,7 +1209,7 @@ test("a sign-out confirmed with a write queued behind a held one sends nothing a
     const [signingOut] = tabs;
     if (signingOut === undefined) throw new Error("no tab was opened");
     await signingOut.bringToFront();
-    await signingOut.getByRole("button", { name: "Sign out" }).click();
+    await (await openSignOut(signingOut)).click();
     await expect(signingOut.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(confirmedAt).toEqual(expect.any(Number));
     for (const page of tabs) {
@@ -1054,7 +1271,7 @@ for (const landed of [false, true]) {
       await pickFromList(headerStatus(holding), "Backlog");
       await expect(pendingWrites(holding).getByRole("status")).toHaveText("Saving 1 change…");
       await signingOut.bringToFront();
-      await signingOut.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(signingOut)).click();
       await sent.promise;
       await expect(pendingWrites(holding)).toContainText("Waiting for a sign-out in another tab");
       if (landed) {
@@ -1265,41 +1482,22 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     await alice.close();
   }
 });
-// SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
+// SLOW(>=2s): eight Start next writes refused one at a time so that Pending changes overflows its list, then a walk over every Tab stop.
 test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
-  await createProject({ key: "KW", name: "Keyed writes" });
-  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const children = await Promise.all(
-    Array.from({ length: 8 }, (_unused, index) =>
-      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
-    )
-  );
+  const moves = await seedRefusedMoves(8);
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 1280 });
-    await page.route("**/api/v1/issues/KW-*", async (route) => {
-      if (route.request().method() === "PATCH") {
-        await route.fulfill({ json: { error: "Move refused" }, status: 403 });
-      } else {
-        await route.fallback();
-      }
-    });
-    await page.goto("/projects/KW/issues");
-    for (const child of children) {
-      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
-    }
-    await page
-      .getByRole("toolbar")
-      .getByRole("button", { name: "Take out of epic" })
-      .click({ timeout: 5_000 });
+    await openWithRefusedMoves(
+      page,
+      moves.map(({ key }) => key),
+      "/"
+    );
     const indicator = pendingWrites(page);
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
-      children.length
+      moves.length
     );
-
-    await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
     const listBox = indicator.locator(".overflow-y-auto");
     await expect(listBox, "the pending changes list box is not drawn").toBeVisible();

@@ -1,6 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { render, renderHook, waitFor } from "@testing-library/react";
-import { createElement } from "react";
 import type {
   Artifact,
   ArtifactBlock,
@@ -23,7 +21,9 @@ import type {
   MessageRead,
   ReferenceTarget,
   RequirementCoverage,
-} from "../../api/types";
+} from "@legion/contracts";
+import { render, renderHook, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2803,6 +2803,32 @@ test("a plan task that names no requirement and no declaration draws the gap", (
   expect(nodeOf(root, blockNodeId("plan-md", "t2"))?.gaps).toEqual(["nobody_asked"]);
   expect(nodeOf(root, blockNodeId("plan-md", "t3"))?.gaps).toEqual([]);
   expect(nodeOf(root, blockNodeId(VERIFICATION, "c1"))?.gaps).toEqual([]);
+});
+
+test("a plan task that also serves a requirement of the conversation tree keeps its requirement block and draws no gap", () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const plan = artifact("artifact-plan", "plan-md", "plan.md");
+  const root = buildIssueTree({
+    coverage: coverage([requirement("r1", "The first.")]),
+    documents: [
+      { artifactId: spec.id, blocks: [block("r1", "requirement")] },
+      {
+        artifactId: plan.id,
+        blocks: [
+          block("t1", "plan_task", { serves: `dispatch://${KEY}/spec#b-r1 ${node}` }),
+          block("t2", "plan_task", { serves: node }),
+        ],
+      },
+    ],
+    issue: issueDetails([spec, plan]),
+  });
+
+  expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.gaps).toEqual([]);
+  expect(placementsOf(root, blockNodeId("plan-md", "t1")).map((one) => one.parent)).toEqual([
+    blockNodeId(SPEC, "r1"),
+  ]);
+  expect(nodeOf(root, blockNodeId("plan-md", "t2"))?.gaps).toEqual([]);
 });
 
 test("a check whose citation names no requirement draws the gap, and keeps its place", () => {

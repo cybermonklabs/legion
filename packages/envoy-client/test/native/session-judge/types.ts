@@ -44,6 +44,7 @@ export type SessionItem =
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
+export type MailRequest = Extract<SessionRequest, { verb: "mail" }>["request"];
 
 export interface TopicChange {
   readonly id: string;
@@ -79,7 +80,7 @@ export const isAt = (one: ListAt | undefined, other: ListAt | undefined): boolea
   one.write === other.write;
 
 export interface ProjectWord {
-  readonly kind: "project-back" | "mail-may-be-missing";
+  readonly kind: "project-lost" | "project-back" | "mail-may-be-missing";
   readonly project?: string;
   readonly since?: number;
   readonly until?: number;

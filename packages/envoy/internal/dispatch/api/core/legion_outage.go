@@ -22,17 +22,6 @@ type LegionOutageInput struct {
 	LastError string `json:"last_error"`
 }
 
-type LegionOutageRecord struct {
-	Project string `json:"project"`
-	Item    int64  `json:"item"`
-	Issue   string `json:"issue"`
-	Ended   bool   `json:"ended"`
-}
-
-type OutageRecovery struct {
-	Answer LegionOutageRecord `json:"answer"`
-}
-
 func ReadOutageItem(ctx context.Context, q Queryer, project string, item int64) (issue string, ended, found bool, err error) {
 	err = q.QueryRow(ctx, `select dispatch_issue, ended from core_outage_items where project = $1 and item = $2`, project, item).Scan(&issue, &ended)
 	if errors.Is(err, pgx.ErrNoRows) {

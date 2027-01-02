@@ -8,9 +8,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
-// once (a CI test leg can run cmd/dispatch's dispatch_basebuild_test and dispatch_twobuild_*
-// targets, each a binary of its own outside the sandbox, on the job's one Postgres), and their
-// connections take none of these process slots. A process counts from its start until it exits,
+// once (a CI test leg can run several of cmd/dispatch's dispatch_twobuild_* targets, each a binary
+// of its own outside the sandbox, on the job's one Postgres), and their connections take none of
+// these process slots. A process counts from its start until it exits,
 // which is what it holds connections for.
 // Every start takes one of this many slots first (dispatchSlots,
 // cmd/dispatch/process_slots_test.go, says how), and a test that asks for more at once is refused
@@ -67,5 +67,5 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget, and the
 // pod's legion-testpg allows it plus the superuser reserve, so PoolBudget does not scale down its
-// pools there.
+// pools there. A pod's legion-testpg allows 1183 connections, and CI's Postgres allows 1255.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom

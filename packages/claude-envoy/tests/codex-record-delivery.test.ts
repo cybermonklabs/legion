@@ -403,7 +403,7 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer", () => sent.answers().includes("done"))
-  expect(run.waiting()).toBe(2)
+  expect(run.waiting()).toBe(0)
 
   await run.kill()
   await run.start(journal)
@@ -530,7 +530,7 @@ handles.sync = async function () {
   await run.end()
 })
 
-test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {
+test("an outage during a turn leaves no notice in the hook, and only the message behind it is recorded", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
@@ -538,11 +538,10 @@ test("the lines of an outage during a turn go to the hook with the message behin
   await run.outage()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
-  await run.until("the message to wait behind the lines", () => run.waiting() === 3)
+  await run.until("the message to wait for the hook", () => run.waiting() === 1)
   const context = await run.postToolUse()
-  expect(context).toMatch(
-    /notice: Envoy inbound unavailable[\s\S]*notice: Envoy inbound restored[\s\S]*Ship it\.$/,
-  )
+  expect(context).toMatch(/Ship it\.$/)
+  expect(context).not.toMatch(/Envoy inbound unavailable/)
   journal.append(hookContextRow(context))
   await run.until("the message's answer", () => sent.answers().includes("done"))
 
@@ -704,6 +703,7 @@ test("a managed worker's message comes back uncounted while Dispatch refuses its
     expect(sent.answers()).toContain("refused:other")
   }
   expect(run.waiting()).toBe(0)
+  expect(run.timesLogged("went back to the listener")).toBe(1)
 
   run.dispatch.refusesTakes = undefined
   const sent = run.send({ ...asked, delivered: 5 })
@@ -1176,4 +1176,40 @@ test("a person's message whose accept is under way when an outage begins is queu
     sent.answers().includes("done"),
   )
   expect(run.queuedRuns()).toBe(1)
+})
+
+test("the count of held messages that Dispatch reads names an accepted message after it waited 10 s for the records, and is 0 once they answer", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.until("the start's report", () => run.heldReports.length > 0)
+  const accepting = run.holdStep("accept")
+  const sent = run.send(run.person(FIRST_SEND, "Ship it."))
+  const accept = await accepting
+  const outage = run.recordOutage()
+  outage.begin()
+  await accept.answer()
+  const heldFrom = Date.now()
+  await run.until("the report of the held message", () =>
+    run.heldReports.some(({ count }) => count === 1),
+  )
+  const answeredAt = Date.now()
+  outage.end()
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer once its record is written", () =>
+    sent.answers().includes("done"),
+  )
+  await run.until("the report that nothing is held", () => run.heldReports.at(-1)?.count === 0)
+  expect(run.heldReports.map(({ count, reason }) => ({ count, reason }))).toEqual([
+    { count: 0, reason: undefined },
+    { count: 1, reason: "record_unsaved" },
+    { count: 0, reason: undefined },
+  ])
+  const [, held, free] = run.heldReports
+  expect(held?.at).toBeGreaterThanOrEqual(heldFrom + 10_000)
+  expect(free?.at).toBeGreaterThanOrEqual(answeredAt)
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
 })

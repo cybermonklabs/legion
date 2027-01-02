@@ -11,7 +11,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/github",
         "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/searchcorpus",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

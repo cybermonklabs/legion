@@ -1,7 +1,11 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import {
+  MOVED_BTW_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -663,6 +667,80 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.shown("Which branch is this?")).toHaveLength(1);
     })
+  );
+
+  test(
+    "a side question whose session the person leaves during its save is refused, and asks no conversation",
+    inRow(async () => {
+      let asked = 0;
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("side-question-left", journal, {
+        runEphemeralTurn: async () => {
+          asked += 1;
+          return { replyText: "main" };
+        },
+      });
+      journal.hold((row) => names(row, '"kind":"hand-over"'));
+      host.relay(1, personMail({ mode: "btw", body: "Which branch is this?" }));
+      await until(
+        "the hand-over to wait for its save",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      await host.switchTo(new ConfirmedJournal([], "ses_next"), "new");
+      await until(
+        "the person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      await settle();
+      expect(host.dispatch.replies.map(({ body }) => body.error)).toEqual([MOVED_BTW_REFUSAL]);
+      expect(asked).toBe(0);
+      expect(host.shown("Which branch is this?")).toEqual([]);
+    })
+  );
+
+  test.each([
+    ["before its hand-over was saved", { asked: 0, isMarked: false }],
+    ["between its hand-over and its answer", { asked: 1, isMarked: true }],
+  ] as const)(
+    "a side question cut off %s is one card at the next start, and is not asked again",
+    async (_, once) =>
+      await inRow(async () => {
+        const words = "Which branch is this?";
+        const raw = personMail({ mode: "btw", body: words });
+        const bootCounted = async (label: string, journal: ConfirmedJournal) => {
+          let asked = 0;
+          const host = await bootRecordedHost(label, journal, {
+            runEphemeralTurn: () => {
+              asked += 1;
+              return new Promise<never>(() => undefined);
+            },
+          });
+          return { host, asked: () => asked };
+        };
+        const journal = new ConfirmedJournal();
+        const label = `side-question-cut-off-${once.asked}`;
+        const killed = await bootCounted(label, journal);
+        if (once.asked === 0) journal.hold((row) => names(row, '"kind":"hand-over"'));
+        killed.host.relay(1, raw);
+        await until(
+          "the hand-over to wait for its save, or the question to be asked",
+          rowProbe(() => journal.waiting().length > 0 || killed.asked() > 0)
+        );
+        await settle();
+        expect(killed.asked()).toBe(once.asked);
+        const kept = journal.reopened();
+        journal.leave();
+
+        const { host: restarted, asked } = await bootCounted(`${label}-again`, kept);
+        const inbox = restarted.relay(1, raw, { delivered: 2 });
+        await settlement(restarted, inbox);
+        expect(restarted.settled(inbox)).toEqual(["done"]);
+        const cards = restarted.shown(words);
+        expect(cards.map(({ content }) => content.includes(MAY_BE_A_REPEAT))).toEqual([
+          once.isMarked,
+        ]);
+        expect(asked()).toBe(0);
+      })()
   );
 
   test.each([

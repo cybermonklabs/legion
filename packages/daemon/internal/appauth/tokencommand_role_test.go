@@ -96,8 +96,8 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 			t.Errorf("an installation read was told the role %q, want none", run.role)
 		}
 	}
-	if reads != 2 {
-		t.Errorf("the walk read the installations %d times, want twice: once for each App its four roles act as", reads)
+	if reads != 1 {
+		t.Errorf("the walk read the installations %d times, want once: its four roles act as one App, whose list the first read keeps", reads)
 	}
 }
 
@@ -161,6 +161,7 @@ func TestOutsideTaskBundlePreservesAppAndLeaseMode(t *testing.T) {
 		{"authored retro", claim.RoleRetro, plan.TypeImplementation, Implement, ""},
 		{"generated retro", claim.RoleRetro, plan.TypeReview, Review, ""},
 		{"named implementation role", "builder", plan.TypeImplementation, Implement, "implementer"},
+		{"rolled-back repository attester", "source-checker", plan.TypeReview, Review, "architect"},
 		{"custom key-backed role", "auditor", "security", Review, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,11 +197,11 @@ func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	t.Setenv("LEGION_GITHUB_ROLE", "merger")
 	recorder := newRoleRecorder(t)
 	ctx := context.Background()
-	if _, err := recorder.tokens.AppLogin(ctx, Review); err != nil {
-		t.Fatalf("AppLogin: %v", err)
-	}
 	if _, err := recorder.tokens.InstalledOwners(ctx, Implement); err != nil {
 		t.Fatalf("InstalledOwners: %v", err)
+	}
+	if _, err := recorder.tokens.AppLogin(ctx, Review); err != nil {
+		t.Fatalf("AppLogin: %v", err)
 	}
 	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme"); err != nil {
 		t.Fatalf("ReadToken: %v", err)

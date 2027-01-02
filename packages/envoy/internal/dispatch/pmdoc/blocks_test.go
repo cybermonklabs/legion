@@ -186,7 +186,7 @@ func TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc := parseFixture(t, fixture)
-			r, err := FindQuote(doc, test.quote, nil, nil)
+			r, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +222,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			sequentialBlockIDs(t)
 			doc := parseFixture(t, test.markdown)
-			r, err := FindQuote(doc, "Parent", nil, nil)
+			r, err := FindQuote(doc, "Parent", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +243,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 func TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "- Parent\n\n  Extra paragraph.\n\n- Sibling\n")
-	r, err := FindQuote(doc, "Parent", nil, nil)
+	r, err := FindQuote(doc, "Parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 	sequentialBlockIDs(t)
 	const ask = ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n:::\n"
 	doc := parseFixture(t, ask+"\n# Context\n\nThe context ends with no drift.\n\n## Next\n")
-	anchor, err := FindQuote(doc, "no drift.", nil, nil)
+	anchor, err := FindQuote(doc, "no drift.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n\nAfter.\n")
-	inside, err := FindQuote(doc, "transport", nil, nil)
+	inside, err := FindQuote(doc, "transport", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "- item\n\nAfter.\n")
-	anchor, err := FindQuote(doc, "After.", nil, nil)
+	anchor, err := FindQuote(doc, "After.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +384,59 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 
 	if _, err := MoveBlock(doc, "b3", anchor, true); !errors.Is(err, ErrSchema) {
 		t.Fatalf("moving the paragraph of an item that holds a nested list = %v, want ErrSchema", err)
+	}
+}
+
+func TestMoveBlockBesideTheHolderThatItIsTheWholeOf(t *testing.T) {
+	t.Parallel()
+	const itself = `move anchor lies inside the moved block: block "p" is all that the list item "holder" holds, so the item moves with it`
+	for _, test := range []struct{ name, markdown, want, before string }{
+		{name: "an item among others", markdown: "- a\n- only\n- b\n", want: itself},
+		{name: "the first of an ordered list", markdown: "1. only\n2. b\n", want: itself},
+		{name: "a task", markdown: "- [ ] a\n- [x] only\n", want: itself},
+		{name: "an item of a nested list", markdown: "- a\n  - b\n  - only\n", want: itself},
+		{name: "an item in a quote", markdown: "> - only\n> - b\n", want: itself},
+		{name: "an item in a callout", markdown: ":::callout{#c1 kind=\"note\"}\n- a\n- only\n:::\n", want: itself},
+		{name: "the one item of a list", markdown: "- only\n\nAfter.\n", want: `outside Proof schema: the anchor list was emptied by moving block "p" out of it`},
+		{name: "a quote", markdown: "> only\n\nAfter.\n", want: `outside Proof schema: the anchor block was emptied by moving block "p" out of it`},
+		{name: "a callout", markdown: ":::callout{#holder kind=\"note\"}\nonly\n:::\n\nAfter.\n", want: `outside Proof schema: typed block "callout" content "block+" requires one or more blocks`},
+		{name: "a footnote definition", markdown: "Text[^1]\n\n[^1]: only\n", want: "Text[^1]\n\n[^1]: \n\nonly\n", before: "Text[^1]\n\nonly\n\n[^1]: \n"},
+	} {
+		for _, after := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, after %t", test.name, after), func(t *testing.T) {
+				t.Parallel()
+				doc := parseFixture(t, test.markdown)
+				Walk(doc, func(node *Node) bool {
+					if len(node.Children) == 1 && node.Children[0].Type == "paragraph" && TextContent(node) == "only" {
+						node.SetID("holder")
+						node.Children[0].SetID("p")
+					}
+					return true
+				})
+				holder, err := blockRange(doc, "holder")
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := cloneNode(doc)
+				out, err := MoveBlock(doc, "p", holder, after)
+				want := test.want
+				if !after && test.before != "" {
+					want = test.before
+				}
+				got := ""
+				if err != nil {
+					got = err.Error()
+				} else {
+					got = renderedMarkdown(t, out)
+				}
+				if got != want {
+					t.Errorf("the move answers %q, want %q", got, want)
+				}
+				if !doc.EqualWithBlockIDs(before) {
+					t.Errorf("the move changed the document it was given to %q", renderedMarkdown(t, doc))
+				}
+			})
+		}
 	}
 }
 
@@ -574,11 +627,11 @@ func TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut(t *testing.T) {
 				})
 				return false
 			})
-			start, err := FindQuote(doc, test.from, nil, nil)
+			start, err := FindQuote(doc, test.from, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			end, err := FindQuote(doc, test.to, nil, nil)
+			end, err := FindQuote(doc, test.to, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -617,11 +670,11 @@ func TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback(t *te
 	left, right := doc.Children[0].Children[0].Children[0].Children[0], doc.Children[1]
 	left.Attrs.carried = carriedAttrs{"alignment": "left"}
 	right.Attrs.carried = carriedAttrs{"alignment": "right"}
-	start, err := FindQuote(doc, "H1", nil, nil)
+	start, err := FindQuote(doc, "H1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := FindQuote(doc, "End", nil, nil)
+	end, err := FindQuote(doc, "End", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,11 +713,11 @@ func TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole(t *testing.T) {
 		paragraph("Intro QQ"),
 		{Type: "blockquote", Children: []*Node{paragraph("ZZx"), table}},
 	}}
-	start, err := FindQuote(doc, "QQ", nil, nil)
+	start, err := FindQuote(doc, "QQ", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := FindQuote(doc, "ZZ", nil, nil)
+	end, err := FindQuote(doc, "ZZ", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
-
-import type { DisplayTree } from "../../api/types";
 import {
   type MarkdownRendering,
   parsesInTheWorker,

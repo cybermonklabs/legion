@@ -1,8 +1,10 @@
 import { TextButton } from "@legion/design/ui";
+import { activateOnTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { floatLayer } from "../../components/float-layer";
+import { type SelectionEnds, sameWords, selectionEnds } from "../../components/selection-ends";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -16,6 +18,7 @@ import {
   quoteSelection,
   useQuoteTarget,
 } from "./quote-reply";
+import { useSelectionKeysInModals } from "./selection-keys-in-modals";
 
 const MARGIN = 12;
 const GAP = 4;
@@ -37,26 +40,16 @@ export function QuotableText({
   );
 }
 
-let asideFrom: Range | null = null;
+let asideFrom: SelectionEnds | null = null;
 const redraws = new Set<() => void>();
 
 export function stepAsideFromSelection(): void {
-  const selection = window.getSelection();
-  asideFrom = selection === null || selection.rangeCount === 0 ? null : selection.getRangeAt(0);
+  asideFrom = selectionEnds();
   for (const redraw of redraws) redraw();
 }
 
-function steppedAside(): boolean {
-  const selection = window.getSelection();
-  if (asideFrom === null || selection === null || selection.rangeCount === 0) return false;
-  const range = selection.getRangeAt(0);
-  const same =
-    range.startContainer === asideFrom.startContainer &&
-    range.startOffset === asideFrom.startOffset &&
-    range.endContainer === asideFrom.endContainer &&
-    range.endOffset === asideFrom.endOffset;
-  if (!same) asideFrom = null;
-  return same;
+function forgetOtherWords(): void {
+  if (!sameWords(selectionEnds(), asideFrom)) asideFrom = null;
 }
 
 function place(bar: HTMLElement, { column, firstLine, rect }: QuotableSelection): void {
@@ -94,7 +87,14 @@ function BarButton({
 }): ReactNode {
   return (
     <span className="flex">
-      <TextButton corner="full" data-selection-action={label} onClick={onPress} tone="inherit" wrap>
+      <TextButton
+        corner="full"
+        data-selection-action={label}
+        onClick={onPress}
+        onTouchEnd={(event) => activateOnTouch(event.nativeEvent, event.currentTarget, onPress)}
+        tone="inherit"
+        wrap
+      >
         <span
           className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
         >
@@ -111,6 +111,7 @@ function BarButton({
 }
 
 export function SelectedWordsBar(): ReactNode {
+  useSelectionKeysInModals();
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -123,7 +124,8 @@ export function SelectedWordsBar(): ReactNode {
       (pointerType === null && window.matchMedia?.("(pointer: coarse)").matches === true);
     const read = () => {
       timer = undefined;
-      const selection = pointerDown || steppedAside() ? null : quotableSelection();
+      forgetOtherWords();
+      const selection = asideFrom !== null || pointerDown ? null : quotableSelection();
       setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {

@@ -10,11 +10,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,7 +32,21 @@ type TaskWorkflowRig struct {
 
 func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	t.Helper()
-	tour := NewRouteTour(t)
+	var tour *RouteTour
+	var issue apitest.TourIssue
+	if fixture := taskWorkflowTemplate; fixture != nil && !t.Failed() && pmdoc.ServedSchema() == fixture.schema {
+		tour, issue = fixture.open(t)
+	} else {
+		tour = NewRouteTour(t)
+		issue = tour.Issue(t)
+	}
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
+// NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.
+func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflowRig {
+	t.Helper()
+	tour := newRouteTourOnStore(t, nil, nil, database)
 	issue := tour.Issue(t)
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
@@ -81,6 +99,19 @@ func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 }
 
+// KeepStatementPlans makes each connection to the rig's database plan a statement once and keep
+// that plan. By default PostgreSQL can plan a statement again at each call, and the read of a task
+// workflow takes longer to plan than to run.
+func (rig TaskWorkflowRig) KeepStatementPlans(t *testing.T) {
+	t.Helper()
+	conn := apitest.ConnectOwn(t, rig.Database)
+	if _, err := conn.Exec(t.Context(), "alter database "+pgx.Identifier{conn.Config().Database}.Sanitize()+
+		" set plan_cache_mode = force_generic_plan"); err != nil {
+		t.Fatalf("keep the plan of each statement: %v", err)
+	}
+	rig.Database.Pool.Reset()
+}
+
 // HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it
 // into the type that the route declares. The attempts come from the snapshot inside that type: if the
 // type declares attempts of its own, the decoder fills those and leaves the workflow's empty.
@@ -90,7 +121,7 @@ func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) wo
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
 	workflow := *apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response).TaskWorkflow
-	workflow.Attempts = apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).Attempts
+	workflow.Attempts = apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response).Attempts
 	return workflow
 }
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 // TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at minScale under each
@@ -54,7 +54,7 @@ func TestRunSeedsATinyScaleUnderEachProfile(t *testing.T) {
 func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	form, err := versions.ReadForm(t.Context(), database.Pool)
+	form, err := versionstest.ReadForm(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the version form of the database: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 			}
 			lines := strings.Split(out.String(), "\n")
 			var missing []string
-			for _, figure := range r.distributionReadings() {
+			for _, figure := range r.distributionReadings("event_delivery") {
 				if !slices.ContainsFunc(lines, func(line string) bool {
 					value, found := strings.CutPrefix(line, "  "+figure.label+" ")
 					return found && strings.TrimSpace(value) != ""

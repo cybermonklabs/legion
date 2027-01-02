@@ -14,7 +14,7 @@ import {
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, heartbeatMail, status } from "../native/session";
-import { ask } from "../native/wait";
+import { ask, PAUSES } from "../native/wait";
 
 const DAY = 86_400_000;
 
@@ -92,7 +92,7 @@ test("HB3: service outage delays receipts and topic changes but admits live mail
   }
   expect(counts.at(-1)).toBe(24);
   expect(
-    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "receipts-silent")
   ).toHaveLength(1);
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: currentReceipt(rig).places });
   rig.answer("list", {
@@ -149,11 +149,11 @@ for (const lane of ["mail", "receipt"] as const) {
 }
 
 test("HB4: session calls use the shared wait with a 30 second ceiling", () => {
-  let wait = ask(1, 0, () => 0, undefined, 30_000);
+  let wait = ask(1, 0, () => 0, undefined, PAUSES);
   const pauses = [wait.until];
   for (let call = 2; call <= 5; call++) {
     const now = wait.until;
-    wait = ask(call, now, () => 0, wait, 30_000);
+    wait = ask(call, now, () => 0, wait, PAUSES);
     pauses.push(wait.until - now);
   }
   expect(pauses).toEqual([5000, 10000, 20000, 30000, 30000]);
@@ -309,6 +309,44 @@ for (const by of ["live", "in a page"] as const)
       const at_host = new Map([[session, isDropped ? 1n : 3n]]);
       expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m1", at_host });
     });
+
+for (const word of ["open", "handled", "not-now"] as const)
+  test(`HB13: a message that one page shows under two numbers counts under the higher one once the host has it, ${word}`, () => {
+    const copies = [copy(1), copy(2), copy(3, { message_id: "m2" }), copy(4)];
+    const rig = new Rig(1).start().answer("mail", page(copies));
+    expect(heartbeatMail(rig.state).at_host).toEqual(new Map([[session, 1n]]));
+    rig.word("m1", "handled");
+    expect(messages(rig)).toEqual(["m1", "m2"]);
+    if (word === "not-now") rig.word("m2", word);
+    expect(heartbeatMail(rig.state).at_host).toEqual(new Map([[session, 3n]]));
+    if (word === "handled") rig.word("m2", word);
+    if (word === "handled") expect(messages(rig)).toEqual(["m1", "m2", "m4"]);
+    const at_host = new Map([[session, word === "handled" ? 4n : 3n]]);
+    expect(heartbeatMail(rig.state).at_host).toEqual(at_host);
+  });
+
+test("HB13, second run: each message that the host has put off counts once the new mailbox has shown it, however long ago that was", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+  const mail = { ...known(9n), mailbox_id: "m2" };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+  rig.word("m1", "not-now").advance(6_000).word("m2", "not-now");
+  expect(heartbeatMail(rig.state)).toEqual({});
+  const copies = [copy(5), copy(7, { message_id: "m2" }), copy(8, { message_id: "m1" }), copy(9)];
+  rig.answer("mail", page(copies, 9n, { mailbox_id: "m2" }));
+  const at_host = new Map([[session, 8n]]);
+  expect(messages(rig)).toEqual(["m1", "m2", "m5"]);
+  expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m2", at_host });
+});
+
+test("HB13: a message that the host has handled is kept no more as one that it has put off", () => {
+  const rig = idle();
+  for (const seq of [1, 2, 3]) {
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(seq) } }).run();
+    rig.word(`m${seq}`, "not-now").advance(rig.now + 6_000);
+    expect([...rig.state.putAside.keys()]).toEqual([`m${seq}`]);
+    ack(rig.word(`m${seq}`, "handled"));
+  }
+});
 
 for (const [what, message_id] of [
   ["a handled message", "m1"],

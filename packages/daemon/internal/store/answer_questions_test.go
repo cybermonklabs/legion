@@ -67,6 +67,9 @@ func TestAQuestionMovesOnlyFromTheStateItIsIn(t *testing.T) {
 	if err := s.UpdateQuestion(ctx, posted, QuestionReceived); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.NoteForwardRefusal(ctx, "qa", at(10)); !errors.Is(err, ErrQuestionMoved) {
+		t.Fatalf("a refusal that comes after the question is posted = %v, want ErrQuestionMoved", err)
+	}
 	forwarded := AnswerQuestion{ID: "qb", State: QuestionForwarded, UpdatedAt: at(9)}
 	if err := s.UpdateQuestion(ctx, forwarded, QuestionReceived); err != nil {
 		t.Fatal(err)

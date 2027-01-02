@@ -1,8 +1,0 @@
--- replaces: 0147_message_deliveries_session_created.up.sql sha256:02f7e58f80076a409e4233216f0a26747723d35643c905867faee4366f212596
--- replaces: 0147_message_deliveries_session_created.up.sql sha256:66ee13bc351c5481b45e6e6c2d37e0900d8e11e42ae63bed9604c729bbf769a8
--- replaces: 0147_message_deliveries_session_created.up.sql sha256:e1f0f83814edc6049da0675cc08be9ec26e1c0eadc2320c6407fc093d6eb8f09
--- replaces: 0147_message_deliveries_session_created.up.sql sha256:682548f7474465961f8d790ae19ea34d9b0e90aa31fb8f7895d44fffa3140f6e
--- replaces: 0147_message_deliveries_session_created.up.sql sha256:aa12f00ffdb2530ecf1fcb933259fa87a35b25400637ab5d46e37a08b1d85354
-create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
-  include (message_id)
-  where state = 'sent';

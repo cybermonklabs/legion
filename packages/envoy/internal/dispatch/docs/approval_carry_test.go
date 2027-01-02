@@ -721,7 +721,8 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval(t *testing.T) {
 	t.Parallel()
-	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n" +
+		"\n:::ask{#ask-2 urgency=\"med\" multiple=\"false\"}\nTell the team?\n:::\n"
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, write := range []struct {
 		name    string
@@ -749,6 +750,9 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			approved := latestVersionMarkdown(t, service, artifactID)
 			if !strings.Contains(approved, `#ask-1 urgency="med" multiple="false" state="open"}`) {
 				t.Fatalf("the version an earlier release wrote = %q, want the ask's block holding its open state", approved)
+			}
+			if !strings.Contains(approved, `#ask-2 urgency="med" multiple="false" state="open"}`) {
+				t.Fatalf("the version an earlier release wrote = %q, want the second ask's block holding its open state", approved)
 			}
 			var number int
 			if err := service.store.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&number); err != nil {
@@ -780,6 +784,9 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			kept := fmt.Sprintf(`#ask-1 urgency="med" multiple="false" state="answered" answered_by="bob" answered_at=%q}`, asks.AnsweredAtValue(at))
 			if !strings.Contains(version, kept) {
 				t.Fatalf("the version taken before settlement = %q, want the ask's opener %s: its state, answerer and time and none of the other four", version, kept)
+			}
+			if !strings.Contains(version, `#ask-2 urgency="med" multiple="false"}`) {
+				t.Fatalf("the version taken before settlement = %q, want no state on the block of the ask that nobody answered", version)
 			}
 			if !write.carries {
 				return
@@ -1086,7 +1093,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	if _, err := service.NamedVersion(joinedCtx, artifactID, "A second version of the same document", agent); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the second version of the document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
-	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
+	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's carry over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
 }

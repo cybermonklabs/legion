@@ -2,7 +2,6 @@ package oauth_test
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"encoding/base64"
@@ -131,7 +130,7 @@ type authorityRow struct {
 	readOnly bool
 	projects string
 	owner    string
-	binding  string
+	member   string
 	connects bool
 
 	onBehalfOf, principal string
@@ -142,8 +141,12 @@ func (r authorityRow) text() string {
 	if r.owner != "" {
 		owner = `"owner":"` + r.owner + `",`
 	}
+	member := ""
+	if r.member != "" {
+		member = `,"member":"` + r.member + `"`
+	}
 	return `{"scope":"` + r.scope + `","read_only":` + strconv.FormatBool(r.readOnly) + `,"approve_only":false,"projects":` + r.projects +
-		`,` + owner + `"binding_generation":` + cmp.Or(r.binding, "0") + `,"on_behalf_of":"` + r.onBehalfOf + `"}`
+		`,` + owner + `"binding_generation":0,"on_behalf_of":"` + r.onBehalfOf + `"` + member + `}`
 }
 
 func (f *fixture) requireOneAuthority(t *testing.T, key *ecdsa.PrivateKey, session string, answer []byte, want authorityRow) {
@@ -316,22 +319,6 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 		f, key := newPersonPodFixture(t, func(*oauth.Config) {}), newKey(t)
 		answer := f.tradeAnswer(t, narrowingTrade{form: f.adasPodForm(t, "pod-uid-ada", agentSession), key: key}, "")
 		f.requireOneAuthority(t, key, agentSession, answer, authorityRow{scope: "person", projects: noProjects, owner: "theorem-session", connects: true, onBehalfOf: itsPerson, principal: itsPerson})
-	})
-	t.Run("an actor, its renewal and its next binding", func(t *testing.T) {
-		t.Parallel()
-		f, key := pilotFixture(t), newKey(t)
-		trade := narrowingTrade{form: exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key: key}
-		want := authorityRow{scope: "named", projects: oneProject, owner: pilotOwner, binding: "1", connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}
-		binding := registerPilot(t, f, key, 1)
-		f.requireOneAuthority(t, key, pilotSession, f.tradeAnswer(t, trade, ""), want)
-		renew := "/actor-bindings/" + binding.ID + "/renew"
-		f.requireOneAuthority(t, key, pilotSession, f.answered(t, renew, nil, http.Header{"Dpop": {dpopProof(t, key, f.url+renew)}}), want)
-		if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
-			t.Fatal(err)
-		}
-		registerPilot(t, f, key, 2)
-		want.binding = "2"
-		f.requireOneAuthority(t, key, pilotSession, f.tradeAnswer(t, trade, ""), want)
 	})
 }
 

@@ -17,10 +17,17 @@ type searchPipelineInputs struct {
 	HedgeIdentity       string        `json:",omitempty"`
 	KeepWarmInterval    time.Duration `json:",omitempty"`
 	KeepWarmIdentity    string        `json:",omitempty"`
+	RerankerIdentity    string        `json:",omitempty"`
+	RerankerTimeout     time.Duration `json:",omitempty"`
+	RerankEverySearch   bool          `json:",omitempty"`
+	OneKeywordList      bool          `json:",omitempty"`
+	OneListRestricted   bool          `json:",omitempty"`
+	LiveMean            bool          `json:",omitempty"`
 }
 
 func SearchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
-	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion}
+	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion,
+		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted, LiveMean: deps.SearchLiveMean}
 	if deps.Embedder != nil {
 		inputs.EmbedderIdentity = deps.Embedder.Identity()
 	}
@@ -29,6 +36,11 @@ func SearchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
 	}
 	if deps.EmbedKeepWarmInterval > 0 && deps.EmbedKeepWarmIdentity != "" {
 		inputs.KeepWarmInterval, inputs.KeepWarmIdentity = deps.EmbedKeepWarmInterval, deps.EmbedKeepWarmIdentity
+	}
+	if deps.SearchReranking.Client != nil {
+		inputs.RerankerIdentity = deps.SearchReranking.Client.Identity()
+		inputs.RerankerTimeout = deps.SearchReranking.Timeout
+		inputs.RerankEverySearch = deps.SearchReranking.EverySearch
 	}
 	return inputs
 }

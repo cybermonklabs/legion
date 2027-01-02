@@ -173,12 +173,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			recordRead(edit.name, edit.peak)
 
 			holder := memory.start(t)
-			holder.loadOverWebsocket(t, artifactID)
 			text := holder.text(t, artifactID)
 			if !strings.HasPrefix(text, "Before marker.") {
 				t.Fatalf("the edited document reads %.80q, want it to open with the edit", text)
 			}
 			memory.backdateUpdates(t, artifactID)
+			holder.loadOverWebsocket(t, artifactID)
 			holder.stop(t)
 			_, stored := memory.storedLog(t, artifactID)
 			state, marks := memory.foldedState(t, artifactID)
@@ -284,8 +284,8 @@ func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, f
 			return err
 		}
 		statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
-			Columns: "artifact_id, number", Values: "$1::uuid, max(number) + 1",
-			From: "artifact_versions where artifact_id = $1::uuid", Args: []any{artifactID},
+			Columns: "artifact_id, number", Values: "$1::uuid, (select max(number) + 1 from artifact_versions where artifact_id = $1::uuid)",
+			Args:     []any{artifactID},
 			Markdown: markdown, SchemaVersion: pmdoc.DocumentSince(tree), TaskRunStarts: map[string]int{},
 		})
 		if err != nil {

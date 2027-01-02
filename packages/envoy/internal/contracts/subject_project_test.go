@@ -372,6 +372,21 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 	}
 }
 
+func TestPublicSpellingsAreTheFormsOfAPrivateEventAndThePublicNameAlone(t *testing.T) {
+	t.Parallel()
+	const issue, record = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	for name, want := range map[string][]string{
+		"private.PRIV." + issue:  {issue, "notifications.dispatch.issue.PRIV-1.comment.created"},
+		"private.PRIV." + record: {record},
+		issue:                    {issue},
+		"private.>":              {"private.>"},
+	} {
+		if got := PublicSpellings(name); !slices.Equal(got, want) {
+			t.Errorf("PublicSpellings(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestPrivateRecordSubjectContracts(t *testing.T) {
 	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
@@ -444,6 +459,33 @@ func TestRepeatedWrappersReadAsOneAtTheSameCost(t *testing.T) {
 					t.Errorf("%q behind %d times %q takes %v allocations, more than %v", topic, wraps, wrapper, took, allowed)
 				}
 			}
+		}
+	}
+}
+
+func TestVisibilityEventFamilies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject string
+		want    EventFamily
+	}{
+		{"notifications.github.acme.widgets.push", GithubEvents},
+		{"notifications.github._._.merge_state.ses_a.acme.widgets.7", GithubEvents},
+		{"notifications.slack.t1.c1.message", SlackEvents},
+		{"private.PRIV.notifications.slack.t1.c1.message", SlackEvents},
+		{"notifications.slack.", ChannelEvents},
+		{"notifications.team.standup", ChannelEvents},
+		{"notifications.ghostwispr.m1.ready", ChannelEvents},
+		{"notifications.whatsapp.p1.j1.message", OtherEvents},
+		{"notifications.unknown.event", OtherEvents},
+		{"notifications.agent.ses_a", OtherEvents},
+		{"notifications.dispatch.issue.INFRA.INFRA-1.issue.updated", OtherEvents},
+		{"notifications.githubish.acme.widgets", OtherEvents},
+		{"notifications.slackish.t1.c1", OtherEvents},
+		{"", OtherEvents},
+	} {
+		if got := VisibilityEventFamily(row.subject); got != row.want {
+			t.Errorf("subject %q has family %d, want %d", row.subject, got, row.want)
 		}
 	}
 }

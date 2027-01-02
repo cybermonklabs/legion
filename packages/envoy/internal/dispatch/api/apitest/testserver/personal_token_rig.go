@@ -20,7 +20,7 @@ import (
 
 var personalTokenPatterns = []string{
 	"/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens/{id}",
-	"/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens/{id}",
+	"/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens/{id}", "/api/v2/tokens/{id}",
 	"/api/v1/me/answers", "/api/v2/me/answers",
 	"/api/v1/me/agreements", "/api/v1/asks/{id}/agreement",
 }
@@ -45,37 +45,9 @@ func (rig PersonalTokenRig) On(t *testing.T, database *store.Store) http.Handler
 	t.Helper()
 	deps := rig.Deps
 	deps.Store = database
-	requests := map[string]core.ApiRoute{}
-	for _, route := range api.ServerRoutesForTest(DirectServer(deps)) {
-		requests[route.Method+" "+route.Pattern] = route
-	}
-	seeing := func(name string, r *http.Request) *http.Request {
-		viewer, err := rig.Served.CallerViewer(r)
-		if err != nil {
-			t.Errorf("read what the caller of %s sees: %v", name, err)
-			return r
-		}
-		return r.WithContext(store.WithViewer(r.Context(), store.Viewer{
-			Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
-		}))
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/", rig.Handler)
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !slices.Contains(personalTokenPatterns, route.Pattern) {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		request := requests[name]
-		route.Handler = func(w http.ResponseWriter, r *http.Request) { request.Handler(w, seeing(name, r)) }
-		if authorize := request.AuthorizeStoredSuccess; authorize != nil {
-			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-				return authorize(w, seeing(name, r), stored)
-			}
-		}
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(rig.Served, route))
-	}
-	return mux
+	return routesUnderViewer(t, rig.Served, DirectServer(deps), rig.Handler, nil, func(route core.ApiRoute) bool {
+		return slices.Contains(personalTokenPatterns, route.Pattern)
+	})
 }
 
 func (rig PersonalTokenRig) OnRequests(t *testing.T) http.Handler {

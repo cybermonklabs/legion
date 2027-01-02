@@ -99,7 +99,7 @@ func (r awaitedRig) park(guid string, reason string) {
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
-	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{}}
 	const guid = "receipt"
 	copyAt := func(epoch, seq int64, age time.Duration) {
 		rig.store(guid, 91, epoch, seq, cievidence.CopiesStream, age)
@@ -218,13 +218,13 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the oldest awaited receipt is %v old and %d are set aside; want the receipt itself awaited %t, else the newer one of 10 minutes, and %d set aside",
 					age, read.SetAside, row.awaited, setAside)
 			}
-			listed, err := step.receiptPage(t.Context(), row.epoch, row.seq, row.seq, lossPosition{}, 1)
+			listed, err := step.receiptPage(t.Context(), "octo-org", row.epoch, row.seq, row.seq, lossPosition{}, 1, gitHubLimits{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			claimed := false
 			if len(listed) == 1 && !listed[0].skippable {
-				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -232,7 +232,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
-				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000); err != nil || claimed {
 					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
 				}
 			}

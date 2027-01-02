@@ -1,0 +1,84 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done": {
+      "description": "Completion when task progress is known. A done task can have no visible completion time.",
+      "type": "boolean"
+    },
+    "done_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "estimate_minutes": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "in_plan": {
+      "type": "boolean"
+    },
+    "issue_closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "issue_status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutput"
+      },
+      "type": "array"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineRun"
+      },
+      "type": "array"
+    },
+    "task_state_known": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "key",
+    "label",
+    "estimate_minutes",
+    "needs",
+    "in_plan",
+    "done_at",
+    "runs",
+    "outputs"
+  ],
+  "type": "object"
+}

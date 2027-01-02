@@ -42,8 +42,8 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 const readyWithin = 30 * time.Second
 
+//nolint:paralleltest // each row holds the 30 s from the process's start to its first ready answer to the wall clock.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name string
 		lose func(t *testing.T, srv *testnats.Server) (restore func())
@@ -107,7 +107,7 @@ func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *te
 		t.Fatalf("JetStream context: %v", err)
 	}
 	key, _ := process.createIssue(t)
-	issueTopic := "notifications.dispatch.issue." + key + "."
+	issueTopic := contracts.DispatchIssueSubject("STOP", key, "")
 	waitUntil(t, 30*time.Second, "the issue's event and the build's announcement on the stream", func() bool {
 		var issued, announced bool
 		for _, item := range readStreamFrom(t, js, 0) {
@@ -142,19 +142,13 @@ func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
 	cut := time.Now()
-	for {
+	untilWithin(t, 5*time.Second, testwait.Poll, "/healthz to report a silent cut", func() (healthBody, bool) {
 		status, health := process.health(t)
 		if status != http.StatusOK || !health.OK {
-			t.Fatalf("/healthz %s into a silent cut = %d %+v, want 200 with ok true", time.Since(cut), status, health)
+			t.Fatalf("/healthz %s into a silent cut = %d %v, want 200 with ok true", time.Since(cut), status, health)
 		}
-		if health.NATS != nil && !*health.NATS {
-			break
-		}
-		if time.Since(cut) > 5*time.Second {
-			t.Fatalf("/healthz still reports nats true %s into a silent cut", time.Since(cut))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return health, health.NATS != nil && !*health.NATS
+	})
 	t.Logf("/healthz reported the cut %s after it began", time.Since(cut))
 
 	thaw()
@@ -170,6 +164,14 @@ type healthBody struct {
 	MissingStreams *[]string `json:"missing_streams"`
 	SignIn         *bool     `json:"signin"`
 	ServiceTokens  *bool     `json:"service_tokens"`
+}
+
+func (h healthBody) String() string {
+	text, err := json.Marshal(h)
+	if err != nil {
+		return err.Error()
+	}
+	return string(text)
 }
 
 func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
@@ -199,24 +201,18 @@ func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, h
 
 func (p *dispatchProcess) waitForHealth(t *testing.T, within time.Duration, what string, ready func(healthBody) bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	untilWithin(t, within, testwait.Poll, "/healthz to report "+what, func() (withOutput[string], bool) {
 		status, health := p.health(t)
-		if status == http.StatusOK && ready(health) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz never reported %s within %v; last %d %+v:\n%s", what, within, status, health, p.Output.String())
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("%d %v", status, health), p.Output), status == http.StatusOK && ready(health)
+	})
 }
 
 func waitUntil(t *testing.T, within time.Duration, what string, done func() bool) {
 	t.Helper()
-	if !testwait.Holds(within, 200*time.Millisecond, done) {
-		t.Fatalf("timed out after %v waiting for %s", within, what)
-	}
+	untilWithin(t, within, testwait.Poll, what, func() (bool, bool) {
+		holds := done()
+		return holds, holds
+	})
 }
 
 type agentViewFrame struct {
@@ -441,6 +437,18 @@ func (p *dispatchProcess) loggedLine(want lineWant) bool {
 	return slices.ContainsFunc(p.serverLines(), want.holds)
 }
 
+func (p *dispatchProcess) startedJobs(t *testing.T) []string {
+	t.Helper()
+	started := logLine("dispatch: jobs")
+	p.awaitLoggedLine(t, started)
+	line := p.linesMatching(started)[0]
+	names, ok := line.Field("jobs")
+	if !ok {
+		t.Fatalf("the line of the started jobs names none: %s", line.Raw)
+	}
+	return strings.Split(names, ", ")
+}
+
 func (p *dispatchProcess) logIndex(want lineWant) int {
 	return slices.IndexFunc(p.serverLines(), want.holds)
 }
@@ -474,26 +482,17 @@ func parseLineTime(line dispatchlog.Line) (time.Time, error) {
 
 func (p *dispatchProcess) waitForLoggedLine(t *testing.T, within time.Duration, want lineWant) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !p.loggedLine(want) {
-		select {
-		case <-p.Exited:
-			if p.loggedLine(want) {
-				return
-			}
-			t.Fatalf("the process exited without a line of %s:\n%s", want, p.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no line of %s within %v:\n%s", want, within, p.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	untilWithin(t, within, testwait.Poll, "Dispatch to log a line of "+want.String(), p.lineLogged(t, want))
 }
 
 func (p *dispatchProcess) awaitLoggedLine(t *testing.T, want lineWant) {
 	t.Helper()
-	testwait.Until(t, "Dispatch to log a line of "+want.String(), func() (*cmdtest.LockedBuffer, bool) {
+	testwait.Until(t, "Dispatch to log a line of "+want.String(), p.lineLogged(t, want))
+}
+
+func (p *dispatchProcess) lineLogged(t *testing.T, want lineWant) func() (*cmdtest.LockedBuffer, bool) {
+	return func() (*cmdtest.LockedBuffer, bool) {
+		t.Helper()
 		if p.loggedLine(want) {
 			return nil, true
 		}
@@ -506,7 +505,7 @@ func (p *dispatchProcess) awaitLoggedLine(t *testing.T, want lineWant) {
 		default:
 		}
 		return p.Output, false
-	})
+	}
 }
 
 func readStreamFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []contracts.Envelope {

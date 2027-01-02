@@ -472,9 +472,9 @@ export function liveDispatch(config: DispatchConfig): DispatchReads {
     healthz: () =>
       readJson(`${config.url}/healthz`, {}, (status) => status === 200 || status === 503),
     search: (query, options) => client().search(query, options),
-    issue: (key) => client().getIssue(key),
+    issue: (key) => client().getIssue(key, []),
     coverage: async () => {
-      const url = `${config.url}/api/v1/search/coverage`;
+      const url = `${config.url}/api/v2/search-coverage`;
       const deadline = AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS);
       return readJson(
         url,

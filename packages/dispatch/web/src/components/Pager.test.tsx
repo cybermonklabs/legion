@@ -41,10 +41,12 @@ const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
 function PagedDeploys({
   loading,
   rows: deploys = DEPLOYS,
+  total,
   unread,
 }: {
   loading?: boolean;
   rows?: Deploy[];
+  total?: false;
   unread?: string;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -76,6 +78,7 @@ function PagedDeploys({
       pageSizes={[5, 10, ALL_ROWS]}
       table={model.table}
       testId="deploys-pager"
+      total={total}
       unread={unread}
     />
   );
@@ -116,6 +119,14 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
   } finally {
     view.unmount();
   }
+});
+
+test("a pager whose rows are counted elsewhere says its place and no total", () => {
+  render(<PagedDeploys total={false} />);
+  const pager = screen.getByTestId("deploys-pager");
+  expect(within(pager).getByText("Rows 1–5")).toBeInTheDocument();
+  expect(within(pager).getByText("Page 1 of 3")).toBeInTheDocument();
+  expect(pager).not.toHaveTextContent("12");
 });
 
 test("a step the pager refuses says which end of the pages it is at, and the other step says nothing", async () => {

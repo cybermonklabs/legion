@@ -158,9 +158,25 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-s.supervisor.podRounds:
+			s.podRoundPass(ctx)
+			continue
 		}
 		s.sweepOnce(ctx)
 	}
+}
+
+// podRoundPass walks the pod updates between sweeps, when a start waits for its pod's round, a round opened or
+// a worker answered one, so that the round opens or completes at once rather than at the next tick.
+func (s *supervision) podRoundPass(ctx context.Context) {
+	claims, _, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the claims for a pod update walk between sweeps", "error", err)
+		}
+		return
+	}
+	s.plan.release.sweep(func() { s.reconcilePodUpdates(ctx, claims) })
 }
 
 func (s *supervision) sweepOnce(ctx context.Context) {
@@ -212,6 +228,10 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[c
 		}
 		listed[published.Token] = struct{}{}
 		unread[published.Token] = true
+		if pod, _ := m.AwaitsPod(); pod != nil {
+			claims = append(claims, m.View().Claim)
+			continue
+		}
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
 			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,

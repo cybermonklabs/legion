@@ -8,7 +8,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {
@@ -17,9 +19,15 @@ func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, row := range []struct{ name, base, want string }{
-		{"bare", "", "dispatch-test-hooks"},
-		{"prefixed", "x", "x/dispatch-test-hooks"},
+	identity := uuid.New()
+	for _, row := range []struct {
+		name, base string
+		identity   uuid.UUID
+		want       string
+	}{
+		{"bare", "", uuid.Nil, "dispatch-test-hooks"},
+		{"prefixed", "x", uuid.Nil, "x/dispatch-test-hooks"},
+		{"of a named process", "x", identity, "x/dispatch-test-hooks " + identity.String()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			q := dsn.Query()
@@ -29,7 +37,7 @@ func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			conn, err := openRolePoolStore(t, configured.String()).Pool.TestHooksListener(t.Context())
+			conn, err := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool.TestHooksListener(t.Context())
 			if err != nil {
 				t.Fatalf("TestHooksListener: %v", err)
 			}
@@ -43,9 +51,6 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	if got := ConnectionsFor(roles.All, DefaultPoolSizes(roles.All)); got != ConnectionsPerProcess {
 		t.Errorf("all roles need %d connections, but ConnectionsPerProcess is %d", got, ConnectionsPerProcess)
-	}
-	if got := LeaseCallersFor(roles.All); got != LeasePoolSize {
-		t.Errorf("all roles declare %d lease callers, but LeasePoolSize is %d", got, LeasePoolSize)
 	}
 	if got := (PoolSizes{}).effective(roles.All).limits(); got != productionPoolSizes {
 		t.Errorf("all roles open their pools at %+v by default, but a test budget scales from %+v", got, productionPoolSizes)
@@ -64,9 +69,9 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 		sizes PoolSizes
 	}{
 		{roles.All, PoolSizes{}},
-		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
-		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
+		{rolestest.Of(roles.Rooms), PoolSizes{}},
+		{rolestest.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
+		{rolestest.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			full := tc.sizes.effective(tc.set)

@@ -2,13 +2,16 @@ package record
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -52,12 +55,51 @@ type Notice struct {
 	Decision         DecisionKind     `json:"decision,omitempty"`
 	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
-	Pause            *ProjectPause    `json:"pause,omitempty"`
 	Volume           *VolumeNearFull  `json:"volume,omitempty"`
-	Count            int              `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
+}
+
+func NewWorkerWarningRow(ctx context.Context, tx pgx.Tx, records Store, worker claim.Token, issue, reason string, at time.Time) (OutboxRow, error) {
+	notice := Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}
+	key, held := worker.IssueKey()
+	slot, _ := worker.Slot()
+	if held && key == issue && slot != claim.Agent(claim.RoleArchitect) {
+		team, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return OutboxRow{}, err
+		}
+		if team != nil {
+			project, err := claim.ProjectToken(team.Project)
+			if err != nil {
+				return OutboxRow{}, err
+			}
+			architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
+			if err != nil {
+				return OutboxRow{}, err
+			}
+			run, err := records.RoleRun(ctx, tx, architect, *team, claim.RoleArchitect)
+			if err != nil {
+				return OutboxRow{}, err
+			}
+			hasArchitect := run.Claim != nil || run.StartQueued()
+			if !hasArchitect {
+				phases, err := records.Phases(ctx, tx, issue)
+				if err != nil {
+					return OutboxRow{}, err
+				}
+				hasArchitect = ArchitectRow(phases).Entry != 0
+			}
+			if hasArchitect {
+				notice.Topic = core.RoleTopicPrefix + string(architect)
+			}
+		}
+	}
+	return NewOutboxRow(issue, notice, at)
+}
+
+func (n Notice) WorkerWarningFor(architect claim.Token) bool {
+	return n.Kind == MessageRefusedNotice && n.Topic == core.RoleTopicPrefix+string(architect)
 }
 
 type ClosedChildNoticeProof struct {
@@ -99,54 +141,6 @@ type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
-}
-
-type NoticeGiveUp struct {
-	ID       int64  `json:"id"`
-	Consumer string `json:"consumer"`
-	Subject  string `json:"subject"`
-}
-
-type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
-}
-
-type PauseActor struct {
-	Kind    string `json:"kind"`
-	Session string `json:"session,omitempty"`
-}
-
-const (
-	PauseByController = "controller"
-	PauseByOperator   = "operator"
-)
-
-func (p ProjectPause) validate(kind NoticeKind) error {
-	if p.ID <= 0 || p.At.IsZero() {
-		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
-	}
-	switch p.By.Kind {
-	case PauseByController:
-		if p.By.Session == "" {
-			return fmt.Errorf("a %s notice by the controller names the controller's session", kind)
-		}
-	case PauseByOperator:
-		if p.By.Session != "" {
-			return fmt.Errorf("a %s notice by the operator names no session; it names %q", kind, p.By.Session)
-		}
-	default:
-		return fmt.Errorf("a %s notice is by the controller or the operator, not %q", kind, p.By.Kind)
-	}
-	if kind == ProjectPausedNotice && strings.TrimSpace(p.Reason) == "" {
-		return fmt.Errorf("a %s notice names the reason the project was paused", kind)
-	}
-	if kind != ProjectPausedNotice && p.Reason != "" {
-		return fmt.Errorf("a %s notice carries no reason; only a project-paused notice does", kind)
-	}
-	return nil
 }
 
 type VolumeNearFull struct {

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `envoy-infra:gcp:Dispatch` component has a `mergeBotProfiles` input, a map of a repository's `owner/name` to its merge bot's profile prefix, which it renders in `DISPATCH_MERGE_BOT_PROFILES`. It checks the map as it checks `mergeBotStacks` and `mergeBotModes`: each name is one of `mergeWindowRepos` and named once, each prefix follows the secrets broker's rule for names, a map that holds an nkey seed is refused without echo, and `clusterOnly` refuses the map. A deployment no longer needs a transform of its own to set the variable.
+time: 2027-01-01T13:26:31Z
+custom:
+  Issue: INFRA-7964

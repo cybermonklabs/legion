@@ -9,6 +9,7 @@ import {
   Count,
   Description,
   DisclosureButton,
+  DragHandle,
   Field,
   ICON_NAMES,
   IconButton,
@@ -28,11 +29,12 @@ import { type ReactNode, useId, useState } from "react";
 export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
-  ["icons", ["clock", "chevron-down", "more", "order"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
-  ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+  ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
+  ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
-  ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
+  ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],
+  ["icons-places", ["inbox", "agents", "priorities", "project", "settings"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
@@ -97,6 +99,16 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Compact">
+        <div className={CONTROL_ROW} data-row="compact">
+          <Button onClick={press} size="compact" variant="primary">
+            Approve v3
+          </Button>
+          <Button onClick={press} size="compact">
+            Request changes
+          </Button>
+        </div>
+      </Section>
       <Section heading="Held">
         <div className="flex flex-col gap-4">
           <div className={CONTROL_ROW} data-row="held">
@@ -116,6 +128,9 @@ export function Page() {
             </Button>
             <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
               Revert
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="plain">
+              Postpone
             </Button>
             <Button onClick={press} pending>
               Rebuild
@@ -164,7 +179,7 @@ export function Page() {
               Throw away
             </Button>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="under-a-scroll-box">
             <div
               className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
             >
@@ -237,7 +252,16 @@ export function Page() {
             Past changes
           </DisclosureButton>
           {pastOpen ? <p>Two changes came before this one.</p> : null}
+          <h3 className="flex text-sm font-semibold text-text">
+            <DisclosureButton dense onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
+              Todo
+              <span className="font-normal text-text-muted">2 issues</span>
+            </DisclosureButton>
+          </h3>
         </div>
+      </Section>
+      <Section heading="Drag handle">
+        <DragHandle label="Move #1 Telescope">#1</DragHandle>
       </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">
@@ -277,7 +301,7 @@ export function Page() {
             {["INFRA-1", "INFRA-2"].map((name) => (
               <tr data-table-row={name} key={name}>
                 <td className="px-2 py-2">
-                  <Checkbox label={`Select ${name}`} labelHidden />
+                  <Checkbox label={`Select ${name}`} labelHidden pressSquare />
                 </td>
                 <td className="px-2 py-2">
                   {name}

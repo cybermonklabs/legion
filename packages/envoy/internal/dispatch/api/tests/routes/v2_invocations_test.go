@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
@@ -247,7 +247,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		request.AddCookie(cookie)
 		return request
 	}
-	projectRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "INVR", "name": "Invocation read controls"}, "", "")
+	projectRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "INVR", "name": "Invocation read controls"}, "", "")
 	projectRequest.AddCookie(cookie)
 	if response := rig.Serve(projectRequest); response.Code != http.StatusCreated {
 		t.Fatalf("create invocation control project: %d %s", response.Code, response.Body)
@@ -271,7 +271,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 			return apitest.BrokerRequest(t, http.MethodGet, path, nil, "Bearer "+token, "")
 		}
 	}
-	readTokenRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/me/agent-tokens",
+	readTokenRequest := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "invocation-reader", "scopes": []string{model.ScopeRead}}, "", "")
 	readTokenRequest.AddCookie(cookie)
 	mintedReadToken := rig.Serve(readTokenRequest)

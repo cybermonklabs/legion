@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -32,7 +32,7 @@ import (
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedHubSettings(t, rig.Database)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	subscribe := func(t *testing.T, sub, view string) *testserver.SocketClient {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -48,8 +48,8 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 		t.Run("an events view with "+issue.what+" starts the feed", func(t *testing.T) {
 			testserver.EventsStart(t, subscribe(t, "e", `{"kind":"events"`+issue.member+`}`), "e")
 		})
-		t.Run("a pipeline view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
-			subscribe(t, "p", `{"kind":"pipeline"`+issue.member+`}`).Snapshot(t, "p")
+		t.Run("a legion view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
+			subscribe(t, "b", `{"kind":"legion","project":"HUB"`+issue.member+`}`).Snapshot(t, "b")
 		})
 	}
 	for _, issue := range []struct{ what, member string }{
@@ -66,8 +66,9 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 }
 
 const (
-	issueViewAlice = "alice@example.com"
-	issueViewBob   = "bob@example.com"
+	issueViewAlice        = "alice@example.com"
+	issueViewBob          = "bob@example.com"
+	issueViewBlockerTitle = "The issue that blocks it"
 )
 
 type issueViewWorld struct {
@@ -92,7 +93,7 @@ func newTracedIssueViewWorld(t *testing.T, tracer pgx.QueryTracer) *issueViewWor
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "VAULT")
 	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
 	apitest.SeedLegionIssue(t, rig.Database, "LIVE", 1, "The issue the pages show", "a", nil, "")
-	apitest.SeedLegionIssue(t, rig.Database, "VAULT", 1, "The issue that blocks it", "a", nil, "")
+	apitest.SeedLegionIssue(t, rig.Database, "VAULT", 1, issueViewBlockerTitle, "a", nil, "")
 	now := clock.Now()
 	apitest.SeedLegionObservation(t, rig.Database, "LIVE", "LIVE-1", legion.FieldPhase, `"planning"`, now)
 	apitest.SeedLegionObservation(t, rig.Database, "LIVE", legion.AdmissionKey, legion.FieldAdmission,
@@ -136,9 +137,27 @@ type snapshotReader interface {
 	Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot
 }
 
+func requireNoHiddenBlocker(t *testing.T, what string, frame any, blockers []string) {
+	t.Helper()
+	if len(blockers) > 0 {
+		return
+	}
+	sent, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"VAULT", issueViewBlockerTitle} {
+		if strings.Contains(string(sent), word) {
+			t.Fatalf("%s of LIVE-1 holds %q of a blocker that its reader does not see: %s", what, word, sent)
+		}
+	}
+}
+
 func requireIssueBlockers(t *testing.T, what string, client snapshotReader, sub string, want []string) {
 	t.Helper()
-	body := client.Snapshot(t, sub).Body
+	snapshot := client.Snapshot(t, sub)
+	requireNoHiddenBlocker(t, what, snapshot, want)
+	body := snapshot.Body
 	if state := apitest.DecodeLegionIssue(t, body).State; state == nil || !slices.Equal(state.BlockedBy, want) {
 		t.Fatalf("%s of LIVE-1 is %s, want it blocked by %v", what, body, want)
 	}
@@ -147,6 +166,7 @@ func requireIssueBlockers(t *testing.T, what string, client snapshotReader, sub 
 func requireIssueDelta(t *testing.T, what string, client *testserver.SocketClient, phase string, blockers []string) {
 	t.Helper()
 	delta := client.Delta(t, "issue")
+	requireNoHiddenBlocker(t, what, delta, blockers)
 	var state apitest.WireLegionIssueState
 	if err := json.Unmarshal(delta.Set["state"], &state); err != nil || state.Phase != phase || !slices.Equal(state.BlockedBy, blockers) {
 		t.Fatalf("%s of LIVE-1 sets %s (%v), want the phase %s and the blockers %v", what, delta.Set, err, phase, blockers)
@@ -264,8 +284,8 @@ func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	requireIssueBlockers(t, "bob's snapshot after VAULT became private", world.bob, "issue", []string{})
 	world.bob.Send(t, testserver.DeliverySubscribe("second", legionIssueSubscription("LIVE-1")))
 	requireIssueBlockers(t, "bob's second view, opened after VAULT became private,", world.bob, "second", []string{})
-	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
-	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
+	world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	world.bob.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -364,7 +384,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 		view  core.DeliveryLiveView
 		route string
 	}{
-		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v1/issues/LIVE-1/legion"},
+		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v2/issues/LIVE-1?include=legion"},
 		"the board": {testserver.LegionView("LIVE"), "/api/v1/projects/LIVE/legion/board"},
 	} {
 		t.Run(name, func(t *testing.T) {

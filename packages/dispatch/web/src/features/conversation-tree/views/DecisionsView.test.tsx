@@ -73,17 +73,17 @@ test("a requirement that names an answer as a further source stands under that d
   }
 });
 
-test("a decision and each requirement it led to open their places in the conversation", async () => {
+test("a decision's question, its answer and each requirement it led to open their own places in the conversation", async () => {
   const view = drawView("decisions");
   try {
     const decision = view.part("data-view-decision", VIEW_ROWS.q2);
     const user = userEvent.setup();
-    for (const id of [VIEW_ROWS.answer2, VIEW_ROWS.r3]) {
+    for (const id of [VIEW_ROWS.q2, VIEW_ROWS.answer2, VIEW_ROWS.r3]) {
       const link = decision.querySelector<HTMLAnchorElement>(`a[data-view-open="${id}"]`);
       if (link === null) throw new Error(`the decision has no link to ${id}`);
       await user.click(link);
     }
-    expect(view.opened).toEqual([VIEW_ROWS.answer2, VIEW_ROWS.r3]);
+    expect(view.opened).toEqual([VIEW_ROWS.q2, VIEW_ROWS.answer2, VIEW_ROWS.r3]);
   } finally {
     view.unmount();
   }

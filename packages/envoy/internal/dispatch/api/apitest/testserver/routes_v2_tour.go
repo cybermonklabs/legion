@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,15 +37,22 @@ import (
 type TourStep struct {
 	Method            string
 	Pattern           string
+	Internal          bool
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
-	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
+	SetupIsolated     func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
 	Status            int
 	Missing           []TourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	Unowned           bool
+	File              string
+	Compared          bool
+	Outside           bool
+	Unserved          string
+	Refused           func(body []byte) string
 }
 
 type TourRequest struct {
@@ -97,6 +105,19 @@ func TourPerson(login string) TourCaller { return TourCaller{Login: login} }
 
 func TourBearer(token string) TourCaller { return TourCaller{Token: token} }
 
+// ServeBeside serves rows beside the routes of the tour's server.
+func (tour *RouteTour) ServeBeside(rows ...core.RouteRowForTest) {
+	tour.Handler = BesideRows(tour.Served, tour.Handler, rows...)
+	for _, row := range rows {
+		tour.beside = append(tour.beside, requestkit.MountRowForTest(row)...)
+	}
+}
+
+// Table is the routes of the tour's server and those of ServeBeside.
+func (tour *RouteTour) Table() []core.ApiRouteForTest {
+	return slices.Concat(api.ServerRoutesForTest(tour.Served), tour.beside)
+}
+
 func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return tour.Serve(tour.Request(t, route, request, key))
@@ -116,6 +137,11 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
+	method := route.Method
+	if route.Ref.Entry {
+		asked := AtPublicAddress(t, tour.Table(), route, target, request.Body)
+		method, target, request.Body = asked.Method, asked.Target, asked.Body
+	}
 	var body io.Reader
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
@@ -126,6 +152,8 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 			t.Fatal(err)
 		}
 		body, contentType = upload, uploadType
+	case io.Reader:
+		body = sent
 	default:
 		encoded, err := json.Marshal(sent)
 		if err != nil {
@@ -133,7 +161,7 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 		}
 		body = bytes.NewBuffer(encoded)
 	}
-	sending := httptest.NewRequest(route.Method, target, body)
+	sending := httptest.NewRequest(method, target, body)
 	sending.Header.Set("Content-Type", contentType)
 	for name, values := range request.Header {
 		for _, value := range values {
@@ -148,7 +176,7 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:
-		signed := request.As.Broker.Caller.Signed(t, route.Method, apitest.TestServerURL+target, request.As.Token)
+		signed := request.As.Broker.Caller.Signed(t, method, apitest.TestServerURL+target, request.As.Token)
 		sending.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		sending.Header.Set("DPoP", signed.Header.Get("DPoP"))
 	case request.As.Token != "":
@@ -168,13 +196,19 @@ func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
 
 func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTest {
 	t.Helper()
-	return tour.RequireMounted(t, step.Method, step.Pattern)
+	return tour.requireRoute(t, step.Route())
+}
+
+// Toured says that the route tour walks the route: a bound one of version 2, but for the second address
+// of a row, which the walk of tests/routes/second_addresses_test.go holds to the first.
+func Toured(route core.ApiRouteForTest) bool {
+	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress() && !MadeUp(route)
 }
 
 func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range table {
-		if core.ApiRouteV2BoundForTest(route) {
+		if Toured(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -213,6 +247,15 @@ type TourContract struct {
 	mu       sync.Mutex
 	Compiler *jsonschema.Compiler
 	Compiled map[string]*jsonschema.Schema
+	internal *TourContract
+}
+
+// At is the document that describes the route of pattern: the one of /api/internal has its own.
+func (contract *TourContract) At(pattern string) *TourContract {
+	if contract.internal != nil && strings.HasPrefix(pattern, core.InternalPrefix+"/") {
+		return contract.internal
+	}
+	return contract
 }
 
 func NewTourContract(t *testing.T) *TourContract {
@@ -222,14 +265,21 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	contract, err := loadTourContractAt(api.OpenAPIDocumentPathOfForTest(version))
+	contract, err := loadTourContract(api.OpenAPIDocumentPathOfForTest(version))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) { return loadTourContractAt(api.OpenAPIV2DocumentPath) }
+func loadTourContract(path string) (*TourContract, error) {
+	contract, err := loadTourContractAt(path)
+	if err != nil || path != api.OpenAPIV2DocumentPath {
+		return contract, err
+	}
+	contract.internal, err = loadTourContractAt(api.OpenAPIInternalDocumentPath)
+	return contract, err
+}
 
 func loadTourContractAt(path string) (*TourContract, error) {
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
@@ -246,16 +296,16 @@ func loadTourContractAt(path string) (*TourContract, error) {
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("read the document %s: %w", location, err)
+		return nil, fmt.Errorf("read the document at %s: %w", location, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		return nil, fmt.Errorf("the document %s is no JSON object", location)
+		return nil, fmt.Errorf("the document at %s is no JSON object", location)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		return nil, fmt.Errorf("load the document %s: %w", location, err)
+		return nil, fmt.Errorf("load the document at %s: %w", location, err)
 	}
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }
@@ -268,6 +318,7 @@ func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, res
 }
 
 func (contract *TourContract) answerHeld(method, pattern string, status int, header http.Header, body []byte, refusal bool) error {
+	contract = contract.At(pattern)
 	operation := apitest.OpenAPIAt(contract.Document, "paths", pattern, strings.ToLower(method))
 	at := strconv.Itoa(status)
 	declared := apitest.OpenAPIAt(operation, "responses", at)
@@ -345,7 +396,7 @@ func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),
-			       (select count(*) from events
+			       (select count(*) from event_delivery
 			        where published_at is null
 			          and (payload ->> 'pending') is distinct from 'true'
 			          and (next_attempt_at is null or next_attempt_at <= now())),

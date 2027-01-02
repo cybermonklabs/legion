@@ -126,6 +126,17 @@ export interface RelayConnection {
   ): Promise<{ readonly data: Uint8Array }>;
 }
 
+export function natsConnection<C>(
+  connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
+  servers: string,
+  purpose: string
+): Promise<C> {
+  return settled(
+    `the NATS server at ${servers} to take the connection for ${purpose}`,
+    connect({ servers, timeout: LONGEST_TIMER_MS })
+  );
+}
+
 export interface RelayFrameHeaders {
   set(name: string, value: string): void;
 }
@@ -376,7 +387,8 @@ export interface StandinProvider {
   readonly provider: string;
   readonly models: readonly string[];
   readonly images?: boolean;
-  readonly api?: "openai-completions";
+  readonly api?: "openai-completions" | "openai-responses";
+  readonly usdPerMillionTokens?: number;
 }
 
 export const DEFAULT_STANDIN_PROVIDERS: readonly StandinProvider[] = [
@@ -401,9 +413,9 @@ export function standinModelsYml(
 ): string {
   return [
     "providers:",
-    ...providers.flatMap(({ provider, models, images, api }) => [
+    ...providers.flatMap(({ provider, models, images, api, usdPerMillionTokens = 0 }) => [
       `  ${provider}:`,
-      `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
+      `    baseUrl: ${base}/${api === undefined ? "anthropic" : "openai"}`,
       "    auth: apiKey",
       `    api: ${api ?? "anthropic-messages"}`,
       "    apiKey: standin-key",
@@ -411,11 +423,16 @@ export function standinModelsYml(
       ...models.flatMap((id) => [
         `      - id: ${id}`,
         `        name: Stand-in ${id}`,
-        "        reasoning: false",
+        ...(api === "openai-responses"
+          ? [
+              "        reasoning: true",
+              "        compat: {supportsDeveloperRole: true, statefulResponses: false}",
+            ]
+          : ["        reasoning: false"]),
         `        input: ${images === true ? "[text, image]" : "[text]"}`,
         "        contextWindow: 200000",
         "        maxTokens: 8000",
-        "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
+        `        cost: {input: ${usdPerMillionTokens}, output: 0, cacheRead: 0, cacheWrite: 0}`,
       ]),
     ]),
     "",
@@ -518,7 +535,7 @@ export function spawnRpc(
     },
     async end() {
       child.stdin.end();
-      await child.exited;
+      await settled(`omp (pid ${child.pid}) to exit after its stdin closed`, child.exited);
     },
     closed,
     exited: child.exited,
@@ -640,7 +657,12 @@ export function spawnInteractive(
   };
 }
 
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  outputTokens = 1
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -700,7 +722,7 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
     {
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: { output_tokens: 1 },
+      usage: { output_tokens: outputTokens },
     },
   ]);
   events.push(["message_stop", { type: "message_stop" }]);
@@ -849,7 +871,6 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
-/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
 export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
   const { tools } = request.body;
   if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
@@ -957,6 +978,7 @@ export interface LegionPaneOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly extensions?: readonly string[];
+  readonly pluginDirectory?: string;
   readonly config?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly answer?: (
@@ -1162,8 +1184,15 @@ export async function runLegionPane(
         extensions: [
           path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
-          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          ...(options.pluginDirectory === undefined
+            ? [
+                path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+                path.resolve(import.meta.dir, "../../pi-legion"),
+              ]
+            : [
+                path.join(options.pluginDirectory, "pi-envoy"),
+                path.join(options.pluginDirectory, "pi-legion"),
+              ]),
         ],
         home,
         workspace,

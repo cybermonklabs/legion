@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -102,7 +104,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			apitest.PutPlanRecordOK(t, handler, issue.Key, uuid.NewString(), body)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
+			response := testserver.RecordResultAsRole(t, handler, issue.Key, "reviewer", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("write the reviewer's result: %d %s", response.Code, response.Body.String())
 			}
@@ -213,7 +215,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			if run.Type != row.stepType || active && run.Session != "" || !active && run.Session != session {
 				t.Fatalf("wrong identity for %s step to test: %+v", row.name, run)
 			}
-			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []core.IssueRoleHolderSetEntryForTest{
+			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: role, Session: session, Claim: agent, WorksStep: true},
 			})
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -241,7 +243,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 				apitest.PutStepOK(t, handler, issue.Key, id, apitest.WithFields(step, map[string]any{
 					"session": session, "result": "passed", "ended_at": apitest.StepEnd,
 				}))
-				testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []core.IssueRoleHolderSetEntryForTest{})
+				testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []legionkit.IssueRoleHolderSetEntryForTest{})
 				if after := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); after.PassStands.Answer != model.PassStandsYes {
 					t.Errorf("the testing step's pass was lost after its live role assignment ended: %+v", after.PassStands)
 				}
@@ -288,7 +290,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	record := func(child, block string) string {
 		t.Helper()
 		check := "dispatch://" + parent.Key + "/artifact/verification-md#b-" + block + "@v1"
-		response := testserver.RecordResult(t, handler, child, apitest.ResultBody(check, "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
+		response := testserver.RecordResultAsRole(t, handler, child, "reviewer", apitest.ResultBody(check, "pass", apitest.HeadCommit, nil))
 		apitest.RequireTaken(t, "record "+child+"'s inherited "+block+" result", response, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, response).Result
 		if result.CheckArtifactID != verification || result.CheckIssueKey != parent.Key || result.CheckBlockID != block || result.Role != "reviewer" {
@@ -306,7 +308,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 			where id = $1::uuid`, id, index)
 	}
 	q := &ciAttesterPlanReads{QueryerForTest: database.Pool}
-	loaded, err := core.LoadCheckResultsForTest(t.Context(), q, verification)
+	loaded, err := checkkit.LoadCheckResultsForTest(t.Context(), q, verification)
 	if err != nil {
 		t.Fatalf("load the reviewer's stored ancestor results: %v", err)
 	}
@@ -336,7 +338,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 					update check_results set recorded_at = '2026-12-01 12:03:00+00'::timestamptz where id = $1::uuid`, older)
 			}
 			q.reads = nil
-			_, err := core.LoadCheckResultsForTest(t.Context(), q, verification)
+			_, err := checkkit.LoadCheckResultsForTest(t.Context(), q, verification)
 			want := fmt.Sprintf("read roles of the selected plan %s at version 1: outside Proof schema: element this build does not know: "+
 				"the version declares schema version %d, and this build reads schema version %d and below",
 				plans[first.plan], pmdoc.SchemaVersion()+first.plan+1, pmdoc.SchemaVersion())

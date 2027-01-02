@@ -1,0 +1,15 @@
+# nats-calls-place-set-again-after-a-stop: the next try sets the place behind mail that came since the move.
+# package: ./internal/catchup/calls/
+# must fail: TestTheFirstListAfterAMoveSetsThePlaceFirst
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -108,6 +108,9 @@
+ 		return stay{move: valueOf(at.NewestList.CameBy)}
+ 	}
+ 	out := stay{move: record.change, MoveDecision: mailrules.FirstListAfterMove(moveFacts(record, at, request.PathChangeSaved))}
++	if again := moveFacts(record, at, ""); out.First {
++		out.SetPlace, out.Place = true, mailrules.Position{Seq: again.Newest.Seq, LogID: again.Start.LogID, LogSeq: again.Start.LogSeq}
++	}
+ 	if request.Start && record.change != 0 {
+ 		out.saved = savedWord(record.change, at.Log.Name)
+ 		if out.GetsOldTopics {

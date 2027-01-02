@@ -16,12 +16,16 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// writersStopWithin is INFRA-3570's limit for the writers of stopped work (R45).
+const writersStopWithin = 10 * time.Second
 
 const agentProgramArgument = "--legion-test-agent-program"
 
@@ -35,6 +39,7 @@ type agentLive struct {
 	state    string
 	work     string
 	self     string
+	logged   string
 }
 
 func newAgentLive(t *testing.T) *agentLive {
@@ -64,9 +69,15 @@ func newAgentLiveOf(t *testing.T, cfg Config) *agentLive {
 
 func newNamespacedAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	return newNamespacedAgentLiveOf(t, Config{})
+}
+
+func newNamespacedAgentLiveOf(t *testing.T, cfg Config) *agentLive {
+	t.Helper()
 	requireRoleNamespaces(t)
 	const role = "a"
-	f := newFleetDialedOf(t, Config{StopGrace: 5 * time.Second}, role)
+	cfg.StopGrace = 5 * time.Second
+	f := newFleetDialedOf(t, cfg, role)
 	conn := f.role(role)
 	conn.acknowledgeWith(shimwire.LauncherHelloAck{AgentRuns: true})
 	scratch := filepath.Dir(f.rolesDir)
@@ -80,7 +91,7 @@ func newNamespacedAgentLive(t *testing.T) *agentLive {
 		conn: conn, log: f.stderr,
 		private:  filepath.Join(f.rolesDir, role, RolePrivateDir),
 		roleView: filepath.Join(f.fixed, RolePrivateDir),
-		state:    state, work: work, self: ownExecutable(t),
+		state:    state, work: work, self: ownExecutable(t), logged: role + ": ",
 	}
 }
 
@@ -215,6 +226,17 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 	if said := a.log.String(); strings.Contains(said, text) {
 		t.Errorf("the launcher's log carries what the agent was told:\n%s", said)
 	}
+	for _, line := range []string{"agent_start", "agent_end end_turn"} {
+		said, lines := a.log.String(), 0
+		for written := range strings.Lines(said) {
+			if written == a.logged+line+"\n" {
+				lines++
+			}
+		}
+		if lines != 1 {
+			t.Errorf("the launcher's log has the line %q %d times, want once:\n%s", a.logged+line, lines, said)
+		}
+	}
 	shown := (&agentruntest.Agent{ConfigDir: a.configDir()}).Shown(conversation)
 	if !slices.ContainsFunc(shown, func(said string) bool { return strings.Contains(said, text) }) {
 		t.Errorf("the conversation of the program shows %q, want the prompt %q in it", shown, text)
@@ -244,6 +266,24 @@ func TestARunWhoseConversationTheProgramDoesNotKnowEndsAsAnExit(t *testing.T) {
 	left, err := os.ReadDir(filepath.Join(a.configDir(), "projects", "-scripted"))
 	if err == nil && len(left) > 0 {
 		t.Errorf("the program opened %d conversation(s) in the place of the one it does not know", len(left))
+	}
+}
+
+func TestAnAdapterThatKeepsNoIDEndsTheRunAndTheLogSaysWhy(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	const generation = 9
+	order := a.order("tester", generation)
+	order.Env = append(order.Env, agentruntest.UnchangedVariable+"=1")
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start: %q; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	a.conn.awaitExit(generation)
+	if said := a.log.String(); !strings.Contains(said, agentrun.ErrNoMessageID.Error()) {
+		t.Errorf("the launcher's log does not say that the adapter keeps no ID of a message:\n%s", said)
+	}
+	if left, err := os.ReadDir(filepath.Join(a.configDir(), "projects")); err == nil && len(left) > 0 {
+		t.Errorf("the program opened %d conversation(s) for a launcher that sends it nothing", len(left))
 	}
 }
 
@@ -305,23 +345,9 @@ func TestTheDaemonsLoginRequestsAreAnsweredOnTheConnectionOfTheRun(t *testing.T)
 	if got, ok := a.conn.reply().(shimwire.AgentSecretsTokenResult); !ok || !got.OK || got.ID != "token-9" || got.PodToken != loginPodToken {
 		t.Fatalf("the token answer: %#v, want the pod token on the same connection", got)
 	}
-	waitFor(t, "the run's renewer starts", func() bool {
-		_, err := os.Stat(filepath.Join(r.keyDir, "renew.log"))
-		return err == nil
-	})
+	renewer := r.renewerPID(t)
 	a.conn.stop(9)
-	waitFor(t, "the stopped run leaves no renewer", func() bool {
-		body, err := os.ReadFile(filepath.Join(r.keyDir, "renew.log"))
-		if err != nil {
-			return false
-		}
-		fields := strings.Fields(strings.SplitN(string(body), "\n", 2)[0])
-		if len(fields) != 2 {
-			return false
-		}
-		pid, err := strconv.Atoi(fields[1])
-		return err == nil && syscall.Kill(pid, 0) == syscall.ESRCH
-	})
+	waitFor(t, "the stopped run leaves no renewer", func() bool { return syscall.Kill(renewer, 0) == syscall.ESRCH })
 }
 
 func TestTheChildStateReadsThePodsRotatedToken(t *testing.T) {

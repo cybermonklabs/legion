@@ -76,6 +76,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
@@ -88,7 +89,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -199,7 +200,7 @@ async function seedIssue(title: string, spec?: string) {
 
 test("Sign out keeps keyboard focus while signing out", async ({ page }) => {
   await page.goto("/");
-  await checkPress(button(page, "Sign out"), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
+  await checkPress(await openSignOut(page), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
 });
 
 test("Architecture Refresh keeps keyboard focus while syncing", async ({ page }) => {
@@ -246,10 +247,15 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy] of [
-  ["Look up", /Looking up/],
-  ["Approve", /Approving/],
-  ["Deny", /Denying/],
+for (const [label, busy, method, url] of [
+  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
+  [
+    "Approve",
+    /Approving/,
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
+  ],
+  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
@@ -258,11 +264,7 @@ for (const [label, busy] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    const url =
-      label === "Look up"
-        ? /\/api\/v1\/credential-requests\/machine-lookup$/
-        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
-    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
   });
 }
 
@@ -289,8 +291,8 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
+    "PUT",
+    new RegExp(`/api/v2/credential-requests/${record}/state$`)
   );
 });
 
@@ -352,7 +354,7 @@ test("Rebuild this document keeps keyboard focus while rebuilding", async ({ pag
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 
@@ -366,7 +368,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,
@@ -1037,7 +1039,12 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
   await page.reload();
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(ANSWER_LINES.change_not_confirmed, { exact: true })).toBeVisible();
+  await expect(
+    row.getByText(
+      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.",
+      { exact: true }
+    )
+  ).toBeVisible();
   const keptSend = button(row, "Send change");
   await expect(keptSend).toBeVisible();
   await expect(composer).toHaveCount(0);
@@ -1117,7 +1124,7 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       });
       await held.promise;
     });
-    await button(signingOut, "Sign out").press("Enter");
+    await (await openSignOut(signingOut)).press("Enter");
     await sent.promise;
     await heldForSignOut;
     await page.bringToFront();

@@ -3,16 +3,22 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
-import { Link, MemoryRouter, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { heldSession } from "../../__tests__/held-session";
 import { api } from "../../api/client";
-import type { Issue, Project } from "../../api/types";
+import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import type { Issue, IssueDetails, Message, Project } from "../../api/types";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { issue as issueFixture } from "../margin/margin-fixture";
+import { setSelectedIssues } from "../search/bar-scope";
+import { recordRecent } from "../search/recents";
+import { searchAnswer } from "../search/search-fixture";
 import * as loader from "./dialog-parts-loader";
 import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
-import { ShellDialogs } from "./ShellDialogs";
+import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 import { useDialog } from "./useDialog";
 
@@ -21,6 +27,7 @@ let parts: loader.DialogParts;
 let load: Mock<typeof loader.importDialogParts>;
 let projects: Mock<typeof api.listProjects>;
 let create: Mock<typeof api.createIssue>;
+let find: Mock<typeof api.search>;
 
 beforeEach(async () => {
   parts = await loader.importDialogParts();
@@ -29,6 +36,7 @@ beforeEach(async () => {
   load = spyOn(loader, "importDialogParts").mockImplementation(() => code.promise);
   projects = spyOn(api, "listProjects").mockResolvedValue([]);
   create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
+  find = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
 });
 
 afterEach(async () => {
@@ -36,6 +44,7 @@ afterEach(async () => {
   load.mockRestore();
   projects.mockRestore();
   create.mockRestore();
+  find.mockRestore();
   resetDialogParts();
   await loadDialogParts();
 });
@@ -58,6 +67,7 @@ const fails = () =>
 
 function Shell({ onOne }: { onOne: () => void }): ReactNode {
   const [creating, setCreating] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [shortcuts, setShortcuts] = useState<readonly KeyBindingDescription[] | null>(null);
   const navigate = useNavigate();
   useKeymap("global", [
@@ -75,15 +85,45 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
       label: "Create issue",
       run: () => setCreating(true),
     },
-    { effect: "moves nothing", id: "priority-1", keys: "1", label: "Priority 1", run: onOne },
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search and actions",
+      run: () => setSearching(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "search-only",
+      keys: "/",
+      label: "Search",
+      palette: false,
+      run: () => setSearching(true),
+    },
+    {
+      effect: "moves nothing",
+      id: "priority-1",
+      keys: "1",
+      label: "Priority 1",
+      run: onOne,
+      when: () => !(document.activeElement instanceof HTMLInputElement),
+    },
   ]);
   return (
     <>
-      <button type="button">A row</button>
-      <Link to="/another">Another page</Link>
-      <button onClick={() => navigate(-1)} type="button">
-        Back
-      </button>
+      <main>
+        <button type="button">A row</button>
+        <Link to="/another">Another page</Link>
+        <button onClick={() => navigate(-1)} type="button">
+          Back
+        </button>
+        <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+          Correct the address
+        </button>
+        <p data-testid="address">{useLocation().pathname}</p>
+      </main>
+      <ShellSearch onClose={() => setSearching(false)} open={searching} />
       <ShellDialogs
         creating={creating}
         onCreateClose={() => setCreating(false)}
@@ -102,11 +142,30 @@ const dialogs = [
     field: "Filter shortcuts",
     kept: "ab",
     key: "?",
+    most: "1000",
     name: "Keyboard shortcuts",
-    role: "searchbox",
+    roles: ["searchbox", "searchbox"],
   },
-  { field: "Title", kept: "", key: "c", name: "Create issue", role: "textbox" },
+  {
+    field: "Title",
+    kept: "",
+    key: "c",
+    most: "1000",
+    name: "Create issue",
+    roles: ["textbox", "textbox"],
+  },
+  {
+    field: "Search",
+    kept: "",
+    key: "/",
+    most: null,
+    name: "Search",
+    roles: ["searchbox", "combobox"],
+  },
 ] as const;
+
+const boxOf = (field: string) =>
+  screen.getByLabelText<HTMLInputElement>(field, { selector: "input" });
 
 function Drawer(): ReactNode {
   const [open, setOpen] = useState(false);
@@ -132,9 +191,12 @@ function Drawer(): ReactNode {
 function openPage(name: string, ...pages: string[]) {
   const user = userEvent.setup();
   let ones = 0;
+  const client = new QueryClient();
+  client.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   render(
     <MemoryRouter initialEntries={pages.length === 0 ? undefined : pages}>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <KeymapProvider>
           <Shell onOne={() => (ones += 1)} />
           <Drawer />
@@ -144,19 +206,28 @@ function openPage(name: string, ...pages: string[]) {
   );
   const row = screen.getByRole("button", { name: "A row" });
   act(() => row.focus());
-  return { dialog: () => screen.queryByRole("dialog", { name }), ones: () => ones, row, user };
+  return {
+    address: () => screen.getByTestId("address").textContent,
+    client,
+    dialog: () => screen.queryByRole("dialog", { name }),
+    ones: () => ones,
+    row,
+    user,
+  };
 }
 
-for (const { field, kept, key, name, role } of dialogs) {
+for (const { field, kept, key, most, name, roles } of dialogs) {
   test(`${name}: ${key} pressed before its code has come opens it once, with what was typed until then in its field`, async () => {
     const { dialog, ones, row, user } = openPage(name);
-    const box = () => screen.getByRole(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(`${key}1a`);
     expect(ones(), "the key reached the page while the dialog was on its way").toBe(0);
     expect(screen.getByText("Loading…")).toBeVisible();
+    expect(box()).toHaveRole(roles[0]);
 
     await arrives();
     expect(dialog()).toBeVisible();
+    expect(box()).toHaveRole(roles[1]);
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(box()).toHaveFocus();
     await user.keyboard("b");
@@ -171,7 +242,7 @@ for (const { field, kept, key, name, role } of dialogs) {
 
   test(`${name}: closed before its code has come, it opens nothing as the code comes, and the next press shows ${kept === "" ? "an empty field" : "the words again, as a close after the code does"}`, async () => {
     const { dialog, row, user } = openPage(name);
-    const box = () => screen.getByRole(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(`${key}ab{Escape}`);
     expect(dialog()).toBeNull();
     expect(row, "the focus did not come back").toHaveFocus();
@@ -189,7 +260,7 @@ for (const { field, kept, key, name, role } of dialogs) {
 
   test(`${name}: the caret and a selection stay where they were as its code comes`, async () => {
     const { user } = openPage(name);
-    const box = () => screen.getByRole(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(`${key}ac{ArrowLeft}`);
     await arrives();
     await user.keyboard("b");
@@ -198,7 +269,7 @@ for (const { field, kept, key, name, role } of dialogs) {
 
   test(`${name}: words selected before its code comes are the ones the next key replaces`, async () => {
     const { user } = openPage(name);
-    const box = () => screen.getByRole<HTMLInputElement>(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(`${key}abc def`);
     act(() => box().setSelectionRange(0, 3, "backward"));
     await arrives();
@@ -209,7 +280,7 @@ for (const { field, kept, key, name, role } of dialogs) {
 
   test(`${name}: the Inbox drawer that lands under it in the meantime leaves it the focus as its code comes, and gets it when it closes`, async () => {
     const { dialog, ones, user } = openPage(name);
-    const box = () => screen.getByRole(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(`${key}ab`);
     await act(async () => {
       screen.getByText("Land the Inbox").click();
@@ -236,15 +307,16 @@ for (const { field, kept, key, name, role } of dialogs) {
     await user.keyboard("{Escape}");
     for (const each of dialogs.filter((other) => other.key !== key)) {
       await user.keyboard(each.key);
-      expect(screen.getByRole(each.role, { name: each.field })).toHaveValue("");
+      expect(boxOf(each.field)).toHaveValue("");
+      await user.keyboard("{Escape}");
     }
   });
 
   test(`${name}: its code fails while a person types in it, and the words stay whole, with the focus after them`, async () => {
     const { dialog, ones, row, user } = openPage(name);
-    const box = () => screen.getByRole(role, { name: field });
+    const box = () => boxOf(field);
     await user.keyboard(key);
-    expect(box()).toHaveAttribute("maxlength", "1000");
+    expect(box().getAttribute("maxlength")).toBe(most);
     await user.keyboard("ab");
     const typedIn = box();
     await fails();
@@ -274,15 +346,15 @@ for (const { field, kept, key, name, role } of dialogs) {
     expect(screen.getByText("Loading…")).toBeVisible();
     await fails();
     await user.keyboard(" 1");
-    expect(screen.getByRole(role, { name: field })).toHaveValue("de 1");
+    expect(boxOf(field)).toHaveValue("de 1");
 
     code = Promise.withResolvers();
     const asked = loadDialogParts();
     await arrives();
     await act(() => asked);
-    expect(screen.getByRole(role, { name: field })).toHaveFocus();
+    expect(boxOf(field)).toHaveFocus();
     await user.keyboard("f");
-    expect(screen.getByRole(role, { name: field })).toHaveValue("de 1f");
+    expect(boxOf(field)).toHaveValue("de 1f");
     expect(ones(), "a key reached the page").toBe(0);
   });
 }
@@ -483,4 +555,197 @@ test("a dialog on its way closes as the page moves on, and its code opens nothin
   expect(dialog()).toBeNull();
   await arrives();
   expect(dialog()).toBeNull();
+});
+
+const KEPT: { readonly label: string; readonly path: string } = {
+  label: "CORE-7 Kept",
+  path: "/issues/CORE-7",
+};
+const MOD_K = "{Control>}k{/Control}";
+const openedFrom = (path: string) => ["/", path];
+
+test("Search: its own key closes it before its code has come, and the code opens nothing", async () => {
+  const { dialog, row, user } = openPage("Search");
+  await user.keyboard(`${MOD_K}ab`);
+  expect(boxOf("Search")).toHaveValue("ab");
+  await user.keyboard(MOD_K);
+  expect(dialog()).toBeNull();
+  expect(row, "the focus did not come back").toHaveFocus();
+  await arrives();
+  expect(dialog()).toBeNull();
+  await user.keyboard(`${MOD_K}c${MOD_K}`);
+  expect(dialog(), "its key does not close it once its code is there").toBeNull();
+});
+
+test("Search: Enter before its code has come opens once what is first in the list for those words as the code comes", async () => {
+  recordRecent("alice", KEPT);
+  projects.mockResolvedValue([CORE, INFRA]);
+  const { address, client, dialog, user } = openPage("Search", ...openedFrom("/"));
+  client.setQueryData(projectsQuery().queryKey, [CORE, INFRA]);
+  for (const { path, words } of [
+    { path: KEPT.path, words: "" },
+    { path: "/projects/INFRA", words: "infr" },
+  ]) {
+    resetDialogParts();
+    code = Promise.withResolvers();
+    const from = address();
+    await user.keyboard(`/${words}{Enter}{Enter}`);
+    expect(address(), "opened before its code was there").toBe(from);
+    expect(dialog()).toBeVisible();
+    await arrives();
+    expect(address(), words).toBe(path);
+    expect(dialog(), words).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(address(), "one Enter went to two pages").toBe(from);
+  }
+});
+
+test("Search: words typed after an Enter take it back", async () => {
+  recordRecent("alice", KEPT);
+  const { address, client, user } = openPage("Search");
+  client.setQueryData(projectsQuery().queryKey, [CORE]);
+  await user.keyboard("/{Enter}cor{Enter}x{Backspace}");
+  await arrives();
+  await settled();
+  expect(boxOf("Search")).toHaveValue("cor");
+  expect(address()).toBe("/");
+});
+
+test("Search: Enter before its code has come opens nothing once a person went back, closed it, or its code failed", async () => {
+  recordRecent("alice", KEPT);
+  const { address, dialog, user } = openPage("Search", ...openedFrom(ON_CORE));
+  await user.keyboard("/{Enter}{Escape}/{Enter}");
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  expect(address()).toBe("/");
+  expect(dialog(), "it stayed open over another page").toBeNull();
+  await user.keyboard("/{Enter}");
+  await fails();
+  await user.keyboard("{Enter}");
+  code = Promise.withResolvers();
+  const asked = loadDialogParts();
+  await arrives();
+  await act(() => asked);
+  await settled();
+  expect(address()).toBe("/");
+  expect(boxOf("Search")).toHaveFocus();
+});
+
+test("Search: Enter before its code has come runs no action, and the next Enter runs it", async () => {
+  const { user } = openPage("Search");
+  await user.keyboard("/create{Enter}");
+  await arrives();
+  await settled();
+  const creates = () => screen.queryByRole("dialog", { name: "Create issue" });
+  expect(creates()).toBeNull();
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Create issue");
+  await user.keyboard("{Enter}");
+  expect(creates()).toBeVisible();
+});
+
+test("Search: Enter before its code has come makes no issue and sends nothing to an agent, also when only those are offered", async () => {
+  const send = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
+  const settings = spyOn(api, "getNewIssueSettings").mockResolvedValue({} as never);
+  try {
+    const { address, client, user } = openPage("Search", "/issues/CORE-1");
+    client.setQueryDefaults(["issue"], { staleTime: Number.POSITIVE_INFINITY });
+    await act(async () => {
+      client.setQueryData(issueQuery("CORE-1").queryKey, {
+        ...issueFixture,
+        claim: {
+          actor: { id: "s-1", kind: "session" },
+          since: "2026-11-07T06:00:00Z",
+        },
+        holder_state: "live",
+        key: "CORE-1",
+        project: "CORE",
+      } as unknown as IssueDetails);
+    });
+    await user.keyboard("/no such words{Enter}");
+    await arrives();
+    await screen.findAllByRole("option");
+    await settled();
+    expect(send).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Send this to the agent on CORE-1",
+        "Make a new issue from “no such words”",
+      ])
+    );
+    await settled();
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(address()).toBe("/issues/CORE-1");
+  } finally {
+    send.mockRestore();
+    settings.mockRestore();
+  }
+});
+
+test("Search: opened before its code has come, it lists and runs the commands that need the focus outside a field, as the next opening does", async () => {
+  const { ones, row, user } = openPage("Search");
+  const listed = () => screen.getAllByRole("option").map((option) => option.textContent);
+  await user.keyboard("/");
+  await arrives();
+  const first = listed();
+  await user.keyboard("{Escape}/");
+  expect(first).toEqual(listed());
+  await user.keyboard("{Escape}");
+
+  resetDialogParts();
+  code = Promise.withResolvers();
+  await user.keyboard("/priority");
+  await arrives();
+  await user.keyboard("{Enter}");
+  expect(ones(), "the command did not run").toBe(1);
+  expect(row).toHaveFocus();
+});
+
+test("Search: opened from a block before its code has come, it can still act on that block, though the document has drawn it again", async () => {
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "true");
+  const block = document.createElement("p");
+  block.setAttribute(BLOCK_ID_ATTRIBUTE, "b-1");
+  block.textContent = "The sextant sights the horizon.";
+  editable.append(block);
+  document.body.append(editable);
+  try {
+    const { user } = openPage("Search", "/issues/CORE-1");
+    editable.focus();
+    window.getSelection()?.collapse(block.firstChild, 3);
+    await user.keyboard(`${MOD_K}{Tab}`);
+    expect(boxOf("Search")).toHaveFocus();
+    const line = screen.getByTestId("search-scope").textContent;
+    block.replaceWith(block.cloneNode(true));
+    await arrives();
+    expect(screen.getByTestId("search-scope")).toHaveTextContent("Acting on CORE-1");
+    expect(line, "the place of the line was kept for another one").toBe(
+      screen.getByTestId("search-scope").textContent
+    );
+    await user.keyboard("{Tab}");
+    expect(screen.getByTestId("search-scope")).toHaveTextContent(
+      "Acting on the block “The sextant sights the horizon.”"
+    );
+  } finally {
+    editable.remove();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
+test("Search: opened before its code has come, it acts on the page and the selected issues of the press, though the page then corrects its address", async () => {
+  setSelectedIssues(["CORE-1", "CORE-2"]);
+  try {
+    const { address, user } = openPage("Search", "/projects/CORE/issues");
+    await user.keyboard("/");
+    setSelectedIssues([]);
+    await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
+    expect(address()).toBe("/projects/OPS/issues");
+    const line = () => screen.getByTestId("search-scope");
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
+    await arrives();
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
+    await user.keyboard("{Backspace}");
+    expect(line()).toHaveTextContent("Acting on the project CORE");
+  } finally {
+    setSelectedIssues([]);
+  }
 });

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -6,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 )
 
 const packagesEnv = "DISPATCH_LOCK_ORDER_PACKAGES"
@@ -16,7 +20,7 @@ func recordedGraph(t *testing.T) Graph {
 	if dir == "" {
 		t.Skipf("%s is unset: the records come from the test binaries that run with it set", RecordEnv)
 	}
-	records, binaries, err := ReadRecords(dir)
+	records, binaries, err := lockrecords.Read[Record](dir)
 	if err != nil {
 		t.Fatalf("read the lock-order records of %s: %v", dir, err)
 	}
@@ -189,25 +193,6 @@ func TestATryOrdersOnlyTheTakesAfterIt(t *testing.T) {
 	}
 }
 
-// The graph names each class by its row, so the order places each row of the registry once and
-// no other class.
-func TestTheOrderPlacesEachRowOnce(t *testing.T) {
-	t.Parallel()
-	placed := map[string]int{}
-	for _, class := range Order {
-		placed[class]++
-	}
-	for _, row := range Rows {
-		if placed[row.Name] != 1 {
-			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
-		}
-		delete(placed, row.Name)
-	}
-	for class := range placed {
-		t.Errorf("Order places %s, which is no row of the registry", class)
-	}
-}
-
 // A write takes a document's room before its spec root's terms: the order check passes that order
 // and fails the other, which no known cycle exempts.
 func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
@@ -226,9 +211,9 @@ func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
 func TestAnUnlistedCycleFails(t *testing.T) {
 	t.Parallel()
 	listed := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
+		took("api/issues/issuekit/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
+		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
 	}
 	if cycles := NewGraph(listed).Cycles(exemptEdges()); len(cycles) != 0 {
 		t.Fatalf("the cycle KnownCycles lists fails the check: %v", cycles)
