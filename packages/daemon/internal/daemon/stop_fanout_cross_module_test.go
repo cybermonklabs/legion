@@ -62,7 +62,7 @@ func (b *stopFanoutBoard) issue(project, parent, status string, labels ...string
 		body["parent"] = parent
 	}
 	var made scratchIssue
-	dispatchCall(b.t, b.d.base, http.MethodPost, "/api/v1/issues", body, &made)
+	dispatchCall(b.t, b.d.base, http.MethodPost, "/api/v2/issues", body, &made)
 	if status != "" && status != "triage" {
 		b.move(made.Key, status)
 	}
@@ -71,7 +71,7 @@ func (b *stopFanoutBoard) issue(project, parent, status string, labels ...string
 
 func (b *stopFanoutBoard) move(key, status string) {
 	b.t.Helper()
-	dispatchCall(b.t, b.d.base, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, nil)
+	dispatchCall(b.t, b.d.base, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}, nil)
 }
 
 // notices reads, through the daemon's own Dispatch client, every issue.stopped event Dispatch holds

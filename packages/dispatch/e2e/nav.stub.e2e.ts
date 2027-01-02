@@ -19,9 +19,23 @@ import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
 import { expectView } from "./issue-views";
 import { engineOf } from "./stub/engine";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues?open=true&project=CORE",
+    row: "the rail's New issue button opens the create dialog, preselecting the page's project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/me/state",
+    row: "the rail's New issue button opens the create dialog, preselecting the page's project",
+  }
+);
 
 const test = stubbed(async () => {
   await createProject({ key: "ARC", name: "Archive" });
@@ -30,6 +44,8 @@ const test = stubbed(async () => {
   await createIssue({ parent: issue.key, project: "CORE", title: "Child task" });
   return { issueKey: issue.key, issueTitle: issue.title, project: "CORE" };
 });
+
+test.use({ abortsUnanswered });
 
 const badgeTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

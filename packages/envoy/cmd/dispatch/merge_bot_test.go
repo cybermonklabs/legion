@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,18 +14,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -231,10 +239,90 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 			runner := jobRunner{roles: roles.All}
 			stopped, stop := context.WithCancel(t.Context())
 			stop()
-			waitForJob(startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes}, row.repos))
+			loop, err := startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes, StagingLeases: unusedLeases{}}, row.repos)
+			if err != nil {
+				t.Fatalf("start the merge bot: %v", err)
+			}
+			waitForJob(loop)
 			if starts := len(runner.started); starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
 			}
+		})
+	}
+}
+
+// unusedLeases is StagingLeases that no staging step asks: a bot whose loop starts with no
+// judgement of the window steps no staging.
+type unusedLeases struct{}
+
+func (unusedLeases) Acquire(context.Context) (*pgxpool.Conn, error) {
+	return nil, errors.New("the test's bot takes no staging lease")
+}
+
+// Dispatch's start refuses a merge bot that has a repository in land mode and no StagingLeases, and
+// starts no loop: without the staging lease, a staging step that outlasts its claim can run beside
+// another process's step of the same repository, and in land each step can merge. The boot hands the
+// bot the lease pool it reserved for the merge bot (mergeBotStagingLeases), and a process that
+// reserved none holds a nil pool, which the start refuses too. The control starts the same bot with
+// StagingLeases, and its loop runs steps until the start's context ends. A repository in stage mode
+// starts without the lease, as a process from before the lease does.
+func TestTheStartRefusesAMergeBotInLandModeWithoutItsStagingLease(t *testing.T) {
+	t.Parallel()
+	const land, stage = "owner/land", "owner/stage"
+	for _, row := range []struct {
+		name    string
+		modes   mergebot.Modes
+		leases  duty.Leases
+		refused bool
+	}{
+		{"land without StagingLeases", mergebot.Modes{land: mergebot.ModeLand}, nil, true},
+		{"land without a reserved lease pool", mergebot.Modes{land: mergebot.ModeLand}, mergeBotStagingLeases(nil), true},
+		{"land beside stage without StagingLeases", mergebot.Modes{land: mergebot.ModeLand, stage: mergebot.ModeStage}, nil, true},
+		{"land with StagingLeases", mergebot.Modes{land: mergebot.ModeLand}, unusedLeases{}, false},
+		{"land with a reserved lease pool", mergebot.Modes{land: mergebot.ModeLand}, mergeBotStagingLeases(new(store.LeasePool)), false},
+		{"land beside stage with StagingLeases", mergebot.Modes{land: mergebot.ModeLand, stage: mergebot.ModeStage}, unusedLeases{}, false},
+		{"stage without StagingLeases", mergebot.Modes{stage: mergebot.ModeStage}, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			runner := jobRunner{roles: roles.All}
+			stepped := make(chan struct{}, 1)
+			bot := &mergebot.Bot{Modes: row.modes, StagingLeases: row.leases, Log: slog.New(slog.DiscardHandler),
+				Intervals: mergebot.Intervals{Step: time.Millisecond},
+				// Step reads the bot's time once per step, and nothing else of this bot reads it.
+				Now: func() time.Time {
+					select {
+					case stepped <- struct{}{}:
+					default:
+					}
+					return time.Now()
+				}}
+			loop, err := startMergeBotLoop(ctx, &runner, bot, []string{land, stage})
+			if row.refused {
+				if !errors.Is(err, mergebot.ErrLandWithoutStagingLeases) || !strings.Contains(err.Error(), land) || strings.Contains(err.Error(), stage) {
+					t.Fatalf("the start answered %v, want mergebot.ErrLandWithoutStagingLeases naming %s alone", err, land)
+				}
+				if loop != nil || len(runner.started) != 0 {
+					t.Fatalf("the refused start launched %v", runner.started)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the start answered %v, want the bot to run", err)
+			}
+			if want := []string{jobs[jobMergeBot].name}; !slices.Equal(runner.started, want) || loop == nil {
+				t.Fatalf("the start launched %v, want %v", runner.started, want)
+			}
+			testwait.Receive(t, "a step of the merge bot's loop", (<-chan struct{})(stepped))
+			select {
+			case <-loop:
+				t.Fatal("the merge bot's loop ended while the start's context lived")
+			default:
+			}
+			stop()
+			testwait.Receive(t, "the merge bot's loop to end with the start's context", loop)
 		})
 	}
 }

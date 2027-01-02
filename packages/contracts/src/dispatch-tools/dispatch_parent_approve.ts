@@ -16,7 +16,8 @@ export function dispatch_parent_approve() {
       "Use it only when both issues belong to the same project.\n" +
       "You can approve requirements that only divide work already approved for the parent.\n" +
       "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
-      "The test plan can add new checks.\n" +
+      "The test plan can add new checks and edit approved ones: you decide whether an edited check is still as strong.\n" +
+      "A check that you map to a parent check must match it, but it can add subject or program marks.\n" +
       "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
       "A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
       "Give the current version of either document or both.\n" +
@@ -26,7 +27,6 @@ export function dispatch_parent_approve() {
       "When Dispatch accepts your approval, it prints the approved versions.\n\n" +
       "If a person must approve one of the versions you give, Dispatch records no new approval for either document.\n" +
       "Dispatch reports the document, its version, and why it needs a person's approval.\n" +
-      "A person must decide if Dispatch cannot tell whether an edited check is still as strong.\n" +
       "If a person requests changes, Dispatch blocks parent approval until a person approves the document.\n" +
       "A parent approval leaves any open request for a person's approval unchanged.\n" +
       "Use dispatch request-approval on the child issue to ask the person to approve that version.\n" +

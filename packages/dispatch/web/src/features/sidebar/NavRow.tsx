@@ -4,9 +4,9 @@ import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { TruncatedText } from "../../components/TruncatedText";
+import { keyTokens } from "../../hooks/keymap";
 import { AgentName } from "../refs/AgentName";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { keyTokens } from "../shell/keymap";
 import { NavCount } from "./NavCount";
 import { NAV_GROUPS } from "./nav-look";
 

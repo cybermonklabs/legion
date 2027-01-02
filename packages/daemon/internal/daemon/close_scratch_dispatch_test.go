@@ -992,7 +992,7 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 
 			direct := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 			client := &interleaving{Client: direct, act: func() {
-				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
+				dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			closes := scratchCloses(t, baseURL)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

@@ -439,24 +439,104 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) error {
-	if earlier, due, held := earlierNoticeFor(tree, architect, runs); earlier != 0 {
-		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
-			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
-		}
-		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
-			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
-				architect, row.ID, earlier)))
-		}
-		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-			architect, row.ID, earlier, due.Format(time.RFC3339)))
+// stampBehindUndelivered bounds the wait of a task end that holds its close behind the earlier
+// notice its architect is told first (earlierNoticeFor). The task end asks no one while it waits, so
+// its own bound has not started (record's StampFirstAttempt), and a notice that fails for good ahead
+// of it, one the listener cannot reach or one whose holder is unresponsive, would hold its close as
+// long, as would one that never reaches its first publish, such as an owner-step that waits for
+// its architect's receiving checkout. So once the notice ahead has been undelivered for
+// taskFinishedUndeliveredAge, counted from its first attempt (undeliveredSince) or, where it has
+// none, from when it was queued, the commit here writes the task end's first attempt with no
+// publish: the task end keeps its place behind that notice, and its own bound frees its close a
+// bound later at one of its waits (freeUndeliveredTaskFinishedClose). A stamp never reorders the
+// notices; it only starts the task end's bound from now. It gives the time by which the task end is
+// to be tried again for that: when the notice ahead reaches that bound, or when the task end's own
+// bound passes. It gives the zero time for any other row.
+func (r *outbox) stampBehindUndelivered(ctx context.Context, row record.OutboxRow, tree treeSnapshot, ahead int64) (time.Time, error) {
+	if notice, ok := taskFinishedNoticeOf(row); !ok || notice.TaskFinished.CloseFreed {
+		return time.Time{}, nil
+	}
+	if since, tried := firstTried(row); tried {
+		return since.Add(taskFinishedUndeliveredAge), nil
+	}
+	at := slices.IndexFunc(tree.earlier, func(other record.OutboxRow) bool { return other.ID == ahead })
+	if at < 0 {
+		return time.Time{}, nil
+	}
+	head := tree.earlier[at]
+	since, asked := undeliveredSince(head)
+	if !asked {
+		since = head.CreatedAt.UTC()
+	}
+	if since.IsZero() {
+		return time.Time{}, nil
+	}
+	now := r.clockNow().UTC()
+	if reached := since.Add(taskFinishedUndeliveredAge); now.Before(reached) {
+		return reached, nil
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, now)
+	}); err != nil {
+		return time.Time{}, fmt.Errorf("write the first attempt of the task end row %d behind row %d: %w", row.ID, ahead, err)
+	}
+	r.log.Info("outbox task end waits behind a notice undelivered for its bound: the task end's own bound starts",
+		"row", row.ID, "issue", row.Issue, "behind", ahead, "behind_since", since, "behind_tried", asked, "bound", taskFinishedUndeliveredAge.String())
+	return now.Add(taskFinishedUndeliveredAge), nil
+}
+
+// stampRefusedTaskEnd starts the bound of a task end that holds its close when the daemon does not
+// publish to its architect's claim before the task end's first publish (heldBack): another claim
+// holds the session that claim records, the recorded session is no session, or the daemon could not
+// ask whether the claim holds it. Nothing is published to that architect, a delivery failure that
+// asks no one, and a refusal can last until a person stops one of the claims. So the commit here
+// writes the task end's first attempt with no publish, and the bound frees its close a bound later
+// (freeUndeliveredTaskFinishedClose). A row that has tried already keeps its first attempt.
+func (r *outbox) stampRefusedTaskEnd(ctx context.Context, row record.OutboxRow) error {
+	if notice, ok := taskFinishedNoticeOf(row); !ok || notice.TaskFinished.CloseFreed {
+		return nil
+	}
+	if _, tried := firstTried(row); tried {
+		return nil
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.clockNow().UTC())
+	}); err != nil {
+		return fmt.Errorf("write the first attempt of the task end row %d refused before its publish: %w", row.ID, err)
 	}
 	return nil
+}
+
+func (r *outbox) waitForEarlierNotice(ctx context.Context, row record.OutboxRow, tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) error {
+	earlier, due, held := earlierNoticeFor(tree, architect, runs)
+	if earlier == 0 {
+		return nil
+	}
+	by, err := r.stampBehindUndelivered(ctx, row, tree, earlier)
+	if err != nil {
+		return err
+	}
+	if held {
+		estimate := r.catchUps.estimate(earlier)
+		if !estimate.After(r.now()) {
+			estimate = r.now().Add(parkedWakeBound)
+		}
+		if !by.IsZero() && by.Before(estimate) {
+			estimate = by
+		}
+		return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
+			architect, row.ID, earlier))
+	}
+	if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
+		return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
+			architect, row.ID, earlier)))
+	}
+	if !by.IsZero() && by.Before(due) {
+		return wait.Until(by, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s, until its own bound's check at %s",
+			architect, row.ID, earlier, due.Format(time.RFC3339), by.UTC().Format(time.RFC3339)))
+	}
+	return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+		architect, row.ID, earlier, due.Format(time.RFC3339)))
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {

@@ -8,8 +8,8 @@ import {
   useState,
 } from "react";
 
-import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
   awaitingTurns,

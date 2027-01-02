@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const goingAnswerTreeMember = "text_tree"
@@ -17,8 +16,8 @@ const goingAnswerTreeMember = "text_tree"
 type GoingAnswerTree struct{ text going.AnswerText }
 
 func (a *GoingAnswerTree) EndingWithTree(event string, data map[string]json.RawMessage) (map[string]json.RawMessage, bool) {
-	a.text.Add(event, roleframe.JSONText(data["text"]))
-	if !(going.Event{Name: event}).Terminal() || roleframe.JSONText(data["code"]) == contracts.GoingErrorAnswerWithdrawn {
+	a.text.Add(event, jsonText(data["text"]))
+	if !(going.Event{Name: event}).Terminal() || jsonText(data["code"]) == contracts.GoingErrorAnswerWithdrawn {
 		return nil, false
 	}
 	text := a.text.String()
@@ -50,4 +49,12 @@ func (a *GoingAnswerTree) Streamed(frames []GoingEvent) error {
 		}
 	}
 	return nil
+}
+
+func jsonText(raw json.RawMessage) string {
+	var text string
+	if raw == nil || json.Unmarshal(raw, &text) != nil {
+		return ""
+	}
+	return text
 }
