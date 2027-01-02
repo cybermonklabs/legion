@@ -34,7 +34,6 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v1/artifacts/{id}/versions":                                   "the document, version or review that the call wrote; an address in it comes back as the call sent it",
 	"POST /api/v2/artifacts/{id}/versions":                                   "the document, version or review that the call wrote; an address in it comes back as the call sent it",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                  "the document, version or review that the call wrote; an address in it comes back as the call sent it",
-	"POST /api/v2/answers":                                                   "the question or answer that the call wrote; an address in it comes back as the call sent it",
 	"PATCH /api/v1/asks/{id}":                                                "the question or answer that the call wrote; an address in it comes back as the call sent it",
 	"PATCH /api/v2/asks/{id}":                                                "the question or answer that the call wrote; an address in it comes back as the call sent it",
 	"PUT /api/v1/asks/{id}/agreement":                                        "the question or answer that the call wrote; an address in it comes back as the call sent it",
