@@ -441,6 +441,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if made.written = recorded; op.step != nil {
 		if made.written = op.step.blocks; made.written.Empty() {
+			s.log().Error("dispatch: refuse an edit that changed an open document and names no changed block", "room", write.artifactID)
 			return writtenOperation{}, fmt.Errorf("edit the open document %s: %w", write.artifactID, pmdoc.ErrUnreadBlocks)
 		}
 	} else if opts.marksAlone == nil || !*opts.marksAlone {

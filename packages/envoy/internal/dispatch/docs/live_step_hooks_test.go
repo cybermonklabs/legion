@@ -269,6 +269,8 @@ func TestAnEditThatNamesNoneOfItsBlocksIsRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newOpenPageRig(t, foxText)
+			logs, logger := testLogger(slog.LevelInfo)
+			rig.service.logger = logger
 			rows := len(storedUpdatesInOrder(t, rig.service.store, rig.id))
 			around := func(step *liveStep) func() {
 				read := step.blocks
@@ -277,6 +279,9 @@ func TestAnEditThatNamesNoneOfItsBlocksIsRefused(t *testing.T) {
 			rig.service.commitHooks.aroundStep.Store(&around)
 			if err := rig.edit(context.Background(), nil, []model.EditOp{replaced("red fox", "blue fox")}); !errors.Is(err, pmdoc.ErrUnreadBlocks) {
 				t.Errorf("the edit ended with %v, want %v", err, pmdoc.ErrUnreadBlocks)
+			}
+			if told := loggedLines(logs.String(), `msg="dispatch: refuse an edit that changed an open document and names no changed block"`); len(told) != 1 || !strings.Contains(told[0], rig.id) || strings.Contains(told[0], "fox") {
+				t.Errorf("the log holds %q, want one line that names the document and none of its text", told)
 			}
 			if now := len(storedUpdatesInOrder(t, rig.service.store, rig.id)); now != rows {
 				t.Errorf("the store holds %d rows after the edit, and %d before it", now, rows)

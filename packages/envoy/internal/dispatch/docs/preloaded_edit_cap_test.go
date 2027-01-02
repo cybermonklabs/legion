@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -309,10 +310,12 @@ func TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted(t *testi
 	if err != nil {
 		t.Fatalf("copy the open document before the lock: %v", err)
 	}
-	copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
 	run := live.GetText("keystrokes")
 	for range strokes {
 		live.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+	}
+	if !needsDecodeCapCheck(live) {
+		t.Fatalf("the open document holds %d structs, want it past the cap of %d, so nothing is joined", live.StructCount(), maxUpdateItems)
 	}
 	before := loads.loads.Load()
 	line := editRequestLine(t, clocktest.New(time.Now()), func(request context.Context) error {
@@ -328,11 +331,8 @@ func TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted(t *testi
 	if err != nil {
 		t.Fatalf("the edit after the page's typing: %v", err)
 	}
-	if !needsDecodeCapCheck(copied) {
-		t.Fatalf("the edit's copy holds %d structs, want it past the cap of %d, so nothing was joined", copied.StructCount(), maxUpdateItems)
-	}
-	if strings.Contains(line, "edit_again_under_lock=") {
-		t.Errorf("the edit copied or loaded its document again under its lock:\n%s", line)
+	if !strings.Contains(line, "edit_again_under_lock="+string(accesslog.EditItemLimit)) {
+		t.Errorf("the line of the edit does not say that it copied a document near the item limit:\n%s", line)
 	}
 	if got, want := storedMarkdown(t, database, artifactID), preloadedText+"\nAdded paragraph.\n"; got != want {
 		t.Fatalf("a load after the edit reads %q, want %q", got, want)
