@@ -164,7 +164,9 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 	standby.waitStandby(t, "pod-a")
 	stopping.awaitEndpoints(t, true)
 	standby.awaitEndpoints(t, true)
-	startSessionStandInOn(t, testnats.Connect(t, hub.AdminURL), stopped, answerDone).silent.Store(true)
+	for _, sessionID := range []string{live, stopped} {
+		startSessionStandInOn(t, testnats.Connect(t, hub.AdminURL), sessionID, answerDone).silent.Store(true)
+	}
 	registrar := hub.listenUnrestricted(t, "registering-machine")
 	registerAt(t, registrar, live, []string{follow}, stopping, standby)
 	registerAt(t, registrar, stopped, []string{"notifications.team.stopped"}, stopping, standby)
@@ -187,6 +189,8 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 	resolve := request{native.DispatchEndpointSendsResolve, resolveRequest(dispatchItem(stopped), stopped, map[string]any{"connected_only": true}),
 		func(got map[string]any) bool { return got["outcome"] == listenerwire.DispatchOutcomeStopped }}
 	requests := append(slices.Repeat([]request{resolve}, 12),
+		request{native.DispatchEndpointSendsResolve, resolveRequest(dispatchItem(live), live),
+			func(got map[string]any) bool { return got["outcome"] == listenerwire.DispatchOutcomeConnected }},
 		request{native.DispatchEndpointInterestsList, map[string]any{"subject": follow}, func(got map[string]any) bool {
 			rows, _ := got["interests"].([]any)
 			return len(rows) == 1
@@ -260,8 +264,8 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 		t.Fatalf("while a listener stopped and its standby took over:\n%s", strings.Join(wrong, "\n"))
 	}
 	_, stop, _ := strings.Cut(stopping.Output.String(), "received signal, shutting down")
-	if len(linesIn(stop, "listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": resolve.endpoint})) == 0 {
-		t.Fatal("control: the stopping listener answered no resolve after its signal, so it had none in hand")
+	if len(linesIn(stop, "listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": resolve.endpoint, "session_id": stopped})) == 0 {
+		t.Fatalf("control: the stopping listener answered no resolve of %s after its signal, so it had none in hand", stopped)
 	}
 }
 

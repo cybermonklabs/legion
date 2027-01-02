@@ -1512,7 +1512,7 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 	if after := stored(); after != before {
 		t.Errorf("the streams ended at %s before the reads and at %s after them, want nothing stored", before, after)
 	}
-	if probed := held.probed.Load(); probed != 0 {
+	if probed := held.probesHeard(t); probed != 0 {
 		t.Errorf("%s was probed %d times, want never", live, probed)
 	}
 	rig.requireHandoffs(t, agent, 0)
