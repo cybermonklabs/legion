@@ -39,16 +39,16 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/issues/"+r.issue+"/artifacts", map[string]string{
+	dispatchCallAs(t, r.board.base, http.MethodPost, issueDocumentsPath(r.issue), map[string]string{
 		"name": "verification.md", "content": ":::check{#d1 when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, &uploaded, asSession)
-	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+uploaded.Artifact.ID+"/reviews",
+	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, documentReviewsPath(uploaded.Artifact.ID),
 		map[string]any{"state": "approved"}, signedInAsThePerson); status != http.StatusCreated {
 		t.Fatalf("premise: the person's approval of the verification of %s: HTTP %d %s", r.issue, status, answer)
 	}
 	result := func(verdict, observed string) {
 		t.Helper()
-		status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v2/issues/"+r.issue+"/results", map[string]any{
+		status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, issueResultsPath(r.issue), map[string]any{
 			"check": "d1", "verdict": verdict, "commit": parentWaitHead, "observed": observed,
 			"negative_control": "A default branch without the document fails the check.",
 		}, asPerson)

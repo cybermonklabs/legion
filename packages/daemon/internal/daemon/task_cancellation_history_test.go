@@ -98,7 +98,7 @@ func TestARemovalWithoutAReasonIsToldOnlyWhereTheDaemonReadIt(t *testing.T) {
 			// which returns once the daemon has settled it.
 			wake := func(after int64, title string) {
 				t.Helper()
-				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+				r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
 				replayTaskIssueEvent(t, r, client, after, "issue.updated")
 			}
 			// selectTasks uploads body, which keeps the check's block, as the next version of the

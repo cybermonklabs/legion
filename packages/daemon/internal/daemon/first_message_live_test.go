@@ -325,7 +325,7 @@ func postFirstMessageComment(t *testing.T, base, issue string, role claim.Token,
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/api/v2/issues/"+issue+"/comments", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+issueCommentsPath(issue), bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

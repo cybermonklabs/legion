@@ -436,7 +436,7 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 		var comments wholeList[struct {
 			Body string `json:"body"`
 		}]
-		dispatchCall(t, scratch.base, http.MethodGet, "/api/v2/issues/"+issue+"/comments?limit=200", nil, &comments)
+		dispatchCall(t, scratch.base, http.MethodGet, issueCommentsPath(issue, "limit=200"), nil, &comments)
 		var marked []string
 		for _, comment := range comments {
 			if strings.Contains(comment.Body, marker) {
@@ -474,8 +474,8 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+	dispatchCall(t, baseURL, http.MethodPost, issueDocumentsPath(issue), map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
+	dispatchCall(t, baseURL, http.MethodPost, issueCommentsPath(issue), map[string]any{
 		"body": "", "anchor": map[string]string{"artifact": uploaded.Artifact.Slug, "quote": "Words to strike."},
 		"suggestion": map[string]string{"replace_with": ""},
 	}, nil)
@@ -698,11 +698,7 @@ func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := "/api/v1"
-	if route == "notice-comments" {
-		version = "/api/v2"
-	}
-	request, err := http.NewRequest(http.MethodPost, d.base+version+"/issues/"+issue+"/"+route, bytes.NewReader(encoded))
+	request, err := http.NewRequest(http.MethodPost, d.base+"/api/v2/issues/"+issue+"/"+route, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,7 +786,7 @@ func TestAnUploadTheListDoesNotShowNeverReplacesADocument(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.others {
-				dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": tc.document, "content": "Another writer's list."}, nil)
+				dispatchCall(t, base, http.MethodPost, issueDocumentsPath(issue), map[string]string{"name": tc.document, "content": "Another writer's list."}, nil)
 			}
 			now := time.Now().UTC()
 			row := record.OutboxRow{ID: tc.row, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}

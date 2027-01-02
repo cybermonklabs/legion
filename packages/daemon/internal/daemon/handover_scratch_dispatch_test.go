@@ -84,7 +84,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	}
 	eventsReplies, cancelEventsReplies := replyContext(t)
 	defer cancelEventsReplies()
-	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v2/issues/"+issue+"/events?sort=-seq&limit=1", nil)
+	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+issueEventsPath(issue, "sort=-seq&limit=1"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
