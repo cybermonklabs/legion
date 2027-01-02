@@ -491,6 +491,51 @@ func TestHost_NeitherAGapNorARefusalBeginsTheWaitForTheListAnew(t *testing.T) {
 	})
 }
 
+func TestHost_AnOlderListDoesNotBeginTheWaitForTheListAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.gives("own", under(9, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(25 * time.Second)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "after 40 seconds", l.bodies(), "e-1")
+	})
+}
+
+func TestHost_AMessageUnderAnOlderListDoesNotBeginTheWaitForTheListAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		l.gives("a", under(9, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(40 * time.Second)
+		l.gives("b", under(7, "notifications.github.acme.app.push", "e-2"))
+		l.gives("c", under(9, "notifications.github.acme.app.push", "e-3"))
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "after 45 seconds", l.bodies(), "e-1", "e-2", "e-3")
+	})
+}
+
+func TestHost_AnEndThatEnvoyRefusesEndsTheWaitForTheList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes, dropped)}, func(error) {})
+		l.gives("a", under(7, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(20 * time.Second)
+		l.host.Save(t.Context(), nativeclient.SessionNews{Answered: wantsChanges(t, "before the answer", l.changes, "end "+dropped)}, func(error) {})
+		synctest.Wait()
+		wantsBodies(t, "once Envoy keeps the topic", l.bodies(), "e-1")
+		l.gives("b", under(9, "notifications.github.acme.app.push", "e-2"))
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "25 seconds into the next wait", l.bodies(), "e-1")
+	})
+}
+
 func TestHost_AGapThatIsDueComesAlsoWhileTheListKeepsChanging(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
