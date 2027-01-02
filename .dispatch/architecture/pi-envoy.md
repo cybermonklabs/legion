@@ -6,8 +6,9 @@ depends_on:
   contracts: build
   envoy-client: build
   envoy-listener: runtime
+  pi-dispatch: runtime
   pi-shared: build
-  skills: runtime
+  skills: build
   test-fixtures: build
 paths: [packages/pi-envoy]
 ---

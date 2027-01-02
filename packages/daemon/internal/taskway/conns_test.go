@@ -159,8 +159,12 @@ func TestTheLayerSendsNoTaskAndCompactsNothing(t *testing.T) {
 	t.Parallel()
 	conns, inner := layer(t, &fakeLauncher{sequence: 9})
 	conn := agentConnOf(t, conns)
-	if err := conn.Prompt(context.Background(), runtime.NewSend("d-1"), "take this task"); err == nil {
+	err := conn.Prompt(context.Background(), runtime.NewSend("d-1"), "take this task")
+	if err == nil {
 		t.Error("the layer took a send; want it refused, because this agent reads its task from Dispatch")
+	}
+	if errors.Is(err, runtime.ErrPromptRefused) || runtime.RefusalOutcome(err) != runtime.OutcomeUnrecognised {
+		t.Errorf("the refusal %v reads as an answer of the agent, so a compaction that runs would count as a turn with work", err)
 	}
 	if err := conn.Compact(context.Background(), "", time.Minute); err == nil {
 		t.Error("the layer took a compaction; want it refused")

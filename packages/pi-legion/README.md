@@ -12,9 +12,10 @@ number on the first line of the daemon's `legion version --contracts`) and loads
 `@sjawhar/pi-envoy` with it and `@sjawhar/pi-dispatch` for the Dispatch skills, so all three go into the Oh My Pi profile the daemon's panes use:
 
 ```sh
-omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion && omp plugin install @sjawhar/pi-dispatch
+omp plugin install @sjawhar/pi-dispatch && omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
 ```
 
+Install Pi Dispatch first so `dispatch` stays available when Pi Envoy starts forwarding commands to it.
 The three plugins have separate version lines, and the gate refuses a set whose interface versions
 differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
 host for its pods: the worker image carries all three, packed from the same checkout as the `legion`

@@ -107,21 +107,25 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 	)
 }
 
+// DispatchInstallExit is EX_CONFIG. An agent can also return this code, so
+// the daemon describes the check without claiming the installer ran.
+const DispatchInstallExit = 78
+
 func installGuardConfigured() string {
-	return `  if ! [ -f "$dispatch/bin/dispatch" ] || ! [ -x "$dispatch/bin/dispatch" ] || ! [ -f "$dispatch/dist/dispatch.js" ]; then
-    echo "legion plugins: pi-dispatch is configured but the installed @sjawhar/pi-dispatch has no executable bin/dispatch or no dist/dispatch.js bundle" 1>&2
-    exit 1
+	return `  if ! [ -f "$dispatch/package.json" ] || ! [ -f "$dispatch/bin/dispatch" ] || ! [ -x "$dispatch/bin/dispatch" ] || ! [ -f "$dispatch/dist/dispatch.js" ]; then
+    echo "legion plugins: the configured @sjawhar/pi-dispatch needs package.json, an executable bin/dispatch and dist/dispatch.js" 1>&2
+    exit ` + strconv.Itoa(DispatchInstallExit) + `
   fi`
 }
 
 func installGuardUnconfigured() string {
-	return `  if [ -f "$envoy/dist/dispatch.js" ]; then
+	return `  if [ -f "$envoy/bin/dispatch" ] && [ -x "$envoy/bin/dispatch" ] && [ -f "$envoy/dist/dispatch.js" ]; then
     :
   elif [ -f "$dispatch/bin/dispatch" ] && [ -x "$dispatch/bin/dispatch" ] && [ -f "$dispatch/dist/dispatch.js" ]; then
     :
   else
-    echo "legion plugins: the installed generation has neither pi-envoy/dist/dispatch.js nor an executable pi-dispatch/bin/dispatch with its dist/dispatch.js bundle; install @sjawhar/pi-dispatch beside the pair" 1>&2
-    exit 1
+    echo "legion plugins: neither pi-envoy nor pi-dispatch has an executable bin/dispatch and a dist/dispatch.js bundle. Install @sjawhar/pi-dispatch beside pi-envoy" 1>&2
+    exit ` + strconv.Itoa(DispatchInstallExit) + `
   fi`
 }
 

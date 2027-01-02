@@ -671,7 +671,11 @@ func (r *liveRig) checkStalePluginInstall() error {
 	if !containsConsecutive(cmdline, want) {
 		return fmt.Errorf("the shim's (pid %s) own cmdline is %q, want it to carry %v: the agent's own argv is lost once it execs through the install script into the stub and then into sleep infinity, but the shim never execs again after the launcher forked it with this generation's start command", shim, cmdline, want)
 	}
-	note("operator", "/proc/%s/cmdline (the shim, never replaced by the agent's own execs): carries %v", shim, want)
+	dispatch := []string{"--extension", genDir + "/node_modules/@sjawhar/pi-dispatch"}
+	if !containsConsecutive(cmdline, dispatch) {
+		return fmt.Errorf("the shim (pid %s) did not load the installed Dispatch extension %s", shim, dispatch[1])
+	}
+	note("operator", "/proc/%s/cmdline (the shim, never replaced by the agent's own execs): carries %v and %v", shim, want, dispatch)
 
 	mark := r.obs.mark()
 	negLoc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: "9.6.1", PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})

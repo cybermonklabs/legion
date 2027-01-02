@@ -83,6 +83,8 @@ func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID
 	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil, issues)
 }
 
+// EndStalledStaging ends staging id stalled while its progress is still expected. It writes
+// cooldown_count for the release before, as EndStaging does.
 func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string, issues map[int]string) (bool, error) {
 	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected, issues)
 }

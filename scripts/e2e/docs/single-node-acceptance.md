@@ -197,7 +197,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 - `--control child-left-running`, optional and with `--scenario tree-stop` alone, runs that scenario's control ([The tree-stop scenario](#the-tree-stop-scenario)).
 
-- The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts the fake secrets broker on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
+- The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts Dispatch's GitHub adapter and the GitHub relay on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
 
 - The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.
@@ -223,7 +223,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 1. Starts Postgres, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the compose project's NATS, buckets and listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
 
-2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
+2. Makes the project with the test repository as its default repository, installs `pi-envoy`, `pi-legion` and, unless Pi Envoy bundles Dispatch, `pi-dispatch` from `--source` into the run's profile, and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
 
 3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
 

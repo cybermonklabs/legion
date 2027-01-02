@@ -88,7 +88,7 @@ trap 'preflight_stop 143' TERM
 image_read version.txt /opt/legion/bin/legion version
 mapfile -t version_lines <"$evidence/images/version.txt"
 [[ ${#version_lines[@]} -ge 1 && ${#version_lines[@]} -le 2 && ${version_lines[0]} =~ ^legion\ [^[:space:]]+\ commit\ $head$ ]] &&
-  [[ ${#version_lines[@]} == 1 || ${version_lines[1]} =~ ^plugins\ @sjawhar/pi-legion\ [^[:space:]]+\ @sjawhar/pi-envoy\ [^[:space:]]+$ ]] ||
+  [[ ${#version_lines[@]} == 1 || ${version_lines[1]} =~ ^plugins\ @sjawhar/pi-legion\ [^[:space:]]+\ @sjawhar/pi-envoy\ [^[:space:]]+(\ @sjawhar/pi-dispatch\ [^[:space:]]+)?$ ]] ||
   refuse "the candidate image's legion version is not 'legion <version> commit $head'"
 compared+=(version.txt)
 if [[ ,$selected_hosts, == *,claude,* ]]; then

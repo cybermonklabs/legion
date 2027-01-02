@@ -10,9 +10,9 @@ import {
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
-import { appKeymap } from "../shell/keymap";
-import { moveTheScroll, placeInView, putTheBoxAt } from "./readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "./readers-scroll";
+import { appKeymap } from "../../hooks/keymap";
+import { moveTheScroll, placeInView, putTheBoxAt } from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { scrollElementToTop } from "./scroll-block";
 

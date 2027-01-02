@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerMyInbox } from "../../__tests__/network";
+import { answerMyInbox, asInboxAnswers } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
@@ -25,7 +25,7 @@ import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
@@ -78,7 +78,7 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
       await settle();
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(result.current.inbox).toEqual([handed]));
+    await waitFor(() => expect(result.current.inbox).toEqual(asInboxAnswers([handed])));
   } finally {
     unmount();
     getInbox.mockRestore();
@@ -159,7 +159,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(result.current.inbox).toEqual(served));
+    await waitFor(() => expect(result.current.inbox).toEqual(asInboxAnswers(served)));
     expect(result.current.handOn.pending).toBe(true);
 
     await act(async () => {
@@ -168,7 +168,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
     });
     await waitFor(() => expect(result.current.handOn.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(result.current.inbox).toEqual(served);
+    expect(result.current.inbox).toEqual(asInboxAnswers(served));
   } finally {
     unmount();
     getInbox.mockRestore();

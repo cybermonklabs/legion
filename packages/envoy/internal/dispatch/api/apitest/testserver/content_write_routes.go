@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -58,18 +59,67 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-func DeclaredContentWriteRoutes() map[string]bool {
-	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+type mountedTable struct {
+	testHooks  bool
+	registries core.RouteRegistries
+	composed   string
+}
+
+func mountedTableOf(served *api.ServerForTest) mountedTable {
+	deps := api.ServerDepsForTest(served)
+	var composed strings.Builder
+	for _, route := range deps.Routes {
+		composed.WriteString(route.Method() + " " + route.Pattern() + "\n")
+	}
+	return mountedTable{testHooks: deps.TestHooks.Enabled, registries: served.Registries(), composed: composed.String()}
+}
+
+type mountedWrite struct{ writesContent, testHook bool }
+
+var mountedWrites = struct {
+	sync.Mutex
+	tables  map[mountedTable]bool
+	routes  map[string]mountedWrite
+	writers map[string]bool
+}{tables: map[mountedTable]bool{}, routes: map[string]mountedWrite{}, writers: map[string]bool{}}
+
+func noteMountedWrites(served *api.ServerForTest) {
+	table := mountedTableOf(served)
+	mountedWrites.Lock()
+	defer mountedWrites.Unlock()
+	if mountedWrites.tables[table] {
+		return
+	}
+	mountedWrites.tables[table] = true
+	for address, route := range ServedWithRows(ServedRoutes(served)) {
+		if address.Method == http.MethodGet {
+			continue
+		}
+		name := address.Method + " " + address.Pattern
+		mountedWrites.routes[name] = mountedWrite{
+			writesContent: mountedWrites.routes[name].writesContent || route.WritesContent,
+			testHook:      address.TestHook.Marked() || MadeUp(address),
+		}
 		if route.WritesContent {
-			declared[route.Method+" "+route.Pattern] = true
+			mountedWrites.writers[route.Method+" "+route.Pattern] = true
 		}
 	}
-	return declared
+}
+
+func mountedContentWrites() (names, addresses map[string]bool) {
+	mountedWrites.Lock()
+	defer mountedWrites.Unlock()
+	names, addresses = maps.Clone(mountedWrites.writers), map[string]bool{}
+	for address, route := range mountedWrites.routes {
+		if route.writesContent {
+			addresses[address] = true
+		}
+	}
+	return names, addresses
 }
 
 func undeclaredContentWrites() []string {
-	declared := DeclaredContentWriteRoutes()
+	declared, _ := mountedContentWrites()
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}
@@ -90,11 +140,11 @@ func undeclaredContentWrites() []string {
 }
 
 func takeContentWriteCensus() apitest.ContentWriteCensus {
-	routes := DeclaredContentWriteRoutes()
+	routes, addresses := mountedContentWrites()
 	census := apitest.ContentWriteCensus{Declared: len(routes)}
-	for route := range routes {
-		census.Requested += apitest.RequestsTo(route)
-		census.Answered += apitest.AnsweredTo(route)
+	for address := range addresses {
+		census.Requested += apitest.RequestsTo(address)
+		census.Answered += apitest.AnsweredTo(address)
 	}
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
@@ -138,12 +188,14 @@ func DocumentServiceOf(documents docs.API) (*docs.Service, bool) {
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	apitest.ReachedRoutes.Lock()
 	defer apitest.ReachedRoutes.Unlock()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodGet || route.WritesContent {
+	mountedWrites.Lock()
+	defer mountedWrites.Unlock()
+	for name, route := range mountedWrites.routes {
+		if route.writesContent || route.testHook {
 			continue
 		}
 		undeclared++
-		if name := route.Method + " " + route.Pattern; apitest.ReachedRoutes.Requests[name] == 0 {
+		if apitest.ReachedRoutes.Requests[name] == 0 {
 			unreached = append(unreached, name)
 		}
 	}

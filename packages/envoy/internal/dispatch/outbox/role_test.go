@@ -42,7 +42,7 @@ const roleHolder = "role-holder"
 // heldRoles is a role-claim store and session reader for a test publisher with no NATS: every role
 // is claimed by roleHolder, a live self-subscribed session, so a role route is forwarded to it with
 // a Request that the test publisher answers. It judges that session on the package's own windows,
-// as roles.Buckets does (roles.Windows).
+// as roleresolution.Buckets does (roleresolution.Windows).
 type heldRoles struct{ roleresolution.Windows }
 
 func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
@@ -69,7 +69,7 @@ var errRoleBucketUnreachable = errors.New("the role bucket is unreachable")
 
 // unreadableRoleClaims is a role-claim store whose every read of a claim fails, the shape of a
 // role bucket the outbox cannot reach: the resolution answers a read error, and the role
-// destination it resolves stays pending with nothing sent (roles.ResolveHolder, forwardOf).
+// destination it resolves stays pending with nothing sent (roleresolution.ResolveHolder, forwardOf).
 type unreadableRoleClaims struct{}
 
 func (unreadableRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
@@ -156,7 +156,7 @@ func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *n
 }
 
 // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
-// roles.Buckets on the outbox's own client with the compiled window lengths and the rig's
+// roleresolution.Buckets on the outbox's own client with the compiled window lengths and the rig's
 // fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
 // keep's handover makes its pass over (Deps.KeptLanes).
 func (r *roleRig) deps() Deps {

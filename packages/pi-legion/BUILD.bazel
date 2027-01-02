@@ -129,6 +129,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
+    "//plugins/pi-dispatch:tree",
     "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
@@ -189,6 +190,7 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/daemon/internal/api:rig_plan_test.go",
     "//packages/daemon/internal/daemon:reads_pi_legion",
     "//packages/pi-envoy:package.json",
+    "//plugins/pi-dispatch:package.json",
     "//packages/pi-shared:srcs",
 ]
 
@@ -208,6 +210,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_CIPHERFAKE": "//packages/envoy/cmd/cipher-fake:cipher-fake",
     "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
@@ -429,7 +432,8 @@ ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
             "postgres_bun",
         ],
         tags = ([
-            "cpu:4",
+            "cpu:16",
+            "exclusive-if-local",
             "requires-userns",
         ] if case != "t37" else []) + ["x86_64"],
         tools = _GO_TOOLS + [
@@ -648,6 +652,7 @@ bun_test(
         "bunfig.toml",
         "scripts/skill-scenarios/owner-cases.sh",
         "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-work-root.ts",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rpc.sh",
         "scripts/skill-scenarios/test-limit.ts",
@@ -720,6 +725,9 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
+        "src/tools.ts",
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -745,6 +753,8 @@ filegroup(
     name = "owner_client",
     srcs = [
         "package.json",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
         "src/tools.ts",
     ],
     visibility = [

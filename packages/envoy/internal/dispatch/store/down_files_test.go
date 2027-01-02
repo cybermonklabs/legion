@@ -201,6 +201,7 @@ func downRanges(migrations []pgmigrate.Migration, count int) []downRange {
 func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *templateLadder {
 	t.Helper()
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	ladder.useBaseline = true
 	ladder.apply = applyForTemplate
 	admin := adminDatabaseURL(t)
 	started := time.Now()
@@ -217,7 +218,7 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 }
 
 func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, recheck bool) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
@@ -288,6 +289,11 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	return walks
 }
 
+// downRangesPerPart is how many ranges of down files a part of the walk checks side by side: a range keeps pg_dump and its
+// PostgreSQL backend busy, about a core and a half, so two fill the three CPUs a part reserves (cpu:3). A part that runs
+// past about 41 s fails, because the test gives up 13 s before its 60 s deadline. BUILD.bazel's _DOWN_FILE_PARTS sets how
+// many parts there are. With 178 down files, the slowest part took 23.1 to 27.0 s with 20 parts and 21.6 to 24.1 s with
+// 10 parts (#21573), so measure the parts again before the walk passes about 300 down files.
 const downRangesPerPart = 2
 
 func downRangesOfPart(ranges []downRange, index, count int) []downRange {

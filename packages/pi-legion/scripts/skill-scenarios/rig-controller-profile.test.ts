@@ -120,13 +120,14 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       const disabled = path.join(run, "tmp/disabled.json");
       const labelDir = realpathSync(path.join(rigWork, "maps/profiles", label));
       const envoyBin = path.join(labelDir, "pi-envoy/bin");
+      const dispatchBin = path.join(labelDir, "pi-dispatch/bin");
       const legionEnabled = (inventory: string) =>
         (
           JSON.parse(readFileSync(inventory, "utf8")).npm as { name: string; enabled: boolean }[]
         ).some((plugin) => plugin.name === "@sjawhar/pi-legion" && plugin.enabled === true);
-      expect(readPluginBinDirs(enabled)).toEqual([envoyBin]);
+      expect(readPluginBinDirs(enabled).sort()).toEqual([envoyBin, dispatchBin].sort());
       expect(legionEnabled(enabled)).toBe(true);
-      expect(readPluginBinDirs(disabled)).toEqual([]);
+      expect(readPluginBinDirs(disabled)).toEqual([dispatchBin]);
       expect(legionEnabled(disabled)).toBe(true);
 
       const shim = path.join(run, "bin");

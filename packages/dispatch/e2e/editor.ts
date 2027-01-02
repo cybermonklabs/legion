@@ -1,3 +1,4 @@
+import type { Ask } from "@legion/contracts";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
@@ -10,7 +11,6 @@ import {
   type WebSocketRoute,
 } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { Ask } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
@@ -107,8 +107,11 @@ export function authorships(blocks: Locator): Promise<[string, string | null][][
   return blocks.evaluateAll(authorshipIn);
 }
 
-export function connectedDot(scope: Page | Locator): Locator {
-  return scope.getByRole("status", { name: "connected" });
+export function connectedDot(
+  scope: Page | Locator,
+  { behindDialog = false }: PageReading = {}
+): Locator {
+  return scope.getByRole("status", { includeHidden: behindDialog, name: "connected" });
 }
 
 export async function openSpec(
@@ -383,6 +386,18 @@ export function threadCard(page: Page, rootId: string): Locator {
   return page.locator(`[data-turn="comment:${rootId}"]`).locator(`[data-margin-item="${rootId}"]`);
 }
 
+export async function openedTurnThread(page: Page, turn: Locator): Promise<Locator> {
+  await clickWithRendererDiagnosis(
+    "the turn's Expand thread",
+    turn.getByRole("button", { exact: true, name: "Expand thread" })
+  );
+  const dialog = page.getByRole("dialog", { name: "Thread" });
+  const opened = await settledState("the turn's opened thread", [
+    ["dialog", dialog],
+    ["in place", turn.getByRole("button", { exact: true, name: "Collapse thread" })],
+  ]);
+  return opened === "dialog" ? dialog : turn;
+}
 export type { ParagraphReading };
 
 export async function expectParagraphReadings(

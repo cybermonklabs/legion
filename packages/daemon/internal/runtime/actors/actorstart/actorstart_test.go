@@ -366,9 +366,9 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 		{"a Claude Code start with no session store", runtime.BackendClaude, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Responses gateway over http", runtime.BackendCodex, func(in *actorstart.Input) { in.Codex.BaseURL = "http://models.legion.example/v1" }, "is not an https URL"},
 		{"a Codex tester", runtime.BackendCodex, func(in *actorstart.Input) { in.Spec.Role = claim.RoleTester }, "does not run on"},
-		{"an architect's agent program", runtime.BackendClaude, func(in *actorstart.Input) {
-			in.Spec.Role, in.Spec.AgentProgram = claim.RoleArchitect, shimwire.AgentProgramClaudeCode
-		}, "the architect reads no task of its own from Dispatch"},
+		{"a sub-owner's agent program", runtime.BackendClaude, func(in *actorstart.Input) {
+			in.Spec.Role, in.Spec.AgentProgram = claim.RoleSubOwner, shimwire.AgentProgramClaudeCode
+		}, "the sub-owner reads no task of its own from Dispatch"},
 		{"a spec that sets GH_TOKEN", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["GH_TOKEN"] = "ghs_x" }, "Env sets GH_TOKEN, which the runtime sets itself"},
 		{"a spec that sets POD_UID", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["POD_UID"] = "x" }, "Env sets POD_UID, which the runtime sets itself"},
 		{"a spec that sets LEGION_ROLE", runtime.BackendClaude, func(in *actorstart.Input) { in.Spec.Env["LEGION_ROLE"] = "architect" }, "Env sets LEGION_ROLE, which the runtime sets itself"},
@@ -567,5 +567,37 @@ func TestAnActorStartRefusesASpecThatSetsAVariableOfTheStart(t *testing.T) {
 					name, variable, variable, shimwire.EnvValue(frame.Env, variable))
 			}
 		}
+	}
+}
+
+func TestAnActorLoadsDispatchFromTheSelectedInstallation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		image   bool
+		plugins *runtime.PluginInstall
+		want    string
+	}{
+		{"old image", false, nil, ""},
+		{"split image", true, nil, "/opt/legion/pi-dispatch"},
+		{"old generation on a split image", true, &runtime.PluginInstall{PiEnvoy: "1.0.0", PiLegion: "2.0.0", Contract: 1}, ""},
+		{"split generation on an old image", false, &runtime.PluginInstall{PiEnvoy: "1.0.0", PiLegion: "2.0.0", PiDispatch: "3.0.0", Contract: 1}, rolestart.PluginGenDir(launcher.RoleStateHome("tester"), 1) + "/node_modules/@sjawhar/pi-dispatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := input(t, issueSpec(t, claim.RoleTester, runtime.BackendOmp))
+			in.ImageDispatchPlugin = tc.image
+			in.Spec.Plugins = tc.plugins
+			argv := agentArgv(t, frameOf(t, in))
+			var found []string
+			for i, word := range argv {
+				if word == "--extension" && i+1 < len(argv) && filepath.Base(argv[i+1]) == "pi-dispatch" {
+					found = append(found, argv[i+1])
+				}
+			}
+			if (tc.want == "" && len(found) != 0) || (tc.want != "" && !slices.Equal(found, []string{tc.want})) {
+				t.Errorf("Dispatch extensions %q, want %q", found, tc.want)
+			}
+		})
 	}
 }

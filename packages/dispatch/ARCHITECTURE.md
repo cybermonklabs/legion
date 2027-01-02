@@ -10,7 +10,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
-  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from the shared fake in `e2e/fake/` or from recorded traffic; `bun run ui` serves the same fake to a page in the Vite development server (`UI.md`).
   By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
   With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
@@ -68,7 +68,7 @@ Each concern goes through one module (paths under `web/src/`):
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
   The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
-  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so the new page's foot keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
   A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
   That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
   A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.
@@ -85,6 +85,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Whole lists: `everyRow` in `@legion/contracts/whole-list` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
+  The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
@@ -143,6 +144,9 @@ Each concern goes through one module (paths under `web/src/`):
 - Reader queries: `api/query-client.ts` removes the previous reader's queries before the shell draws a changed signed-in login, including a login change from another tab that sends no sign-out response.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  A change of access, and a resume whose replay is not complete, drop the lists of references before those are read again, because what was read before belongs to the old access.
+  A lost connection alone keeps them: its replay brings each event that was missed, a change of access among them, so to drop them would only take the rows and the place from the reader.
+  The other lists, which `lostConnectionReads` names, are dropped as soon as the connection is lost, because the missed events may include a loss of access: they hide what the reader may have lost without waiting for the replay.
 
 - What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
   A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
@@ -214,9 +218,9 @@ Each concern goes through one module (paths under `web/src/`):
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
   A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
-- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
+- The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
 
-- Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+- Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
@@ -233,7 +237,7 @@ Each concern goes through one module (paths under `web/src/`):
   A focus set by script on a control or in another field ends nothing.
   A modal dialog over the document has its own keys, also those that press a button in it, and the hold goes on when they have closed it, since the press that opened it, as on a picture or a comment's highlight, went into a text that takes none, or it opened by itself.
   A press of the pointer in a layer of the page's own, as in the comments sheet, ends the hold like one beside the document.
-  The browser's own dialog (`features/refs/picture-lightbox.ts`) has no scope in the keymap, so there the keys reach the browser alone and no listener of the page.
+  A press in a modal layer that holds nothing to press, as on a picture at full size (`features/refs/PictureViewer.tsx`), only closes that layer, so the hold goes on.
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
@@ -273,6 +277,8 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+  The issues table, in Done and in Open, reads the names of the agents that it draws, because a project can have thousands of issues.
+  It reads the names of every issue's agents only while the view searches, filters, groups or orders by them, or while the list of a filter by them is open.
 
 - The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
@@ -358,6 +364,11 @@ Each concern goes through one module (paths under `web/src/`):
   Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
+- A mark that only its colour draws, such as a bar, a line or a dot, also names a system colour for forced colours, in its class list in `web/src/theme/classes.ts`.
+  Use `CanvasText` for an ordinary mark, `Highlight` for one that must stand out, such as a late bar, and `LinkText` for a link.
+  Forced colours replace every colour that is not a system colour, so without one the mark vanishes or looks like the others.
+  `e2e/timeline.e2e.ts` checks the timeline's marks under forced colours.
+
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
   When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
 
@@ -407,4 +418,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

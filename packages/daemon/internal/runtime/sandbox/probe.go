@@ -146,7 +146,7 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 		reason = cmp.Or(got.CapacityReason, reason)
 	}
 	report.CapacityWaits, report.CapacityReason = waits, reason
-	r.installProbeReport(report)
+	r.InstallProbeReport(report)
 	return report, nil
 }
 
@@ -1021,7 +1021,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
-	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback, DispatchPlugin: bootprobe.DispatchPlugin(logTail) == dispatchPlugin}
+	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback, DispatchPlugin: bootprobe.DispatchPlugin(transcript.evidence) == dispatchPlugin}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
 		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
 		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,

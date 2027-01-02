@@ -486,10 +486,10 @@
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
-#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
+#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST, SKILL_SCENARIOS_PREBUILT_CIPHERFAKE
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
-#   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
+#   SKILL_SCENARIOS_PREBUILT_PLUGINS  directory of pi-envoy.tgz, pi-legion.tgz and pi-dispatch.tgz, packed
 #                                 by lib/pack-plugin.sh from this checkout; profile installs them
 #                                 without packing again when its tree key matches
 #   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packing for the current
@@ -986,7 +986,8 @@ cmd_profile() {
     plugins=${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}
     [ -d "$plugins" ] || fail "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory: $plugins"
   fi
-  for package in pi-envoy pi-legion; do
+  for package in pi-envoy pi-legion pi-dispatch; do
+    if [ "$package" = pi-dispatch ] && [ -f "$P/pi-envoy/dist/dispatch.js" ]; then continue; fi
     packed=()
     [ -z "$plugins" ] || packed=(--tarball "$plugins/$package.tgz")
     PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$P/home" --dest "$P/$package" "${packed[@]}" >>"$P/install.log" 2>&1 ||
@@ -1327,7 +1328,7 @@ agent_view() {
   view_bind --bind "$R/sessions" "$session_dir"
   view_bind --ro-bind "$commands/gh" /opt/legion/bin/gh
   view_bind --ro-bind "$commands/bun" /opt/legion/bin/bun
-  for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
+  for dir in "$P/pi-envoy" "$P/pi-legion" "$P/pi-dispatch" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"
   done
   for key_file in "$work/services/dispatch-token" "$work/services/envoy-token"; do
@@ -1757,10 +1758,12 @@ start_dispatch() {
 }
 
 start_broker() {
-  local log=$evidence/logs/broker.log
+  local log=$evidence/logs/broker.log broker_binary
   : >"$log"
+  rig_program broker_binary SKILL_SCENARIOS_PREBUILT_CIPHERFAKE "$root" "$work/cipher-fake" ./cmd/cipher-fake locked "$log" ||
+    fail "the fake broker's build failed; see $log"
   FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
+    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$broker_binary"
 }
 
 start_forward_github() {

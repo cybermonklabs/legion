@@ -886,11 +886,11 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
-- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding.
-  Each grant requires an owner's approval.
+- **`one-live-token`** takes only `true` and applies to a `google-service-account` secret with a configured account binding.
+  Human-tier requests need an owner's approval, and the model judge cannot approve a request for this secret.
   The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, even if the client loses the response.
   While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
-  If the response is lost, wait for the token to expire and make a new request that an owner must approve.
+  If the response is lost, wait for the token to expire and make a new request.
   The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
   A name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the account is refused `one-live-token-mint-source` while the tag stands. Its release also reads the account's hold before it mints, so after the tag is removed it gets the same `409` answers.
   The broker refuses an untagged secret while another secret bound to the account carries the tag.
@@ -1730,6 +1730,11 @@ group admits a session whose person is a member. A list, revoke or dismissal tha
 group itself as its approver, rather than a member, is refused
 `400 APPROVER_IS_GROUP`.
 
+A group-owned Google service-account secret can list registered services in `requesters` beside its own group.
+A listed service can request an agent-tier secret and get an automatic grant.
+A human-tier request waits for a member of the group to approve it.
+When the account has `one-live-token=true`, requests from listed services also need a fresh read of the owner group.
+
 The broker reads who is a member from Google Workspace, with the Directory API's `members.list`,
 the members of nested groups included (`packages/envoy/internal/cipher/groups`). It reads a group
 as soon as the five-minute read of the namespace names one it has not read yet, a group whose first
@@ -2021,9 +2026,9 @@ The broker evaluates every name
   whatever lifetime the grant that released it has, since Google bounds the token itself: a
   shorter grant stops the next release rather than cutting the token short. That token acts as
   the account itself, which is why the secret is served to the one person who owns it, or to the
-  members of the one group that does, whom its `requesters` tag names, beside the registered
-  services a human-tier one may list, and for grants of an hour at most. An Anthropic federation
-  value names an Anthropic organization's ids and one Google service account,
+  members of the one group that does, whom its `requesters` tag names, and for grants of an hour at most.
+  The requester list may also include registered services at either tier for a group-owned secret and at human tier for a person-owned secret.
+  An Anthropic federation value names an Anthropic organization's IDs and one Google service account,
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
   workspace, and its release returns a bare Anthropic access token (`sk-ant-oat01-…`): the broker
@@ -2902,7 +2907,7 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and, unless the person is a limited member, `GET /api/v2/me/invocations/{id}`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
@@ -3770,9 +3775,18 @@ a session or the airlock's proxy reads a grant, naming the secrets released and 
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
 and the command it said the release starts, with each secret the broker can name replaced by
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
-of a stored JSON value, and every credential of a well-known shape; any other secret a session
-typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
-answers this row to the accounts that read the grant log),
+of a stored JSON value, every token of a form `packages/envoy/internal/credentialform` names (the
+forms Dispatch's logs mask), every credential gitleaks' default rules and the rules of
+`packages/envoy/internal/redact/credentials/credentials.toml` find, also where a mark such as `,`,
+`.` or `)` follows it, the argument a curl reads as
+a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token (after `-b`,
+`--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`,
+`--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or
+`--oauth2-bearer`, or a prefix curl reads as one of them, also after a cluster of short options
+that ends in one of their letters), and the last word of an
+argument the client's 256-byte cut may have run through; any other secret a session typed into
+its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
+row to the accounts that read the grant log),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the

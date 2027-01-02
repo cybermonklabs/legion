@@ -29,31 +29,10 @@ The release build (`.github/scripts/release-build-legion.sh build`) reads `$VERS
 It writes `out/` and `assets/` of the checkout.
 `$LEGION_CONTRACT_ORDER` is the stamp that `scripts/daemon-contract-order.sh --stamp` produces for this commit's contract entries in main's merge order. The build links it into the binary as `api.contractOrder`, from which the daemon numbers each entry by its rank, so a released daemon gives each entry the number every older build of main gave it. The build refuses to start without a stamp. An unstamped binary numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 
-1. Download the `pi-dispatch-tarball` and `pi-dispatch-notes` artifacts of the newest release run whose "Publish Pi Dispatch" notice names a version:
-   `gh run download <run id> --repo cybermonklabs/legion --name pi-dispatch-tarball --name pi-dispatch-notes`.
-
-2. Publish that tarball as it is: `npm publish --access public <tarball>`.
-
-3. Create the public GitHub release, with the tarball attached, on the `pi-dispatch-v<version>` tag that run reserved on its commit:
-
-   ```sh
-   GITHUB_SHA=<that run's full commit SHA> GITHUB_REPOSITORY=cybermonklabs/legion GH_TOKEN=… \
-     .github/scripts/release-create.sh pi-dispatch-v<version> <release-notes.md> <tarball>
-   ```
-
-   Run it from a clone whose `origin` is this repository.
-   It refuses a tag that is missing from `origin` or names another commit.
-   A release run counts the changes since the newest public `pi-dispatch-v*` release in its commit's history, and plans past npm's latest version (`.github/scripts/release-plan.sh`).
-   Without this release, the next run counts the first version's changes again and publishes the same contents as the next patch, with the first version's notes.
-   Do steps 2 to 4 one right after another.
-
-4. On npmjs.com, add the package's trusted publisher: GitHub Actions, repository `cybermonklabs/legion`, workflow `release.yaml`, which calls `worker-image.yaml`, where the step publishes.
-   The step holds no npm token, so a run that plans a version before the trusted publisher exists fails it.
-   npm drops a trusted publisher that has published nothing 48 hours after it was added: if no run has published by then, add it again before the next run that plans a version.
 The smoke test (`.github/scripts/release-smoke-legion.sh`) reads `$VERSION`, `$PI_LEGION_VERSION`, `$PI_ENVOY_VERSION`, `$LEGION_CONTRACT_ORDER` and `$GITHUB_SHA`, and `$PI_DISPATCH_VERSION` when the binary links a pi-dispatch beside the pair.
 It runs `out/legion-linux-amd64/legion` and `out/legion-linux-amd64/legiond`, which the build wrote.
 
-Install a released version with the `@sjawhar/pi-envoy` release built from the same commit, or one that ships no Dispatch skills:
+Install Pi Dispatch before upgrading Pi Envoy so the command remains available. Choose the Pi Envoy release from the same commit or a version that ships no Dispatch skills.
 
 ```sh
 omp plugin install @sjawhar/pi-dispatch

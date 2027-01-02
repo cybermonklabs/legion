@@ -63,16 +63,17 @@ func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, 
 		if call.Name != shimwire.LauncherModelCall {
 			what = "a call of its tool " + storetext.FarSideError(call.Name)
 		}
-		row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		reason := fmt.Sprintf(
 			"The last turn of the %s of %s (agent %s) was cancelled, because %s, which began at %s, did not end within %s. "+
 				"The agent goes on in a new turn that names the call, so you need not do anything.",
-			slot, issue, token, what, call.Since.UTC().Format(time.RFC3339), time.Duration(call.LimitSeconds)*time.Second)}, w.clockNow().UTC())
-		if err != nil {
-			return err
-		}
+			slot, issue, token, what, call.Since.UTC().Format(time.RFC3339), time.Duration(call.LimitSeconds)*time.Second)
 		kept := false
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
 			if kept, err = records.MarkProcessed(ctx, tx, cancelledCallSource, string(token)+"/"+end.Turn); err != nil || !kept {
+				return err
+			}
+			row, err := record.NewWorkerWarningRow(ctx, tx, records, token, issue, reason, w.clockNow().UTC())
+			if err != nil {
 				return err
 			}
 			return records.Enqueue(ctx, tx, row)
@@ -80,7 +81,7 @@ func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, 
 			return fmt.Errorf("keep the notice of the cancelled call in turn %s of %s: %w", end.Turn, token, err)
 		}
 		if kept {
-			w.wakeOutbox(issue, row.Kind)
+			w.wakeOutbox(issue, record.OutboxKindNotice)
 		}
 		return nil
 	}

@@ -53,6 +53,7 @@ function FirstLine({
 }
 
 export function ThreadRow({
+  checkIn,
   href,
   issueKey,
   mark,
@@ -60,6 +61,7 @@ export function ThreadRow({
   ref,
   text,
 }: {
+  readonly checkIn?: "active" | "paused" | undefined;
   readonly href: string;
   readonly issueKey: string;
   readonly mark: string | undefined;
@@ -77,9 +79,20 @@ export function ThreadRow({
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
-            <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
-              <KindWords text={text} />
-            </span>
+            {checkIn === undefined ? (
+              <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
+                {text.kind}
+              </span>
+            ) : (
+              <span
+                className={`font-medium ${pageMutedText}`}
+                data-thread-check-in={checkIn}
+                data-thread-kind=""
+                {...pageChrome}
+              >
+                {THREADS_WORDS.kinds.check_in}
+              </span>
+            )}
             {}
             <span className={pageQuietText} data-thread-activity="">
               <Timestamp at={text.activity} />
@@ -111,16 +124,5 @@ export function ThreadRow({
         </span>
       </Link>
     </li>
-  );
-}
-
-export function KindWords({ text }: { readonly text: RowText }): ReactNode {
-  return text.agent === undefined ? (
-    text.kind
-  ) : (
-    <>
-      {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
-    </>
   );
 }

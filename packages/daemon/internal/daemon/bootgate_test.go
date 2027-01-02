@@ -55,8 +55,19 @@ func writeManifest(t *testing.T, path, legion string) {
 	writeManifestFile(t, path, body+"}\n")
 }
 
+func writeBundledCommand(t *testing.T, root string) {
+	t.Helper()
+	writeManifestFile(t, filepath.Join(root, "dist", "dispatch.js"), "")
+	bin := filepath.Join(root, "bin", "dispatch")
+	writeManifestFile(t, bin, "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeEnvoyManifest(t *testing.T, path string) {
 	t.Helper()
+	writeBundledCommand(t, filepath.Dir(path))
 	writeManifestFile(t, path, `{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`+"\n")
 }
 

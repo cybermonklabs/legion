@@ -58,6 +58,7 @@ type depsHooks struct {
 	afterHoldLocked   func()
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
+	afterIntentHandOn func(model.DeliveryIntent)
 	sendEndsTime      time.Duration
 }
 
@@ -89,6 +90,12 @@ func (h depsHooks) runAfterHoldLocked() {
 func (h depsHooks) armAfterIntentSend(fence *model.Fence, intent model.DeliveryIntent) {
 	if h.afterIntentSend != nil {
 		fence.OnAnswered = func() { h.afterIntentSend(intent) }
+	}
+}
+
+func (h depsHooks) armAfterIntentHandOn(fence *model.Fence, intent model.DeliveryIntent) {
+	if h.afterIntentHandOn != nil {
+		fence.OnHandedOn = func() { h.afterIntentHandOn(intent) }
 	}
 }
 
@@ -130,8 +137,9 @@ func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.
 	return read.refusal.Error(), nil
 }
 
-// Envelope is the envelope the outbox publishes event under and each subject it publishes it on
-// for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
+// Envelope is the envelope the outbox publishes event under and the subject it publishes it on for
+// whoever follows its owner, where it has one (ownerSubjects), slug naming the document of a
+// document's event.
 // A reader of the bus that must be handed what the outbox sends, the event store's tests
 // (internal/dispatch/telemetry), builds both here rather than copy the outbox's rule. event is as
 // the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its

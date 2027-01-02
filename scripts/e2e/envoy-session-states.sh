@@ -689,7 +689,7 @@ dispatch_cli() {
     XDG_DATA_HOME="$work/cli-home/data" XDG_CACHE_HOME="$work/cli-home/cache" \
     DISPATCH_STATE_DIR="$work/cli-state/dispatch" DISPATCH_URL="$dispatch_url" \
     DISPATCH_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_SESSION_ID="$session" \
-    DISPATCH_HOST=omp -- "$work/pi-envoy/bin/dispatch" "$@")
+    DISPATCH_HOST=omp -- "$work/pi-dispatch/bin/dispatch" "$@")
 }
 
 make_issue() {

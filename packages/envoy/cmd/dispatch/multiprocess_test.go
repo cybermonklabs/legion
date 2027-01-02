@@ -620,9 +620,16 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
-	if _, err := pair.database.Pool.Exec(context.Background(), `insert into artifacts (project_key, slug, name, kind, created_by)
-		values ('LEASE', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`); err != nil {
-		t.Fatalf("create the document the reference-excerpt pass walks: %v", err)
+	if _, err := pair.database.Pool.Exec(context.Background(), `
+		with document as (
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('LEASE', 'lease-notes', 'lease-notes.md', 'doc', '{"kind":"user","id":"alice"}')
+			returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown)
+		select id, 1, '# Lease notes' from document
+	`); err != nil {
+		t.Fatalf("seed a document for the reference-excerpt scan: %v", err)
 	}
 	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
@@ -650,6 +657,12 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if err := blockGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the tables the block-index pass is waiting on: %v", err)
 	}
+	if err := excerptGate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
+	}
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
+	}
 	waitForLease(t, pair, leaseRan, "block-index")
 	requireLeasedOncePerPeriod(t, pair, "block-index")
 
@@ -660,12 +673,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
-	if err := excerptGate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
-	}
-	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
-	}
 	waitForLeaseInEach(t, pair, leaseRan, "reference-excerpts")
 	waitForLease(t, pair, leaseRan, "search-term-stats")
 	waitForLease(t, pair, leaseRan, "document-compaction")
@@ -674,10 +681,11 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "search-coverage-report")
 	requireLeasedOncePerPeriod(t, pair, "search-coverage-report")
 	for _, unobserved := range []struct{ lease, why string }{
+		{"object-nodes", "its first pass waits for the cursor row that the block index's tick writes, and on this row's few rows it takes milliseconds"},
 		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
+		{"moved-posts", "the block-index loop's second pass, whose passes, on a database that holds no moved post, are a read of the catalog, of comment_block_texts_owed and of moved_posts_copy, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
-		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
 		{"edit-notices", "a woken loop whose passes take milliseconds here, so its boot passes meet by luck"},
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},

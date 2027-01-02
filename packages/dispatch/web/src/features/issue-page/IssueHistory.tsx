@@ -26,25 +26,25 @@ import {
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { ViewportAnchor } from "../../components/ViewportAnchor";
+import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { nearestScroll } from "../../lib/readers-place";
+import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { compareTimestamps } from "../../lib/timestamps";
+import { overlaps } from "../../lib/viewport-watch";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
-import { nearestScroll } from "../doc/readers-place";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
-import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { overlaps } from "../shell/viewport-watch";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
@@ -72,7 +72,7 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
@@ -96,6 +96,7 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
@@ -152,9 +153,6 @@ export function IssueHistory({
   const commentsQuery = issueCommentsQuery(issueKey);
   const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
   const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
-  const messagesQuery = issueMessagesQuery(issueKey);
-  const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
-  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
@@ -204,7 +202,6 @@ export function IssueHistory({
       lastReadSeq: visitMark,
       ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
-      messages: messages.data,
       runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
@@ -220,7 +217,6 @@ export function IssueHistory({
     issueKey,
     kept,
     loadedFrom,
-    messages.data,
     refusesCheck,
     results.data,
     runs.data,
@@ -239,7 +235,6 @@ export function IssueHistory({
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
-    messages.status !== "pending" &&
     asks.status !== "pending" &&
     timelineAnswered;
   const [asked, setAsked] = useState(false);
@@ -267,18 +262,23 @@ export function IssueHistory({
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
-  const [heldFailure, setHeldFailure] = useState<{ failure: number; pages: number }>();
+  const [heldFailure, setHeldFailure] = useState<{
+    error: Error | null;
+    failure: number;
+    pages: number;
+  }>();
   const pagesHeld = log.data?.pages.length ?? 0;
   const pageFailure =
     log.isFetchNextPageError && !log.isFetchingNextPage
       ? heldFailure?.failure === log.errorUpdateCount && heldFailure.pages === pagesHeld
         ? heldFailure
-        : { failure: log.errorUpdateCount, pages: pagesHeld }
+        : { error: log.error, failure: log.errorUpdateCount, pages: pagesHeld }
       : heldFailure !== undefined && log.hasNextPage && pagesHeld <= heldFailure.pages
         ? heldFailure
         : undefined;
   if (pageFailure !== heldFailure) setHeldFailure(pageFailure);
   const nextPageFailed = pageFailure !== undefined;
+  const moreReads = pressReads && !nextPageFailed;
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
@@ -308,7 +308,6 @@ export function IssueHistory({
   const seeksThread =
     ((item !== undefined && itemPlace === undefined) || landingUnread) &&
     comments.data !== undefined &&
-    messages.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
     !readFailed;
@@ -510,12 +509,6 @@ export function IssueHistory({
       unread: STATE_LINES.comments_unreadable,
     },
     {
-      failed: messagesFailed,
-      notRefreshed: STATE_LINES.messages_not_refreshed,
-      read: messages,
-      unread: STATE_LINES.messages_unreadable,
-    },
-    {
       failed: asksFailed,
       notRefreshed: STATE_LINES.asks_not_refreshed,
       read: asks,
@@ -526,7 +519,7 @@ export function IssueHistory({
   const failed = saysFailure ? (
     <div ref={failure} {...listFocus}>
       <DetailsErrorLine
-        error={log.error}
+        error={(pageFailure ?? log).error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
         onRetry={() => {
@@ -642,15 +635,14 @@ export function IssueHistory({
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {
                 pressed.start(
-                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  { before: heldParts(), control, kind: "more", reads: moreReads },
                   (node) => control.contains(node)
                 );
               }
               keepEntryBeside("under");
-              if (pressReads) {
-                setAsked(true);
-                readOlderPage();
-              } else {
+              setAsked(moreReads);
+              if (moreReads) readOlderPage();
+              else {
                 setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
               }
             }}

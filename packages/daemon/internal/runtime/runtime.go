@@ -44,6 +44,16 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+type TaskProcessAbsenceVerifier interface {
+	TaskProcessFinder
+	TaskProcessMissProvesAbsence() bool
+}
+
+type PreparedTaskPodReader interface {
+	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
+	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
+}
+
 // RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
 // then fetches instead of waiting for its backstop. An empty branch means the repository
 // itself changed: a rename, a transfer or a new default branch.
@@ -136,7 +146,21 @@ var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse i
 // the same pod UID.
 var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
 
-var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
+
+var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
+
+// IssueHome is read from one snapshot of the store: Tree is the tree the issue's Sandbox belongs to ("" for none),
+// TreeLive and OwnTreeLive say whether Tree and the tree of the issue's own key are live, TreeWaits says whether
+// Tree's root waits for its slot to open its tree again, and RunsElsewhere names a claim of the issue that may
+// still run outside Tree.
+type IssueHome struct {
+	Tree          string
+	TreeLive      bool
+	OwnTreeLive   bool
+	TreeWaits     bool
+	RunsElsewhere string
+}
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
@@ -150,7 +174,7 @@ type AwaitingPodRound struct {
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
-func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
@@ -320,6 +344,24 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
+// IssuePodPrograms names the live pod of the claim's issue whose launcher takes no run of an agent program: it does
+// not run the program, or it gives the reports of its agent to the daemon, which takes none.
+// The pod keeps the launcher that it was made with, so the claim can start that program only in a later pod.
+// A pod whose launcher is not connected is not named, as after each restart of the daemon: its programs are
+// unknown, and a role that runs a program there already would lose its conversation in a start without it.
+// The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
+type IssuePodPrograms interface {
+	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
+}
+
+// IssuePodSlots names the slots of the issue's live pod, its free places (claim.PodPlace) too, or the slots that
+// the pod that is being made gets. While a launch builds that pod and its slots are not known yet, it names none
+// and answers building: the launch may have read the issue's agents before the newest plan. Otherwise it names
+// none where the issue has no live pod, and the next launch reads the agents anew.
+type IssuePodSlots interface {
+	IssuePodSlots(issue string) (slots []claim.Agent, building bool)
+}
+
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
@@ -366,6 +408,13 @@ type IssuePodDriftReader interface {
 
 type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+}
+
+// IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
+// for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
+// The error is ErrTurnBusy while a start or another end holds the pod.
+type IssuePodDeleter interface {
+	DeleteIssuePod(ctx context.Context, issue, end string) (pod string, err error)
 }
 
 // UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
@@ -721,6 +770,12 @@ var ErrProcessStartStopped = errors.New("the issue stopped before process creati
 // run before saved. Only the login of that run can send it, and the next run ends that login.
 var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
+// ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
+var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
+// ErrProgramMissing says that the launcher of the pod takes no run of the agent program of the start.
+var ErrProgramMissing = wait.New("the pod's launcher is too old to run the agent program of this start")
+
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 
 type noProcessStarted struct{ error }
@@ -759,13 +814,16 @@ type SpawnSpec struct {
 	KeepIssueVolume bool
 	Role            claim.Role
 	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
+	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
+	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
+	ServesAs      claim.Role
+	Generation    uint64
+	BootToken     string
+	Env           map[string]string
+	Secrets       map[string]string
+	Prompt        PromptParts
+	Repository    ghrepo.Repository
+	DefaultBranch string
 	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
 	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
 	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
@@ -840,6 +898,7 @@ func (s SpawnSpec) RoleProfile() string {
 }
 
 const RoleTypeVariable = "LEGION_ROLE_TYPE"
+const GeneratedRetroVariable = "LEGION_GENERATED_RETRO"
 
 type Variant struct {
 	Experiment       string

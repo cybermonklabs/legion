@@ -15,7 +15,7 @@ The steps that wait for a session to leave the set read the set alone, the resta
 Each wait that a step passes on ends at its bound: a reading that ends after the bound does not pass it.
 Every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
 
-Every role session is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's local runtime (`internal/daemon/localruntime_live_test.go`), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
+Every role session is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's local runtime (`internal/daemon/localruntime_live_test.go`), with this checkout's `@sjawhar/pi-dispatch`, `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
 The plugin registers each session and reports it ready over the daemon's own routes, as in production.
 A stop and a fresh-session retry end the real process; a retry of a stopped claim starts Oh My Pi again over the session it kept; a daemon restart leaves the processes running, and their shims dial the new daemon, which serves on the same port.
 Dispatch is the real server this checkout builds, run as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh).

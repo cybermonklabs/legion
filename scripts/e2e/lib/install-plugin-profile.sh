@@ -22,7 +22,7 @@ tarball=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
-    [ $# -ge 2 ] || refuse "--package needs a value: pi-envoy or pi-legion, the plugin to install"
+    [ $# -ge 2 ] || refuse "--package needs a value. Choose pi-envoy, pi-legion or pi-dispatch."
     package=$2 have_package=1
     shift 2
     ;;

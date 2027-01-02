@@ -30,6 +30,7 @@ func testPlugin(t *testing.T, dir string, files map[string]string) string {
 func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-envoy")
+	writeBundledCommand(t, root)
 	all := map[string]string{
 		"package.json": `{"name":"@sjawhar/pi-envoy","version":"0.0.0-test","omp":{"extensions":["dist/envoy.js"],"skills":["dist/skills"]}}`,
 		filepath.Join("dist", "envoy.js"): "const key = Symbol.for(\"legion.pi-shared.envoy-plugin-interface\");\n" +

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -128,6 +129,21 @@ func (i image) install(t *testing.T, name, script string) {
 	}
 }
 
+func writeTestDispatchCommand(t *testing.T, root string) {
+	t.Helper()
+	for _, subdir := range []string{"bin", "dist"} {
+		if err := os.MkdirAll(filepath.Join(root, subdir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := execfile.Write(filepath.Join(root, "bin", "dispatch"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "dist", "dispatch.js"), []byte("process.exit(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func inImage(t *testing.T, contract, omp string) image {
 	t.Helper()
 	home := t.TempDir()
@@ -147,6 +163,7 @@ func inImage(t *testing.T, contract, omp string) image {
 			t.Fatal(err)
 		}
 	}
+	writeTestDispatchCommand(t, roots.envoy)
 	capabilitiestest.WriteLock(t, home, capabilitiestest.CodeGraphLock)
 	capabilitiestest.InstallBinaries(t, roots.bin)
 	for _, name := range []string{"sh", "sleep"} {
@@ -204,6 +221,25 @@ func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 	code, stdout, stderr := probeImage("--plugin-root", t.TempDir(), "--envoy-plugin-root", t.TempDir(), "--role-namespaces", file)
 	if code != 1 || !strings.Contains(stderr, "legion probe-image: role namespaces: make the probe's layout") || stdout != "" {
 		t.Errorf("probe-image with a failing role-namespace check = %d, stdout %q, stderr %q; want exit 1 naming the check", code, stdout, stderr)
+	}
+}
+
+func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) {
+	dir := t.TempDir()
+	held, notADirectory := filepath.Join(dir, "held.ts"), filepath.Join(dir, "not-a-directory")
+	for _, file := range []string{held, notADirectory} {
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
+		var stdout, stderr bytes.Buffer
+		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
+		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {
+			t.Errorf("probe-image with the preload module at %s = %d, stderr %q; want exit 1, and the module named only when it is missing", module, code, stderr.String())
+		}
 	}
 }
 

@@ -530,13 +530,10 @@ jobs:
             fi
           done
           plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
-              all((.state == "reserved" or .state == "skipped") and
-                (.resolved_version | type == "string" and length > 0))) |
-            .pi_dispatch_embed = (.pi_dispatch |
-              (if (.state == "reserved" or .state == "skipped") and ((.resolved_version // "") != "")
-               then .resolved_version else (.previous // "") end) |
-              if . == "0.0.0" then "" else . end) |
+            .legion_embed_ready = (.pi_dispatch.resolved_version != "0.0.0" and
+              ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
+                all((.state == "reserved" or .state == "skipped") and
+                  (.resolved_version | type == "string" and length > 0)))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
               ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state, .codex_envoy.state,
                 .pi_cipher.state, .claude_code_cipher.state, .codex_cipher.state,

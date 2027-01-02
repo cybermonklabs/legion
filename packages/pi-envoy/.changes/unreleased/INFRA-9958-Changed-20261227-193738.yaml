@@ -2,10 +2,9 @@ kind: Changed
 body: |-
   The `dispatch` command and the Dispatch skills (`asking-well`, `dispatch-decision-support`,
   `dispatch-first`, `dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`) moved to
-  `@sjawhar/pi-dispatch`; install it beside this plugin with `omp plugin install @sjawhar/pi-dispatch`.
-  This plugin's `bin/dispatch` now forwards to the `bin/dispatch` of the `@sjawhar/pi-dispatch`
-  installed beside it, until a later release removes it; with none beside it, it exits 127 and
-  names that package.
+  `@sjawhar/pi-dispatch`. Run `omp plugin install @sjawhar/pi-dispatch` before upgrading Pi Envoy
+  to keep `dispatch` available during the upgrade. Pi Envoy now forwards calls to the command in
+  Pi Dispatch. If that package is missing, the command exits with status 127 and tells you how to install it.
 time: 2026-12-27T19:37:38Z
 custom:
     Issue: INFRA-9958

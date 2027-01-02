@@ -1,6 +1,20 @@
 #!/bin/sh
 self=$0
+try_dispatch() {
+  parent=$1
+  shift
+  cli="$parent/pi-dispatch/bin/dispatch"
+  [ -f "$cli" ] && [ -x "$cli" ] && [ ! "$cli" -ef "$self" ] || return
+  [ -f "$parent/pi-dispatch/dist/dispatch.js" ] || return
+  shared=$(find "$parent/." -prune -perm -0002 -print) || return
+  [ -z "$shared" ] && exec "$cli" "$@"
+}
 while [ -L "$self" ]; do
+  case $self in
+    */pi-envoy/bin/dispatch|pi-envoy/bin/dispatch)
+      installed=$(CDPATH='' cd -L -- "$(dirname -- "$self")/.." && pwd -L)
+      try_dispatch "${installed%/*}" "$@" ;;
+  esac
   link=$(readlink -- "$self")
   case $link in
   /*) self=$link ;;
@@ -9,13 +23,17 @@ while [ -L "$self" ]; do
 done
 plugin=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P)
 installed=$(CDPATH='' cd -L -- "$(dirname -- "$self")/.." && pwd -L)
-checkout="$plugin/../../plugins/pi-dispatch/bin/dispatch"
-cli="$plugin/../pi-dispatch/bin/dispatch"
-[ -f "$cli" ] && [ -x "$cli" ] && exec "$cli" "$@"
-cli="${installed%/*}/pi-dispatch/bin/dispatch"
-[ -f "$cli" ] && [ -x "$cli" ] && exec "$cli" "$@"
+try_dispatch "${installed%/*}" "$@"
+[ "$installed" = "$plugin" ] || try_dispatch "${plugin%/*}" "$@"
 case $plugin in
-  */packages/pi-envoy) [ -f "$checkout" ] && [ -x "$checkout" ] && exec "$checkout" "$@" ;;
+  */packages/pi-envoy)
+    parent=${plugin%/packages/pi-envoy}/plugins
+    try_dispatch "$parent" "$@"
+    if [ -f "$parent/pi-dispatch/bin/dispatch" ] && [ ! -f "$parent/pi-dispatch/dist/dispatch.js" ]; then
+      echo "dispatch: build $parent/pi-dispatch with bun run build" >&2
+      exit 2
+    fi
+    ;;
 esac
-echo "dispatch: the dispatch command now ships in @sjawhar/pi-dispatch, which is not installed beside @sjawhar/pi-envoy at $plugin; install it with: omp plugin install @sjawhar/pi-dispatch" >&2
+echo "dispatch: install @sjawhar/pi-dispatch beside @sjawhar/pi-envoy with omp plugin install @sjawhar/pi-dispatch" >&2
 exit 127

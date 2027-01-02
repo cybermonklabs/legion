@@ -2,7 +2,7 @@
 
 - `provider-error-retry.sh`
 
-  a turn that ends in a provider error keeps its task, and the operator restarts the claims such turns leave (dispatch://INFRA-956 R2 and R3), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each carrying this checkout's two plugins and answered by a model stand-in of the driver's own:
+  a turn that ends in a provider error keeps its task, and the operator restarts the claims such turns leave, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each carrying this checkout's three Oh My Pi plugins and answered by a model stand-in of the driver's own:
   a 529 keeps the task on the claim and the daemon sends it to the same session again after 30 s, 60 s and 120 s;
   the sixth such turn in a row tells the issue's architect once, tells the project's controller nothing and holds nothing;
   an OpenAI `finish_reason: content_filter` with no fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the issue for nobody;
@@ -42,7 +42,7 @@ Each of those workers is seeded mid-launch with the task its phase's start left 
 The planner's is the task step 1 measures, and the ladder keeps it unconfirmed, which is what keeps that ask from queuing anything on that claim while step 5 leaves it stopped; the other two are warm-up tasks their stand-ins answer before the step that drives them arms them for refusals.
 The testing task starts at step 3 with entry 1 recorded and given to the tester, so the workflow counts the tester's failure against that entry and can send its stored task again.
 The proof sets `launch_failure_limit` to `1` so one loss at that entry stops the automatic restart and leaves the claim failed for the operator.
-Each worker is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's own local runtime (`internal/daemon/localruntime_live_test.go`), which makes a pane a child process group rather than a tmux window, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
+Each worker is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's own local runtime (`internal/daemon/localruntime_live_test.go`), which makes a pane a child process group rather than a tmux window, with this checkout's `@sjawhar/pi-dispatch`, `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
 The agents register, report ready, take their tasks and report each turn's result over the daemon's own HTTP routes and worker stream, as they do in production.
 What stands in is the model endpoint and nothing else: three HTTP stand-ins of the driver's own, one per pane.
 `overloaded` answers every request 529 with `retry-after: 3600`, which is over Oh My Pi's own cap for a retry delay, so one send is one request and the host's retries hide none of the ladder's gaps;

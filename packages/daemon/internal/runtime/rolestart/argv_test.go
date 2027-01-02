@@ -26,7 +26,11 @@ func testPlugins() *runtime.PluginInstall {
 	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 }
 
-const bunInstallFixture = "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"
+const bunInstallFixture = `mkdir -p node_modules/@sjawhar/pi-envoy/dist node_modules/@sjawhar/pi-envoy/bin
+: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js
+printf '#!/bin/sh\nexit 0\n' >node_modules/@sjawhar/pi-envoy/bin/dispatch
+chmod +x node_modules/@sjawhar/pi-envoy/bin/dispatch
+`
 
 func TestInstallScriptQuotesShellUnsafeSources(t *testing.T) {
 	t.Parallel()
@@ -984,27 +988,34 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 	plugins := testPlugins()
 	plugins.PiDispatch = "9.5.0"
 	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	const command = "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n"
+	const extensionManifest = `printf '%s\n' '{"name":"@sjawhar/pi-dispatch"}' >node_modules/@sjawhar/pi-dispatch/package.json
+`
 	for name, tc := range map[string]struct {
 		extra   string
 		refused bool
 	}{
 		"historical pair with pi-envoy/dist/dispatch.js": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n",
+			extra:   bunInstallFixture,
 			refused: true,
 		},
 		"valid trio with executable forwarder and its bundle": {
-			extra: "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			extra: command + extensionManifest,
+		},
+		"command and bundle without an extension manifest": {
+			extra:   command,
+			refused: true,
 		},
 		"non-executable forwarder without pi-envoy bundle": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n" + extensionManifest,
 			refused: true,
 		},
 		"executable forwarder without its bundle": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n" + extensionManifest,
 			refused: true,
 		},
 		"directory at bin/dispatch instead of a file": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin/dispatch node_modules/@sjawhar/pi-dispatch/dist\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin/dispatch node_modules/@sjawhar/pi-dispatch/dist\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n" + extensionManifest,
 			refused: true,
 		},
 	} {
@@ -1025,8 +1036,8 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 				}
 				return
 			}
-			if got.exit == 0 || agentRan {
-				t.Fatalf("the guard accepted an invalid dispatch layout (exit %d, agent ran %v), want a refusal:\n%s",
+			if got.exit != 78 || agentRan {
+				t.Fatalf("invalid Dispatch layout (exit %d, agent ran %v), want exit 78 before the agent starts:\n%s",
 					got.exit, agentRan, got.stderr)
 			}
 		})
@@ -1041,7 +1052,7 @@ func TestTheUnconfiguredGuardAcceptsTheOldDispatchBundle(t *testing.T) {
 	plugins := testPlugins()
 	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
 	dir := t.TempDir()
-	bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\nmkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"
+	bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + bunInstallFixture
 	if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1119,4 +1130,31 @@ func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T
 			t.Errorf("the install's %q is not on stderr: %q", "npm speaks", run.stderr)
 		}
 	})
+}
+
+func TestAnUnconfiguredInstallRequiresAnExecutableDispatch(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("the manifest check runs on node")
+	}
+	plugins := testPlugins()
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	for _, tc := range []struct{ name, files string }{
+		{"forwarder without its sibling", ""},
+		{"old bundle without a command", "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + tc.files
+			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(dir, "agent.log")
+			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(log, "agent-stdout"))
+			if _, err := os.Stat(log); got.exit != 78 || !os.IsNotExist(err) || !strings.Contains(got.stderr, "dispatch") {
+				t.Fatalf("unusable Dispatch installation: exit %d, agent log error %v, want exit 78 before launch", got.exit, err)
+			}
+		})
+	}
 }

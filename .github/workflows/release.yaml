@@ -1,7 +1,7 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('{0} images · {1}{2}{3}', inputs.images == 'dispatch' && 'Dispatch' || 'Test', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
+      format('{0} images · {1}{2}{3}', inputs.images == 'dispatch' && 'Dispatch' || inputs.images == 'loadtest' && 'Loadtest' || 'Test', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
         inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
 on:
   push:
@@ -15,9 +15,10 @@ on:
       images:
         description: >-
           `all` builds every test image. `dispatch` builds and publishes Dispatch's two images alone, the server's and
-          the merge window worker's, without the daemon's rollback check, which says nothing about them.
+          the merge window worker's. `loadtest` builds and publishes the load test's image alone, and fails for a commit
+          without its Dockerfile. Both skip the daemon's rollback check, which says nothing about these images.
         type: choice
-        options: [all, dispatch]
+        options: [all, dispatch, loadtest]
         default: all
       request_id:
         description: Optional identifier to find this run.
@@ -89,7 +90,7 @@ jobs:
     needs: &needs_pi [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
@@ -167,7 +168,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch_embed }}
+          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-legion.sh build "$TARGET"
@@ -178,7 +179,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
-          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch_embed }}
+          PI_DISPATCH_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -577,6 +578,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/install-changie
         if: github.event_name == 'workflow_dispatch'
+      - uses: ./.github/actions/setup-bun
+        if: github.event_name == 'workflow_dispatch'
       - uses: ./.github/actions/worker-notice-sources
         id: worker_notices
         with:
@@ -596,6 +599,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          export RELEASE_SOURCE_ROOT="$GITHUB_WORKSPACE/.release-source"
           resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
           pi_envoy=$("$resolve" --resolved pi_envoy pi-envoy-v packages/pi-envoy) || exit 1
           pi_legion=$("$resolve" --resolved pi_legion pi-legion-v packages/pi-legion) || exit 1
@@ -608,7 +612,7 @@ jobs:
           VERSION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion.version || steps.version.outputs.version }}
           PI_LEGION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}
           PI_ENVOY: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}
-          PI_DISPATCH: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch_embed || steps.plugins.outputs.pi_dispatch }}
+          PI_DISPATCH: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || steps.plugins.outputs.pi_dispatch }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
@@ -651,6 +655,18 @@ jobs:
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: *checkout_action
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            .github/scripts/worker-image-check.sh
+            packages/daemon/docker/tool-namespace-check.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check tool shutdown in the worker image
+        working-directory: .release-workflow
+        run: .github/scripts/worker-image-check.sh "$RUNNER_TEMP/worker.oci.tar"
       - uses: *upload_archive_action
         with:
           name: worker-oci
@@ -746,7 +762,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
-            PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch_embed || needs.worker_image_test.outputs.pi_dispatch }}
+            PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || needs.worker_image_test.outputs.pi_dispatch }}
       - name: Build and check the distribution image
         if: *has_dist_recipe
         id: archive
@@ -790,7 +806,7 @@ jobs:
       name: Listener binary and image
 
   envoy_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch') && needs.image_source.result == 'success'
     needs: image_source
     uses: ./.github/workflows/release-envoy-image.yaml
     cache-mode: read
@@ -804,7 +820,7 @@ jobs:
     needs: [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch')) ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: merge window docker (${{ matrix.arch }})
@@ -831,7 +847,8 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - name: Require the commit itself, not a tag's id
+      - &require_commit
+        name: Require the commit itself, not a tag's id
         run: |
           revision=$(git rev-parse HEAD)
           if [[ $revision != "$RELEASE_SHA" ]]; then
@@ -907,7 +924,7 @@ jobs:
     needs: *needs_pi
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: intake receiver docker (${{ matrix.arch }})
@@ -1017,6 +1034,15 @@ jobs:
           name: agent-secrets-assets
           path: agent-secrets-assets/
           if-no-files-found: error
+      - name: Build envoy-follow binaries
+        env:
+          TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
+        run: .github/scripts/release-build-envoy-follow.sh
+      - uses: *upload_archive_action
+        with:
+          name: legion-envoy-follow
+          path: envoy-follow-assets/
+          if-no-files-found: error
       - name: Render the grants of Dispatch and of the listeners
         run: |
           go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
@@ -1110,7 +1136,7 @@ jobs:
     needs: *needs_pi
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1151,7 +1177,7 @@ jobs:
       - *credential_tripwire
 
   postgres_fixture_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images == 'all' && needs.image_source.result == 'success'
     needs: image_source
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1194,7 +1220,7 @@ jobs:
       - *image_credential_tripwire
 
   loadtest_image_build:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'loadtest') && needs.image_source.result == 'success'
     needs: image_source
     name: Loadtest image (${{ matrix.arch }})
     strategy: *image_platforms
@@ -1210,12 +1236,18 @@ jobs:
       LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
     steps:
       - *image_checkout
+      - *require_commit
       - name: Check the selected commit for a loadtest Dockerfile
         id: loadtest_recipe
         shell: bash
+        env:
+          IMAGES: ${{ inputs.images }}
         run: |
           if [[ -e $LOADTEST_DOCKERFILE || -L $LOADTEST_DOCKERFILE ]]; then
             echo 'present=true' >> "$GITHUB_OUTPUT"
+          elif [[ $IMAGES == loadtest ]]; then
+            echo "::error::images=loadtest builds the load test's image alone, and the selected commit has no $LOADTEST_DOCKERFILE." >&2
+            exit 1
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
             echo 'Skipping loadtest: the selected commit has no loadtest Dockerfile.'

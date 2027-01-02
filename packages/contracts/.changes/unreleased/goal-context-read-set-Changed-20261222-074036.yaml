@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The daemon response read set now includes the issue tree, open goal, selected plan and task fields the architect's goal context reads. The response fields remain optional for older daemon contracts.
+time: 2026-12-22T07:40:36Z
+custom:
+    Issue: INFRA-9410

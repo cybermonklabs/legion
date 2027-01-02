@@ -43,7 +43,7 @@ These are source rebuild identities, not published archive digests.
 
 - `two_tree_seed_prepare ROOT COMMIT SOURCE DEST [CONTRACT]` and `two_tree_seed_build REF SOURCE SEED` prepare and build the tree's two-tree seed.
 
-- `two_tree_record REF COMMIT TREE STAMP ROOT LEGION SEED SEED_SOURCE FILES IDENTITY [PLUGINS]` writes `IDENTITY/build.json` from the files in `FILES`; `PLUGINS` names a directory of that tree's own `pi-envoy.tgz` and `pi-legion.tgz`, which the server profile installs in place of `LEGION_TEST_CHAIN_PLUGINS`.
+- `two_tree_record REF COMMIT TREE STAMP ROOT LEGION SEED SEED_SOURCE FILES IDENTITY [PLUGINS]` writes `IDENTITY/build.json` from the files in `FILES`; `PLUGINS` names a directory of that tree's own plugin archives (`pi-envoy.tgz`, `pi-legion.tgz` and, when Pi Envoy does not bundle Dispatch, `pi-dispatch.tgz`), which the server profile installs in place of `LEGION_TEST_CHAIN_PLUGINS`.
 
 - `two_tree_input SERVER CLIENT OLD ROW BACKEND VIA_SUPPORT EVIDENCE` writes `EVIDENCE/two-tree-input.json` from the three `build.json` files.
 

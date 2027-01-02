@@ -12,9 +12,9 @@ Each target selects one case and keeps a 60-second deadline.
 `:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
 `:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
 
-`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
-The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
-Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+`:rig_plugins` packs all three plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs `pi-envoy.tgz`, `pi-legion.tgz` and `pi-dispatch.tgz` only when `SKILL_SCENARIOS_PREBUILT_KEY` matches its own checkout. For another checkout, `rig.sh profile` packs that checkout's plugins. An older Pi Envoy with its own Dispatch bundle needs only Pi Legion alongside it.
+Outside Bazel the test ignores prebuilts in its environment. It builds its programs and packs the plugins before the case deadlines start.
 
 T36 and T38 share the scored-case input set; T37 has the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.

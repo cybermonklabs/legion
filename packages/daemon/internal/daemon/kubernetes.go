@@ -186,21 +186,15 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
 		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
-		report, err := func() (bootprobe.ImageReport, error) {
-			if verdictFile == "" {
-				return live()
-			}
-			digest, err := sandboxed.ProbeInputDigest(boot.probe)
-			if err != nil {
-				reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
-				return live()
-			}
-			return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
-		}()
-		if err == nil {
-			sandboxed.InstallProbeReport(report)
+		if verdictFile == "" {
+			return live()
 		}
-		return report, err
+		digest, err := sandboxed.ProbeInputDigest(boot.probe)
+		if err != nil {
+			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
+			return live()
+		}
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, sandboxed.InstallProbeReport, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe
@@ -350,6 +344,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		NativeNATSURLs:         cfg.NativeNatsURLs,
 		Tools:                  workerImageTools,
 		Pod:                    sandbox.Pod(k.Pod),
+		FreePlaces:             freePodPlaces,
 		RoleConfigFiles:        cfg.RoleConfigFiles,
 		ProviderKeys:           providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:          launchSecretNames(cfg, lookup),

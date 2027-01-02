@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,8 +46,11 @@ func itemIDs(ids []string) []string {
 }
 
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes).withAccess(personSourceReadable))
+
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable))
+
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes).withAccess(roleSourceReadable))
+
 var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes).withAccess(pageSourceReadable))
 
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
@@ -404,7 +406,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 // time. An array tells a generic plan nothing about its length,
 // so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
 // hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
-// values in hand. They are also held to the documents they name (blockDocuments), which every
+// values in hand. They are also held to the documents they name (graphstore.BlockDocuments), which every
 // one of them is a block of: PlanBlocks writes a row's node_id as the ref_key of the row's own
 // document, '#' and its block id (blockNodeAddress), nothing rewrites it, and no ref_key changes
 // once written. That narrows nothing, and it is there for the plan: it lets Postgres read a
@@ -433,13 +435,13 @@ func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any
 	case len(ids) == 1:
 		return `d.node_id = $1`, []any{ids[0], VisibilityArg(who)}, false
 	case len(ids) <= blockNodesKeptPlan:
-		return blockNodesKeptPlanPredicate, []any{ids, VisibilityArg(who), blockDocuments(ids)}, false
+		return blockNodesKeptPlanPredicate, []any{ids, VisibilityArg(who), graphstore.BlockDocuments(slices.Values(ids))}, false
 	}
-	return blockNodesDescribedPredicate, []any{ids, VisibilityArg(who), blockDocuments(ids)}, true
+	return blockNodesDescribedPredicate, []any{ids, VisibilityArg(who), graphstore.BlockDocuments(slices.Values(ids))}, true
 }
 
 // blockNodesByIDs is the predicate of a read of two or more blocks: the ids, $1, held to the
-// documents they name, $3 (blockDocuments), as one array of their uuids the read computes once.
+// documents they name, $3 (graphstore.BlockDocuments), as one array of their uuids the read computes once.
 // blockNodesKeptPlanPredicate reads each array as a value Postgres reads once, before the read;
 // blockNodesDescribedPredicate binds them as they are.
 const blockNodesByIDs = `d.node_id = any(%[1]s) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(%[2]s)))`
@@ -454,22 +456,6 @@ var (
 // read-cost corpus, the kept plan read 2, 20 and 50 blocks in 0.3, 0.7 and 2.4 ms against 1.7, 4.6
 // and 6.0 ms planned each time, and the two met at 100: 5.9 ms against 5.6.
 const blockNodesKeptPlan = 100
-
-// blockDocuments is the ref_key of the document each block node id of ids names, each once: the
-// part of the id before its first '#', since a ref_key holds none.
-func blockDocuments(ids []string) []string {
-	held := make(map[string]struct{}, 2)
-	documents := make([]string, 0, 2)
-	for _, id := range ids {
-		document, _, _ := strings.Cut(id, "#")
-		if _, named := held[document]; named {
-			continue
-		}
-		held[document] = struct{}{}
-		documents = append(documents, document)
-	}
-	return documents
-}
 
 // anchorVersion is the version an item's anchor (alias.anchor) names, null when it names none a
 // version number can be: the anchor is written by the server, and the read never fails on it.
@@ -600,10 +586,34 @@ func listedCommentScopes(scopes nodeScopes) (with, node, parent string) {
 
 var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)).withCountTest(referencedByItemTest(ItemComment)))
 
-func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+// loadCommentNodes resolves comment nodes. A comment is made by its author, and only its author
+// edits it, so its last change is its author at edited_at; a resolution is no change of it, and
+// a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
+// carries beside the empty body a delete leaves. A reply that names a block it answers belongs to
+// that block, another reply to its thread's head comment, a comment in an ask's thread to the
+// ask, and another comment to the document it is written on: the one its anchor names, at the
+// anchored version, else the document that owns it, at the version current when it was written
+// (written_version). A comment written on no document belongs to its issue. A reply shares its
+// head's owner, and so the owner its reference, and the reference of the block it names, are
+// written under.
+//
+// A comment a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
+// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
+//
+// A comment of no issue and no document, a post of a direct conversation, is kept by its owner row,
+// not by the parties its node stores, which a base process writes with none: by the access of its
+// conversation (access.CommentClause), as every comment is by the access of its owner, and by its
+// party rule (directPostParty), whose confirmed successors the read carries (WithConfirmedSuccessorOf).
+//
+// The kind is the one the ids are asked under: a message is its comment under another name, so a
+// node asked as a message is held under that kind and is the comment's own.
+func loadCommentNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	scopesWith, nodeScope, parentScope := listedCommentScopes(read.scopes)
-	args := []any{itemIDs(ids), VisibilityArg(read.who)}
+	person, session := DirectPostReader(read.who)
+	args := []any{itemIDs(ids), VisibilityArg(read.who), person, session, read.successorOf}
 	viewer, err := readerArgument(binder(&args), read.who)
 	if err != nil {
 		return err
@@ -618,7 +628,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+nodeScope+`, `+parentScope+`,
-		       `+storedColumns+`
+		       `+storedColumns+`, c.issue_key is null and c.artifact_id is null as direct_post
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
@@ -627,7 +637,8 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id = any(`+listedUUIDs+`) and `+seen+ItemComment.andOwned("c")+readable, args, func(row pgx.CollectableRow) error {
+		where c.id = any(`+listedUUIDs+`) and `+seen+readable+`
+		  and `+directPostParty("c", "$3", "$4", "$5"), args, func(row pgx.CollectableRow) error {
 		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID, scope, scopeOfParent *string
 		var author, deletedBy []byte
@@ -636,8 +647,9 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		var document documentParent
 		var version *int
 		var stored StoredNode
+		var direct bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := row.Scan(append(targets, &version, &scope, &scopeOfParent, &stored.State, &stored.Visibility)...); err != nil {
+		if err := row.Scan(append(targets, &version, &scope, &scopeOfParent, &stored.State, &stored.Visibility, &direct)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -663,66 +675,15 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
+		nodes[[2]string{kind, id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name), direct: direct}
 		return nil
 	})
 	load.identity = rowIs("comment", `node_id, _, node_project`)
+	load.identity.direct = `direct_post`
 	return nil
 }
 
-var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)).withCountTest(referencedByItemTest(ItemMessage)))
-
-func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
-	args := []any{itemIDs(ids), VisibilityArg(read.who)}
-	viewer, err := readerArgument(binder(&args), read.who)
-	if err != nil {
-		return err
-	}
-	readable := itemAccess(ItemMessage, "m", viewer)
-	load := read.queue("message", withQueries(storedWith)+`
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), `+itemExcerptWindowSQL("m.body")+`, m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
-		       `+read.scopes.column(messageNodeScope)+`, `+read.scopes.column(messageParentScope)+`, `+storedColumns+`
-		from messages m
-		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
-		`+storedJoin+`
-		where m.id = any(`+listedUUIDs+`) and `+seen+readable, args, func(row pgx.CollectableRow) error {
-		var id, project, body string
-		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
-		var author, deletedBy []byte
-		var createdAt time.Time
-		var editedAt, deletedAt *time.Time
-		var stored StoredNode
-		if err := row.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
-			return fmt.Errorf("scan message node: %w", err)
-		}
-		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
-		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
-			return err
-		}
-		setStored(&node, stored)
-		var err error
-		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return fmt.Errorf("message node %s: %w", id, err)
-		}
-		node.NamedDocument = read.scopes.named(scope)
-		parentNamed := read.scopes.named(parentScope)
-		switch {
-		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, parentNamed)
-		case inReplyTo != nil:
-			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, parentNamed)
-		default:
-			node.Parent = issueParent(issueKey)
-		}
-		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
-		return nil
-	})
-	load.identity = rowIs("message", `node_id, _, node_project`)
-	return nil
-}
+var _ = declareNodeKind("message", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)))
 
 var _ = declareNodeKind("component", resolvedKind(loadComponentNodes).withAccess(componentSourceReadable))
 
@@ -770,11 +731,3 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 	load.identity = rowIdentity{columns: `node_project, component_id`, node: address + `, 'component', ` + address + `, node_project`}
 	return nil
 }
-
-var (
-	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
-	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
-	messageParentScope = sync.OnceValue(func() string {
-		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
-	})
-)

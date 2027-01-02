@@ -113,10 +113,11 @@ func readProbeVerdict(path string, key bootProbeIdentity, now time.Time) (bootpr
 	return verdict.Report, nil
 }
 
-func probeOrUseVerdict(path string, key bootProbeIdentity, now time.Time, log *slog.Logger, live func() (bootprobe.ImageReport, error)) (bootprobe.ImageReport, error) {
+func probeOrUseVerdict(path string, key bootProbeIdentity, now time.Time, log *slog.Logger, install func(bootprobe.ImageReport), live func() (bootprobe.ImageReport, error)) (bootprobe.ImageReport, error) {
 	if path != "" {
 		report, err := readProbeVerdict(path, key, now)
 		if err == nil {
+			install(report)
 			log.Info("daemon: matching worker image preflight passed", "image", key.Image)
 			return report, nil
 		}

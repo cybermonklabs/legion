@@ -95,6 +95,7 @@ type Codex struct {
 //     the arms that the start carries (rolestart.StartOverlays), as in a pod.
 //   - OMPRules says that the actor's launcher writes a start's nested files (its session's
 //     NestedFiles), so that an Oh My Pi role gets the rules of package omprules, as in a pod.
+//   - ImageDispatchPlugin says the image probe found Pi Dispatch. A generation's own plugins take precedence.
 //   - Codex and ModelToken are a Codex role's. Codex.BaseURL is an https URL, since the actor's model
 //     token goes to it.
 type Input struct {
@@ -125,6 +126,7 @@ type Input struct {
 	Operator              []string
 	RoleConfigFiles       map[claim.Role][]string
 	OMPRules              bool
+	ImageDispatchPlugin   bool
 	Codex                 Codex
 	ModelToken            ModelToken
 }
@@ -221,6 +223,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+	}
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {
@@ -529,7 +534,11 @@ func (s *start) ompArgv() ([]string, error) {
 	if named {
 		s.env = append(s.env, runtime.SessionExclusiveVariable+"="+runtime.SessionExclusiveValue)
 	}
-	return append(argv, "--mode", "rpc", "--append-system-prompt", s.promptPath()), nil
+	argv = append(argv, "--mode", "rpc", "--append-system-prompt", s.promptPath())
+	if spec.Plugins != nil && spec.Plugins.PiDispatch != "" || spec.Plugins == nil && s.in.ImageDispatchPlugin {
+		argv = append(argv, "--extension", filepath.Join(filepath.Dir(envoy), "pi-dispatch"))
+	}
+	return argv, nil
 }
 
 func sessionIDFault(id string) string {

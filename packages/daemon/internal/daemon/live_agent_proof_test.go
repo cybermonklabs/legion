@@ -191,67 +191,6 @@ func proofPluginsDir() string {
 	return ""
 }
 
-func checkoutPacksDispatch(t testing.TB, root string) bool {
-	t.Helper()
-	packScript := filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh")
-	body, err := os.ReadFile(packScript)
-	if os.IsNotExist(err) {
-		return false
-	}
-	if err != nil {
-		t.Fatalf("read %s: %v", packScript, err)
-	}
-	return strings.Contains(string(body), "pi-dispatch")
-}
-
-func TestCheckoutPacksDispatchRecognizesHistoricalAndModernLayouts(t *testing.T) {
-	t.Parallel()
-	scriptDir := filepath.Join("scripts", "e2e", "lib")
-	for _, tc := range []struct {
-		name    string
-		content string
-		want    bool
-	}{
-		{
-			name: "modern checkout with pi-dispatch in pack-plugin.sh",
-			content: "#!/usr/bin/env bash\ncase \"$package\" in\n" +
-				"pi-envoy | pi-legion) parent=packages ;;\n" +
-				"pi-dispatch) parent=plugins ;;\n" +
-				"esac\n",
-			want: true,
-		},
-		{
-			name: "historical pair without pi-dispatch in pack-plugin.sh",
-			content: "#!/usr/bin/env bash\ncase \"$package\" in\n" +
-				"pi-envoy | pi-legion) parent=packages ;;\n" +
-				"esac\n",
-			want: false,
-		},
-		{
-			name: "checkout predating pack-plugin.sh entirely",
-			want: false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			if tc.content != "" {
-				dir := filepath.Join(root, scriptDir)
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "pack-plugin.sh"), []byte(tc.content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got := checkoutPacksDispatch(t, root)
-			if got != tc.want {
-				t.Fatalf("checkoutPacksDispatch = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 //nolint:paralleltest // Proof root selection uses the process environment and working directory.
 func TestProofCheckoutRootLayouts(t *testing.T) {
 	for _, layout := range []struct {
@@ -451,7 +390,12 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 
 func installProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
 	t.Helper()
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	installProofPluginsWithTeardown(t, root, plugins, work, home, profile, omp, takeDownOmpHome)
+}
+
+func installProofPluginsWithTeardown(t *testing.T, root, plugins, work, home, profile, omp string, teardown func(*testing.T, string)) {
+	t.Helper()
+	t.Cleanup(func() { teardown(t, home) })
 	packProofPluginsFrom(t, root, plugins, work, home, profile, omp)
 }
 
@@ -460,19 +404,27 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
 }
 
-func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+func bundledDispatch(work string) bool {
+	return regularFile(filepath.Join(work, "pi-envoy", "dist", "dispatch.js"))
+}
+
+func makeProofHome(t *testing.T, home, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
-	required := []string{"pi-envoy", "pi-legion"}
-	if plugins != "" {
-		required = append(required, "pi-dispatch")
-	} else if checkoutPacksDispatch(t, root) {
-		required = append(required, "pi-dispatch")
-	}
-	for _, pkg := range required {
+}
+
+func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+	t.Helper()
+	makeProofHome(t, home, omp)
+	var required []string
+	for _, pkg := range []string{"pi-envoy", "pi-legion", "pi-dispatch"} {
+		if pkg == "pi-dispatch" && bundledDispatch(work) {
+			continue
+		}
+		required = append(required, pkg)
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
 			packed := filepath.Join(work, "pack-"+pkg)

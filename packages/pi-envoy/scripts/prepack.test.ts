@@ -24,6 +24,7 @@ import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { reportOfPath } from "../test/native-path-report";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -218,6 +219,8 @@ fi
     test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", () => {
       const layout = path.join(work, "cdpath");
       mkdirSync(path.join(layout, "pi-dispatch", "bin"), { recursive: true });
+      mkdirSync(path.join(layout, "pi-dispatch", "dist"));
+      writeFileSync(path.join(layout, "pi-dispatch", "dist", "dispatch.js"), "");
       cpSync(unpacked, path.join(layout, "pi-envoy"), { recursive: true });
       writeFileSync(
         path.join(layout, "pi-dispatch", "bin", "dispatch"),
@@ -265,6 +268,13 @@ fi
       } finally {
         rmSync(path.dirname(staged), { recursive: true, force: true });
       }
+    });
+
+    test("the packed extension opens the native path where the session's token says so", async () => {
+      const directory = path.join(work, "native-path");
+      mkdirSync(directory);
+      const entry = path.join(unpacked, "dist/envoy.js");
+      expect((await reportOfPath(entry, "native", directory)).dialled).toBe("native");
     });
 
     test("the notices name every third-party package each shipped bundle inlines", () => {

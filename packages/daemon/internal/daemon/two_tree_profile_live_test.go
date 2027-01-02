@@ -89,7 +89,7 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 		h.t.Fatalf("pane-identities: decode installed profile %s: %v", name, err)
 	}
 	expected := []string{"pi-envoy", "pi-legion"}
-	if checkoutPacksDispatch(h.t, build.Root) {
+	if !bundledDispatch(work) {
 		expected = append(expected, "pi-dispatch")
 	}
 	for _, pkg := range expected {
@@ -299,6 +299,8 @@ func (h *twoTreeHarness) observePaneProfile(pane *twoTreePane) {
 	packages := []string{"pi-envoy", "pi-legion"}
 	if pane.BridgePID != 0 {
 		packages = []string{"claude-envoy"}
+	} else if _, installed := selected.packages["pi-dispatch"]; installed {
+		packages = append(packages, "pi-dispatch")
 	}
 	for _, pkg := range packages {
 		p := selected.packages[pkg]

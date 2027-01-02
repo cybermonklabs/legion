@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -619,7 +621,7 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.client.MemberKind(projectaccess.KeptWithin(asking, whole), keptAda)
+		_, err := r.client.MemberKind(projectaccess.KeptWithin(clocktest.New(time.Now()), asking, whole), keptAda)
 		done <- err
 	}()
 	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
@@ -627,35 +629,66 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 		t.Fatalf("the read of the kept kind begins with %v, want the rest of its caller's time", err)
 	}
 	end()
-	if read.Err() == nil {
-		t.Error("the kept kind is still read after the whole time of its caller")
+	if err := read.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("the read of the kept kind ends with %v once the whole time of its caller has ended; want context.Canceled, that end", err)
 	}
 	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
 		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
 	}
 }
 
+// TestTheReadOfOneKeptProjectTakesASecondOfAListsTime: the read of one kept project answer ends a second
+// into the clock that KeptWithin names, the list's, and not before, or sooner where the list's time ends.
 func TestTheReadOfOneKeptProjectTakesASecondOfAListsTime(t *testing.T) {
 	t.Parallel()
-	dispatch := projectaccesstest.NewServer(t, keptProjects(), nil)
-	dispatch.SetDown(true)
-	reading := make(chan context.Context, 1)
-	r := keepingClientOf(dispatch, waitingKeeper{Keeper: storetest.Open(t), reading: reading})
-	whole, end := context.WithCancel(t.Context())
-	defer end()
-	done := make(chan error, 1)
-	go func() {
-		_, err := r.client.Access(projectaccess.OrKept(projectaccess.KeptWithin(t.Context(), whole)), "PRIV", keptAda)
-		done <- err
-	}()
-	read := testwait.Receive(t, "the kept answer for PRIV to be read", reading)
-	if until, ok := read.Deadline(); !ok || time.Until(until) > time.Second {
-		t.Errorf("the read of one kept answer may run until %v (limited %t); want a second at most of the list's time", until, ok)
+	read := func(t *testing.T, list *clocktest.Fake, whole context.Context) (context.Context, <-chan error) {
+		t.Helper()
+		dispatch := projectaccesstest.NewServer(t, keptProjects(), nil)
+		dispatch.SetDown(true)
+		reading := make(chan context.Context, 1)
+		r := keepingClientOf(dispatch, waitingKeeper{Keeper: storetest.Open(t), reading: reading})
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.client.Access(projectaccess.OrKept(projectaccess.KeptWithin(list, t.Context(), whole)), "PRIV", keptAda)
+			done <- err
+		}()
+		return testwait.Receive(t, "the kept answer for PRIV to be read", reading), done
 	}
-	end()
-	if err := testwait.Receive(t, "the caller's answer once the list's time has ended", done); !projectaccess.Unanswered(err) {
-		t.Errorf("Access(PRIV, %s) whose kept answer could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	unanswered := func(t *testing.T, done <-chan error) {
+		t.Helper()
+		if err := testwait.Receive(t, "the caller's answer once the read has ended", done); !projectaccess.Unanswered(err) {
+			t.Errorf("Access(PRIV, %s) whose kept answer could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+		}
 	}
+	t.Run("a second of the list's clock", func(t *testing.T) {
+		t.Parallel()
+		list := clocktest.New(time.Now())
+		second := list.Now().Add(time.Second)
+		reading, done := read(t, list, t.Context())
+		if armed := list.Armed(); !slices.ContainsFunc(armed, second.Equal) {
+			t.Errorf("the read of one kept answer leaves %v armed on the list's clock; want a timer a second in, at %v", armed, second)
+		}
+		list.Advance(time.Second - time.Nanosecond)
+		if err := reading.Err(); err != nil {
+			t.Fatalf("the read of one kept answer ended with %v before a second of the list's clock; want it to go on until then", err)
+		}
+		list.Advance(time.Nanosecond)
+		if err := reading.Err(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the read of one kept answer ends with %v after a second of the list's clock; want context.DeadlineExceeded: a second at most of the list's time", err)
+		}
+		unanswered(t, done)
+	})
+	t.Run("the end of the list's time", func(t *testing.T) {
+		t.Parallel()
+		whole, end := context.WithCancel(t.Context())
+		defer end()
+		reading, done := read(t, clocktest.New(time.Now()), whole)
+		end()
+		if err := reading.Err(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the read of one kept answer ends with %v once the list's time has ended; want context.Canceled, that end", err)
+		}
+		unanswered(t, done)
+	})
 }
 
 func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {

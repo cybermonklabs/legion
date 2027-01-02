@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { LegionIssueResponse } from "../../api/types";
+import type { LegionIssueResponse } from "@legion/contracts";
 import { ROLE_STATE_WORDS } from "../issue-page/page-words";
 import awaitingPersonBody from "./fixtures/legion-issue/awaiting_person.json";
 import planningBody from "./fixtures/legion-issue/planning.json";

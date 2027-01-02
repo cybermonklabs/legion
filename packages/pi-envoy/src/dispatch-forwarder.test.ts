@@ -35,6 +35,7 @@ function tree(files: Record<string, string>): string {
 function run(file: string, args: string[] = [], stdin = "") {
   const result = Bun.spawnSync(["/bin/sh", "-c", 'exec "$0" "$@"', file, ...args], {
     stdin: Buffer.from(stdin),
+    timeout: 3000,
     env: { PATH: process.env.PATH ?? "" },
   });
   return {
@@ -59,6 +60,7 @@ test.each([
     const root = tree({
       [`${dir}/pi-envoy/bin/dispatch`]: forwarder,
       [`${dir}/pi-dispatch/bin/dispatch`]: fake("sibling"),
+      [`${dir}/pi-dispatch/dist/dispatch.js`]: "",
     });
     expect(
       run(
@@ -74,6 +76,7 @@ test("in a repository checkout, plugins/pi-dispatch runs", () => {
   const root = tree({
     "repo/packages/pi-envoy/bin/dispatch": forwarder,
     "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+    "repo/plugins/pi-dispatch/dist/dispatch.js": "",
   });
   expect(
     run(
@@ -88,7 +91,9 @@ test("through an omp plugin link, the pi-dispatch beside the link runs, not the 
   const root = tree({
     "repo/packages/pi-envoy/bin/dispatch": forwarder,
     "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+    "repo/plugins/pi-dispatch/dist/dispatch.js": "",
     "plugins/node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("beside the link"),
+    "plugins/node_modules/@sjawhar/pi-dispatch/dist/dispatch.js": "",
   });
   symlinkSync(
     path.join(root, "repo/packages/pi-envoy"),
@@ -104,6 +109,7 @@ test("through an omp plugin link with no sibling, the checkout's pi-dispatch run
   const root = tree({
     "repo/packages/pi-envoy/bin/dispatch": forwarder,
     "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+    "repo/plugins/pi-dispatch/dist/dispatch.js": "",
   });
   mkdirSync(path.join(root, "plugins/node_modules/@sjawhar"), { recursive: true });
   symlinkSync(
@@ -120,6 +126,7 @@ test("through a plugins directory that links pi-envoy and pi-dispatch from unrel
   const root = tree({
     "a/pi-envoy/bin/dispatch": forwarder,
     "b/pi-dispatch/bin/dispatch": fake("linked"),
+    "b/pi-dispatch/dist/dispatch.js": "",
   });
   const plugins = path.join(root, "plugins/node_modules/@sjawhar");
   mkdirSync(plugins, { recursive: true });
@@ -132,6 +139,7 @@ test("through a relative symlink to the script, the plugin's sibling runs", () =
   const root = tree({
     "node_modules/@sjawhar/pi-envoy/bin/dispatch": forwarder,
     "node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("sibling"),
+    "node_modules/@sjawhar/pi-dispatch/dist/dispatch.js": "",
   });
   mkdirSync(path.join(root, "shims"));
   symlinkSync("../node_modules/@sjawhar/pi-envoy/bin/dispatch", path.join(root, "shims/dispatch"));
@@ -142,6 +150,7 @@ test("an unpacked pi-envoy outside packages/ does not try the checkout candidate
   const root = tree({
     "unpacked/pi-envoy/bin/dispatch": forwarder,
     "plugins/pi-dispatch/bin/dispatch": fake("checkout candidate"),
+    "plugins/pi-dispatch/dist/dispatch.js": "",
   });
   const result = run(path.join(root, "unpacked/pi-envoy/bin/dispatch"));
   expect(result.exit).toBe(127);
@@ -167,4 +176,64 @@ test.each([
   });
   expect(result.stderr).toContain("@sjawhar/pi-dispatch");
   expect(result.stderr).toContain("omp plugin install @sjawhar/pi-dispatch");
+});
+
+test("the working sibling beside a profile link wins over an unbuilt physical sibling", () => {
+  const root = tree({
+    "repo/pi-envoy/bin/dispatch": forwarder,
+    "repo/pi-dispatch/bin/dispatch": fake("unbuilt"),
+    "profile/pi-dispatch/bin/dispatch": fake("installed"),
+    "profile/pi-dispatch/dist/dispatch.js": "",
+  });
+  symlinkSync(path.join(root, "repo/pi-envoy"), path.join(root, "profile/pi-envoy"), "dir");
+  expect(run(path.join(root, "profile/pi-envoy/bin/dispatch")).stdout).toBe("ran installed\n");
+});
+
+test("a package under a shared writable directory never executes a stranger's sibling", () => {
+  const root = tree({
+    "shared/pi-envoy/bin/dispatch": forwarder,
+    "shared/pi-dispatch/bin/dispatch": fake("stranger"),
+    "shared/pi-dispatch/dist/dispatch.js": "",
+  });
+  chmodSync(path.join(root, "shared"), 0o1777);
+  expect(run(path.join(root, "shared/pi-envoy/bin/dispatch")).exit).toBe(127);
+});
+
+test("an executable with no installed bundle cannot take the command", () => {
+  const root = tree({
+    "x/pi-envoy/bin/dispatch": forwarder,
+    "x/pi-dispatch/bin/dispatch": fake("no bundle"),
+  });
+  expect(run(path.join(root, "x/pi-envoy/bin/dispatch")).exit).toBe(127);
+});
+
+test("a Dispatch entry linked back to the forwarder does not recurse", () => {
+  const root = tree({
+    "x/pi-envoy/bin/dispatch": forwarder,
+    "x/pi-dispatch/dist/dispatch.js": "",
+  });
+  mkdirSync(path.join(root, "x/pi-dispatch/bin"));
+  const entry = path.join(root, "x/pi-envoy/bin/dispatch");
+  symlinkSync(entry, path.join(root, "x/pi-dispatch/bin/dispatch"));
+  expect(run(entry).exit).toBe(127);
+});
+
+test("a hoisted install that links only bin/dispatch still finds the installed sibling", () => {
+  const root = tree({
+    "cache/envoy/bin/dispatch": forwarder,
+    "profile/pi-dispatch/bin/dispatch": fake("installed"),
+    "profile/pi-dispatch/dist/dispatch.js": "",
+    "pi-dispatch/bin/dispatch": fake("unrelated"),
+    "pi-dispatch/dist/dispatch.js": "",
+  });
+  const bin = path.join(root, "profile/pi-envoy/bin");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync("../../../cache/envoy/bin/dispatch", path.join(bin, "dispatch"));
+  mkdirSync(path.join(root, "shims"));
+  symlinkSync("../profile/pi-envoy/bin/dispatch", path.join(root, "shims/dispatch"));
+  for (const command of [path.join(bin, "dispatch"), path.join(root, "shims/dispatch")]) {
+    expect(run(command, ["--help", "two words", ""], "input line\n")).toEqual(
+      passedThrough("installed")
+    );
+  }
 });

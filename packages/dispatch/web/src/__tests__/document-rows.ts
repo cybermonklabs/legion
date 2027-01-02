@@ -1,6 +1,11 @@
+import type {
+  Artifact,
+  IssueReferenceSummary,
+  IssueReferenceSummaryDocument,
+  Version,
+} from "@legion/contracts";
+import type { ArtifactReadV2, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
-
-import type { Artifact, ArtifactV2 } from "../api/types";
 
 export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   const newest = [...(versions ?? [])].sort((left, right) => left.number - right.number).at(-1);
@@ -14,6 +19,20 @@ export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   };
 }
 
+function versionRecord(number: number): Version {
+  return {
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    named: false,
+    number,
+    summary: null,
+  };
+}
+
+export function fileVersion(number: number, mime = "application/json"): Version {
+  return { ...versionRecord(number), mime, sha256: "sha256:file", size: 4 };
+}
+
 export function documentReadHandler(
   recordOf: (id: string) => Artifact | undefined
 ): RequestHandler {
@@ -25,11 +44,41 @@ export function documentReadHandler(
         { status: 404 }
       );
     }
-    const include = new URL(request.url).searchParams.getAll("include");
+    const query = new URL(request.url).searchParams;
+    const include = query.getAll("include");
+    const version = query.has("version") ? Number(query.get("version")) : undefined;
+    const text =
+      version === undefined
+        ? { markdown: "", token: "sha256:empty", unsettled: true }
+        : { markdown: "", unsettled: false, version };
     return Response.json({
       ...documentRow(record),
-      ...(include.includes("text") ? { markdown: "", token: "sha256:empty", unsettled: true } : {}),
+      ...(version === undefined ? {} : { selected_version: versionRecord(version) }),
+      ...(include.includes("text") ? text : {}),
       ...(include.includes("blocks") ? { blocks: [] } : {}),
-    } satisfies ArtifactV2);
+    } satisfies ArtifactReadV2);
   });
+}
+
+export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
+  return {
+    id: `artifact-${slug}`,
+    kind: "image",
+    latest_version: 1,
+    name: slug,
+    primary: false,
+    slug,
+  };
+}
+
+export function issueSummary(
+  documents: readonly IssueReferenceSummaryDocument[]
+): IssueReferenceSummary {
+  return {
+    documents: [...documents],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  };
 }

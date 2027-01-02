@@ -696,15 +696,21 @@ func (w *window) conflictClause(p PullRequest, layer int, files, other string, o
 func (w *window) runningSentence(q int) string {
 	n := w.prs[q].Number
 	var shown []string
-	for _, check := range w.running[q].checks {
+	show := func(check RunningCheck) {
 		if check.Evidence == "" {
 			shown = append(shown, check.Name+" shows it")
 		} else {
 			shown = append(shown, fmt.Sprintf("%s has no run yet, and %s shows it", check.Name, check.Evidence))
 		}
 	}
+	for _, check := range w.running[q].checks {
+		show(check)
+	}
 	if w.s.Bot != nil {
-		take := w.s.Bot.Takes[n]
+		take, _ := w.botTake(q)
+		if take.OwnCI.Name != "" {
+			show(take.OwnCI)
+		}
 		hidden := readsAsNoPublicIssue(w.prs[q].Rank, w.s.Private)
 		for _, check := range take.Checks {
 			if hidden {

@@ -256,6 +256,17 @@ func (c *operatorMachine) installPluginAt(root string, contract int) string {
 			c.t.Fatal(err)
 		}
 	}
+	for _, dir := range []string{"bin", "dist"} {
+		if err := os.MkdirAll(filepath.Join(plugins, "pi-envoy", dir), 0o700); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(plugins, "pi-envoy", "bin", "dispatch"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plugins, "pi-envoy", "dist", "dispatch.js"), nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
 	return filepath.Join(plugins, "pi-legion")
 }
 
@@ -1929,4 +1940,54 @@ func TestControllerStartExitsWhenTheGitHubCredentialFetchFails(t *testing.T) {
 		t.Fatal("Oh My Pi was launched")
 	}
 	c.wantNoRunFiles()
+}
+
+func TestControllerStartNeedsDispatchBeforeItReplacesTheRunningController(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		install, bundle bool
+	}{
+		{name: "forwarder alone"},
+		{name: "incomplete sibling", install: true},
+		{name: "complete sibling", install: true, bundle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newControllerStart(t, legiontest.NewControllerDaemon(t), controllerOptions{})
+			plugins := filepath.Join(c.home, ".omp", "plugins", "node_modules", "@sjawhar")
+			if err := os.Remove(filepath.Join(plugins, "pi-envoy", "dist", "dispatch.js")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.install {
+				dir := filepath.Join(plugins, "pi-dispatch")
+				for _, name := range []string{"bin", "dist"} {
+					if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"@sjawhar/pi-dispatch"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "bin", "dispatch"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if tc.bundle {
+					if err := os.WriteFile(filepath.Join(dir, "dist", "dispatch.js"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			code, _, errb := c.run()
+			if tc.bundle {
+				if code != 0 || !c.launched() {
+					t.Fatalf("complete Dispatch installation refused: %d %s", code, errb)
+				}
+				return
+			}
+			c.wantNoMintRequest()
+			c.wantNothingLaunchedOrWritten(c.defaultDir)
+			if code != 1 || !strings.Contains(errb, "@sjawhar/pi-dispatch") {
+				t.Fatalf("start without a working Dispatch installation: %d %s", code, errb)
+			}
+		})
+	}
 }
