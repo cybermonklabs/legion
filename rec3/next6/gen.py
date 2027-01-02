@@ -1,0 +1,12 @@
+import sys,glob,xml.etree.ElementTree as E
+H,art,run=sys.argv[1:4]; root=art+'/ordinary/testlogs/packages/envoy/'; C=[]
+for t in ('rolescenarios/rolescenarios_private_test','internal/roleservice/server/server_lost_cases_test'):
+    fs=glob.glob(root+t+'/test.xml')+glob.glob(root+t+'_shard_*/test.xml'); assert fs,t; C+=[c for f in fs for c in E.parse(f).getroot().iter('testcase')]
+bad=[c.get('name') for c in C if any(k.tag in('failure','error','skipped') for k in c)]; assert not bad,bad
+def t(n):
+    m=[c for c in C if c.get('name')==n]; assert len(m)==1,(n,len(m)); return f"{float(m[0].get('time')):.2f} s"
+parts=[c.get('name') for c in C if c.get('name').startswith('TestALostProjectEndsWithItsLastToken/')]; assert len(parts)==2
+w=lambda v,s:open(f'lc-v-private.{v}','w').write(s)
+w('run',f"$LEGION_REMOTE_TEST --ref {H} --bazel //packages/envoy/rolescenarios:rolescenarios_private_test --bazel //packages/envoy/internal/roleservice/server:server_lost_cases_test (run {run})")
+w('observed',f"PASS at {H[:12]}, each read in the stored test.xml: TestARoleMessageOfAPrivateProjectStaysPrivate {t('TestARoleMessageOfAPrivateProjectStaysPrivate')}, TestALostProjectEndsWithItsLastToken with both parts ({', '.join(t(p) for p in parts)}), TestALostProjectEndsWithinTenMinutes {t('TestALostProjectEndsWithinTenMinutes')}. None failed, none skipped. I had carried the check to this head first, and ran it in addition because its second target starts the broker's real program, which loses its part for grades here. My scene with 30 kinds of message on three real servers and the comparison of 283 events ran at 431d8a416186; main has changed no code since that they call, by an independent reader's judgment. KNOWN LIMIT, as there: an event of the public project with a part that the page cannot cut is shown to nobody while a project is private, and still causes 1 push at the send, 10 in five minutes and 1 wake (comment e389b1c1 on INFRA-8535; the spec has no entry for it).")
+w('negative',"I planted nothing at this head. The controls are those of my result at 431d8a416186, since the files that they break are the same here: five faults in what the role service shows, pushes and ends, run 20270102T080653Z-431d8a416186-e645, and a login that lasts an hour longer than its token, run 20270102T080652Z-431d8a416186-1e2f, where TestALostProjectEndsWithItsLastToken fails in both parts: \"Expected error with 'nats: connection closed' in chain but got nil\".")

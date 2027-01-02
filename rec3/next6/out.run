@@ -1,0 +1,7 @@
+Recorded pass for check lc-v-private of INFRA-8535 at 2257256dc832205fec0a678f75460f077863e236, as tester. Result fceeb9d9-e235-4f40-937c-8aea2af564a2.
+
+Result line:
+- Check lc-v-private (before_merge): pass at 2257256dc832205fec0a678f75460f077863e236, recorded by tester. PASS at 2257256dc832, each read in the stored test.xml:…
+
+The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue INFRA-8535` and the head, and the role that owns the body writes it at its handoff.
+Recipients: session:01a2a809-d81c-7211-8069-402fa9b3996a (subscribed).
