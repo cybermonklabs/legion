@@ -419,7 +419,7 @@ async function planOpenTask(copy: Copy): Promise<void> {
       {
         agent: "implementer",
         id: "work",
-        merges: false,
+        merges: true,
         needs: [],
         role: "implementer",
         type: "implementation",
@@ -427,6 +427,26 @@ async function planOpenTask(copy: Copy): Promise<void> {
     ],
   });
   expect(planned.status, planned.body).toBe(200);
+  const plan = JSON.parse(planned.body) as { id: string; version?: number | null };
+  const attempt = sqlLiteral(randomUUID());
+  const key = sqlLiteral(copy.key);
+  const slot = `(SELECT task_key FROM workflow_task_slots WHERE issue_key = ${key})`;
+  const head = `FROM pull_request_heads WHERE issue_key = ${key} AND number = ${copy.pull}`;
+  await sql(`BEGIN;
+    INSERT INTO workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+      VALUES (${key}, ${attempt}, ${slot}, 'work', gen_random_uuid(), ${sqlLiteral(copy.project)}, ${sqlLiteral(plan.id)},
+        ${plan.version ?? 0}, jsonb_build_object('id', 'work', 'role', 'implementer'));
+    INSERT INTO workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+      VALUES (${key}, ${attempt}, 1, ${attempt}::uuid::text, 'task', 0, 1, 'person-done-work', gen_random_uuid());
+    INSERT INTO workflow_run_reports
+      (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
+      SELECT gen_random_uuid(), issue_key, ${attempt}, 1, 'Delivered the work.', 'pass', head_sha, '{}',
+        jsonb_build_object('repository', repo, 'number', number), pull_repository_id, pull_request_id ${head};
+    INSERT INTO workflow_task_pull_requests
+      (repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
+      SELECT repo, number, issue_key, ${slot}, head_ref, pull_repository_id, pull_request_id ${head};
+    UPDATE workflow_task_slots SET attempt = ${attempt} WHERE issue_key = ${key};
+    COMMIT;`);
 }
 
 async function runDaemon(
