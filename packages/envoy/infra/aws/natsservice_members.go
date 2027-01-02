@@ -119,7 +119,7 @@ func (d natsMemberDeployment) deployMembers(ctx *pulumi.Context, s natsSettings,
 				peers[j] = route + "." + namespace
 			}
 			launch, err := s.launch.Member(rendering.NatsMemberConfig{
-				Name:    args.serverName(i),
+				Name:    s.serverNames[i],
 				Primary: i == 0, Cluster: clusterName, Routes: peers, WebsocketHost: websocketHost,
 				MaxFileStoreGb: s.maxFileStoreGb, SyncAlways: args.SyncAlways,
 			})

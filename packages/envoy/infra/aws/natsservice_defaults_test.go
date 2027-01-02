@@ -1,11 +1,14 @@
 package aws_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -15,6 +18,7 @@ import (
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -534,6 +538,25 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 	requireWaitsForNetwork(t, children, "example-listener-service", "example-nats")
 	clientRule := children["example-listener-sg-ingress-client-nats"]
 	require.Equal(t, "example-nats-sg-id", clientRule.Inputs["sourceSecurityGroupId"].StringValue())
+}
+
+func TestAHubWithoutAnImageRunsTheDefaultOne(t *testing.T) {
+	args := exampleArgs()
+	require.Equal(t, args.NatsImage, natsContainer(t, args)["image"])
+	args.NatsImage = ""
+	require.Equal(t, envoyaws.DefaultNatsImage, natsContainer(t, args)["image"])
+}
+
+func TestEveryServiceTakesTheDefaultServer(t *testing.T) {
+	name := regexp.MustCompile(`/nats:([0-9.]+)-alpine@sha256:`).FindStringSubmatch(envoyaws.DefaultNatsImage)
+	require.NotNil(t, name, "the default image is a release of NATS")
+	release, _, _ := strings.Cut(server.VERSION, "-")
+	require.Equal(t, release, name[1], "the default server is of the release that these tests run")
+	for _, service := range []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut, natsversion.ServiceRoleService} {
+		require.NoError(t, natsversion.HubRefusal(t.Context(), service, func(context.Context) (natsversion.HubBuild, error) {
+			return natsversion.HubBuild{Version: name[1]}, nil
+		}), "a hub without an image of its own would stop the %s service: move aws.DefaultNatsImage", service)
+	}
 }
 
 func newAWSProvider(ctx *pulumi.Context) (*aws.Provider, error) {

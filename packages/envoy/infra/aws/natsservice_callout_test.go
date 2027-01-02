@@ -122,13 +122,6 @@ func TestAHubWithACalloutRefusesAClientWithoutACredential(t *testing.T) {
 	require.NoError(t, args.Validate(), "a hub that admits no client through the auth service")
 }
 
-func TestAHubWithoutAnImageRunsTheDefaultOne(t *testing.T) {
-	args := exampleArgs()
-	require.Equal(t, args.NatsImage, natsContainer(t, args)["image"])
-	args.NatsImage = ""
-	require.Equal(t, envoyaws.DefaultNatsImage, natsContainer(t, args)["image"])
-}
-
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()

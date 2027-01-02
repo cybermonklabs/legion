@@ -141,41 +141,36 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 			return core.InputErrorf("administrators", "administrators[%d] must be an IAM principal ARN", i)
 		}
 	}
-	member := rendering.NatsMemberConfig{Name: args.serverName(0), Primary: true, MaxFileStoreGb: storeGb, SyncAlways: args.SyncAlways}
+	member := rendering.NatsMemberConfig{Name: args.primaryName(), Primary: true, MaxFileStoreGb: storeGb, SyncAlways: args.SyncAlways}
 	if args.Websocket != nil {
 		member.WebsocketHost = args.Websocket.Hostname
 	}
 	if replicas > 1 {
 		member.Cluster = validatedClusterName
 	}
-	primary, err := launch.Member(member)
-	if err != nil {
+	if _, err := launch.Member(member); err != nil {
 		return err
 	}
-	for i := 1; i < replicas; i++ {
-		if primary.ServerName == args.serverName(i) {
-			return core.InputErrorf("serverArgs", "serverArgs sets a primary NATS server name already used by peer %d", i)
-		}
-	}
-	return nil
+	_, err = args.serverNames(launch, replicas)
+	return err
 }
 
-func (args *NatsServiceArgs) serverName(index int) string {
-	name := cmp.Or(args.PrimaryServerName, args.TailnetHostname)
-	if index > 0 {
-		name += natsPeerSuffix(index)
-	}
-	return name
+func (args *NatsServiceArgs) primaryName() string {
+	return cmp.Or(args.PrimaryServerName, args.TailnetHostname)
 }
 
-func (s natsSettings) serverNames(args *NatsServiceArgs) (pulumi.StringArray, error) {
-	primary, err := s.launch.Member(rendering.NatsMemberConfig{Name: args.serverName(0), Primary: true})
+func (args *NatsServiceArgs) serverNames(launch rendering.Launch, replicas int) ([]string, error) {
+	primary, err := launch.Member(rendering.NatsMemberConfig{Name: args.primaryName(), Primary: true})
 	if err != nil {
 		return nil, err
 	}
-	names := pulumi.StringArray{pulumi.String(primary.ServerName)}
-	for i := 1; i < s.replicas; i++ {
-		names = append(names, pulumi.String(args.serverName(i)))
+	names := []string{primary.ServerName}
+	for i := 1; i < replicas; i++ {
+		name := args.primaryName() + natsPeerSuffix(i)
+		if name == primary.ServerName {
+			return nil, core.InputErrorf("serverArgs", "serverArgs sets a primary NATS server name already used by peer %d", i)
+		}
+		names = append(names, name)
 	}
 	return names, nil
 }

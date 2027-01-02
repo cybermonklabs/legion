@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-command/sdk/go/command"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -433,7 +432,7 @@ func topologyJobOf(t *testing.T, args *envoyaws.NatsServiceArgs) map[string]any 
 		return id, out
 	}
 	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-		region, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
+		region, err := newAWSProvider(ctx)
 		if err != nil {
 			return err
 		}

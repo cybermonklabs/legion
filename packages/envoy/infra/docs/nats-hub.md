@@ -754,6 +754,7 @@ presents none. That needs the `sessionUser` removed, which refuses every client 
 credential: do it only once every client presents one. On a clustered hub with `websocket`, the
 server refuses the anonymous fallback and every static NKey user on that listener; authenticated
 WebSocket clients go through the same callout as other clients.
+On Amazon there is no such user beside a callout: `aws:NatsService` refuses `authorization.noAuthUser` there.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service, but
@@ -2262,6 +2263,8 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward.
   It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
+  It also moves `DefaultNatsImage` (`packages/envoy/infra/aws/natsservice_settings.go`), the server of an AWS hub that names no image, to NATS's own image of that release.
+  `TestEveryServiceTakesTheDefaultServer` (the same package) fails where that server is of another release than the module, and where the rule in `natsversion` would refuse it.
   `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
   `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
   `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to the release and commit that all three modules link.

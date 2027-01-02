@@ -47,7 +47,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 
 On Amazon, define `aws:NatsService` with `authorization`.
 Supply a comment in `configHeader` and a writable `configPath`, such as `/tmp/nats-server.conf`.
-Use digest-pinned NATS and Tailscale images and configure the Tailscale OAuth client's secret ARN and tags.
+Pin the Tailscale image by digest, and the NATS image too where you name one of your own, and configure the Tailscale OAuth client's secret ARN and tags.
 Both images need `/bin/busybox` with `flock` for the startup lock and `wget` for health checks.
 The three members use one AWS Secrets Manager secret for route authentication.
 Set `routePasswordSecretArn` to its ARN and use a distinct random password of at least 32 URL-safe characters.
@@ -99,8 +99,9 @@ The update fails before starting the listener if an existing bucket has a differ
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
 With `natsReplicas: 1` the job makes one copy of each store, and needs `maxFileStoreGb` and a `topology.image` whose `envoy-infra topology apply` takes `--copies`.
-List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
-The login level binds only logins that the auth service admits, not the users of `authorization.users`.
+List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`.
+It is the job's `ENVOY_TOPOLOGY_ADD_LANES`, so follow the four steps for that setting in [the hub's guide](docs/nats-hub.md#the-auth-service).
+The login level that they ask for binds only logins that the auth service admits, not the users of `authorization.users`.
 So name each of these lanes in `authorization.staticPublishDeny` too, and let their writers sign in through the auth service.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.

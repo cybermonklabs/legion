@@ -292,11 +292,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	comp.TaskDefinitionArn = primary.task.Arn
 	comp.InternalUrl = primary.clientURL
 	comp.NatsReplicas = pulumi.Int(s.replicas).ToIntOutput()
-	serverNames, err := s.serverNames(args)
-	if err != nil {
-		return nil, err
-	}
-	comp.ServerNames = serverNames.ToStringArrayOutput()
+	comp.ServerNames = pulumi.ToStringArray(s.serverNames).ToStringArrayOutput()
 	comp.AlarmTopicArn = alarmTopic
 	comp.WebsocketUrl = pulumi.String("").ToStringOutput()
 	comp.WebsocketDnsName = pulumi.String("").ToStringOutput()
@@ -324,6 +320,7 @@ type natsSettings struct {
 	logRetentionDays                                               int
 	replicas, maxFileStoreGb                                       int
 	goMemoryLimit                                                  string
+	serverNames                                                    []string
 }
 
 func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
@@ -346,8 +343,13 @@ func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 	if err != nil {
 		return natsSettings{}, err
 	}
+	serverNames, err := args.serverNames(launch, replicas)
+	if err != nil {
+		return natsSettings{}, err
+	}
 	return natsSettings{
 		launch:              launch,
+		serverNames:         serverNames,
 		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
 		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
 		family:              cmp.Or(args.Family, name),
