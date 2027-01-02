@@ -2436,6 +2436,9 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
   The process that reads GitHub for it first takes a claim, which is a row of `duty_holds` that nothing renews and whose end wakes nobody: a duty's release wakes the standbys of every duty, and none waits for a read of GitHub.
+  The decision on who may see a repository stands in its row of `github_repository_generations`, and only the read that brought GitHub's answer writes it (`Publish` in `internal/dispatch/github`).
+  Triggers carry it to and from `github_repository_visibility` for the release before.
+  Every publisher locks the stored files after its reader's proofs, so the trigger that clears them for that release waits for the commit.
   Of two reads that overlap and learn different answers on who may see a repository, nobody knows which answer is the newer.
   So the second one to store its answer ends the repository's evidence, as an event of GitHub does, and every process asks GitHub again before it answers lines.
   An answer that another one or an event has overtaken is stored too, as evidence that has ended, so that a third read which overlaps both still finds that it differs.
@@ -2445,7 +2448,8 @@ The six share one module, which pins their dependency versions, and one image; t
   So an answer with another id than the stored one deletes the stored files of the name and ends its evidence, and so does the first id of a name that has files and no stored id.
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
-  Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
+
+- Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
   Each route that runs the near-copy check also declares `store.OwnerReadsNearCopies`, because the check reads its candidates from `search_items` and `search_items_queue` in the caller's snapshot; its statements hold each candidate to what the caller sees, so a near copy that the caller may not see stays unnamed.
 
 - Each route that answers the state of a check, records or carries a result, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
@@ -2920,7 +2924,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The reads say which names are one repository, before the check of what the reader may see.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
-  They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.
+  They need a table of their own: `github_repository_generations`, the nearest one, keeps only the last answer for each name and overwrites it.
 
 - Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, whose plan binds it to a task, that links an address which it cites, or that its own words name, whichever issue attribution chose.
   None of these asks for the repository of the issue's project, GitHub's id of it, or whether the pull request comes from a fork, as attribution does (`attributionHeld`): a claim can only hide a pull request, so a condition that drops one shows it to somebody who must not see it.

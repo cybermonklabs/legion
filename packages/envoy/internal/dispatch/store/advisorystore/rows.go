@@ -173,6 +173,7 @@ var SQLFunctions = map[string][]*Row{
 	"dispatch_lock_going_inputs":               {&SessionFirstUse},
 	"events_row_security_stamp":                {&SessionFirstUse},
 	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
+	"github_repository_files_clear":            {&GitHubSnippetCache},
 	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
 	"issue_external_links_item_claims":         {&SourceValue},

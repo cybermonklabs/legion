@@ -1056,6 +1056,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
   { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
   { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
+  {
+    channel: "dispatch_github_authority",
+    payload: "''",
+    tables: ["github_repository_visibility"],
+  },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
   {
     channel: "dispatch_item_claim_marks",
