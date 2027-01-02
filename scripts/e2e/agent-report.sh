@@ -433,7 +433,8 @@ judge_senders() {
   jq -r '
     def many(what): map(what) | unique | length > 1;
     if type != "array" or all(.[]; .kind != "report") then "UNKNOWN nobody saw a report on its way to Dispatch"
-    elif any(.[]; .from == null or .launch == null or .attempt == null or (.own and .run == null))
+    elif any(.[]; .from == null or (.own and .run == null) or .launch != null and .attempt == null
+        or .launch == null and (.attempt != null or .kind != "wait"))
       then "UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing"
     else
       (map(select(.own | not) | .from) | unique[] | "\(.) sent a report or a wait, and it is no pod of the issue"),
@@ -990,12 +991,15 @@ self_test() {
   senders "the run that saved it" "$(sent "$(way '{}')" "$(way '{}')" "$(way '{"kind":"wait","key":"w"}')")" ''
   senders "each run its own" "$(sent "$(way '{}')" "$(way '{"key":"l","launch":2,"run":"s"}')" "$(way '{"key":"m","attempt":"b"}')")" ''
   senders "the daemon too" "$(sent "$(way '{}')" "$(way '{"from":"d","own":false,"run":null}')")" 'd sent a report or a wait, and it is no pod of the issue'
+  senders "a wait of no task" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","attempt":null,"launch":null,"run":"s"}')")" ''
+  senders "the daemon a wait of no task" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","attempt":null,"launch":null,"from":"d","own":false}')")" 'd sent a report or a wait, and it is no pod of the issue'
   senders "the daemon a wait" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","from":"d","own":false}')")" 'd sent a report or a wait, and it is no pod of the issue'
   senders "the next run too" "$(sent "$(way '{}')" "$(way '{"run":"s"}')")" 'two runs of the agent sent the report k'
   senders "the next run alone" "$(sent "$(way '{"run":"s"}')" "$(way '{"key":"l","launch":2,"run":"s"}')")" 'one run of the agent sent what two launches of a saved'
   for each in null '[]' "$(sent "$(way '{"kind":"wait"}')")"; do senders "no report" "$each" 'UNKNOWN nobody saw a report on its way to Dispatch'; done
   for each in from launch attempt run; do
     senders "no $each" "$(sent "$(way "{\"$each\":null}")")" 'UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing'
+    senders "a wait with no $each" "$(sent "$(way '{}')" "$(way "{\"kind\":\"wait\",\"key\":\"w\",\"$each\":null}")")" 'UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing'
   done
   same "a fault beside what is missing" "$(worst $'UNKNOWN the pod changed\na report is late')" 'a report is late'
   same "only what is missing" "$(worst 'UNKNOWN the pod changed')" 'UNKNOWN the pod changed'

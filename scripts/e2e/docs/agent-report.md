@@ -49,6 +49,7 @@ A pull request that does not exist does not do for this case: Dispatch keeps suc
 
 **Who sends.**
 Every case also judges each request with a report or a declared wait that reached Dispatch or the fault (`read ISSUE sent`): its sender, its launch and the run of the agent whose login it has.
+A wait that an agent such as the architect declares outside a task names no attempt and no launch, so the run judges only its sender and its login.
 Only the pod of the issue may send one.
 Only the run that saved it may send it: two runs with one saved request, or one run with the requests of two launches, are a fault.
 The pass-through does not see a send that goes past it, so each run also needs at least one report among the requests, and exits 2 without one.
