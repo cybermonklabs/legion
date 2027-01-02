@@ -63,9 +63,11 @@ type preloadedEditKey struct{}
 // (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds it. The edit
 // locks owner. The document that is open in this process takes the rows stored after its own, and
 // the edit copies it; without an open one that reaches the stored head, the edit loads and renders
-// the stored document. It then reads the document's tree. An open document that holds an update which
-// waits for a missing one is copied under the lock. Where the edit's own load finds no document that
-// an edit can own, the edit folds the stored history instead.
+// the stored document. It then reads the document's tree. Where nothing says that an open document's
+// text reads back as the document, as after a person typed, the edit reads the whole text back here.
+// An open document that holds an update which waits for a missing one is copied under the lock. Where
+// the edit's own load finds no document that an edit can own, the edit folds the stored history
+// instead.
 //
 // An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
 // ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
@@ -187,6 +189,9 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 		edit.rendered = laid.of(read.tree.Node())
 	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		edit.rendered = rendered
+	}
+	if rendered := edit.rendered; rendered != nil && !rendered.Layout.Reading().Known() {
+		rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
 	}
 	return true
 }
@@ -314,7 +319,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		return roomPoint{}, pointRead{}, err
 	}
 	if whole {
-		if read.rendering != nil {
+		if read.rendering != nil && edit.rendered != nil && !edit.rendered.Layout.Reading().Known() {
 			edit.rendered = nil
 		}
 		whole, _ = edit.bringForward(func(doc *crdt.Doc) (bool, error) {
@@ -325,6 +330,9 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 			}
 			return !parks(doc), nil
 		})
+		if after := edit.rendered; after != nil && read.rendering.madeUnder(after.Schema) && read.rendering.markdown == after.Markdown {
+			read.rendering = read.rendering.withReading(after.Layout.Reading())
+		}
 	}
 	if !whole {
 		edit.drop(accesslog.EditWaitingUpdate)
