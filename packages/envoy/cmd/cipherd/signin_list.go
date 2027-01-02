@@ -170,7 +170,7 @@ func (l *signInList) read(ctx context.Context) (time.Duration, error) {
 	}
 	wait, err := l.reader.Read(ctx, start, l.apply)
 	if err != nil {
-		if now, failed := l.start(ctx); failed == nil && now.Position != start.Position && false {
+		if now, failed := l.start(ctx); failed == nil && now.Position != start.Position {
 			return wait, signinlist.ErrSuperseded
 		}
 	}

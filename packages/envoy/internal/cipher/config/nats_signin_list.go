@@ -46,7 +46,7 @@ func loadNATSSignInList(getenv func(string) string, settings *NATSCallout) error
 			NATSSignInListURLVariable, NATSSignInListSourceVariable, NATSSignInListKeysVariable)
 	}
 	address, err := url.Parse(list.URL)
-	if err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+	if err != nil || !signInIssuerOK(list.URL) || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
 		return errors.New(NATSSignInListURLVariable + " must be an absolute https URL, or http to a loopback host, with no user, query or fragment; the value it holds is not printed")
 	}
 	if settings.ServerNames == nil {

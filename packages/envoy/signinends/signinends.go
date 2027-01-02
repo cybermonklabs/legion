@@ -125,6 +125,9 @@ func (t turn) hand(ctx context.Context, reply Reply) error {
 }
 
 func (t turn) fail(ctx context.Context, why string) error {
+	if err := t.hand(ctx, Reply{Step: Broken, Why: why}); err != nil {
+		return err
+	}
 	return fmt.Errorf("signinends: %w: %s", ErrBroken, why)
 }
 
@@ -139,6 +142,8 @@ func (t turn) changes(ctx context.Context, after Position) (changes Changes, bro
 	switch {
 	case errors.As(err, &restart):
 		return Changes{Wait: restart.Wait}, restart.Error(), nil
+	case errors.Is(err, ErrMalformed):
+		return Changes{}, err.Error(), nil
 	case errors.As(err, &unsupported):
 		return Changes{Wait: unsupported.Wait}, "", t.unknown(ctx, after.History, nil, unsupported)
 	case err != nil:
@@ -163,12 +168,14 @@ func (t turn) unknown(ctx context.Context, history string, before []Entry, unsup
 type entryIDs map[string]bool
 
 func (ids entryIDs) repeats(entry Entry) bool {
-	return false
+	known := ids[entry.ID]
+	ids[entry.ID] = true
+	return known
 }
 
 func advance(last *Position, ids entryIDs, entries []Entry) (broken string) {
 	for _, entry := range entries {
-		if entry.Number <= last.Number {
+		if entry.Number != last.Number+1 {
 			return fmt.Sprintf("entry %d follows on entry %d", entry.Number, last.Number)
 		}
 		if ids.repeats(entry) {

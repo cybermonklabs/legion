@@ -121,10 +121,10 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 				values ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7) on conflict (source) do nothing`
 			args = append([]any{s.Source, reply.Asked}, to...)
 		}
-	case signinends.Broken:
+	case signinends.Broken, signinends.Unknown:
 		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $6` + follows
 		args = append(from, reply.Why)
-	case signinends.Whole, signinends.Unknown:
+	case signinends.Whole:
 		statement = `select from ` + s.positions() + follows + ` for no key update`
 		args = from
 	default:
