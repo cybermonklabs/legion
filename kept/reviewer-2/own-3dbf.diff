@@ -1,0 +1,379 @@
+diff --git a/packages/daemon/.changes/unreleased/INFRA-8526-parked-check-Fixed-20270102-080000.yaml b/packages/daemon/.changes/unreleased/INFRA-8526-parked-check-Fixed-20270102-080000.yaml
+new file mode 100644
+index 0000000000000..bd30ccad08598
+--- /dev/null
++++ b/packages/daemon/.changes/unreleased/INFRA-8526-parked-check-Fixed-20270102-080000.yaml
+@@ -0,0 +1,6 @@
++kind: Fixed
++body: |-
++  A root that the controller parked while its production check was open now takes a person's next `todo`: the root goes on in the same run. Before, the daemon refused that `todo` at each try ("the Todo did not readmit generation …"), and the root stayed parked. A later edit of that root starts nothing; only the next `todo` starts a new run.
++time: 2027-01-02T08:00:00Z
++custom:
++  Issue: INFRA-8526
+diff --git a/packages/daemon/ARCHITECTURE.md b/packages/daemon/ARCHITECTURE.md
+index c11ee18730dd7..63f2640a4ecbf 100644
+--- a/packages/daemon/ARCHITECTURE.md
++++ b/packages/daemon/ARCHITECTURE.md
+@@ -576,6 +576,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
+ 
+ - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
+   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
++  A person's next `todo` resumes a root that the controller parked so in the same run (`verificationPark` in `internal/workflow/engine_dispatch.go`); after a park by anyone else it starts a new run.
++  Dispatch still shows that `todo`, so a later edit of the root starts nothing; only a newer move to `todo` starts a new run.
+   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
+   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index b46b087632352..c82ebd425214f 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1250,7 +1250,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
+ 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
+ 		return err
+ 	}
+-	if NativeOrdinaryRootAdmission(*stored, summary) {
++	if startsAgain(*stored, summary) {
+ 		readmitted, proven := summary.ReadmissionSeq()
+ 		if !proven {
+ 			a.logUnprovenReadmission(ctx, *stored, summary)
+@@ -1479,7 +1479,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 	}
+ 	if passed {
+ 		status := observation.Status
+-		if stored.Status == record.DoneStatus {
++		if stored.Status == record.DoneStatus || stored.Phase == phase.Verifying {
+ 			status = stored.Status
+ 		}
+ 		o = observed{
+@@ -1512,7 +1512,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 		request.Recorded = stored.Status == "todo"
+ 		return a.continueChange(ctx, tx, stored, o, request)
+ 	}
+-	if NativeOrdinaryRootAdmission(stored, observation) {
++	if startsAgain(stored, observation) {
+ 		if !proven {
+ 			return a.leaveUnproven(ctx, stored, observation)
+ 		}
+@@ -1615,16 +1615,26 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
+ 
+ // NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
+ // todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
+-// exactly the record up to the todo. The listing's proof of the move back to todo
+-// (daemon listingReadmits) reads the same predicate.
++// exactly the record up to the todo. A root that the controller parked there
++// resumes the same run instead. The listing's proof of the move back to todo
++// (daemon listingReadmits) asks for both kinds of root.
+ func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
+ 	history := observation.TaskRootHistory
+-	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
++	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() && !record.VerificationParked(stored) &&
+ 		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
+ 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
+ 		stored.Behind(observation.Seq)
+ }
+ 
++func startsAgain(stored record.Issue, observation intake.DispatchIssue) bool {
++	return NativeOrdinaryRootAdmission(stored, observation) && !resumedByTodo(stored, observation)
++}
++
++func resumedByTodo(stored record.Issue, observation intake.DispatchIssue) bool {
++	move, proven := workflow.ReadmissionOf(stored, observation)
++	return proven && move <= stored.LastDispatchSeq && stored.DispatchStatus == "todo" && stored.Status != "todo"
++}
++
+ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {
+ 	stored, err := a.store.Issue(ctx, tx, fact.Issue)
+ 	if err != nil || stored == nil || stored.StoppedBy != "" {
+diff --git a/packages/daemon/internal/daemon/listed_writes.go b/packages/daemon/internal/daemon/listed_writes.go
+index cc06fc8f2a874..84e18e5637454 100644
+--- a/packages/daemon/internal/daemon/listed_writes.go
++++ b/packages/daemon/internal/daemon/listed_writes.go
+@@ -613,9 +613,11 @@ func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
+ 	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+ 		// A native verifying root that admission re-admits on its listing (the eligibility
+ 		// admission reads, with the history read the task admission attached) re-admits too, so its
+-		// listing must prove the move as well. A running root outside verification re-admits on
++		// listing must prove the move as well. So must the listing of a root parked at its check,
++		// whose run a person's todo resumes. A running root outside verification re-admits on
+ 		// no listing, so its listing is not held for a move it does not need.
+-		return listed.HandedOver && (recorded.Readmittable() || admit.NativeOrdinaryRootAdmission(recorded, listed))
++		return listed.HandedOver && (recorded.Readmittable() || record.VerificationParked(recorded) ||
++			admit.NativeOrdinaryRootAdmission(recorded, listed))
+ 	}
+ 	return recorded.Status != "todo" && !workflow.RunsNextChange(recorded)
+ }
+diff --git a/packages/daemon/internal/daemon/parked_check_resume_test.go b/packages/daemon/internal/daemon/parked_check_resume_test.go
+new file mode 100644
+index 0000000000000..a28608108856c
+--- /dev/null
++++ b/packages/daemon/internal/daemon/parked_check_resume_test.go
+@@ -0,0 +1,224 @@
++package daemon
++
++import (
++	"encoding/json"
++	"fmt"
++	"testing"
++	"time"
++
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/intake"
++	"github.com/sjawhar/legion/daemon/internal/phase"
++	"github.com/sjawhar/legion/daemon/internal/record"
++	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
++	"github.com/sjawhar/legion/daemon/internal/workflow"
++)
++
++var controlPark = rootStep{status: "backlog", session: "ses_controller", role: "controller"}
++
++func TestAPersonsTodoResumesARootThatTheControllerParkedAtItsCheck(t *testing.T) {
++	t.Parallel()
++	for name, read := range map[string]func(*historyRig){
++		"by its events": func(h *historyRig) {
++			h.deliver(h.store(controlPark))
++			h.deliver(h.store(todoRoot))
++		},
++		"by a listing after each": func(h *historyRig) {
++			h.store(controlPark)
++			h.list(false)
++			h.store(todoRoot)
++			h.list(false)
++		},
++		"by one listing": func(h *historyRig) {
++			h.store(controlPark)
++			h.store(todoRoot)
++			h.list(false)
++		},
++		"after a restart": func(h *historyRig) {
++			h.store(controlPark)
++			h.store(todoRoot)
++			h.restart()
++		},
++		"after a restart of a daemon that knows the park": func(h *historyRig) {
++			h.deliver(h.store(controlPark))
++			h.store(todoRoot)
++			h.restart()
++		},
++		"by the todo alone": func(h *historyRig) {
++			h.store(controlPark)
++			h.deliver(h.store(todoRoot))
++		},
++		"by the todo and then the park": func(h *historyRig) {
++			park := h.store(controlPark)
++			h.deliver(h.store(todoRoot), park)
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			t.Parallel()
++			h := newHistoryRig(t, renameOfAFreeRoot)
++			verifying := recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
++			check := openCheck(verifying, "merge")
++			check.Generation, check.OpenedGeneration = verifying.Generation, verifying.Generation
++			putProductionCheck(t, h.pool, record.NewStore(), check)
++			h.keepARetroAndAResult()
++			kept := h.keptAtTheCheck()
++
++			read(h)
++			h.admit()
++			got := h.issue()
++			todo := h.board.revision(xpRoot)
++			if got.Phase != phase.Verifying || got.Status != workflow.PhaseStatus(phase.Verifying) || got.StoppedBy != "" ||
++				got.Generation != verifying.Generation || got.ReadmittedSeq != verifying.ReadmittedSeq || got.LastDispatchSeq != todo {
++				t.Fatalf("after the todo at %d the root stands at %+v, want it at its check in run %d", todo, h.end(), verifying.Generation)
++			}
++			if now := h.keptAtTheCheck(); now != kept {
++				t.Fatalf("after the todo the retro and the held result are\n%s\nwant them as they were\n%s", now, kept)
++			}
++
++			h.asksItsClose()
++			h.deliver(h.store(provenClose))
++			if got := h.end(); got.Phase != string(phase.Done) || !got.ClosedOnChecks || got.Failing != "" {
++				t.Fatalf("a close with proof after the resume leaves the root at %+v, want it done", got)
++			}
++		})
++	}
++}
++
++func TestAListingAloneResumesAParkWrittenBeforeStopsWereRecorded(t *testing.T) {
++	t.Parallel()
++	for parent, edit := range map[string]rootEdit{
++		"a root with no parent": renameOfAFreeRoot,
++		"a linked root":         {name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent},
++	} {
++		for name, read := range map[string]func(*historyRig){
++			"read by a listing":    func(h *historyRig) { h.list(false) },
++			"read after a restart": func(h *historyRig) { h.restart() },
++		} {
++			t.Run(parent+", "+name, func(t *testing.T) {
++				t.Parallel()
++				h := newHistoryRig(t, edit)
++				verifying := recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
++				h.deliver(h.store(controlPark))
++				h.exec(`update issues set stopped_by = '' where key = $1`, xpRoot)
++				if parked := h.issue(); !record.VerificationParked(parked) || parked.StoppedBy != "" {
++					t.Fatalf("premise: the root reads %+v, want it parked at its check with no stop recorded", parked)
++				}
++				h.store(todoRoot)
++				read(h)
++				h.admit()
++				if got := h.issue(); got.Phase != phase.Verifying || got.Status != workflow.PhaseStatus(phase.Verifying) || got.Generation != verifying.Generation {
++					t.Fatalf("after the todo the root stands at %+v, want it at its check in run %d", h.end(), verifying.Generation)
++				}
++			})
++		}
++	}
++}
++
++func TestAnEditAfterTheResumeStartsNothingUntilTheNextTodo(t *testing.T) {
++	t.Parallel()
++	for parent, edit := range map[string]rootEdit{
++		"a root with no parent": renameOfAFreeRoot,
++		"a linked root":         {name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent},
++	} {
++		for name, read := range map[string]func(*historyRig, intake.IssueHint){
++			"read by its event":    func(h *historyRig, change intake.IssueHint) { h.deliver(change) },
++			"read by a listing":    func(h *historyRig, _ intake.IssueHint) { h.list(false) },
++			"read after a restart": func(h *historyRig, _ intake.IssueHint) { h.restart() },
++		} {
++			t.Run(parent+", "+name, func(t *testing.T) {
++				t.Parallel()
++				h := newHistoryRig(t, edit)
++				verifying := recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
++				h.deliver(h.store(controlPark))
++				h.deliver(h.store(todoRoot))
++				h.admit()
++				for range 2 {
++					read(h, h.store(editRoot))
++					h.list(false)
++					h.admit()
++					if got := h.issue(); got.Phase != phase.Verifying || got.Generation != verifying.Generation || got.StoppedBy != "" || got.Status != workflow.PhaseStatus(phase.Verifying) {
++						t.Fatalf("after an edit at %d the root stands at %+v, want it at its check in run %d", h.board.revision(xpRoot), h.end(), verifying.Generation)
++					}
++				}
++				h.store(begunByPerson)
++				read(h, h.store(todoRoot))
++				h.list(false)
++				h.admit()
++				if got := h.end(); got.Ends != "runs" || got.Generation != verifying.Generation+1 || got.Failing != "" {
++					t.Fatalf("after the next todo the root stands at %+v, want it in run %d", got, verifying.Generation+1)
++				}
++			})
++		}
++	}
++}
++
++func TestAPersonsTodoStartsANewRunWhereAnotherParkEndedTheCheck(t *testing.T) {
++	t.Parallel()
++	for name, parks := range map[string][]rootStep{
++		"a person parks the root":                          {parkRoot},
++		"a session parks the root":                         {sessionPark},
++		"the controller and then a person parks the root":  {controlPark, {status: "icebox"}},
++		"the controller and then a session parks the root": {controlPark, {status: "icebox", session: "ses_other"}},
++		"a person parks the root after its todo":           {controlPark, todoRoot, {status: "icebox"}},
++	} {
++		t.Run(name, func(t *testing.T) {
++			t.Parallel()
++			h := newHistoryRig(t, renameOfAFreeRoot)
++			verifying := recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
++			check := openCheck(verifying, "merge")
++			check.Generation, check.OpenedGeneration = verifying.Generation, verifying.Generation
++			putProductionCheck(t, h.pool, record.NewStore(), check)
++			for _, park := range parks {
++				h.deliver(h.store(park))
++			}
++			h.deliver(h.store(todoRoot))
++			h.admit()
++			if got := h.end(); got.Ends != "runs" || got.Generation != verifying.Generation+1 || got.Failing != "" {
++				t.Fatalf("after the todo the root stands at %+v, want it in run %d", got, verifying.Generation+1)
++			}
++		})
++	}
++}
++
++func (h *historyRig) keepARetroAndAResult() {
++	h.t.Helper()
++	retro := string(mustClaimToken(h.t, xpRoot, claim.RoleRetro))
++	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
++	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: h.issue().Generation,
++		Checks: []record.WaitCheck{{ID: "c-held", When: "merge", Answer: "no result", Since: entered}}})
++	if err != nil {
++		h.t.Fatal(err)
++	}
++	h.exec(`update issues set close_wait_since = $2, close_wait = $3 where key = $1`, xpRoot, entered, wait)
++	h.exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, locator)
++		values ($1, 'legion', $2, $2, $3, 1, 'ses-retro', '/sessions/retro.jsonl', 'idle', 0, 0, 0, 0, $4::jsonb)`, retro, xpRoot, string(claim.RoleRetro),
++		fmt.Sprintf(`{"runtime":"tmux","claim":%q,"incarnation":"1:2"}`, retro))
++}
++
++func (h *historyRig) keptAtTheCheck() (kept string) {
++	h.t.Helper()
++	if err := h.pool.QueryRow(h.t.Context(), `select jsonb_build_object(
++		'result', (select close_wait from issues where key = $1),
++		'retro', (select jsonb_build_array(session, generation, state) from claims where issue = $1 and role = 'retro'))::text`, xpRoot).Scan(&kept); err != nil {
++		h.t.Fatal(err)
++	}
++	return kept
++}
++
++func (h *historyRig) asksItsClose() {
++	h.t.Helper()
++	snapshot, err := h.w.taskIssues.workflowSnapshot(h.t.Context(), xpRoot)
++	if err != nil {
++		h.t.Fatal(err)
++	}
++	delivered := deliveredSnapshot(xpRoot, nil)
++	snapshot.Plan, snapshot.Tasks, snapshot.Attempts = delivered.Plan, delivered.Tasks, delivered.Attempts
++	snapshot.PullRequests, snapshot.Checks = delivered.PullRequests, delivered.Checks
++	before := statusRowsOf(h.t, h.pool, xpRoot)
++	if err := h.w.closeDelivered(h.t.Context(), snapshot); err != nil {
++		h.t.Fatal(err)
++	}
++	if got := statusRowsOf(h.t, h.pool, xpRoot) - before; got != 1 {
++		h.t.Fatalf("the resumed root with its work delivered and its checks passed asks for %d closes, want 1", got)
++	}
++}
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 72abf9e41027b..14241c0c35aaa 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2792,11 +2792,11 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 	records := q.work.records
+ 	var changed []string
+ 	var stoppedBeforeBind []store.SavedTaskLaunch
+-	var readmitGeneration uint64
++	var readmitGeneration, resumedGeneration uint64
+ 	askedResumed := false
+ 	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
+ 		changed, stoppedBeforeBind, askedResumed = nil, nil, false
+-		readmitGeneration = 0
++		readmitGeneration, resumedGeneration = 0, 0
+ 		// Recovery takes admission before changing the issue or its Dispatch copy.
+ 		if err := store.LockAdmission(ctx, tx); err != nil {
+ 			return err
+@@ -2899,7 +2899,9 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 				if q.work.engine.LeavesTaskRootStatus(*current, issue) {
+ 					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
+ 				}
+-				if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
++				if record.VerificationParked(*current) {
++					resumedGeneration = current.Generation
++				} else if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
+ 					readmitGeneration = current.Generation + 1
+ 				}
+ 			}
+@@ -2955,6 +2957,15 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 					return fmt.Errorf("resume %s at Dispatch sequence %d: the Todo did not readmit generation %d", hint.Issue, fact.Seq, readmitGeneration)
+ 				}
+ 			}
++			if resumedGeneration != 0 && len(changed) != 0 {
++				current, err := records.Issue(ctx, tx, hint.Issue)
++				if err != nil {
++					return err
++				}
++				if current == nil || current.StoppedBy != "" || current.Generation != resumedGeneration || current.Phase != phase.Verifying || record.VerificationParked(*current) {
++					return fmt.Errorf("resume %s at Dispatch sequence %d: the Todo did not resume generation %d at its checks", hint.Issue, fact.Seq, resumedGeneration)
++				}
++			}
+ 			if options.after != nil {
+ 				return options.after(ctx, tx)
+ 			}

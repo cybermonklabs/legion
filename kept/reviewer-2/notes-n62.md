@@ -40,3 +40,8 @@
 - `r-f11a.txt` (Y) and `r-f11b.txt` (W, X, Z): the same rows with `10181a958c0b` applied on top (`both62.sh`, `own-1018.diff`), none differs.
 - It goes into #17956's push as a commit of its own; reviewer 1 approves that pull request on GitHub. Open: compare its part of the pushed head with this commit if the architect asks.
 - Next: #17989's next commit (V, P and S).
+
+## Open: one more run on the commit that lands
+
+- The architect asked for all 1,490 rows on implementer 1's commit (its `existingHoldOf` changed after `10181a958c0b`). Run `./push62.sh <full commit> f12`; where the commit does not hold number 62 yet, name its patch as a third argument. Expected: no row differs. Half of the rows (745) have a root linked to a parent.
+- `after62.sh` compared nothing for Y, Z and W in its first version; corrected, and the comparison repeated on the finished rows of `3dbf24e6af25`: none differs.
