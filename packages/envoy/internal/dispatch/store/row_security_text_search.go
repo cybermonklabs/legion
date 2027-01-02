@@ -91,7 +91,7 @@ func RowSecurityDocumentWordsSQL(classes RowSecurityList) (string, error) {
            where w.word = any(words)
            group by w.no) found on found.no = t.words_no
    where t.words_version = t.number
-     and (not (select public.dispatch_request_role()) or (`+predicate+`))`), nil
+     and ((select public.dispatch_request_role()) is false or (`+predicate+`))`), nil
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and the one that says
