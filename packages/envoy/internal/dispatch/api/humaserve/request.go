@@ -76,6 +76,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return server.ViewerAt(ctx, caller)
 	}
+	callers.Project = func() (any, error) { return server.CallerProject(r) }
 	return callers
 }
 

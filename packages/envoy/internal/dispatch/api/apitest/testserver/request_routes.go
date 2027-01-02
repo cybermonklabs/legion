@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // BesideRequests is register for a server that has a request pool beside its store, which open opens: storetest.Request with
@@ -107,7 +110,13 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
 	deps.Requests = deps.Store
-	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
+	answering := DirectServer(deps)
+	if slices.ContainsFunc(names, func(name string) bool { return api.ServerOperationsForTest(served)[name].Ref.NamesOperation() }) {
+		deps.Metrics = nil
+		answering = app.MountForTest(http.NewServeMux(), t.Context(), deps)
+		testcleanup.Add(t, func() { WaitBackgroundOf(t, answering) })
+	}
+	return routesUnderViewer(t, served, answering, nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})
 }
@@ -127,6 +136,7 @@ func routesUnderViewer(t *testing.T, served, answering *api.ServerForTest, rest 
 	for _, route := range api.ServerRoutesForTest(answering) {
 		answers[route.Method+" "+route.Pattern] = route
 	}
+	maps.Copy(answers, api.ServerOperationsForTest(answering))
 	mux := http.NewServeMux()
 	if rest != nil {
 		mux.Handle("/", rest)

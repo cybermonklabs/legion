@@ -14,13 +14,14 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
-func openAPIHookRoutes() []core.ApiRoute {
-	hooked := &server{Server: &core.Server{Deps: EveryRouteDeps()}}
-	return slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
+func openAPIHookRoutes(composed []core.Route) []core.ApiRoute {
+	deps := EveryRouteDeps()
+	deps.Routes = composed
+	return slices.DeleteFunc(tableRowsAmong(deps), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 }
 
-func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
-	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(), openAPIHooksInfo(), apicode.HookCodes())
+func withOpenAPIHooks(files []OpenAPIFile, composed []core.Route) ([]OpenAPIFile, error) {
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(composed), openAPIHooksInfo(), apicode.HookCodes())
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}

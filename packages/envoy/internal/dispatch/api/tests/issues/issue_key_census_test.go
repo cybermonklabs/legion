@@ -387,7 +387,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	})
 	pid := issueKeyBackendPID(t, c.pool)
 	mux := http.NewServeMux()
-	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.served = apptest.RegisterModules(mux, c.parent.Context(), deps)
 	c.handler = mux
 	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
 	return c.served, c.handler, pid

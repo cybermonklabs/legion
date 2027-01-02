@@ -17,7 +17,5 @@ const OwnerStoresPullRequestHeads ownerrule.Rule = "store pull request heads ind
 // that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
 const OwnerAnswersReceivedMessage ownerrule.Rule = "answer a message that the caller's session received"
 
-// OwnerAttributesTaskPulls credits the pull request that a selected plan binds to the plan's issue, and announces the
-// issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
-// those issues.
-const OwnerAttributesTaskPulls ownerrule.Rule = "credit a selected plan's pull request and announce its merge"
+// OwnerAttributesTaskPulls is ownerrule.AttributesTaskPulls, for code that holds the store.
+const OwnerAttributesTaskPulls = ownerrule.AttributesTaskPulls
