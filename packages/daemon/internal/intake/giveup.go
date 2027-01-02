@@ -286,14 +286,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			givenUp = true
 		case uint64(failure.EndedDelivery) < delivered-1 && giveUpDue(delivered-1, failure.FirstFailedAt, now, spec):
 			givingUp = true
-			owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+			owner, _, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
 			if err != nil {
 				return err
 			}
 			why := didNotEndError(delivered-1, failure.LastError)
-			if unowned {
-				return r.dropAtGiveUp(ctx, tx, message, metadata, failing, record.GiveUpDidNotEnd, why)
-			}
 			return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, why, now)
 		}
 		return nil
@@ -378,9 +375,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
-		if unowned {
-			return r.dropAtGiveUp(ctx, tx, message, metadata, failing, reason, lastError)
-		}
 		return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, reason, lastError, now)
 	})
 	switch {
