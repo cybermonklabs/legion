@@ -44,6 +44,7 @@ func (n ControllerNotice) validateObligation() error {
 }
 
 const (
+	SlotFreeNotice            NoticeKind = "slot-free"
 	TickNotice                NoticeKind = "tick"
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
@@ -99,7 +100,7 @@ func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 // retiredControllerNoticeKinds are the controller notices an earlier release queued and this one
 // no longer sends.
 var retiredControllerNoticeKinds = []NoticeKind{
-	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+	"todo", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
 	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
 	TreeStalledNotice,
 }
