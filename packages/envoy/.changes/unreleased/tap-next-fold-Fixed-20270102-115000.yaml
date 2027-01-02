@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On an issue's Plan and Artifacts, a tap opens the next fold although what the fold before it
+  loads arrives under the finger. The page moved at that moment, and the tap was lost.
+time: 2027-01-02T11:50:00Z
+custom:
+  Issue: tap-next-fold

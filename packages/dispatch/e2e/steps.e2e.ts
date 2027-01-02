@@ -16,6 +16,7 @@ import {
   putStep,
   recordCheckResult,
 } from "./api";
+import { holdFirstRequest } from "./editor";
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
@@ -23,6 +24,7 @@ import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { centerOf, pressFinger } from "./touch";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -975,6 +977,58 @@ for (const [width, height] of [
           return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
         }, `px from the experiment's line to the fold under it at ${width} px`)
         .toBeCloseTo(16, 1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const [view, read] of [
+  ["plan", "steps"],
+  ["artifacts", "references"],
+] as const) {
+  // SLOW(>=2s): a plan with runs and an issue linked both ways, one read held until a finger is down.
+  test(`on ${view}, a tap opens the next fold although the ${read} of the first one arrive under the finger`, async ({
+    browser,
+  }) => {
+    const { issue } = await historicalTask();
+    const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+    await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+    await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width: 390 },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}/${view}`);
+      const main = page.getByTestId("main-content");
+      const folds = main.getByRole("button", {
+        name: /^(Steps and runs|References \(|Referenced by \()/,
+      });
+      await expect(folds).toHaveCount(2);
+      const [first, next] = [folds.first(), folds.last()];
+      const loading = main.getByText(`Loading ${read}…`, { exact: true });
+      const answer = await holdFirstRequest(
+        page,
+        ({ pathname }) => pathname === `/api/v1/issues/${issue.key}/${read}`
+      );
+      await first.tap();
+      const route = await answer.held;
+      await expect(loading).toBeVisible();
+
+      const finger = await pressFinger(page, await centerOf(next));
+      const place = await next.boundingBox();
+      const arrived = page.waitForResponse((response) => response.request() === route.request());
+      await route.continue();
+      await (await arrived).finished();
+      await page.waitForTimeout(300);
+      expect(await next.boundingBox(), "the fold moved under the finger").toEqual(place);
+      await finger.lift();
+
+      await expect(next).toHaveAttribute("aria-expanded", "true");
+      await expect(first).toHaveAttribute("aria-expanded", "true");
+      await expect(loading).toHaveCount(0);
     } finally {
       await context.close();
     }

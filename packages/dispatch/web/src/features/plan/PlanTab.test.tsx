@@ -12,6 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
@@ -670,6 +671,43 @@ test("Back from another page to a step's address opens the step's runs and does 
     scroll.mockRestore();
     listSteps.mockRestore();
     leave();
+  }
+});
+
+test("runs that arrive under a finger on the next fold wait for its tap, so that fold opens too", async () => {
+  const user = userEvent.setup();
+  const steps = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
+    const card = within(await screen.findByTestId("plan-task"));
+    await user.click(card.getByRole("button", { name: "Steps and runs" }));
+    await card.findByText("Loading steps…");
+    const next = screen.getByRole("button", { name: "Other task runs" });
+    await user.pointer({ keys: "[TouchA>]", target: next });
+    await act(async () =>
+      steps.resolve({
+        issue: "CORE-1",
+        tasks: [
+          {
+            ...defaultFlow,
+            document: currentDocument,
+            steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+            task: "t1",
+          },
+        ],
+      })
+    );
+    await afterFrameAndTasks();
+    expect(card.getByText("Loading steps…")).toBeInTheDocument();
+    expect(scroll, "the page moved under the finger").not.toHaveBeenCalled();
+    await user.pointer({ keys: "[/TouchA]", target: next });
+    await card.findByRole("table", { name: "Steps of task t1" });
+    expect(next).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
   }
 });
 

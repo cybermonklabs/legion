@@ -27,6 +27,7 @@ import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { badgePrimary } from "../../theme/classes";
@@ -279,23 +280,24 @@ function MemberReferences({
 
 const References = memo(function References({
   issueKey,
-  references,
+  references: current,
 }: {
   issueKey: string;
   references: IssueReferencesAnswer | ReferenceCountsRead;
 }): ReactNode {
+  const { drawn: references, held, holdThroughPress } = useHeldThroughPress(current);
   if ("references_count" in references) {
     if (references.references_count === 0 && references.referenced_by_count === 0) return null;
     return (
-      <div className="space-y-3" key={issueKey}>
+      <div className="space-y-3" key={issueKey} onPointerDownCapture={holdThroughPress}>
         {references.references_count > 0 ? (
           <ReferencesDisclosure count={references.references_count} label="References">
-            <PagedReferences direction="out" issueKey={issueKey} />
+            <PagedReferences direction="out" held={held} issueKey={issueKey} />
           </ReferencesDisclosure>
         ) : null}
         {references.referenced_by_count > 0 ? (
           <ReferencesDisclosure count={references.referenced_by_count} label="Referenced by">
-            <PagedReferences direction="in" issueKey={issueKey} />
+            <PagedReferences direction="in" held={held} issueKey={issueKey} />
           </ReferencesDisclosure>
         ) : null}
       </div>
@@ -347,11 +349,25 @@ const References = memo(function References({
   );
 });
 
+function StillWhile({
+  children,
+  held,
+}: {
+  readonly children: ReactNode;
+  readonly held: boolean;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(children);
+  if (!held && drawn !== children) setDrawn(children);
+  return held ? drawn : children;
+}
+
 function PagedReferences({
   direction,
+  held,
   issueKey,
 }: {
   readonly direction: ReferenceDirection;
+  readonly held: boolean;
   readonly issueKey: string;
 }): ReactNode {
   const page = useInfiniteQuery(issueReferencesPageQuery(issueKey, direction));
@@ -365,36 +381,43 @@ function PagedReferences({
     return [...byKey.values()];
   }, [page.data]);
   return (
-    <section aria-label={label} className="mt-3 space-y-2">
-      {rows.length > 0 ? (
-        <ul className="space-y-2">
-          {rows.map(({ row, also_references }) => (
-            <ReferenceLinkRow
-              alsoReferences={also_references}
-              key={graphNodeKey(row.node)}
-              near={direction === "out" ? "via" : "to"}
-              row={row}
-            />
-          ))}
-        </ul>
-      ) : page.isPending ? (
-        <p className={textMutedOnSurface} role="status">
-          Loading references…
-        </p>
-      ) : null}
-      {page.isError ? (
-        <QueryError
-          error={page.error}
-          message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-          onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
-          retrying={page.isFetching}
-        />
-      ) : page.hasNextPage ? (
-        <Button onClick={morePress.onClick} pending={page.isFetching} type="button" variant="ghost">
-          Show more references
-        </Button>
-      ) : null}
-    </section>
+    <StillWhile held={held}>
+      <section aria-label={label} className="mt-3 space-y-2">
+        {rows.length > 0 ? (
+          <ul className="space-y-2">
+            {rows.map(({ row, also_references }) => (
+              <ReferenceLinkRow
+                alsoReferences={also_references}
+                key={graphNodeKey(row.node)}
+                near={direction === "out" ? "via" : "to"}
+                row={row}
+              />
+            ))}
+          </ul>
+        ) : page.isPending ? (
+          <p className={textMutedOnSurface} role="status">
+            Loading references…
+          </p>
+        ) : null}
+        {page.isError ? (
+          <QueryError
+            error={page.error}
+            message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+            onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
+            retrying={page.isFetching}
+          />
+        ) : page.hasNextPage ? (
+          <Button
+            onClick={morePress.onClick}
+            pending={page.isFetching}
+            type="button"
+            variant="ghost"
+          >
+            Show more references
+          </Button>
+        ) : null}
+      </section>
+    </StillWhile>
   );
 }
 

@@ -222,6 +222,51 @@ test("opening References reads its first page and leaves Referenced by closed", 
   }
 });
 
+test("references that arrive under a finger on the next fold wait for its tap, so that fold opens too", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<void>();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 1, referenced_by_count: 1, truncated: false };
+    }
+    if (shape.direction === "out") await out.promise;
+    return {
+      items: [
+        {
+          also_references: false,
+          row: {
+            node: graphNode({ id: `link-${shape.direction}`, kind: "issue" }),
+            name: `Linked ${shape.direction}`,
+            kinds: ["mentions"],
+            via: { id: "CORE-1", kind: "issue" },
+          },
+        },
+      ],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    };
+  });
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "References (1)" }));
+    await screen.findByText("Loading references…");
+    const next = screen.getByRole("button", { name: "Referenced by (1)" });
+    await user.pointer({ keys: "[TouchA>]", target: next });
+    await act(async () => out.resolve());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Linked out"), "the rows moved the next fold").toBeNull();
+    await user.pointer({ keys: "[/TouchA]", target: next });
+    await screen.findByText("Linked out");
+    await screen.findByText("Linked in");
+    expect(next).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
 test("a change of the reader's access drops the references read before and their number, names the new one, and keeps the focus in the tab", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

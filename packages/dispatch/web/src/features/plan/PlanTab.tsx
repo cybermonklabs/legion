@@ -13,6 +13,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -104,6 +105,7 @@ function RunDisclosure({
   label,
   placement,
   onOpen,
+  onPress,
 }: {
   addressPosition?: RunAddress | undefined;
   addressReplaced?: boolean;
@@ -112,6 +114,7 @@ function RunDisclosure({
   label: string;
   placement: "loading" | "before-text" | "ready";
   onOpen: () => void;
+  onPress: (press: HeldPress) => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDivElement>(null);
   const placed = useRef<{
@@ -167,6 +170,7 @@ function RunDisclosure({
       // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
       data-testid="plan-runs"
+      onPointerDownCapture={onPress}
       ref={disclosure}
     >
       <div className="flex text-sm font-medium">
@@ -237,9 +241,8 @@ function Tasks({
   markEmpty: boolean;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
-  const query = useStepRecords(
-    issueKey,
-    active && (runsRequested || legacy || addressed !== undefined)
+  const { drawn: query, holdThroughPress } = useHeldThroughPress(
+    useStepRecords(issueKey, active && (runsRequested || legacy || addressed !== undefined))
   );
   const receiveRuns = useCallback(() => setRunsRequested(true), []);
   const blocks = useQuery({
@@ -313,6 +316,7 @@ function Tasks({
       addressedTask={otherTarget}
       label="Other task runs"
       onOpen={receiveRuns}
+      onPress={holdThroughPress}
       placement={placement(otherAddressed)}
     >
       {disclosureNotice}
@@ -363,6 +367,7 @@ function Tasks({
                 addressReplaced={otherTarget === task.id}
                 label="Steps and runs"
                 onOpen={receiveRuns}
+                onPress={holdThroughPress}
                 placement={placement(cardAddressed)}
               >
                 {disclosureNotice}
