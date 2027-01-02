@@ -2,7 +2,7 @@
   "key": "ACME-1",
   "project": "ACME",
   "number": 1,
-  "title": "Dashboard on today's issue page",
+  "title": "Dashboard on the issue page",
   "status": "triage",
   "priority": null,
   "rank": "U",

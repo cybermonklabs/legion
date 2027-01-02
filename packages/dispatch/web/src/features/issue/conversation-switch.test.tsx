@@ -5,13 +5,9 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import {
-  type TreeIssue,
-  useConversationHere,
-  useThreadsHere,
-} from "../conversation-tree/tree-here";
+import { type TreeIssue, useConversationHere } from "../conversation-tree/tree-here";
 import { keepLines, type Line } from "../conversation-tree/tree-lines";
-import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
+import { useConversationPage } from "./conversation-switch";
 
 const KEY = "CORE-1";
 const STORED = "dispatch.conversation.page:alice";
@@ -28,7 +24,7 @@ function choiceOn(treeOff: boolean, stored: string | null, search: string, issue
     login: "alice",
     ...(treeOff ? { conversation_tree_off: true as const } : {}),
   });
-  client.setQueryData(issueQuery(KEY).queryKey, { ...issue, key: KEY } as never);
+  client.setQueryData(issueQuery(KEY, true).queryKey, { ...issue, key: KEY } as never);
   const pathname = `/issues/${KEY}/conversation`;
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
@@ -40,8 +36,6 @@ function choiceOn(treeOff: boolean, stored: string | null, search: string, issue
       const page = useConversationPage(KEY, issue, NOTHING_WRITTEN, search);
       return {
         shellTree: useConversationHere(pathname, search).tree,
-        threads: page.threads,
-        threadsRuledOut: useThreadsRuledOut(search),
         tree: page.tree,
         views: page.views,
       };
@@ -57,22 +51,10 @@ function choiceOn(treeOff: boolean, stored: string | null, search: string, issue
 
 type Choice = ReturnType<typeof choiceOn>;
 
-const TODAY: Choice = {
-  shellTree: false,
-  threads: false,
-  threadsRuledOut: true,
-  tree: false,
-  views: "today",
-};
-const TREE: Choice = {
-  shellTree: true,
-  threads: true,
-  threadsRuledOut: false,
-  tree: true,
-  views: "tree",
-};
+const TODAY: Choice = { shellTree: false, tree: false, views: "today" };
+const TREE: Choice = { shellTree: true, tree: true, views: "tree" };
 
-test("with the tree turned off, an issue with no parent that works in its tree draws today's page and no Threads tab, whatever the reader stored; ?conversation=tree still draws the tree, and ?threads=1 the Threads tab", () => {
+test("with the tree turned off, an issue with no parent that works in its tree draws today's Conversation, whatever the reader stored or ?threads=1 asks; ?conversation=tree still draws the tree", () => {
   expect({
     "off, nothing asked": choiceOn(true, null, ""),
     "off, a stored tree": choiceOn(true, "tree", ""),
@@ -85,17 +67,9 @@ test("with the tree turned off, an issue with no parent that works in its tree d
     "off, a stored tree": TODAY,
     "off, a stored today": TODAY,
     "off, ?conversation=tree": TREE,
-    "off, ?threads=1": { ...TODAY, threads: true, threadsRuledOut: false },
+    "off, ?threads=1": TODAY,
     "on, nothing asked": TREE,
   });
-});
-
-test("the new page has a Threads tab on an issue whose Conversation is not the tree, and today's page has none there", () => {
-  const pages = "dispatch.issue.page:alice";
-  window.localStorage.setItem(pages, "outline");
-  expect(choiceOn(true, null, "")).toEqual({ ...TODAY, threads: true, threadsRuledOut: false });
-  window.localStorage.setItem(pages, "tabs");
-  expect(choiceOn(true, null, "")).toEqual(TODAY);
 });
 
 test("a closed issue with nothing in its tree draws the tree while this browser holds a line that is not saved, and today's page once it is", () => {
@@ -125,53 +99,4 @@ test("a closed issue with nothing in its tree draws the tree while this browser 
   } finally {
     keepLines("alice", KEY, []);
   }
-});
-
-function unknownAt(search: string, stored: { page?: string; conversation?: string }): boolean {
-  const pages = "dispatch.issue.page:alice";
-  window.localStorage.setItem(pages, stored.page ?? "tabs");
-  if (stored.conversation === undefined) window.localStorage.removeItem(STORED);
-  else window.localStorage.setItem(STORED, stored.conversation);
-  const client = new QueryClient();
-  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(issueQuery(KEY).queryKey, { ...TOP, key: KEY } as never);
-  const pathname = `/issues/${KEY}/threads`;
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[pathname + search]}>{children}</MemoryRouter>
-    </QueryClientProvider>
-  );
-  const hook = renderHook(
-    () => [
-      useThreadsHere(pathname, search).unknownToShell,
-      useConversationHere(pathname, search).unknownToShell,
-    ],
-    { wrapper }
-  );
-  try {
-    const [threads, shell] = hook.result.current;
-    expect(shell, `the shell and the Threads answer at ${search}`).toBe(threads);
-    return threads === true;
-  } finally {
-    hook.unmount();
-    window.localStorage.removeItem(pages);
-  }
-}
-
-test("the shell knows a Threads address where the page draws the Threads tab, whichever page the reader chose, and no other", () => {
-  expect({
-    "today stored": unknownAt("", { conversation: "today" }),
-    "today stored, ?threads=1": unknownAt("?threads=1", { conversation: "today" }),
-    "today stored, ?conversation=tree": unknownAt("?conversation=tree", { conversation: "today" }),
-    "the rule": unknownAt("", {}),
-    "the new page and today stored": unknownAt("", { conversation: "today", page: "outline" }),
-    "the new page stored": unknownAt("", { page: "outline" }),
-  }).toEqual({
-    "today stored": true,
-    "today stored, ?threads=1": false,
-    "today stored, ?conversation=tree": false,
-    "the rule": false,
-    "the new page and today stored": false,
-    "the new page stored": false,
-  });
 });

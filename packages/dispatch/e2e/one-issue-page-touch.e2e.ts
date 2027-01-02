@@ -38,7 +38,7 @@ async function seedFilled(): Promise<string> {
 }
 
 async function openOnTouch(page: Page, key: string, tab: string): Promise<void> {
-  await page.goto(`/issues/${key}/${tab}?conversation=today&issue_page=new`);
+  await page.goto(`/issues/${key}/${tab}?conversation=today`);
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
   await expect(detailsControl(page)).toBeVisible();
   expect(
@@ -205,7 +205,7 @@ for (const { conversation, key, refused } of [
       );
       for (const width of [1280, 390]) {
         await page.setViewportSize({ height: 900, width });
-        await page.goto(`/issues/${key}/conversation?conversation=${conversation}&issue_page=new`);
+        await page.goto(`/issues/${key}/conversation?conversation=${conversation}`);
         const retries = viewPanel(page, "Conversation").getByRole("button", {
           name: new RegExp(`^${CONTROL_LABELS.retry}`),
         });
@@ -328,7 +328,7 @@ test("New thread's list of agents scrolls, presses none of its rows together, sh
   }));
   await setLiveSessions(sessions);
   await byTouch(browser, async (page) => {
-    await page.goto(`/issues/${key}/threads?issue_page=new`);
+    await page.goto(`/issues/${key}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).tap();
     const pane = page.locator("[data-issue-threads-new]");
     await pane.getByRole("button", { exact: true, name: "Message" }).tap();

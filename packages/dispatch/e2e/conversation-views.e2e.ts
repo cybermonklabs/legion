@@ -2,10 +2,9 @@
  *  beside Conversation: with a parent or none, open or done, with a written spec or none. Each
  *  tab keeps its address, Back returns to the tab before, and a written document stays readable
  *  beside the requirements of the tree. The bare address of an issue with nothing written opens
- *  the whole conversation. Back from another page returns to the line that was read. The row
- *  takes the lines it needs, so every tab is in sight at a phone's width and at a wide one. The
- *  first line of each document tab stands 8 px below the row, and when an answer takes the Threads
- *  count and the header's "Waiting on you" away, their room stays and nothing below moves. */
+ *  the whole conversation. Back from another page returns to the line that was read. The first
+ *  line of each document tab stands 8 px below the row, and when an answer takes the Threads count
+ *  and the header's "Waiting on you" away, their room stays and nothing below moves. */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -21,6 +20,7 @@ import {
   userHeaders,
 } from "./api";
 import { documentEditor, paste, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import { historyPanel } from "./issue-page-m";
 import {
   expectView,
   type IssueView,
@@ -98,7 +98,7 @@ async function planOfOneStep(key: string, words: string, serves: readonly string
 
 async function expectOneRow(page: Page): Promise<void> {
   const tabs = issueTabList(page);
-  await expect(tabs.getByRole("tab", { name: "Activity" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { exact: true, name: "Dashboard" })).toBeVisible();
   for (const view of ["Conversation", ...VIEWS.map(([name]) => name)]) {
     await expect(tabs.getByRole("tab", { exact: true, name: view })).toHaveCount(1);
   }
@@ -151,10 +151,7 @@ test("views-back: a press on a tab changes the address, and Back returns to the 
   await expect(viewPanel(page, "Spec")).toContainText(SPEC);
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
-  await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expect(historyPanel(page)).toBeVisible();
 });
 
 // SLOW(>=2s): one issue with 40 posts, and each tab opened and left with the mouse and the keyboard.
@@ -538,127 +535,6 @@ for (const { open, what, words } of LEFT_PAGES) {
   });
 }
 
-const ELEVEN = [
-  "Dashboard",
-  "Conversation",
-  "Spec",
-  "Verification",
-  "Decisions",
-  "Plan",
-  /^Threads( \d+)?$/u,
-  /^Artifacts( \d+)?$/u,
-  "Children",
-  "Activity",
-  "Collaborators",
-];
-
-function readRow(page: Page) {
-  return issueTabList(page).evaluate((list) => {
-    const selected = list.querySelector('[role="tab"][aria-selected="true"]');
-    if (selected === null) throw new Error("no tab of the row is selected");
-    let lined: Element | null = list;
-    while (lined !== null && Number.parseFloat(getComputedStyle(lined).borderBottomWidth) === 0) {
-      lined = lined.parentElement;
-    }
-    const line =
-      lined === null
-        ? Number.NaN
-        : lined.getBoundingClientRect().bottom -
-          Number.parseFloat(getComputedStyle(lined).borderBottomWidth);
-    const row = list.getBoundingClientRect();
-    const tab = selected.getBoundingClientRect();
-    const inRow = (box: DOMRect) => box.left >= row.left - 0.5 && box.right <= row.right + 0.5;
-    const x = (Math.max(tab.left, row.left) + Math.min(tab.right, row.right)) / 2;
-    const hits = (y: number) => {
-      const hit = document.elementFromPoint(x, y);
-      return hit !== null && selected.contains(hit);
-    };
-    const all = [...list.querySelectorAll('[role="tab"]')].map((each) =>
-      each.getBoundingClientRect()
-    );
-    const tops = all.map((box) => Math.round(box.top));
-    const root = document.documentElement;
-    return {
-      everyTabInSight: all.every(inRow),
-      height: Math.round(tab.height),
-      hitsItsBottom: hits(tab.bottom - 1),
-      hitsItsTop: hits(tab.top + 1),
-      inSight: inRow(tab),
-      name: selected.textContent,
-      onLastLine: Math.round(tab.top) === Math.max(...tops),
-      scrolls: list.scrollWidth > list.clientWidth + 0.5,
-      secondRow: list.scrollHeight > list.clientHeight + 0.5,
-      sideways: Math.max(0, root.scrollWidth - root.clientWidth),
-      underlineOffTheLine: Math.abs(tab.bottom - line),
-    };
-  });
-}
-
-for (const { hasTouch, width } of [
-  { hasTouch: true, width: 390 },
-  { hasTouch: true, width: 700 },
-  { hasTouch: false, width: 1440 },
-] as const) {
-  const how = `${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
-  // The row takes the lines it needs: INFRA-1196 R18 lets it scroll sideways at no width.
-  const shape = { everyTabInSight: true, scrolls: false, secondRow: false, sideways: 0 };
-  test.describe(how, () => {
-    test.use({ hasTouch, viewport: { height: 844, width } });
-
-    // SLOW(>=2s): one issue, a page load, eleven presses and a deep link.
-    test(`views-one-row: at ${how} the eleven tabs of an issue all stand in sight with nothing to scroll, with no View pill; each opens its panel, the underlines of the last line lie on the row's line, the selected tab stands in sight after a deep link, and the page does not scroll sideways`, async ({
-      page,
-    }) => {
-      const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
-      await page.goto(`/issues/${key}/conversation`);
-      await expectView(page, "Conversation");
-      const tabs = issueTabList(page).getByRole("tab");
-      await expect(tabs).toHaveText(ELEVEN);
-      await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
-      await expect(page.getByTestId("issue-tabs").locator("[aria-pressed]")).toHaveCount(0);
-      await expect.poll(() => readRow(page), "the row at the conversation").toMatchObject(shape);
-
-      for (const tab of await tabs.all()) {
-        const name = await tab.textContent();
-        await tab.click();
-        await expect(tab).toHaveAttribute("aria-selected", "true");
-        const panel = page.locator(`[id="${await tab.getAttribute("aria-controls")}"]`);
-        await expect(panel, `${name}'s panel`).toBeVisible();
-        await expect(panel).toHaveAttribute(
-          "aria-labelledby",
-          (await tab.getAttribute("id")) ?? ""
-        );
-        await expect(page.locator('[role="tabpanel"][id^="issue-"]:visible')).toHaveCount(1);
-        await expect
-          .poll(() => readRow(page), `the row with ${name} selected`)
-          .toMatchObject({ ...shape, inSight: true, name });
-        const read = await readRow(page);
-        // Collaborators, the last tab, is always on the last line.
-        if (read.onLastLine) {
-          expect(read.underlineOffTheLine, `${name}'s underline to the row's line`).toBeLessThan(
-            0.5
-          );
-        }
-        if (hasTouch) {
-          expect(read.height, `the height of ${name}`).toBeGreaterThanOrEqual(44);
-          expect(read, `a finger at both ends of ${name}`).toMatchObject({
-            hitsItsBottom: true,
-            hitsItsTop: true,
-          });
-        }
-      }
-
-      await page.goto(`/issues/${key}/collaborators`);
-      const collaborators = tabs.filter({ hasText: "Collaborators" });
-      await expect(collaborators).toHaveAttribute("aria-selected", "true");
-      await expect(page.locator("#issue-collaborators-panel")).toBeVisible();
-      await expect
-        .poll(() => readRow(page), "the row after a deep link to Collaborators")
-        .toMatchObject({ ...shape, inSight: true, name: "Collaborators", onLastLine: true });
-    });
-  });
-}
-
 async function questionUnder(key: string, post: string, question: string): Promise<string> {
   const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
     body: JSON.stringify({
@@ -695,7 +571,7 @@ for (const width of [390, 1024]) {
       const turn = page.getByTestId("issue-whose-turn");
       const threads = issueTabList(page).getByRole("tab", { name: /^Threads/u });
       await expect(page.locator(below)).toBeVisible();
-      await expect(turn).toHaveText("Waiting on you (1)");
+      await expect(turn).toHaveText("Waiting on you · 1");
       await expect(threads).toHaveAccessibleName("Threads 1");
       await question
         .locator("label:has(> [data-ask-option])")
@@ -718,7 +594,7 @@ for (const width of [390, 1024]) {
       await page.reload();
       await expect(page.locator(below)).toBeVisible();
       await expect(threads).toHaveAccessibleName("Threads");
-      await expect(page.getByTestId("issue-attention").locator("[data-kept]")).toHaveCount(0);
+      await expect(page.getByTestId("issue-header").locator("[data-kept]")).toHaveCount(0);
       await expect(threads.locator("[data-kept]")).toHaveCount(0);
     });
   });

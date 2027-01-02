@@ -26,6 +26,7 @@ import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { childrenSection } from "./issue-page-i";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -332,11 +333,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
       turns.getByRole("link", { exact: true, name: `${targets[0]?.key ?? ""}, Triage, ${renamed}` })
     ).toBeVisible({ timeout: 2_000 });
 
-    await page.getByRole("tab", { name: "Children" }).click();
-    const childRow = page
-      .getByRole("tabpanel")
-      .locator("li")
-      .filter({ hasText: `${child.key} · ${child.title}` });
+    const childRow = childrenSection(page).locator(`li[data-child-row="${child.key}"]`);
     await expect(childRow).toContainText("Todo");
     await patchIssue(child.key, { status: "in_progress" }, bob);
     await expect(childRow).toContainText("In progress", { timeout: 2_000 });

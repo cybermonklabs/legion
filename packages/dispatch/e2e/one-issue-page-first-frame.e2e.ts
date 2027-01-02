@@ -219,7 +219,7 @@ for (const view of NOTE_VIEWS) {
       await watchShifts(page);
       const key = await seedNotes(view);
 
-      await page.goto(`/issues/${key}/${view.path}?conversation=tree&issue_page=new`);
+      await page.goto(`/issues/${key}/${view.path}?conversation=tree`);
       const panel = page.locator(`#issue-${view.path}-panel`);
       await expect(panel.getByRole("textbox", { name: "Document editor" })).toContainText(
         "Closing words."
@@ -376,7 +376,7 @@ for (const view of FIRST_LOAD_VIEWS) {
     await watchPaints(page);
     const key = await seedWholeIssue();
 
-    await page.goto(`/issues/${key}/${view}?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/${view}?conversation=tree`);
     await expect(page.locator(`#issue-${view}-panel`)).toBeVisible();
     await page
       .waitForFunction((name) => performance.getEntriesByName(name).length > 0, FIRST_LOAD, {

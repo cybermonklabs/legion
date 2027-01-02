@@ -12,13 +12,7 @@ import { AppProviders, stubReads } from "../issue-page/slots/stage-fixtures";
 import DashboardTab from "./DashboardTab";
 import configuredFalse from "./fixtures/legion-issue/configured-false.json";
 
-const PAGES = [
-  { full: true, page: "new" },
-  { full: false, page: "today" },
-] as const;
-
 async function withDashboard(
-  { full, page }: (typeof PAGES)[number],
   check: (view: RenderResult, issueReads: readonly unknown[]) => void,
   seed: (client: QueryClient) => void = () => {}
 ): Promise<void> {
@@ -37,7 +31,7 @@ async function withDashboard(
     }),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(issueQuery(KEY, full).queryKey, issue);
+  client.setQueryData(issueQuery(KEY, true).queryKey, issue);
   client.setQueryData(legionIssueQuery(KEY).queryKey, {
     ...configuredFalse,
     issue: KEY,
@@ -47,7 +41,7 @@ async function withDashboard(
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <DashboardTab issueKey={KEY} page={page} />
+        <DashboardTab issueKey={KEY} />
       </AppProviders>
     </MemoryRouter>
   );
@@ -62,23 +56,15 @@ async function withDashboard(
   }
 }
 
-test.each([...PAGES])(
-  "on the $page issue page, the Dashboard view reads no issue beside the one the page holds",
-  (page) =>
-    withDashboard(page, (_view, issueReads) => {
-      expect(issueReads).toEqual([]);
-    })
-);
+test("the Dashboard view reads no issue beside the one the page holds", () =>
+  withDashboard((_view, issueReads) => {
+    expect(issueReads).toEqual([]);
+  }));
 
-test.each([...PAGES])(
-  "on the $page issue page, Dashboard's root carries the mark of the new page's Dashboard only there",
-  (page) =>
-    withDashboard(page, (view) => {
-      expect(view.container.querySelectorAll("[data-dashboard]")).toHaveLength(
-        page.page === "new" ? 1 : 0
-      );
-    })
-);
+test("Dashboard's root carries the mark of the page's Dashboard", () =>
+  withDashboard((view) => {
+    expect(view.container.querySelectorAll("[data-dashboard]")).toHaveLength(1);
+  }));
 
 test.each([
   { ago: 0, reads: 0 },
@@ -87,7 +73,6 @@ test.each([
   "opened $ago ms after the checks' results were read, the Dashboard view reads them $reads times",
   async ({ ago, reads }) => {
     await withDashboard(
-      PAGES[0],
       () => {
         expect(api.getIssueResults).toHaveBeenCalledTimes(reads);
       },

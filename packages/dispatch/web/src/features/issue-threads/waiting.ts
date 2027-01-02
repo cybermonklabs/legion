@@ -22,11 +22,11 @@ export function waitingAsks(
   );
 }
 
-export function useThreadsWaiting(key: string, enabled: boolean): number {
-  const viewer = useQuery({ ...whoAmIQuery(), enabled }).data?.login;
-  const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH, enabled });
-  const inbox = useQuery({ ...inboxQuery(), enabled });
-  if (!enabled || replies.data === undefined || inbox.data === undefined) return 0;
+export function useThreadsWaiting(key: string): number {
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
+  const inbox = useQuery(inboxQuery());
+  if (replies.data === undefined || inbox.data === undefined) return 0;
   const asks = new Set(waitingAsks(key, inbox.data, viewer).map((ask) => ask.id));
   return (
     asks.size + waitingRows(replies.data.rows, key).filter((row) => !asks.has(row.thread_id)).length

@@ -16,7 +16,6 @@ import {
   WORD_PATTERN,
 } from "./issue-page-load-probe";
 import { loadSeed } from "./issue-page-load-seed";
-import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
@@ -93,7 +92,6 @@ async function open(
     width === undefined ? {} : { viewport: { height: 900, width } }
   );
   await signIn(context, "alice", { conversation: "rule" });
-  await withIssuePage(context, "alice");
   await context.addInitScript(installLoadProbe);
   const page = await context.newPage();
   if (holdFont) {

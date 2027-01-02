@@ -1,6 +1,10 @@
 /** @stack real asserts the fake Envoy's state across resets; status writes re-read; writes
  *  persisted and re-read */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
+import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
+import { NOT_OWNER_NAME } from "../web/src/theme/settings-classes";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -25,7 +29,11 @@ import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { closeDetails, detailsControl, gotoIssue, marginShell, openDetails } from "./issue-page";
+import { detailsRow, openAgentsFollowing, pinsList, propertyGroup, rowValue } from "./issue-page-h";
+import { childrenSection } from "./issue-page-i";
+import { historyPanel } from "./issue-page-m";
+import { actionsControl, actionsMenu, issueHeader, waitingCount } from "./issue-page-p";
 import { expectView, viewPanel } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { watchWrites } from "./keyed-writes";
@@ -72,19 +80,27 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}`);
     const subscribers = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
-    await page.goto(`/issues/${issue.key}`);
+    await actionsControl(page).click();
+    const agentsFollowing = actionsMenu(page)
+      .getByRole("menuitem")
+      .filter({ hasText: CONTROL_LABELS.agents_following });
+    await agentsFollowing.click();
     expect((await subscribers).status()).toBe(200);
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 0" })).toBeVisible();
+    await expect(
+      issueHeader(page).getByRole("region", { exact: true, name: "Subscribed agents" })
+    ).toHaveCount(0);
+    await actionsControl(page).click();
+    await expect(agentsFollowing).toHaveText(`${CONTROL_LABELS.agents_following} (0)`);
   } finally {
     await context.close();
   }
 });
 
-test("issue header closes an issue and reopens it into Backlog", async ({ browser }) => {
+test("the head closes an issue and reopens it into Backlog", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Close from the header" });
 
@@ -101,9 +117,13 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     );
     await close.click();
     expect((await closing).status()).toBe(200);
-    await expect(page.getByText("This issue is closed.", { exact: true })).toBeVisible();
-    const reopen = page.getByRole("button", { name: "Reopen issue" });
-    await expect(reopen).toHaveAttribute("title", "Reopen into Backlog");
+    const closedNotice = issueHeader(page).locator("p", { hasText: STATE_LINES.closed });
+    await expect(closedNotice).toBeVisible();
+    const reopen = issueHeader(page).getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.reopen_into_backlog,
+    });
+    await expect(reopen).toBeVisible();
     await expect
       .poll(() => getIssue(issue.key))
       .toMatchObject({
@@ -129,7 +149,7 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     );
     await reopen.click();
     expect((await reopening).status()).toBe(200);
-    await expect(page.getByText("This issue is closed.", { exact: true })).toHaveCount(0);
+    await expect(closedNotice).toHaveCount(0);
     await expect
       .poll(() => getIssue(issue.key))
       .toMatchObject({ closed_at: null, status: "backlog" });
@@ -154,7 +174,9 @@ const session = {
   as: "agent" as const,
 };
 
-test("issue header identifies session and human creators", async ({ browser }, testInfo) => {
+test("Details' Opened by names the session or the person who opened the issue, and None when no one is recorded", async ({
+  browser,
+}, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([
     {
@@ -173,41 +195,33 @@ test("issue header identifies session and human creators", async ({ browser }, t
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${sessionIssue.key}`);
-    const sessionHeader = page.getByTestId("issue-header");
-    await openIssueDetails(page);
-    await expect(sessionHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*chief of staff/
-    );
-    const sessionScreenshot = testInfo.outputPath("issue-header-session-creator.png");
-    await sessionHeader.screenshot({ path: sessionScreenshot });
-    await testInfo.attach("session-authored issue header", {
+    await gotoIssue(page, `/issues/${sessionIssue.key}`);
+    await openDetails(page);
+    const openedBy = rowValue(detailsRow(page, PROPERTY_LABELS.opened_by));
+    await expect(openedBy).toContainText("chief of staff");
+    const sessionScreenshot = testInfo.outputPath("details-session-creator.png");
+    await propertyGroup(page, "about").screenshot({ path: sessionScreenshot });
+    await testInfo.attach("session-authored issue's Details", {
       contentType: "image/png",
       path: sessionScreenshot,
     });
 
-    await page.goto(`/issues/${humanIssue.key}`);
-    const humanHeader = page.getByTestId("issue-header");
-    await openIssueDetails(page);
-    await expect(humanHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*alice/
-    );
-    const humanScreenshot = testInfo.outputPath("issue-header-human-creator.png");
-    await humanHeader.screenshot({ path: humanScreenshot });
-    await testInfo.attach("human-authored issue header", {
+    await gotoIssue(page, `/issues/${humanIssue.key}`);
+    await openDetails(page);
+    await expect(openedBy).toContainText("alice");
+    const humanScreenshot = testInfo.outputPath("details-human-creator.png");
+    await propertyGroup(page, "about").screenshot({ path: humanScreenshot });
+    await testInfo.attach("human-authored issue's Details", {
       contentType: "image/png",
       path: humanScreenshot,
     });
 
-    await page.goto(`/issues/${historicalIssue.key}`);
-    const historicalHeader = page.getByTestId("issue-header");
-    await expect(historicalHeader).toBeVisible();
-    await openIssueDetails(page);
-    await expect(historicalHeader.getByTestId("issue-details-opened-by")).toHaveCount(0);
-    await expect(historicalHeader.getByText("Opened by", { exact: true })).toHaveCount(0);
-    const historicalScreenshot = testInfo.outputPath("issue-header-historical-creator.png");
-    await historicalHeader.screenshot({ path: historicalScreenshot });
-    await testInfo.attach("historical issue header", {
+    await gotoIssue(page, `/issues/${historicalIssue.key}`);
+    await openDetails(page);
+    await expect(openedBy).toHaveText(CONTROL_LABELS.none);
+    const historicalScreenshot = testInfo.outputPath("details-historical-creator.png");
+    await propertyGroup(page, "about").screenshot({ path: historicalScreenshot });
+    await testInfo.attach("historical issue's Details", {
       contentType: "image/png",
       path: historicalScreenshot,
     });
@@ -216,7 +230,7 @@ test("issue header identifies session and human creators", async ({ browser }, t
   }
 });
 
-test("issue header copies its key and persists its title, status, and route", async ({
+test("the head copies its key and persists its title and status, and Details persists the route", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -238,7 +252,7 @@ test("issue header copies its key and persists its title, status, and route", as
     });
 
   try {
-    await page.goto(`/issues/${issue.key}`);
+    await gotoIssue(page, `/issues/${issue.key}`);
     const heading = page
       .getByTestId("issue-header")
       .getByRole("heading", { level: 1, name: "First decision" });
@@ -249,17 +263,13 @@ test("issue header copies its key and persists its title, status, and route", as
     await expect.poll(copied).toEqual([issue.key]);
     await copyKey.click({ modifiers: ["ControlOrMeta"] });
     await expect.poll(copied).toEqual([issue.key, `dispatch://${issue.key}`]);
-    const details = await openIssueDetails(page);
+    await openDetails(page);
+    const routeRow = detailsRow(page, PROPERTY_LABELS.route);
     await expect(
-      details.getByTestId("issue-details-route").locator("#issue-route-hint")
-    ).toHaveText(
-      "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
-    );
-    await expect(
-      details.getByRole("button", { name: "Messages default to no route" })
-    ).toHaveAccessibleDescription(/It is where messages go/);
+      routeRow.getByRole("button", { name: "Messages default to no route" })
+    ).toBeVisible();
     await page.screenshot({
-      path: testInfo.outputPath("issue-header-1280.png"),
+      path: testInfo.outputPath("issue-page-1280.png"),
     });
     await page.getByTestId("issue-header").getByRole("button", { name: "Edit title" }).click();
     const issueTitle = page.getByLabel("Issue title");
@@ -268,22 +278,26 @@ test("issue header copies its key and persists its title, status, and route", as
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ title: "First decision revised" });
     await pickFromList(listTrigger(page.getByTestId("issue-header"), "Status"), "Todo");
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ status: "todo" });
-    await page.getByRole("button", { name: "Messages default to no route" }).click();
-    await page.getByLabel("Message route").fill("role:legion-controller-core");
-    await page.getByRole("button", { name: "Save route" }).click();
+    const routeBox = routeRow.getByLabel(PROPERTY_LABELS.route, { exact: true });
+    const saveRoute = routeRow.getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.save_route,
+    });
+    await routeRow.getByRole("button", { name: "Messages default to no route" }).click();
+    await routeBox.fill("role:legion-controller-core");
+    await saveRoute.click();
     await expect
       .poll(() => getIssue(issue.key))
       .toMatchObject({
         route: "role:legion-controller-core",
       });
-    await page
+    await routeRow
       .getByRole("button", { name: "Messages default to role:legion-controller-core" })
       .click();
-    const routeInput = page.getByLabel("Message route");
-    await routeInput.fill("");
-    await expect(page.getByRole("button", { name: "Save route" })).toBeEnabled();
-    await expect(routeInput).toHaveValue("");
-    await page.getByRole("button", { name: "Save route" }).click();
+    await routeBox.fill("");
+    await expect(saveRoute).toBeEnabled();
+    await expect(routeBox).toHaveValue("");
+    await saveRoute.click();
     try {
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ route: null });
     } finally {
@@ -294,7 +308,7 @@ test("issue header copies its key and persists its title, status, and route", as
   }
 });
 
-// SLOW(>=2s): a cold issue load, then a route written through the header's Details and read back.
+// SLOW(>=2s): a cold issue load, then a route written through Details and read back.
 test("a pointer press of Save route, as Safari makes it, hands the focus back to the button that opens the editor @webkit", async ({
   browser,
 }) => {
@@ -304,16 +318,21 @@ test("a pointer press of Save route, as Safari makes it, hands the focus back to
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
+    await gotoIssue(page, `/issues/${issue.key}`);
     await expect(
       page
         .getByTestId("issue-header")
         .getByRole("heading", { level: 1, name: "Route set by pointer" })
     ).toBeVisible();
-    const details = await openIssueDetails(page);
+    await openDetails(page);
+    const details = detailsRow(page, PROPERTY_LABELS.route);
     await details.getByRole("button", { name: "Messages default to no route" }).click();
-    await details.getByLabel("Message route").fill("role:legion-controller-core");
-    await safariPress(details.getByRole("button", { name: "Save route" }));
+    await details
+      .getByLabel(PROPERTY_LABELS.route, { exact: true })
+      .fill("role:legion-controller-core");
+    await safariPress(
+      details.getByRole("button", { exact: true, name: CONTROL_LABELS.save_route })
+    );
     await expect
       .poll(() => getIssue(issue.key))
       .toMatchObject({ route: "role:legion-controller-core" });
@@ -361,32 +380,30 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const subscribedAgents = await openAgentsFollowing(page);
     await expect(subscribedAgents).toContainText("e2e-session-title");
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
-    await expect(subscribedAgents.locator("[title='e2e-session']")).toHaveCount(1);
-    await expect(page.getByRole("link", { name: "#815 sjawhar/legion" })).toHaveAttribute(
-      "title",
-      "GitHub details are unavailable for this repository."
+    await expect(subscribedAgents.locator("[data-agent-name='e2e-session']")).toHaveCount(1);
+    await openDetails(page);
+    const links = detailsRow(page, PROPERTY_LABELS.external_links);
+    await expect(links.getByRole("link", { name: /sjawhar\/legion#815/ })).toContainText(
+      STATE_LINES.github_unreadable
     );
     await expect(
-      page.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
+      links.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
     ).toHaveCount(0);
-    await expect(page.getByTestId("issue-details-components")).toContainText(
-      "ComponentsNot attached"
+    await expect(rowValue(detailsRow(page, PROPERTY_LABELS.components))).toContainText(
+      CONTROL_LABELS.components_not_attached
     );
-    await page.getByRole("tab", { name: "Children" }).click();
-    const childRow = page
-      .getByRole("tabpanel")
-      .locator("li")
-      .filter({ hasText: `${child.key} · Child decision` });
-    await expect(
-      childRow.getByRole("link", { name: `${child.key} · Child decision` })
-    ).toBeVisible();
-    await expect(childRow).toContainText("1/2 done");
+    await gotoIssue(page, `/issues/${issue.key}/children`);
+    const childRow = childrenSection(page).locator(`li[data-child-row="${child.key}"]`);
+    await expect(childRow.locator("a[data-child-link]")).toHaveText(
+      `${child.key} · Child decision`
+    );
+    await expect(childRow.locator("[data-child-done]")).toHaveText(
+      `1 ${CONTROL_LABELS.count_of} 2 ${CONTROL_LABELS.count_done}`
+    );
     await expect(childRow.locator("time")).toHaveCount(1);
   } finally {
     await context.close();
@@ -416,13 +433,11 @@ test("a subscriber no longer live shows its last heartbeat, not its subscription
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const subscribedAgents = await openAgentsFollowing(page);
     const row = subscribedAgents
       .locator("li")
-      .filter({ has: page.locator("[title='e2e-departed-session']") });
+      .filter({ has: page.locator("[data-agent-name='e2e-departed-session']") });
     await expect(row.locator("time")).toHaveAttribute(
       "dateTime",
       new Date(lastHeartbeat).toISOString()
@@ -433,7 +448,9 @@ test("a subscriber no longer live shows its last heartbeat, not its subscription
 });
 
 // SLOW(>=2s): two open pages, and two parent changes made through the mover's own UI, each
-test("editing the parent line moves the issue across Children tabs live", async ({ browser }) => {
+test("editing the parent in Details moves the issue between the parents' children live", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const oldParent = await createIssue({ project: "CORE", title: "Old parent" });
   const newParent = await createIssue({ project: "CORE", title: "New parent" });
@@ -447,38 +464,48 @@ test("editing the parent line moves the issue across Children tabs live", async 
   const parentPage = await context.newPage();
   const moverPage = await context.newPage();
   try {
+    const noChildren = childrenSection(parentPage).locator("h2[data-children-none]");
+    const parentRow = detailsRow(moverPage, PROPERTY_LABELS.parent);
+    const parentBox = parentRow.getByLabel(PROPERTY_LABELS.parent, { exact: true });
+    const saveParent = parentRow.getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.save_parent,
+    });
     await Promise.all([
       (async () => {
-        await parentPage.goto(`/issues/${newParent.key}`);
-        await parentPage.getByRole("tab", { name: "Children" }).click();
-        await expect(parentPage.getByText("No child issues")).toBeVisible();
+        await gotoIssue(parentPage, `/issues/${newParent.key}/children`);
+        await expect(noChildren).toBeVisible();
       })(),
       (async () => {
-        await moverPage.goto(`/issues/${mover.key}`);
-        await openIssueDetails(moverPage);
-        await expect(moverPage.getByRole("link", { name: oldParent.key })).toBeVisible();
+        await gotoIssue(moverPage, `/issues/${mover.key}`);
+        await openDetails(moverPage);
+        await expect(
+          parentRow.getByRole("link", { exact: true, name: oldParent.key })
+        ).toBeVisible();
       })(),
     ]);
-    await moverPage.getByRole("button", { name: "Edit parent issue" }).click();
-    await moverPage.getByLabel("Parent").fill(newParent.key);
-    await moverPage.getByRole("button", { name: "Save parent" }).click();
-    await expect(moverPage.getByRole("link", { name: newParent.key })).toBeVisible();
+    await parentRow.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
+    await parentBox.fill(newParent.key);
+    await saveParent.click();
+    await expect(parentRow.getByRole("link", { exact: true, name: newParent.key })).toBeVisible();
 
-    const movedRow = parentPage
-      .getByRole("tabpanel")
-      .getByRole("link", { name: `${mover.key} · Moving decision` });
-    await expect(movedRow).toBeVisible();
+    const movedRow = childrenSection(parentPage).locator(
+      `li[data-child-row="${mover.key}"] a[data-child-link]`
+    );
+    await expect(movedRow).toHaveText(`${mover.key} · Moving decision`);
 
-    await moverPage.getByRole("button", { name: "Edit parent issue" }).click();
-    await moverPage.getByLabel("Parent").fill("");
-    await moverPage.getByRole("button", { name: "Save parent" }).click();
-    await expect(moverPage.getByRole("button", { name: "None, set parent issue" })).toBeVisible();
+    await parentRow.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
+    await parentBox.fill("");
+    await saveParent.click();
+    await expect(
+      parentRow.getByRole("button", { exact: true, name: CONTROL_LABELS.set_parent })
+    ).toBeVisible();
     await expect
       .poll(() => getIssue(mover.key), { intervals: [50, 50, 100, 200, 500] })
       .toMatchObject({ parent: null });
 
     await expect(movedRow).toHaveCount(0);
-    await expect(parentPage.getByText("No child issues")).toBeVisible();
+    await expect(noChildren).toBeVisible();
   } finally {
     await context.close();
   }
@@ -596,7 +623,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await expect(answeredCard).toHaveCount(0);
     releaseNotesRead.resolve();
     expect((await notesRead).status()).toBe(422);
-    const failure = page
+    const failure = marginShell(page)
       .getByTestId("margin-sheet")
       .getByRole("alert")
       .filter({ hasText: "Could not load this document's asks." });
@@ -630,7 +657,7 @@ test("Back keeps a pending question visible while the previous document's ask re
   }
 });
 
-// SLOW(>=2s): Answer through the margin and hold two live list reads across another question opening.
+// SLOW(>=2s): Answer through Details and hold two live list reads across another question opening.
 test("a later-started document read keeps the pending question that an earlier request saw", async ({
   browser,
 }) => {
@@ -644,10 +671,9 @@ test("a later-started document read keeps the pending question that an earlier r
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   const traffic = watchApiRequests(page);
-  const margin = page.getByTestId("margin-sheet");
+  const margin = marginShell(page).getByTestId("margin-sheet");
   const pinned = margin.getByRole("tab", { name: "Pinned" });
   const comments = margin.getByRole("tab", { name: "Comments" });
-  const twoOpen = margin.getByRole("button", { name: "Close review panel (2 open asks)" });
   const reads = issueAskReads(issue.key);
   const isSpec = reads.document(issue.primary_artifact_id);
   const inRace = (url: URL) => isSpec(url) || reads.whole(url);
@@ -656,9 +682,8 @@ test("a later-started document read keeps the pending question that an earlier r
   const specSample = Promise.withResolvers<AskListRow[]>();
   const sendSpec = Promise.withResolvers<void>();
   try {
-    await page.setViewportSize({ height: 900, width: 1024 });
-    await page.goto(`/issues/${issue.key}/spec`);
-    await margin.getByRole("button", { name: "Open review panel (1 open ask)" }).click();
+    await gotoIssue(page, `/issues/${issue.key}/spec`);
+    await openDetails(page);
     const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
@@ -717,7 +742,6 @@ test("a later-started document read keeps the pending question that an earlier r
         pendingRow,
       ])
     );
-    await expect(twoOpen).toHaveText("Review (2)");
 
     const specResponse = page.waitForResponse(
       (response) => response.ok() && isSpec(new URL(response.url()))
@@ -733,7 +757,6 @@ test("a later-started document read keeps the pending question that an earlier r
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
     );
-    await expect(twoOpen).toHaveText("Review (2)");
 
     await comments.click();
     await expect(comments).toHaveAttribute("aria-selected", "true");
@@ -741,6 +764,8 @@ test("a later-started document read keeps the pending question that an earlier r
       hasText: "Could not load this document's asks.",
     });
     await expect(failure).toBeVisible();
+    await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
+    await expect(needsYouCards(page).getByTestId(`ask-${driver.id}`)).toBeVisible();
     await page.unroute(inRace);
     const refreshedSpec = page.waitForResponse((response) => isSpec(new URL(response.url())));
     await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
@@ -827,10 +852,9 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   const traffic = watchApiRequests(page);
-  const margin = page.getByTestId("margin-sheet");
+  const margin = marginShell(page).getByTestId("margin-sheet");
   const pinned = margin.getByRole("tab", { name: "Pinned" });
   const comments = margin.getByRole("tab", { name: "Comments" });
-  const oneOpen = margin.getByRole("button", { name: "Close review panel (1 open ask)" });
   const reads = issueAskReads(issue.key);
   const isSpec = reads.document(issue.primary_artifact_id);
   const isWhole = reads.whole;
@@ -846,10 +870,9 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   const openRow = expect.objectContaining({ id: question.id, state: "open" });
   const answeredRow = expect.objectContaining({ id: question.id, state: "answered" });
   try {
-    await page.setViewportSize({ height: 900, width: 1024 });
     const specPath = `/issues/${issue.key}/spec`;
-    await page.goto(specPath);
-    await margin.getByRole("button", { name: "Open review panel (2 open asks)" }).click();
+    await gotoIssue(page, specPath);
+    await openDetails(page);
     await expectQueriesSettled(page, traffic, async () => {
       await expect(staleCard).toBeVisible();
       await expect(pendingCard).toBeVisible();
@@ -890,9 +913,6 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     await specStarted.promise;
     await pinned.click();
     await expect(pinned).toHaveAttribute("aria-selected", "true");
-    await expect(
-      margin.getByRole("button", { name: "Close review panel (2 open asks)" })
-    ).toHaveText("Review (2)");
     const staleRows = await wholeSnapshot.promise;
     expect(staleRows).toEqual(expect.arrayContaining([openRow]));
     expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
@@ -919,7 +939,6 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     } else {
       expect(freshRows.some((row) => row.id === question.id)).toBe(false);
     }
-    await expect(oneOpen).toHaveText("Review (1)");
 
     const staleResponse = page.waitForResponse(
       (response) => response.ok() && isWhole(new URL(response.url()))
@@ -931,7 +950,6 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
     );
-    await expect(oneOpen).toHaveText("Review (1)");
     await comments.click();
     await expect(comments).toHaveAttribute("aria-selected", "true");
     await expect(pendingCard).toBeVisible();
@@ -946,7 +964,7 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   }
 }
 
-test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
+test("a quote-anchored ask identifies its document in Details and Conversation", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -968,7 +986,8 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
+    await gotoIssue(page, `/issues/${issue.key}/spec`);
+    await openDetails(page);
     const marginCard = needsYouCards(page).getByTestId(`ask-${ask.id}`);
     await expect(marginCard.getByRole("link", { name: "spec.md" })).toHaveAttribute(
       "href",
@@ -1010,7 +1029,7 @@ test("closing an issue removes its asks from the inbox and pinning stays private
         closed_at: expect.any(String),
         status: "done",
       });
-    await expect(page.getByText("This issue is closed.", { exact: true })).toBeVisible();
+    await expect(issueHeader(page).locator("p", { hasText: STATE_LINES.closed })).toBeVisible();
     await expect(inbox.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(inbox.getByText("First ask", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Pin issue" }).click();
@@ -1094,9 +1113,9 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
     await navigation;
     await page.unroute("**/api/v1/me/state");
     await page.unroute("**/api/v1/me/issues/*/state");
-    await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Pinned" }).click();
-    await expect(page.getByText("Pinned before navigation", { exact: true })).toBeVisible();
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    await expect(pinsList(page)).toContainText("Pinned before navigation");
   } finally {
     await alice.close();
   }
@@ -1122,10 +1141,8 @@ test("a human can request an agent's unsubscribe from an issue and the session i
   const page = await alice.newPage();
 
   try {
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const subscribedAgents = await openAgentsFollowing(page);
     await expect(subscribedAgents.getByText("Worker (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.locator('[data-agent-name="e2e-unsub-session"]')).toHaveAttribute(
       "data-agent-state",
@@ -1159,10 +1176,8 @@ test("a human can request an agent's unsubscribe from an issue and the session i
       )
       .toEqual(["subscription.remove_requested"]);
 
-    await page.getByRole("tab", { name: "Activity" }).click();
-    await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
-      "Unsubscribe requested for Worker (e2e)"
-    );
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    await expect(historyPanel(page)).toContainText("Unsubscribe requested for Worker (e2e)");
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(page.getByRole("list", { name: "Conversation turns" })).not.toContainText(
       "Unsubscribe requested"
@@ -1184,98 +1199,6 @@ async function subscribeSession(issueKey: string): Promise<void> {
     },
   ]);
 }
-
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
-  browser,
-}, testInfo) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Header on a phone" });
-  await patchIssue(issue.key, {
-    external_links: [{ kind: "github_pr", url: "https://github.com/sjawhar/legion/pull/1051" }],
-    labels: ["Frontend", "api"],
-    priority: 1,
-  });
-  await createAsk(issue.key, { question: "Which layout?" }, session);
-  await subscribeSession(issue.key);
-
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  const page = await context.newPage();
-  const top = async (locator: Locator) => Math.round((await locator.boundingBox())?.y ?? -1);
-  const middle = async (locator: Locator) => {
-    const box = await locator.boundingBox();
-    return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-  };
-  const inView = async (locator: Locator, width: number) => {
-    const box = await locator.boundingBox();
-    return box !== null && box.x >= 0 && box.x + box.width <= width;
-  };
-  try {
-    const pageFits = () =>
-      page.evaluate(
-        () => document.documentElement.scrollWidth === document.documentElement.clientWidth
-      );
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(`/issues/${issue.key}`);
-    const header = page.getByTestId("issue-header");
-    const indicator = page.getByTestId("issue-whose-turn");
-    const close = page.getByRole("button", { name: "Close issue" });
-    const detailsButton = issueDetailsButton(page);
-    await expect(indicator).toHaveText("Waiting on you (1)");
-    await expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-
-    const stateRow = await top(listTrigger(header, "Status"));
-    const statusPill = header.locator('[data-list-form="select-pill"]');
-    const priority = page.getByLabel(/^Priority of /);
-    expect(await top(priority)).toBe(await top(statusPill));
-    expect(await middle(listTrigger(header, "Status"))).toBe(await middle(priority));
-    expect(await top(close)).toBe(await top(detailsButton));
-    expect(await top(close)).toBeGreaterThan(stateRow);
-    expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
-    expect(await inView(indicator, 390)).toBe(true);
-    expect(await inView(detailsButton, 390)).toBe(true);
-    const phoneHeader = await header.boundingBox();
-    expect(phoneHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThan(358);
-    await expect(pageFits()).resolves.toBe(true);
-    const phoneShot = testInfo.outputPath("issue-header-390.png");
-    await page.screenshot({ path: phoneShot });
-    await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
-
-    const details = await openIssueDetails(page);
-    await expect(details.getByTestId("issue-details-opened-by")).toContainText("alice");
-    const subscribers = details.getByRole("button", { name: "Subscribers: 1" });
-    const link = details.getByRole("link", { name: "#1051 sjawhar/legion" });
-    await expect(subscribers).toBeVisible();
-    await expect(link).toBeVisible();
-    await expect(
-      page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
-    ).toHaveCount(0);
-    await expect(pageFits()).resolves.toBe(true);
-    await detailsButton.click();
-
-    await page.setViewportSize({ height: 900, width: 1280 });
-    await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
-    await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-    await expect(indicator).toHaveText("Waiting on you (1)");
-    expect(await inView(indicator, 1280)).toBe(true);
-    expect(await middle(close)).toBe(await middle(detailsButton));
-    const desktopHeader = await header.boundingBox();
-    expect(desktopHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(140);
-    await expect(pageFits()).resolves.toBe(true);
-
-    await page.setViewportSize({ height: 900, width: 1536 });
-    await expect(indicator).toHaveText("Waiting on you (1)");
-    expect(await inView(indicator, 1536)).toBe(true);
-    await openIssueDetails(page);
-    const routeRow = page.getByTestId("issue-details-route");
-    const nameTop = await top(routeRow.locator("dt"));
-    const valueTop = await top(routeRow.locator("dd"));
-    expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
-    await expect(pageFits()).resolves.toBe(true);
-  } finally {
-    await context.close();
-  }
-});
 
 // SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
 test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
@@ -1328,7 +1251,7 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
 });
 
 // SLOW(>=2s): a cold issue load and the reload the row proves the indicator survives, with a
-test("issue header flips between Waiting on you and Waiting on agents as the newest reply changes", async ({
+test("the head flips between Waiting on you and Waiting on agents as the newest reply changes", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1338,92 +1261,23 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
-    const indicator = page.getByTestId("issue-whose-turn");
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const indicator = waitingCount(page);
+    await expect(indicator).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 1`);
 
     await createComment(issue.key, { ask_id: ask.id, body: "Which widths matter?" });
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText(`${PROPERTY_LABELS.waiting_on_agents} · 1`);
     await page.reload();
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText(`${PROPERTY_LABELS.waiting_on_agents} · 1`);
 
     await createComment(issue.key, { ask_id: ask.id, body: "390, 1280 and 1536." }, session);
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 1`);
   } finally {
     await context.close();
   }
 });
 
-test("issue header keeps the title at least half the card beside busy State and Attention groups", async ({
-  browser,
-}, testInfo) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Header keeps its title readable" });
-
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  const title = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
-  const measureTitle = () =>
-    page.evaluate(() => {
-      const heading = document.querySelector("[data-testid=issue-header] h1") as HTMLElement;
-      const header = document.querySelector("[data-testid=issue-header]") as HTMLElement;
-      const style = getComputedStyle(header);
-      const probe = heading.cloneNode(true) as HTMLElement;
-      probe.style.cssText =
-        "position:absolute;visibility:hidden;width:max-content;white-space:nowrap";
-      document.body.append(probe);
-      const oneLine = probe.getBoundingClientRect().width;
-      probe.remove();
-      return {
-        contentWidth:
-          header.clientWidth -
-          Number.parseFloat(style.paddingLeft) -
-          Number.parseFloat(style.paddingRight),
-        oneLine,
-        width: heading.getBoundingClientRect().width,
-      };
-    });
-  const widths = [1024, 1279, 1440, 1600];
-  const titleHoldsHalf = async (label: string) => {
-    for (const width of widths) {
-      await page.setViewportSize({ height: 800, width });
-      await nextFrames(page);
-      const measured = await measureTitle();
-      expect(
-        measured.width,
-        `title ${measured.width}px (${measured.oneLine}px on one line) of a ${measured.contentWidth}px card at ${width}px ${label}`
-      ).toBeGreaterThanOrEqual(Math.min(measured.contentWidth / 2, measured.oneLine - 1));
-    }
-  };
-  try {
-    await page.setViewportSize({ height: 800, width: 1024 });
-    await page.goto(`/issues/${issue.key}`);
-    await expect(title).toHaveText("Header keeps its title readable");
-    await titleHoldsHalf("with quiet groups");
-    const shot = testInfo.outputPath("issue-header-title-1024.png");
-    await page.setViewportSize({ height: 800, width: 1024 });
-    await page.screenshot({ path: shot });
-    await testInfo.attach("issue header title (1024px)", { contentType: "image/png", path: shot });
-
-    await patchIssue(issue.key, {
-      labels: ["api"],
-      title: "Migrate the issue header to a single row",
-    });
-    await createAsk(issue.key, { question: "Which layout?" }, session);
-    await subscribeSession(issue.key);
-    await page.reload();
-    await expect(title).toHaveText("Migrate the issue header to a single row");
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
-    await titleHoldsHalf("with busy groups, Details shut");
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await titleHoldsHalf("with busy groups, Details open");
-  } finally {
-    await context.close();
-  }
-});
-
-test("issue header delivers the click that ends a title edit to the control under the pointer", async ({
+test("the head delivers the click that ends a title edit to the control under the pointer", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1459,7 +1313,9 @@ test("issue header delivers the click that ends a title edit to the control unde
       await expect(pin).toBeVisible();
 
       await pressWhileEditingTitle(page.getByRole("button", { name: "Close issue" }));
-      await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
+      await expect(
+        page.getByRole("button", { exact: true, name: CONTROL_LABELS.reopen_into_backlog })
+      ).toBeVisible();
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ status: "done" });
       if (width === 1024) {
         const shot = testInfo.outputPath("issue-header-title-edit-click-1024.png");
@@ -1667,7 +1523,7 @@ test("text of two lines pasted into the middle of a title becomes one line with 
   }
 });
 
-test("issue header reassigns through the Assignee picker; a personal token's issues go to its owner", async ({
+test("the Assignee picker reassigns an issue; a personal token's issues go to its owner", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1680,7 +1536,8 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${issue.key}`);
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
     const control = page.getByLabel(`Assignee of ${issue.key}`);
     const people = page.getByRole("listbox", { name: `Assignee of ${issue.key} options` });
     await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
@@ -1695,18 +1552,16 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     );
     await people.getByRole("option", { exact: true, name: "alice" }).click();
     expect((await patch).postDataJSON()).toEqual({ assignee: "alice" });
-    await expect(
-      page.getByTestId("issue-header").getByText("alice", { exact: true })
-    ).toBeVisible();
+    await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} alice`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     const events = await getIssueEvents(issue.key);
     expect(events.filter((event) => event.type === "issue.updated").at(-1)).toMatchObject({
       actor: { id: "alice", kind: "user" },
       payload: { assignee: "alice" },
     });
-    const shot = testInfo.outputPath(`issue-header-assignee-${testInfo.project.name}.png`);
+    const shot = testInfo.outputPath(`details-assignee-${testInfo.project.name}.png`);
     await page.screenshot({ path: shot });
-    await testInfo.attach(`issue header assignee (${testInfo.project.name})`, {
+    await testInfo.attach(`Details assignee (${testInfo.project.name})`, {
       contentType: "image/png",
       path: shot,
     });
@@ -1715,12 +1570,10 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await people.getByRole("option", { exact: true, name: "Unassigned" }).click();
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ assignee: null });
     await page.reload();
+    await openDetails(page);
     await expect(page.getByLabel(`Assignee of ${issue.key}`)).toHaveAccessibleName(
       `Assignee of ${issue.key} Unassigned`
     );
-    await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
-    ).toBeVisible();
 
     const token = await mintAgentToken("Architect", "alice");
     const agent = {
@@ -1735,7 +1588,8 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
       { actor: agent.actor, as: "agent" }
     );
     expect(child.assignee).toBe("alice");
-    await page.goto(`/issues/${hers.key}`);
+    await gotoIssue(page, `/issues/${hers.key}`);
+    await openDetails(page);
     await expect(page.getByLabel(`Assignee of ${hers.key}`)).toHaveAccessibleName(
       `Assignee of ${hers.key} alice`
     );
@@ -1744,7 +1598,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
   }
 });
 
-test("issue header suggests its project's default repository, and a child resolves to the repository the issue takes", async ({
+test("Details' Repository suggests its project's default repository, and a child resolves to the repository the issue takes", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1763,31 +1617,34 @@ test("issue header suggests its project's default repository, and a child resolv
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.goto(`/issues/${parent.key}`);
-    await openIssueDetails(page);
-    const control = page.getByLabel(`Repository of ${parent.key}`);
-    const badge = (text: RegExp) => control.getByText(text);
-    const repositories = page.getByRole("listbox", { name: `Repository of ${parent.key} options` });
-    await expect(badge(/^acme\/widgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
+    await gotoIssue(page, `/issues/${parent.key}`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.repository);
+    const words = (key: string, resolvedRepo: string | null) =>
+      row.getByRole("button", {
+        exact: true,
+        name: repoTextControlName(key, { resolvedRepo, words: { CONTROL_LABELS } }),
+      });
+    const box = (key: string) =>
+      row.getByRole("combobox", { exact: true, name: repoControlName(key) });
+    await expect(words(parent.key, "acme/widgets")).toHaveText("acme/widgets");
+    await expect(words(parent.key, "acme/widgets")).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
-    await control.focus();
-    await control.click();
-    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
-
+    await words(parent.key, "acme/widgets").click();
+    await expect(box(parent.key)).toBeFocused();
+    await expect(box(parent.key)).toHaveValue("");
+    await expect(box(parent.key)).toHaveAttribute("placeholder", "acme/widgets");
+    await expect(row.locator('datalist > option[value="acme/widgets"]')).toHaveCount(1);
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
         new URL(request.url()).pathname === `/api/v1/issues/${parent.key}`
     );
-    await page.getByRole("combobox", { name: "Search repositories" }).fill("acme/gadgets");
-    await repositories.getByRole("option", { exact: true, name: 'Use "acme/gadgets"' }).click();
+    await box(parent.key).fill("acme/gadgets");
+    await box(parent.key).press("Enter");
     expect((await patch).postDataJSON()).toEqual({ repo: "acme/gadgets" });
-    await expect(badge(/^acme\/gadgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/gadgets`);
-    await expect(control).toHaveAccessibleDescription("acme/gadgets");
+    await expect(words(parent.key, "acme/gadgets")).toHaveText("acme/gadgets");
     await expect
       .poll(() => getIssue(child.key))
       .toMatchObject({ repo: null, resolved_repo: "acme/gadgets" });
@@ -1796,29 +1653,27 @@ test("issue header suggests its project's default repository, and a child resolv
       actor: { id: "alice", kind: "user" },
       payload: { repo: "acme/gadgets", resolved_repo: "acme/gadgets" },
     });
-    const shot = testInfo.outputPath(`issue-header-repository-${testInfo.project.name}.png`);
+    const shot = testInfo.outputPath(`details-repository-${testInfo.project.name}.png`);
     await page.screenshot({ path: shot });
-    await testInfo.attach(`issue header repository (${testInfo.project.name})`, {
+    await testInfo.attach(`Details repository (${testInfo.project.name})`, {
       contentType: "image/png",
       path: shot,
     });
 
-    await control.click();
-    await expectOptions(repositories.getByRole("option"), [
-      "Inherit",
-      "acme/widgets",
-      "✓acme/gadgets",
-    ]);
-    await repositories.getByRole("option", { exact: true, name: "Inherit" }).click();
+    await words(parent.key, "acme/gadgets").click();
+    await expect(box(parent.key)).toHaveValue("acme/gadgets");
+    await row
+      .getByRole("button", { exact: true, name: `Clear the repository of ${parent.key}` })
+      .click();
     await expect
       .poll(() => getIssue(parent.key))
       .toMatchObject({ repo: null, resolved_repo: "acme/widgets" });
     await page.reload();
-    await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
+    await openDetails(page);
+    await expect(words(parent.key, "acme/widgets")).toHaveText("acme/widgets");
+    await expect(words(parent.key, "acme/widgets")).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
-    await expect(badge(/^acme\/widgets$/)).toBeVisible();
 
     await createProject({ key: "BARE", name: "Bare" });
     const bare = await createIssue({ project: "BARE", title: "No default repository" });
@@ -1828,27 +1683,20 @@ test("issue header suggests its project's default repository, and a child resolv
         new URL(response.url()).pathname === "/api/v1/projects" &&
         new URL(page.url()).pathname === `/issues/${bare.key}`
     );
-    await page.goto(`/issues/${bare.key}`);
+    await gotoIssue(page, `/issues/${bare.key}`);
     await projectsRead;
-    await expect(issueDetailsRow(page, "parent")).toContainText("Parent");
-    await expect(issueDetailsRow(page, "repository")).toContainText("Repository");
-    const bareControl = page.getByLabel(`Repository of ${bare.key}`);
-    await expect(bareControl).toHaveAccessibleName(`Repository of ${bare.key} No repository`);
-    await bareControl.click();
-    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
-      "placeholder",
-      "owner/name"
-    );
-    await expectOptions(
-      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option"),
-      ["✓Inherit"]
-    );
+    await openDetails(page);
+    await expect(detailsRow(page, PROPERTY_LABELS.parent)).toBeVisible();
+    await expect(words(bare.key, null)).toHaveText(CONTROL_LABELS.none);
+    await words(bare.key, null).click();
+    await expect(box(bare.key)).toHaveAttribute("placeholder", "owner/name");
+    await expect(row.locator("datalist > option")).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-test("an open issue's header follows its project's default repository as it is set and cleared", async ({
+test("Details' Repository follows its project's default repository as it is set and cleared", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1860,96 +1708,47 @@ test("an open issue's header follows its project's default repository as it is s
   const page = await context.newPage();
   try {
     await page.clock.install();
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const control = page.getByLabel(`Repository of ${issue.key}`);
-    const badge = (text: RegExp) => control.getByText(text);
-    const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
-    const listed = async (rows: string[], placeholder?: string): Promise<void> => {
-      await control.click();
-      await expectOptions(repositories.getByRole("option"), rows);
-      if (placeholder !== undefined) {
-        await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
-          "placeholder",
-          placeholder
-        );
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.repository);
+    const words = (resolvedRepo: string | null) =>
+      row.getByRole("button", {
+        exact: true,
+        name: repoTextControlName(issue.key, { resolvedRepo, words: { CONTROL_LABELS } }),
+      });
+    const box = row.getByRole("combobox", { exact: true, name: repoControlName(issue.key) });
+    const suggested = async (resolvedRepo: string | null): Promise<void> => {
+      await words(resolvedRepo).click();
+      await expect(box).toHaveAttribute("placeholder", resolvedRepo ?? "owner/name");
+      await expect(row.locator("datalist > option")).toHaveCount(resolvedRepo === null ? 0 : 1);
+      if (resolvedRepo !== null) {
+        await expect(row.locator("datalist > option")).toHaveAttribute("value", resolvedRepo);
       }
       await page.keyboard.press("Escape");
-      await expect(repositories).toHaveCount(0);
+      await expect(box).toHaveCount(0);
     };
-    await expect(badge(/^acme\/widgets$/)).toBeVisible();
-    await listed(["✓Inherit", "acme/widgets"]);
+    await expect(words("acme/widgets")).toHaveText("acme/widgets");
+    await suggested("acme/widgets");
 
     await putProjectDefaultRepository("CORE", "acme/gadgets");
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-    await expect(badge(/^acme\/gadgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/gadgets`);
-    await expect(control).toHaveAccessibleDescription(
+    await expect(words("acme/gadgets")).toHaveText("acme/gadgets");
+    await expect(words("acme/gadgets")).toHaveAccessibleDescription(
       "acme/gadgets, inherited or the project's default"
     );
-    await listed(["✓Inherit", "acme/gadgets"]);
+    await suggested("acme/gadgets");
 
     await putProjectDefaultRepository("CORE", null);
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-    await expect(badge(/^No repository$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} No repository`);
-    await expect(control).toHaveAccessibleDescription("No repository");
-    await listed(["✓Inherit"], "owner/name");
+    await expect(words(null)).toHaveText(CONTROL_LABELS.none);
+    await suggested(null);
 
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-    await expect(badge(/^acme\/widgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
+    await expect(words("acme/widgets")).toHaveText("acme/widgets");
+    await expect(words("acme/widgets")).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
-  } finally {
-    await context.close();
-  }
-});
-
-test("an issue takes a repository other than its project's default, and keeps it across a reload", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await putProjectDefaultRepository("CORE", "acme/widgets");
-  const issue = await createIssue({ project: "CORE", title: "Work in another repository" });
-  expect(issue).toMatchObject({ repo: null, resolved_repo: "acme/widgets" });
-
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  try {
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const control = page.getByLabel(`Repository of ${issue.key}`);
-    const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
-    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
-    await control.click();
-    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
-
-    const written = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
-    );
-    await page.getByRole("combobox", { name: "Search repositories" }).fill("other/elsewhere");
-    await repositories.getByRole("option", { exact: true, name: 'Use "other/elsewhere"' }).click();
-    expect((await written).status()).toBe(200);
-    await expect
-      .poll(() => getIssue(issue.key))
-      .toMatchObject({ repo: "other/elsewhere", resolved_repo: "other/elsewhere" });
-
-    await page.reload();
-    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} other/elsewhere`);
-    await control.click();
-    await expectOptions(repositories.getByRole("option"), [
-      "Inherit",
-      "acme/widgets",
-      "✓other/elsewhere",
-    ]);
   } finally {
     await context.close();
   }
@@ -1970,7 +1769,7 @@ async function refusalBelowTrigger(trigger: Locator, refusal: Locator) {
   };
 }
 
-test("at 360 px the Repository line puts the server's refusal under the list's trigger", async ({
+test("at 360 px the Repository row puts the server's refusal under its control", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1981,29 +1780,28 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
   const page = await context.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 360 });
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const trigger = page.getByLabel(`Repository of ${issue.key}`);
-    const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
-    const panel = repositories.locator("xpath=..");
-    const search = page.getByRole("combobox", { name: "Search repositories" });
-    const line = page.getByTestId("issue-header");
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.repository);
+    const trigger = row.getByRole("button", {
+      exact: true,
+      name: repoTextControlName(issue.key, {
+        resolvedRepo: "acme/widgets",
+        words: { CONTROL_LABELS },
+      }),
+    });
+    const box = row.getByRole("combobox", { exact: true, name: repoControlName(issue.key) });
 
     await trigger.click();
-    await search.fill("acme gadgets");
-    await search.press("Enter");
-    const own = panel.getByText("Write the repository as owner/name.");
+    await box.fill("acme gadgets");
+    await box.press("Enter");
+    const own = row.getByRole("alert").filter({ hasText: NOT_OWNER_NAME });
     await expect(own).toBeVisible();
-    await expect(repositories, "the list closed on a name that is no owner/name").toBeVisible();
-    const [optionsRect, ownRect] = await Promise.all([
-      repositories.boundingBox(),
-      own.boundingBox(),
-    ]);
+    await expect(box, "the box closed on a name that is no owner/name").toBeVisible();
+    const [boxRect, ownRect] = await Promise.all([box.boundingBox(), own.boundingBox()]);
     expect(
-      optionsRect !== null &&
-        ownRect !== null &&
-        ownRect.y >= optionsRect.y + optionsRect.height - 0.5,
-      "the list's refusal does not stand under its options"
+      boxRect !== null && ownRect !== null && ownRect.y >= boxRect.y + boxRect.height - 0.5,
+      "the box's refusal does not stand under the box"
     ).toBe(true);
 
     const refusal = "repo must be owner/name, said the server";
@@ -2016,10 +1814,10 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
           })
         : route.fallback()
     );
-    await search.fill("acme/gadgets");
-    await search.press("Enter");
-    await expect(repositories).toHaveCount(0);
-    const server = line.getByText(refusal);
+    await box.fill("acme/gadgets");
+    await box.press("Enter");
+    await expect(box).toHaveCount(0);
+    const server = row.getByText(refusal);
     await expect(server).toBeVisible();
     expect(await refusalBelowTrigger(trigger, server)).toEqual({ below: true, insideCell: true });
   } finally {
@@ -2078,35 +1876,28 @@ test("Details stays as the reader left it, open or closed, from one issue to the
     const page = await context.newPage();
     const heading = (title: string) =>
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title });
-    await page.goto(`/issues/${first.key}`);
+    await gotoIssue(page, `/issues/${first.key}`);
     await expect(heading("First issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(marginShell(page)).toBeVisible();
 
-    await openIssueDetails(page);
-    await page.goto(`/issues/${second.key}`);
+    await gotoIssue(page, `/issues/${second.key}`);
     await expect(heading("Second issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
-    await expect(issueDetailsRow(page, "repository")).toBeVisible();
-    const pullRequests = issueDetailsRow(page, "pull-requests");
-    await expect(pullRequests.locator("dt")).toHaveText("Pull requests");
-    await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
-      "href",
-      "https://github.com/sjawhar/legion/pull/2051"
-    );
-    const links = issueDetailsRow(page, "links");
-    await expect(links.locator("dt")).toHaveText("Links");
+    await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(detailsRow(page, PROPERTY_LABELS.repository)).toBeVisible();
+    const pullRequests = detailsRow(page, PROPERTY_LABELS.pull_request);
     await expect(
-      links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
-    ).toHaveAttribute("href", notes);
+      pullRequests.locator('a[href="https://github.com/sjawhar/legion/pull/2051"]')
+    ).toHaveCount(1);
+    const links = detailsRow(page, PROPERTY_LABELS.external_links);
+    await expect(links.getByRole("link", { name: notes })).toHaveAttribute("href", notes);
     await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
 
-    await issueDetailsButton(page).click();
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-    await page.goto(`/issues/${third.key}`);
+    await closeDetails(page);
+    await gotoIssue(page, `/issues/${third.key}`);
     await expect(heading("Third issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(marginShell(page)).toBeHidden();
   } finally {
     await context.close();
   }

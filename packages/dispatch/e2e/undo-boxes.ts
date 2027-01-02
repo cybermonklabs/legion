@@ -7,8 +7,7 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, holdReadMarks, openThread, seedAskThread } from "./inbox-threads";
 import { OPEN_QUESTION_BLOCK_ID, specDocument } from "./issue-layout-seed-text";
-import { viewportAt } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
+import { marginShell, viewportAt } from "./issue-page";
 import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page } from "./test";
 import { ask } from "./tree-arrivals";
@@ -51,7 +50,6 @@ export async function refusedLiveComposer(page: Page): Promise<Locator> {
 }
 
 export async function refusedCommentBox(page: Page): Promise<Locator> {
-  await withIssuePage(page.context(), "alice");
   const field = await listBox(page, "comment");
   const form = page.getByRole("form", { name: "Comment composer" });
   const send = form.getByRole("button", { exact: true, name: "Send" });
@@ -132,20 +130,34 @@ export async function freeTextAnswerBox(page: Page): Promise<Locator> {
   return field;
 }
 
+async function seedOpenQuestion(): Promise<{ readonly asked: string; readonly key: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: specDocument({ openQuestion: true, requirements: 3, summary: false }),
+    title: "A question to answer",
+  });
+  await patchIssue(issue.key, { assignee: "alice" });
+  return { asked: (await indexedBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID)).id, key: issue.key };
+}
+
+function documentQuestion(page: Page, asked: string): Locator {
+  return documentEditor(page)
+    .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
+    .getByTestId(`ask-${asked}`);
+}
+
 export async function sharedAnswerBoxes(
   page: Page
 ): Promise<{ readonly other: Locator; readonly typed: Locator }> {
-  const world = await seedWritingBoxes();
+  const { asked, key } = await seedOpenQuestion();
   await page.setViewportSize(viewportAt(1440));
-  await page.goto(`/issues/${world.host}/conversation`);
-  const typed = page
-    .locator(`[data-turn="ask:${world.ask}"]`)
-    .getByTestId(`ask-${world.ask}`)
-    .locator("[data-ask-answer]");
-  const other = page
+  await page.goto(`/issues/${key}/spec`);
+  const typed = documentQuestion(page, asked).locator("[data-ask-answer]");
+  const other = marginShell(page)
     .getByTestId("margin-sheet")
-    .locator(`[data-margin-item="${world.ask}"][data-margin-section="needs-you"]`)
-    .getByTestId(`ask-${world.ask}`)
+    .locator(`[data-margin-item="${asked}"][data-margin-section="needs-you"]`)
+    .getByTestId(`ask-${asked}`)
     .locator("[data-ask-answer]");
   for (const box of [typed, other]) {
     await expect(box).toHaveCount(1);
@@ -161,24 +173,14 @@ export async function answerBoxIn(
   page: Page,
   place: (typeof ANSWER_PLACES)[number]
 ): Promise<Locator> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: specDocument({ openQuestion: true, requirements: 3, summary: false }),
-    title: "A question to answer",
-  });
-  await patchIssue(issue.key, { assignee: "alice" });
-  const asked = (await indexedBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID)).id;
-  await withIssuePage(page.context(), "alice");
+  const { asked, key } = await seedOpenQuestion();
   let question: Locator;
   if (place === "the document") {
-    await page.goto(`/issues/${issue.key}/spec`);
-    question = documentEditor(page)
-      .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
-      .getByTestId(`ask-${asked}`);
+    await page.goto(`/issues/${key}/spec`);
+    question = documentQuestion(page, asked);
   } else {
-    const placed = await ask(issue.key, `dispatch://${issue.key}`, "Which way does it go?");
-    await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+    const placed = await ask(key, `dispatch://${key}`, "Which way does it go?");
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
     question = page.locator(`[data-tree-row="ask/${placed}"]`);
   }
   const field = question.locator("[data-ask-answer]");
@@ -223,7 +225,7 @@ export async function sharedDraftKeys(
     const { made, ...step } = await typed.or(other).evaluateAll((boxes, { node, times }) => {
       const peer = boxes.find((box) => box !== node);
       if (boxes.length !== 2 || !boxes.includes(node) || !(peer instanceof HTMLTextAreaElement)) {
-        throw new Error("The card's box and the margin's box are not the two boxes drawn");
+        throw new Error("The document's box and Details' box are not the two boxes drawn");
       }
       if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
       return {
@@ -287,7 +289,6 @@ export async function quoteBox(
       words,
     };
   } else if (box === "message reply") {
-    await withIssuePage(page.context(), "alice");
     const record = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
     reached = {
       open: async () => {
@@ -374,7 +375,7 @@ export async function otherAnswer(
   });
   await indexedBlockAsk(issue.key, "checks");
   await page.setViewportSize({ height: 900, width: 1280 });
-  await page.goto(`/issues/${issue.key}`);
+  await page.goto(`/issues/${issue.key}/spec`);
   const hosted = await expectHosted(
     documentEditor(page).locator('[data-dispatch-ask-block="checks"]')
   );

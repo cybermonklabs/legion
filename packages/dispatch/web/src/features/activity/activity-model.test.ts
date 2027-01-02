@@ -8,7 +8,7 @@ import {
 
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type * as ActivityModel from "./activity-model";
-import { activityDescription, buildActivityItems, dateKey, dayLabel } from "./activity-model";
+import { activityDescription, dateKey, dayLabel, eventLines } from "./activity-model";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -39,21 +39,15 @@ function message(seq: number, at: string): DispatchEvent {
   };
 }
 
-test("day dividers name Today and Yesterday and spell an older day in full", () => {
+test("a day's label names Today and Yesterday and spells an older day in full", () => {
   const today = new Date(2026, 8, 10, 12, 0, 0);
   const yesterday = new Date(2026, 8, 9, 12, 0, 0);
   const older = new Date(2025, 0, 3, 12, 0, 0);
-  const items = buildActivityItems({
-    events: [
-      message(1, older.toISOString()),
-      message(2, yesterday.toISOString()),
-      message(3, today.toISOString()),
-    ],
-    lastReadSeq: 3,
-    today: dateKey(today.toISOString()),
-  });
+  const todayKey = dateKey(today.toISOString());
 
-  expect(items.flatMap((item) => (item.kind === "day-divider" ? [item.label] : []))).toEqual([
+  expect(
+    [today, yesterday, older].map((day) => dayLabel(dateKey(day.toISOString()), todayKey))
+  ).toEqual([
     "Today",
     "Yesterday",
     new Intl.DateTimeFormat(undefined, {
@@ -506,8 +500,7 @@ test("an event of a type this build does not know reads as its type", () => {
     type: "artifact.archived",
   } as unknown as DispatchEvent;
   expect(activityDescription(event)).toEqual(["recorded event artifact.archived"]);
-  const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
-  expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
+  expect(eventLines([event]).map((line) => line.description)).toEqual([
     ["recorded event artifact.archived"],
   ]);
 });
@@ -518,12 +511,7 @@ test("a row that stands for an event its reader may not see draws no line", () =
     { ...message(2, "2026-10-26T09:00:00Z"), payload: {}, type: "event.withheld" },
     message(3, "2026-10-25T10:00:00Z"),
   ] as DispatchEvent[];
-  const items = buildActivityItems({ events: rows, lastReadSeq: 3, today: "2026-10-27" });
-  expect(items.map((item) => (item.kind === "event" ? item.seq : item.kind))).toEqual([
-    "day-divider",
-    3,
-    1,
-  ]);
+  expect(eventLines(rows).map((line) => line.event.seq)).toEqual([1, 3]);
 });
 
 test("a result that its reader may not see reads as a result of the check alone", () => {

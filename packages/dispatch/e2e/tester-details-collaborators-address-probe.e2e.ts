@@ -4,7 +4,6 @@
 import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
 import { issuePage, issueRead, marginShell } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expectOpenTab } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -21,7 +20,6 @@ test("tester probe a collaborators address answered after the reader's first act
   const context = await asUser(browser, "alice");
   const release = Promise.withResolvers<void>();
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
     const readPath = `/api/v1/issues/${issue.key}`;

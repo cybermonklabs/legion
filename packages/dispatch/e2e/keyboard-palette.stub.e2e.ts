@@ -8,16 +8,18 @@
  *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
  */
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import {
   createAsk,
   createIssue,
   createProject,
+  createProjectDocument,
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
+import { documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
@@ -76,18 +78,26 @@ const abortsUnanswered = knownMisses(
   }
 );
 
+async function openProjectDocument(page: Page, slug: string): Promise<void> {
+  await page.goto(`/projects/CORE/documents/${slug}`);
+  await expect(documentEditor(page)).toBeVisible();
+  await page.locator("body").focus();
+}
+
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
+  const projectDocument = async (name: string) =>
+    (await createProjectDocument("CORE", { content: `${name}.\n`, name })).artifact.slug;
   const scene = {
     astrolabe: await issue("Astrolabe calibration"),
-    compactMargin: await issue("Compact margin"),
+    compactMargin: await projectDocument("Compact margin"),
     documents: await issue("Documents from an issue"),
     failedSearch: await issue("Failed palette search"),
     longList: await issue("Long list"),
     openers: await issue("Openers"),
-    panels: await issue("Panel toggles"),
+    panels: await projectDocument("Panel toggles"),
     project: "CORE",
     railSearch: await issue("Rail search"),
     shortWindow: await issue("Short window"),
@@ -219,7 +229,7 @@ test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice surv
   scene,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
-  await openIssue(page, scene.panels, "Panel toggles");
+  await openProjectDocument(page, scene.panels);
   await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
   await expect(page.getByTestId("margin-rail")).toHaveCount(0);
 
@@ -418,7 +428,7 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   scene,
 }) => {
   await page.setViewportSize({ height: 800, width: 1024 });
-  await openIssue(page, scene.compactMargin, "Compact margin");
+  await openProjectDocument(page, scene.compactMargin);
   const stored = () => page.evaluate(() => localStorage.getItem("dispatch.shell.margin:alice"));
   const before = await stored();
 

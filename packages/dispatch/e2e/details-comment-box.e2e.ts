@@ -4,7 +4,6 @@ import { createIssue, createIssueArtifact, createProject, listComments } from ".
 import { barAction, documentEditor, markTexts, selectEditorText } from "./editor";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { gotoIssue, marginShell } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -28,7 +27,6 @@ async function commentOnPlanWords(
   });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize(viewport);
     await gotoIssue(page, `/issues/${issue.key}/artifacts/${plan.artifact.slug}#b-t1`);

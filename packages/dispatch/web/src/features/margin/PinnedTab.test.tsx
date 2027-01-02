@@ -19,7 +19,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { lostConnectionReads } from "../../api/event-refresh";
-import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsKey, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -449,12 +449,10 @@ function openPinnedTab(
     asksRead,
     getComment,
     listAsks,
-    newPage = false,
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly getComment?: typeof api.getComment;
     readonly listAsks?: typeof api.listIssueAsks;
-    readonly newPage?: boolean;
   } = {}
 ) {
   let failing = false;
@@ -528,7 +526,7 @@ function openPinnedTab(
       NO_PLACEMENTS,
       NO_PLACEMENTS,
       undefined,
-      { asksRead, newPage }
+      { asksRead }
     );
     return (
       <PinnedTab
@@ -617,14 +615,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     );
     tab.fail();
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, true), [issueCommentsKey("CORE-1")]);
     await tab.deliver(correction("message", PINNED_MESSAGE, true), [["comment", PINNED_MESSAGE]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, false), [issueCommentsKey("CORE-1")]);
     await tab.deliver(correction("message", PINNED_MESSAGE, false), [["comment", PINNED_MESSAGE]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
@@ -803,20 +801,14 @@ test.each([
   { kind: "message", pin: `message:${PINNED_MESSAGE}`, words: PINNED_WORDS.message },
   {
     kind: "comment from the issue's comments",
-    newPage: true,
-    pin: `comment:${PINNED_COMMENT}`,
-    words: PINNED_WORDS.comment,
-  },
-  {
-    kind: "comment from its own read",
     pin: `comment:${PINNED_COMMENT}`,
     words: PINNED_WORDS.comment,
   },
   { kind: "ask", pin: `ask:${PINNED_ASK}`, words: PINNED_WORDS.ask },
 ])(
   "after the connection is lost, a pinned $kind draws no words until it is read again, the line says that the pinned items load, and its row keeps its Unpin and the focus",
-  async ({ newPage, pin, words }) => {
-    const tab = openPinnedTab([pin], [], { newPage });
+  async ({ pin, words }) => {
+    const tab = openPinnedTab([pin], []);
     try {
       await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
       const unpin = screen.getByRole("button", { name: "Unpin" });

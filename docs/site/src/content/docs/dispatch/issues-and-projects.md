@@ -265,8 +265,7 @@ tag. The badge is a picker wherever it appears: the issue header, a Board card, 
 Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
 
 The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
-once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
-other keys.
+once. [Priority list](/legion/dispatch/keyboard/#priority-list) has the other keys.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as
@@ -317,9 +316,9 @@ parent's assignee in the same project, else its project's default. An API create
 
 ### Labels
 
-Choose **Labels** in the issue header to edit an issue's labels. The list offers every label used
-in the project, and you can create a new one from the search box. Your changes save when the list
-closes.
+To edit an issue's labels, choose **Edit labels** under **Labels** in its **Details**, or press
+`l`. The list offers every label used in the project, and you can create a new one from the search
+box. Your changes save when the list closes.
 
 ### Filters
 
@@ -369,31 +368,21 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ### The header
 
-The header holds the issue's key, title, and pin, then its controls in groups. When the header is
-too narrow, a whole group moves to the next line:
-
-- **State**: status, priority, assignee, progress, and an approval chip once someone has asked for
-  the spec to be approved (or the steps of the project's approval gate).
-- **Attention**: whose turn it is (`Waiting on you (N)` or `Waiting on agents (N)`, counting the
-  issue's open asks), a warning when nobody holds the issue's message route, or its holder has
-  stopped answering, and the claim with **Release** beside it.
-- **Labels**, at most ten and then **+N**, which shows the rest.
-- **Close issue** and **Details**. A closed issue says so above its key, with **Reopen**.
+The header's first line holds the path to the issue (its project, its parent with the parent's
+title, and its key), **Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent
+issue**, **Agents following** and **Copy reference**. The whole title follows. The next line holds
+the status as its icon, the priority, the pull request with its number and state, and
+`Waiting on you · N`, which opens the Dashboard's list of what waits for you. On a phone the status,
+the priority and that count stand above the title. When you scroll past the title, the first line
+shows the key and the title in place of the path. A closed issue says so above its title, with
+**Reopen into Backlog**.
 
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
-On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
-holds the path to the issue (its project, its parent with the parent's title, and its key),
-**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
-and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
-priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
-Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
-above the title. When you scroll past the title, the first line shows the key and the title in
-place of the path. From 1280 px, **Details** stands beside the body. Below 1280 px it lies over
-the page and is shut at first, and from 768 px it opens below the first line, so its controls stay
-in reach. On a phone it is a sheet. Drag its edge to change its width; a double press on the edge
-puts back 384 px.
+From 1280 px, **Details** stands beside the body. Below 1280 px it lies over the page and is shut
+at first, and from 768 px it opens below the first line, so its controls stay in reach. On a phone
+it is a sheet. Drag its edge to change its width; a double press on the edge puts back 384 px.
 
 **Agents following**, under **⋯**, lists the agent sessions subscribed to the issue. **Unsubscribe**
 asks one agent's program to end its subscription, after you confirm, and the program tells the
@@ -412,7 +401,13 @@ control that changes it. Each group folds, and Dispatch keeps your folds for eve
 stays open or closed as you left it, on every issue, in this browser:
 
 - **People**: the assignee, **Claimed by** with **Release**, **Messages go to**, with a line under it
-  that says what the route is for, and the collaborators.
+  that says what the route is for, and the collaborators: everyone who has worked the issue.
+  Legion's agents come first, by role, each role's newest session first and a superseded session
+  naming the one that replaced it; then every other agent session, the most recently active first;
+  then the people, with why each is a collaborator and when they last worked it. Every agent is one
+  click from its conversation and shows whether it is running. When Legion's record of this issue's
+  agents cannot be read, the list says so instead of listing nothing. An issue nobody has worked
+  reads **No one has worked this issue yet.**
 - **Labels**: the issue's labels, each a chip, with the control that adds and removes them.
 - **Where it sits**: the priorities the issue advances (a limited member sees none), its parent (or
   **None**, with the control that moves the issue under another), its children and **All under it**
@@ -429,8 +424,11 @@ stays open or closed as you left it, on every issue, in this browser:
 - **About**: who opened the issue, and when it last changed.
 
 Under the groups come the facts of the row you focused, its pins, and the three newest events of
-the issue's history. **Show the history** shows the rest. The issue's **Referenced by** list is at
-the foot of the page, closed until you open it.
+the issue's history. **Show the history** shows the whole history, one line each, newest first:
+every comment, ask and message as it was posted, and everything else that happened to the issue —
+status moves, claims, document versions, uploads, subscriptions, changes to child issues. It has a
+line for each day, a mark where your last read ends, and **Show more** at the bottom. The issue's
+**Referenced by** list is at the foot of the page, closed until you open it.
 
 ### Changes Dispatch has not confirmed
 
@@ -540,32 +538,33 @@ stop working at once.
 
 ### The tabs
 
-The tabs stand in one row. Where they do not all fit, as on a phone, the row scrolls sideways.
+The tabs stand in one row, and those that do not fit are under **More** at its end. At 1024 px and
+narrower, one menu holds every tab, and it reads the name of the tab you are on.
 
+- **Dashboard** is where the issue's own address, `/issues/<key>`, opens: the issue's **Phase**,
+  what is **Waiting on you**, its **Progress** and the **Agents at work**.
 - **Conversation** holds the issue's whole conversation. **Spec**, **Verification**, **Decisions**
   and **Plan** each show one part of it
   ([Conversation, Spec, Verification, Plan and Decisions](#conversation-spec-verification-plan-and-decisions)).
-- **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity.
+- **Threads** lists the issue's asks and its comment and message threads, and opens one beside the
+  list, with the Inbox's keys ([Keyboard](/legion/dispatch/keyboard/#threads-tab)).
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
   new version. **References** and **Referenced by** show their totals when closed. Open either list
   to see its first page, then choose **Show more references** for the next page.
-- **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
-  message as it was posted, and everything else that happened to the issue — status moves,
-  claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
-  older** at the bottom, a divider for each day, and a mark where your last read ends.
-- **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
-  newest session first and a superseded session naming the one that replaced it; then every other
-  agent session, the most recently active first; then the people, with why each is a collaborator
-  and when they last worked it. Every agent is one click from its conversation and shows whether
-  it is running. When Legion's record of this issue's agents cannot be read, the tab says so
-  instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
-  yet.**
 
-Press `t` and then `c`, `s`, `k`, `d`, `p`, `h`, `a`, `v`, or `o` to switch to Conversation, Spec,
-Verification, Decisions, Plan, Children, Artifacts, Activity, or Collaborators. `t e` opens Plan
-too.
+Over **Conversation**, **Spec**, **Verification**, **Decisions** and **Plan**, an issue with child
+issues shows **Children**: how many of them are done, and under **All under it** how much of the
+whole tree under the issue is done. The list under it is open until you fold it. It holds the
+children that are not done, the nearest to done first, each with its status, the issues it is
+blocked by, who holds it, how much of its own tree is done, and its latest activity. The children
+that are done are folded under **N done**. `/issues/<key>/children` opens Conversation with the
+list open.
+
+Press `t` and then `w`, `c`, `s`, `k`, `d`, `p`, `t` or `a` to switch to Dashboard, Conversation,
+Spec, Verification, Decisions, Plan, Threads or Artifacts. `t e` opens Plan too. `t h` moves to the
+issue's children, `t v` opens the issue's history in **Details**, as `/issues/<key>/activity` does,
+and `t o` opens its collaborators there, as `/issues/<key>/collaborators` does.
 
 ### Conversation, Spec, Verification, Plan and Decisions
 
@@ -658,18 +657,15 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
   result. A task with no runs says so. Open **Other task runs** to see records that do not match
   a card in the current plan. A saved Steps address opens Plan at the task it names or at the
   task of the newest run.
-  The new issue page opens Plan on the issue's timeline
-  ([The Plan timeline](#the-plan-timeline)).
+  Plan opens on the issue's timeline ([The Plan timeline](#the-plan-timeline)).
 - **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
   its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
   document of the issue, and yours is a question you answered. Each decision links the spec
   blocks it shaped.
 
-The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
-issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens Conversation instead. A link to a block of the spec opens the Spec tab, and so does a link to
-a comment or an ask of the spec on an issue that has no **Threads** tab.
+The issue's own address, `/issues/<key>`, opens the Dashboard. A link to a block of the spec opens
+the Spec tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
@@ -691,8 +687,7 @@ An issue with no task, no child issue, and no pull request or document beyond it
 Its rows follow the order of the plan's steps.
 A task outside the plan, or one the plan marks overtaken, has a row only if it ran or wrote something, and stands after the plan's tasks.
 
-The timeline is on the new issue page (**New issue page** under **Preview** in Settings),
-which opens **Plan** on it.
+**Plan** opens on the timeline.
 **Tasks**, beside **Timeline**, lists the plan's tasks as rows of the outline, each after the tasks it needs.
 Under **Tasks**, each task also names the requirement it serves, the other statements it serves under **Also under**,
 and every task it needs.
@@ -910,8 +905,8 @@ If that read fails, or you stop it, the editor offers **Check again**, which onl
 
 Pins keep things you return to within reach.
 
-- **An issue.** Choose the pin next to the title, or press `Shift+P`. Pinned issues appear under
-  **Pinned** in the sidebar, with their open-ask counts.
+- **An issue.** Choose **Pin** in the header's first line, or press `Shift+P`. Pinned issues appear
+  under **Pinned** in the sidebar, with their open-ask counts.
 - **A Conversation entry.** Every entry has a pin at its top right. Pinned entries appear in the
   margin's **Pinned** tab beside the document, each with **Unpin**.
 - **An agent.** On the Agents page, a pinned agent stays at the top of the list.

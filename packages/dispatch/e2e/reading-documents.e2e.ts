@@ -12,6 +12,8 @@ import {
   reviewArtifact,
 } from "./api";
 import { blockId, connectedDot, documentEditor, openedThreadCard, openSpec } from "./editor";
+import { marginShell } from "./issue-page";
+import { openView } from "./issue-views";
 import {
   expectReadsReferences,
   readingQuestionBlock,
@@ -121,7 +123,9 @@ test("margin-pinned-conversation: a conversation pinned to the margin draws ever
   const turn = conversationTurn(page, "comment", message.id);
   await turn.getByRole("button", { exact: true, name: "Pin" }).click();
   await expect(turn.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
-  const margin = page.getByTestId("margin-sheet");
+  await openView(page, "Spec");
+  await expect(documentEditor(page)).toBeVisible();
+  const margin = marginShell(page).getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
   const pinned = margin
     .getByRole("article")

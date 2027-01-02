@@ -643,6 +643,34 @@ test("a history that holds an entry does not say it holds none", async () => {
   }
 });
 
+test("the history says what is new since the read mark and writes no read mark of its own", async () => {
+  const { restore: restoreReads } = stubHistoryReads(
+    [claimAgo(3, 30), claimAgo(2, 60), claimAgo(1, 90)],
+    { boundary: [claimAgo(3, 30)] }
+  );
+  const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
+    new Error("the history wrote a read mark")
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined, { visitMark: 2 }).unmount;
+    await waitFor(() => expect(drawnEntries()).toHaveLength(3));
+    const order = [...document.querySelectorAll("[data-history-day] > ol > li")].map(
+      (item) => item.getAttribute("data-history-entry") ?? item.getAttribute("aria-label")
+    );
+    expect(order).toEqual(["event:3", CONTROL_LABELS.history_unread, "event:2", "event:1"]);
+    await act(async () => {
+      await nextFrame();
+    });
+    expect(putIssueState).not.toHaveBeenCalled();
+  } finally {
+    unmount?.();
+    putIssueState.mockRestore();
+    restoreReads();
+  }
+});
+
 function upload(seq: number, ago: number, name: string): DispatchEvent {
   const artifact: Artifact = {
     created_at: new Date(Date.now() - ago * 1000).toISOString(),

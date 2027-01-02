@@ -107,18 +107,14 @@ const base = {
   notify: false,
 } as const;
 
-function renderLine(
-  event: DispatchEvent,
-  description: readonly SentencePart[],
-  { oneLine = false }: { oneLine?: boolean } = {}
-) {
+function renderLine(event: DispatchEvent, description: readonly SentencePart[]) {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/issues/OPS-52/conversation"]}>
       <QueryClientProvider client={queryClient}>
-        <ActivityLine description={description} event={event} issueKey="OPS-52" oneLine={oneLine} />
+        <ActivityLine description={description} event={event} issueKey="OPS-52" linkClassName="" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -243,29 +239,26 @@ test("an artifact's link lands on the artifact though the quote beside it names 
     seq: 4,
     type: "artifact.created",
   };
-  const { cleanup, view } = renderLine(
-    event,
-    [
-      "replied to “",
-      {
-        prose: "Does **cu-update-2026-09-15.md** replace the plan?",
-        source: undefined,
-        taskComments: WHOLE_TEXT,
-        tree: undefined,
-      },
-      "” and added cu-update-2026-09-15.md",
-    ],
-    { oneLine: true }
-  );
+  const { cleanup, view } = renderLine(event, [
+    "replied to “",
+    {
+      prose: "Does **cu-update-2026-09-15.md** replace the plan?",
+      source: undefined,
+      taskComments: WHOLE_TEXT,
+      tree: undefined,
+    },
+    "” and added cu-update-2026-09-15.md",
+  ]);
 
   try {
     await waitFor(() => expect(view.container.querySelector("strong")).not.toBeNull());
-    const quote = view.container.querySelector("[data-markdown-preview]");
-    expect(quote?.textContent).toBe("Does cu-update-2026-09-15.md replace the plan?");
+    const named = view.container.querySelector("strong");
+    expect(named?.textContent).toBe("cu-update-2026-09-15.md");
     const links = screen.getAllByRole("link");
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
-    expect(links[0]?.closest("[data-markdown-preview]")).toBeNull();
+    expect(links[0]?.closest("strong")).toBeNull();
+    expect(links[0]?.previousSibling?.textContent).toBe("” and added ");
     expect(view.container.textContent).toBe(
       "replied to “Does cu-update-2026-09-15.md replace the plan?” and added cu-update-2026-09-15.md"
     );
@@ -302,7 +295,7 @@ test("a quoted question is drawn as Markdown rather than as its source", async (
     seq: 8,
     type: "ask.opened",
   } as DispatchEvent;
-  const { cleanup, view } = renderLine(event, activityDescription(event), { oneLine: true });
+  const { cleanup, view } = renderLine(event, activityDescription(event));
 
   try {
     await waitFor(() => expect(view.container.querySelector("strong")).not.toBeNull());
@@ -310,77 +303,6 @@ test("a quoted question is drawn as Markdown rather than as its source", async (
     expect(view.container.textContent).toBe("asked “Ship the release tonight?”");
   } finally {
     cleanup();
-  }
-});
-
-test("a comment activity keeps its view link", () => {
-  const event: DispatchEvent = {
-    ...base,
-    id: 6,
-    payload: {
-      anchor: null,
-      artifact_name: "spec.md",
-      ask_id: null,
-      author: { id: "session-1", kind: "session" },
-      body: "Looks wrong",
-      created_at: "2026-09-15T00:00:00Z",
-      edited_at: null,
-      id: "comment-1",
-      issue_key: "OPS-52",
-      reply_to: null,
-      resolved: false,
-      resolved_at: null,
-      resolved_by: null,
-      suggestion: null,
-    },
-    seq: 6,
-    type: "comment.created",
-  } as DispatchEvent;
-  const { cleanup } = renderLine(event, ["commented on spec.md"]);
-
-  try {
-    expect(screen.getByText("commented on spec.md")).not.toBeNull();
-    expect(screen.getByRole("link", { name: "view" }).getAttribute("href")).toBe(
-      "/issues/OPS-52/comments/comment-1"
-    );
-  } finally {
-    cleanup();
-  }
-});
-
-test("a comment activity's view link reads as a word of its own after the line", () => {
-  for (const [description, line] of [
-    ["commented", "commented view"],
-    ["commented on spec.md: “Step one.”", "commented on spec.md: “Step one.” view"],
-  ] as const) {
-    const event = {
-      ...base,
-      id: 8,
-      payload: {
-        anchor: null,
-        artifact_name: "",
-        ask_id: null,
-        author: { id: "alice", kind: "user" },
-        body: "On the issue itself.",
-        created_at: "2026-09-15T00:00:00Z",
-        edited_at: null,
-        id: "comment-2",
-        issue_key: "OPS-52",
-        reply_to: null,
-        resolved: false,
-        resolved_at: null,
-        resolved_by: null,
-        suggestion: null,
-      },
-      seq: 8,
-      type: "comment.created",
-    } as DispatchEvent;
-    const { cleanup, view } = renderLine(event, [description]);
-    try {
-      expect(view.container.textContent).toBe(line);
-    } finally {
-      cleanup();
-    }
   }
 });
 

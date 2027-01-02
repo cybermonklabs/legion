@@ -11,7 +11,7 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
-import { viewportAt } from "./issue-page";
+import { marginShell, viewportAt } from "./issue-page";
 import { expandedState } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -28,25 +28,27 @@ const ADDED = "A new paragraph above the decisions.";
 const OWN_COMMENT = "A comment that comes and goes.";
 
 async function settledBoxes(page: Page): Promise<Box[]> {
-  return page.getByTestId("margin-sheet").evaluate(async (margin) => {
-    const painted = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
-    await painted.promise;
-    const boxes = Promise.withResolvers<Box[]>();
-    const paint = new IntersectionObserver((cards) => {
-      paint.disconnect();
-      boxes.resolve(
-        cards.map(({ boundingClientRect: { bottom, top }, target }) => ({
-          bottom,
-          id: target.getAttribute("data-margin-item") ?? "",
-          region: target.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
-          top,
-        }))
-      );
+  return marginShell(page)
+    .getByTestId("margin-sheet")
+    .evaluate(async (margin) => {
+      const painted = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
+      await painted.promise;
+      const boxes = Promise.withResolvers<Box[]>();
+      const paint = new IntersectionObserver((cards) => {
+        paint.disconnect();
+        boxes.resolve(
+          cards.map(({ boundingClientRect: { bottom, top }, target }) => ({
+            bottom,
+            id: target.getAttribute("data-margin-item") ?? "",
+            region: target.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
+            top,
+          }))
+        );
+      });
+      for (const card of margin.querySelectorAll("article[data-margin-item]")) paint.observe(card);
+      return boxes.promise;
     });
-    for (const card of margin.querySelectorAll("article[data-margin-item]")) paint.observe(card);
-    return boxes.promise;
-  });
 }
 
 interface Box {
@@ -107,7 +109,7 @@ function overlaps(boxes: readonly Box[], at: string): string[] {
 }
 
 async function expectReachableControls(page: Page, commentCount: number): Promise<void> {
-  const margin = page.getByTestId("margin-sheet");
+  const margin = marginShell(page).getByTestId("margin-sheet");
   const decisions = margin.locator('article[data-margin-item^="decision:"]');
   const comments = margin.locator(COMMENT_CARD);
   const keep = decisions.getByRole("button", { exact: true, name: "Keep" });
@@ -154,7 +156,7 @@ test("the margin's decision and comment cards stay stacked through every change 
   if (replied === undefined || onR3 === undefined) throw new Error("no comment was seeded");
   await page.setViewportSize(viewportAt(1440));
   await openSpec(page, data.key, REQUIREMENTS.r1);
-  const margin = page.getByTestId("margin-sheet");
+  const margin = marginShell(page).getByTestId("margin-sheet");
   await expect(
     margin.getByRole("article", { name: `Decision: ${data.decisions.first.heading}` })
   ).toHaveCount(2);

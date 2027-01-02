@@ -27,18 +27,14 @@ afterEach(() => {
 
 interface MarginReads {
   readonly getMyState: Mock<typeof api.getMyState>;
-  readonly listCommentThreads: Mock<typeof api.listCommentThreads>;
+  readonly listComments: Mock<typeof api.listComments>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
 }
 
 function stubMarginReads(): MarginReads {
   const reads: MarginReads = {
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
-    listCommentThreads: spyOn(api, "listCommentThreads").mockResolvedValue({
-      before: null,
-      remaining: 0,
-      threads: [],
-    }),
+    listComments: spyOn(api, "listComments").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
   };
   restore = () => {
@@ -86,7 +82,7 @@ async function firstAnswers(
   await waitFor(() => {
     expect(reads.getMyState).toHaveBeenCalledTimes(1);
     expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
-    expect(reads.listCommentThreads).toHaveBeenCalledTimes(decisions === undefined ? 0 : 1);
+    expect(reads.listComments).toHaveBeenCalledTimes(1);
     if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
     expect(client.isFetching()).toBe(0);
   });
@@ -110,7 +106,7 @@ test.each(BESIDE)(
       await waitFor(() => {
         expect(reads.getMyState).toHaveBeenCalledTimes(2);
         expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
-        expect(reads.listCommentThreads).toHaveBeenCalledTimes(spec === undefined ? 0 : 2);
+        expect(reads.listComments).toHaveBeenCalledTimes(2);
         if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(2);
       });
     } finally {

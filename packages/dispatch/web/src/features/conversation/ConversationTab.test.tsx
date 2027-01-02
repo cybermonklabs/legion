@@ -689,7 +689,7 @@ test("a document quote on the new page posts an issue comment without replacing 
   const view = render(
     <MemoryRouter
       future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
-      initialEntries={["/issues/CORE-1/spec?issue_page=new"]}
+      initialEntries={["/issues/CORE-1/spec"]}
     >
       <KeymapProvider>
         <QueryClientProvider client={quoteViewerClient()}>

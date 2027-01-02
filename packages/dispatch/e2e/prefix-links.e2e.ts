@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { insertItems } from "./hand-written-rows";
+import { marginShell } from "./issue-page";
 import {
   ANCHOR,
   conversationTurn,
@@ -17,7 +18,7 @@ import {
   referenceAgent,
   seedReferenceWorld,
 } from "./reference-surfaces";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 test.setTimeout(180_000);
@@ -52,8 +53,8 @@ async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
   return last.id;
 }
 
-async function expectOpenedMarginItem(page: Page, id: string): Promise<void> {
-  const item = page.getByTestId("margin-sheet").locator(`[data-margin-item="${id}"]`);
+async function expectOpenedItem(scope: Locator, id: string): Promise<void> {
+  const item = scope.locator(`[data-margin-item="${id}"]`);
   await expect(item).toHaveAttribute("aria-current", "true");
   await expect(item).toBeInViewport();
 }
@@ -104,7 +105,7 @@ test("a spec address that writes an anchored comment's id short opens it and is 
     const page = await context.newPage();
     const address = `/issues/${world.host.key}/spec?comment=`;
     await page.goto(`${address}${short(anchored.id)}`);
-    await expectOpenedMarginItem(page, anchored.id);
+    await expectOpenedItem(marginShell(page), anchored.id);
     await expect(page).toHaveURL(`${address}${anchored.id}`);
   } finally {
     await context.close();
@@ -131,7 +132,7 @@ test("a project document's address that writes an ask's id short opens it and is
     const page = await context.newPage();
     const address = `/projects/${world.host.project}/documents/${document.artifact.slug}?ask=`;
     await page.goto(`${address}${short(ask.id)}`);
-    await expectOpenedMarginItem(page, ask.id);
+    await expectOpenedItem(page.getByTestId("margin-sheet"), ask.id);
     await expect(page).toHaveURL(`${address}${ask.id}`);
   } finally {
     await context.close();

@@ -8,6 +8,7 @@ import { ISSUE_STATUSES } from "@legion/contracts";
 import type { Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -19,10 +20,7 @@ import {
   createProject,
   editArtifact,
   getArtifact,
-  getMyState,
   patchIssue,
-  putIssueState,
-  putProjectDefaultRepository,
   resolveAsk,
   resolveComment,
   seedQueued,
@@ -61,8 +59,8 @@ import {
 } from "./inbox-pane";
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { openIssueDetails } from "./issue-details";
-import { withIssuePage } from "./issue-page-option";
+import { closeDetails, gotoIssue, marginShell, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
 import { inboxRead } from "./pick-writes";
@@ -1089,16 +1087,13 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   ).toHaveCount(0);
 
   await page.goto(`/issues/${issueKey}`);
-  const assigneeTrigger = listTrigger(page, `Assignee of ${issueKey}`);
+  const assigneeTrigger = listTrigger(marginShell(page), `Assignee of ${issueKey}`);
   await assigneeTrigger.click();
   const assigneeBox = page.getByRole("combobox", { exact: true, name: "Search people" });
   await expect(assigneeBox).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(assigneeBox, "issue header: Tab left the Assignee list open").toHaveCount(0);
-  await expect(
-    assigneeTrigger,
-    "issue header: Tab out of the Assignee list's text box"
-  ).toBeFocused();
+  await expect(assigneeBox, "Details: Tab left the Assignee list open").toHaveCount(0);
+  await expect(assigneeTrigger, "Details: Tab out of the Assignee list's text box").toBeFocused();
 });
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
@@ -1128,7 +1123,6 @@ test("the search bar's key over an open shared panel closes the panel first, and
   await expect.soft(viewMenu, "Inbox: Escape in the bar left the View menu open").toHaveCount(0);
 
   if ((await viewMenu.count()) > 0) await page.keyboard.press("Escape");
-  await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1024 });
   await page.goto(presetPath(issueKey, "spec"));
   const tabsMenu = page.getByRole("menuitemradio");
@@ -1516,81 +1510,6 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): two widths, each with an issue and three comments pinned, and one card unpinned.
-// If this test fails because it is brittle, delete it.
-test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit", async ({
-  page,
-}) => {
-  test.setTimeout(180_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const wrong: string[] = [];
-  for (const size of [
-    { height: 900, width: 1440 },
-    { height: 800, width: 1280 },
-  ]) {
-    const issue = await createIssue({ project: "CORE", title: `Pinned at ${size.width} px` });
-    const markers: string[] = [];
-    for (const turn of [1, 2, 3]) {
-      const made = await createComment(
-        issue.key,
-        { body: `Pinned turn ${turn}.` },
-        SURFACE_SESSION
-      );
-      markers.push(`pinned_items:comment:${made.id}`);
-    }
-    const state = async () => {
-      const mine = (await getMyState("alice"))[issue.key];
-      return { dismissed: mine?.dismissed ?? [], seq: mine?.seq ?? 0 };
-    };
-    const before = await state();
-    await putIssueState(
-      issue.key,
-      { dismissed: [...before.dismissed, ...markers], seq: before.seq + 1 },
-      { login: "alice" }
-    );
-    await page.setViewportSize(size);
-    await page.goto(`/issues/${issue.key}`);
-    const margin = page.getByTestId("margin-sheet");
-    await margin.getByRole("tab", { name: "Pinned" }).click();
-    const cards = margin.getByRole("article");
-    await expect(cards).toHaveCount(3);
-    const second = cards.filter({ hasText: "Pinned turn 2." });
-    const unpin = second.getByRole("button", { name: "Unpin" });
-    await unpin.focus();
-    await expect(unpin).toBeFocused();
-    const now = await state();
-    await putIssueState(
-      issue.key,
-      { dismissed: now.dismissed.filter((marker) => marker !== markers[1]), seq: now.seq + 1 },
-      { login: "alice" }
-    );
-    await expect(second).toHaveCount(0);
-    await nextFrames(page);
-    await nextFrames(page);
-    const holder = await page.evaluate(() => {
-      const active = document.activeElement;
-      const named =
-        active?.getAttribute("aria-label") ||
-        active?.textContent?.replace(/\s+/g, " ").trim().slice(0, 40);
-      return {
-        card:
-          active
-            ?.closest('[data-testid="margin-sheet"] article')
-            ?.textContent?.replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 30) ?? null,
-        name: `${active?.tagName.toLowerCase()} "${named}"`,
-      };
-    });
-    if (holder.card !== null) {
-      wrong.push(
-        `at ${size.width} px: the focus is on ${holder.name} in the card "${holder.card}"`
-      );
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): two free-text questions seeded and one snoozed from the open card's head.
 // If this test fails because it is brittle, delete it.
 test("a Snooze pick in the open card's head takes none of the reader's next keys as text @webkit", async ({
@@ -1707,7 +1626,7 @@ const PICK_LIST_GROUPS = [
   ["Issues and Inbox", 6, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
-  ["Issue properties and Settings", 6, true],
+  ["Issue properties and Settings", 5, true],
 ] as const;
 
 interface PickList {
@@ -1780,7 +1699,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
     case "Issue properties and Settings": {
       await createProject({ key: "CORE", name: "Core" });
       await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
-      await putProjectDefaultRepository("CORE", "acme/widgets");
       for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
         await createPriority({ owner: "alice", title });
       }
@@ -1850,16 +1768,13 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     step === 0
       ? ["rollout", "CORE-2 · Rollout plan", "CORE-2"]
       : ["keyboard", "CORE-1 · Keyboard issue", "CORE-1"];
-  const assignee = listTrigger(page, `Assignee of ${seed.header}`);
-  const repository = listTrigger(page, `Repository of ${seed.header}`);
+  const assignee = listTrigger(marginShell(page), `Assignee of ${seed.header}`);
   const createIssueDialog = page.getByRole("dialog", { name: "Create issue" });
   const dialogProject = listTrigger(createIssueDialog, "Project");
   const opsDefault = listTrigger(page, "Default assignee of OPS");
   const newProjectDefault = listTrigger(page, /^Default assignee(?! of )/);
   const sourceProject = listTrigger(page, "Source project");
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
-  const [repositoryWord, repositoryLeft, repositoryPicked] =
-    step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
   const paneHead = inboxPane(page);
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
@@ -2103,9 +2018,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issue properties and Settings",
-      name: "the issue header's Assignee",
+      name: "Details' Assignee",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.header}`);
+        await openDetails(page);
       },
       trigger: assignee,
       value: shown(assignee),
@@ -2115,20 +2031,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issue properties and Settings",
-      name: "the issue header's Repository",
-      reach: async () => {
-        await openIssueDetails(page);
-      },
-      trigger: repository,
-      value: async () => (await repository.innerText()).trim(),
-      word: repositoryWord,
-      left: repositoryLeft,
-      picked: repositoryPicked,
-    },
-    {
-      group: "Issue properties and Settings",
       name: "the Create issue dialog's Project",
       reach: async () => {
+        await closeDetails(page);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         await page.keyboard.press("c");
         await expect(createIssueDialog.getByRole("textbox", { name: "Title" })).toBeFocused();
@@ -2276,12 +2181,12 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         }
         if (multiPick) {
           await navigateInApp(finger, `/issues/${seed.header}`);
-          await openIssueDetails(finger);
-          const editPriorities = finger
-            .getByTestId("issue-header")
-            .getByRole("button", { exact: true, name: "Edit priorities" });
-          await expect(editPriorities).toBeVisible();
-          await fingerBox(editPriorities, "the issue header's Edit priorities at 390x664");
+          await openDetails(finger);
+          const priorityPicker = detailsRow(finger, PROPERTY_LABELS.advances).locator(
+            'button[aria-haspopup="listbox"]'
+          );
+          await expect(priorityPicker).toBeVisible();
+          await fingerBox(priorityPicker, "Details' priority picker at 390x664");
         }
       } finally {
         await fingerContext.close();
@@ -2401,16 +2306,16 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         }
       }
       if (!multiPick) continue;
-      const at = `the issue header's Edit priorities at ${size.width}x${size.height}`;
+      const at = `Details' priority picker at ${size.width}x${size.height}`;
       const [priorityWord, priorityOption] =
         step === 0
           ? ["queue", /^#\d+ Cut the review queue$/]
           : ["ledger", /^#\d+ Retire the old ledger$/];
       await navigateInApp(page, `/issues/${seed.header}`);
-      await openIssueDetails(page);
-      const header = page.getByTestId("issue-header");
-      const editPriorities = header.getByRole("button", { exact: true, name: "Edit priorities" });
-      const chipLink = header.getByRole("link", { name: priorityOption });
+      await openDetails(page);
+      const advances = detailsRow(page, PROPERTY_LABELS.advances);
+      const editPriorities = advances.locator('button[aria-haspopup="listbox"]');
+      const chipLink = advances.getByRole("link", { name: priorityOption });
       const drawn = await expect(editPriorities)
         .toBeVisible()
         .then(
@@ -2511,9 +2416,9 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   });
 }
 
-// SLOW(>=2s): one issue page at two widths, Edit priorities opened and dismissed four times.
+// SLOW(>=2s): one issue page at two widths, the priority picker opened and dismissed four times.
 // If this test fails because it is brittle, delete it.
-test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit", async ({
+test("Details' priority picker opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -2528,11 +2433,11 @@ test("Edit priorities opens its list in view with the focus in its text box, and
     await page.setViewportSize(size);
     for (const press of ["Enter", "click"] as const) {
       const at = `${size.width}x${size.height}, by ${press}`;
-      await page.goto(`/issues/${issue.key}`);
-      await openIssueDetails(page);
-      const trigger = page
-        .getByTestId("issue-header")
-        .getByRole("button", { exact: true, name: "Edit priorities" });
+      await gotoIssue(page, `/issues/${issue.key}`);
+      await openDetails(page);
+      const trigger = detailsRow(page, PROPERTY_LABELS.advances).locator(
+        'button[aria-haspopup="listbox"]'
+      );
       await expect(trigger).toBeVisible();
       if (press === "Enter") {
         await trigger.focus();
@@ -2541,7 +2446,7 @@ test("Edit priorities opens its list in view with the focus in its text box, and
         await trigger.click();
       }
       const panel = listOf(trigger);
-      await expect(panel, `${at}: Edit priorities opened no list`).toBeVisible();
+      await expect(panel, `${at}: the priority picker opened no list`).toBeVisible();
       const search = panel.getByRole("combobox", { name: "Priority to advance" });
       const focused = await expect(search)
         .toBeFocused()
@@ -2598,7 +2503,7 @@ test("Edit priorities opens its list in view with the focus in its text box, and
           () =>
             `${document.activeElement?.tagName.toLowerCase()} "${document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim().slice(0, 40)}"`
         );
-        wrong.push(`${at}: Escape left the focus on ${holder}, not on Edit priorities`);
+        wrong.push(`${at}: Escape left the focus on ${holder}, not on the priority picker`);
       }
     }
   }

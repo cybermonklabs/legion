@@ -2,10 +2,12 @@
  *  as ?comment= or ?ask=: the page lands where the item's own address lands, in its row of the
  *  conversation tree or in the document that draws it, and an id the issue holds none of says so in
  *  the tab's place */
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, patchIssue, requestApproval, withOpenedAsk } from "./api";
 import { expectStillOnBody, scrollOffsets } from "./frames";
-import { issueDetailsRow, openIssueDetails } from "./issue-details";
+import { openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { expectView, viewPanel } from "./issue-views";
 import { onBody } from "./keyboard-issue";
 import { sessionIds } from "./session-ids";
@@ -138,8 +140,8 @@ test("a gone comment's line under Spec, drawn after the reader opened Details an
     "the absent line came before the comment's read answered"
   ).toHaveCount(0);
 
-  await openIssueDetails(page);
-  const parentLink = issueDetailsRow(page, "parent").getByRole("link", {
+  await openDetails(page);
+  const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
     exact: true,
     name: parent,
   });

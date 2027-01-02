@@ -7,15 +7,8 @@ import { resizeTo } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { type RowSeed, seedRows } from "./issue-page-g";
 import { asPlanner } from "./issue-page-h";
-import { withDetailsShut, withIssuePage } from "./issue-page-option";
-import { test as dispatchTest, expect, type Page } from "./test";
-
-const test = dispatchTest.extend({
-  context: async ({ context, signedIn }, use) => {
-    if (signedIn !== false) await withIssuePage(context, signedIn);
-    await use(context);
-  },
-});
+import { withDetailsShut } from "./issue-page-option";
+import { expect, type Page, test } from "./test";
 
 const TABS = [
   { tab: "dashboard", words: "waits1 waits2" },

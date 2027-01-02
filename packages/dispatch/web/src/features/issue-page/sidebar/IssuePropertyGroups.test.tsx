@@ -3497,6 +3497,44 @@ test("while the labels are saving, the key l is off, and on again once the save 
   }
 });
 
+test("on a closed Done issue the labels control removes a label and offers nothing to add", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["backend"],
+  });
+  const done: IssueDetails = {
+    ...issue,
+    closed_at: issue.updated_at,
+    labels: ["bug", "ui"],
+    status: "done",
+  };
+  const view = renderWithKeys(done);
+
+  try {
+    const row = await waitFor(() => rowAt("labels"));
+    await user.click(within(row).getByRole("button", { name: labelsControlName("CORE-1", null) }));
+    expect(await screen.findByRole("combobox", { name: "Search labels" })).toBeInTheDocument();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "bug",
+      "ui",
+    ]);
+    await user.click(screen.getByRole("option", { name: "bug" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["ui"] }, keyedAttempt)
+    );
+    expect(
+      getProjectLabels,
+      "a remove-only control read the project's labels"
+    ).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getProjectLabels.mockRestore();
+    restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("with Details closed, l is on for the labels control, and off while its row inside Details is hidden or inert", async () => {
   const { restore } = stubIssueApi();

@@ -48,11 +48,10 @@ function heldAs(
 export function useBlockLanding(
   address: IssueRoute,
   issue: IssueDetails | undefined,
-  drawsTree: boolean | undefined,
-  follows: boolean
+  drawsTree: boolean | undefined
 ): To | undefined {
   const { hash, search } = useLocation();
-  const view = follows ? VIEW_DOCUMENTS[address.kind] : undefined;
+  const view = VIEW_DOCUMENTS[address.kind];
   const block = view === undefined ? undefined : namedBlock(address, search, hash);
   const spec = primarySpec(issue);
   const verification = roleDocument(issue, "verification");

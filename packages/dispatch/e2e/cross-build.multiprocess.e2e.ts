@@ -61,7 +61,8 @@ import {
   servesThisTree,
   webDistOf,
 } from "./harness-processes";
-import { withIssuePage } from "./issue-page-option";
+import { pinsList } from "./issue-page-h";
+import { historyEntries, historyPanel } from "./issue-page-m";
 import {
   keptEditsPanel,
   rowName,
@@ -1462,33 +1463,24 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     ).toBe("1");
     await startProcess("b");
 
-    const tabs = await splitContext(browser, "b", "b");
+    const shown = await splitContext(browser, "b", "b");
     try {
-      const page = await tabs.newPage();
+      const page = await shown.newPage();
       await page.goto(`/issues/${issue.key}/activity`);
       const activity = page.getByRole("list", { name: "Issue activity" });
       await expect(activity.or(failedRegion(page)).first()).toBeVisible();
-      await expect(failedRegion(page), `${builds.b}'s Activity tab`).toHaveCount(0);
+      await expect(failedRegion(page), `${builds.b}'s history`).toHaveCount(0);
       await expect(activity).toContainText("Spare");
 
-      await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
+      const pinnedTab = page.getByRole("tab", { exact: true, name: "Pinned" });
+      const pinRow = page.locator(`[data-pin="comment:${pinned.id}"]`);
+      await expect(pinRow.or(pinnedTab).first()).toBeVisible();
+      if (await pinnedTab.isVisible()) await pinnedTab.click();
       const pin = page.getByText("A comment pinned before the rollback.");
       await expect(pin.or(failedRegion(page)).first()).toBeVisible();
-      await expect(failedRegion(page), `${builds.b}'s Pinned`).toHaveCount(0);
+      await expect(failedRegion(page), `${builds.b}'s pins`).toHaveCount(0);
     } finally {
-      await tabs.close();
-    }
-
-    const outline = await splitContext(browser, "b", "b");
-    try {
-      await withIssuePage(outline, "alice");
-      const page = await outline.newPage();
-      await page.goto(`/issues/${issue.key}/activity`);
-      const history = page.getByText("Spare").first();
-      await expect(history.or(failedRegion(page)).first()).toBeVisible();
-      await expect(failedRegion(page), `${builds.b}'s History`).toHaveCount(0);
-    } finally {
-      await outline.close();
+      await shown.close();
     }
   } finally {
     await restoreProcesses();
@@ -2195,7 +2187,7 @@ testWithAAlone(
   }
 );
 
-test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
+test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Details' pins and History, with no TypeError", async ({
   browser,
 }) => {
   const onA = { process: "a" } as const;
@@ -2227,41 +2219,22 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
   };
   const named = (region: Locator) => region.getByText(type, { exact: false });
 
-  const today = await splitContext(browser, "a", "a");
+  const shown = await splitContext(browser, "a", "a");
   try {
-    const page = await today.newPage();
+    const page = await shown.newPage();
     watchErrors(page);
     await page.goto(`/issues/${issue.key}/activity`);
-    const activity = page.getByRole("list", { name: "Issue activity" });
-    await expect(activity.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(activity), "a readable line that names the type, in Activity").toBeVisible();
-    await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
-    const pin = page
-      .locator("article")
-      .filter({ has: page.getByRole("button", { name: "Unpin" }) })
-      .filter({ hasText: type });
-    await expect(pin, "a readable line that names the type, in the margin's Pinned").toBeVisible();
-    await expect(failedRegion(page), "today's issue page").toHaveCount(0);
-  } finally {
-    await today.close();
-  }
-
-  const outline = await splitContext(browser, "a", "a");
-  try {
-    await withIssuePage(outline, "alice");
-    const page = await outline.newPage();
-    watchErrors(page);
-    await page.goto(`/issues/${issue.key}/activity`);
-    const history = page.getByRole("list", { name: "Issue activity" });
-    await expect(history.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(history), "a readable line that names the type, in History").toBeVisible();
+    await expect(historyPanel(page).or(failedRegion(page)).first()).toBeVisible();
     await expect(
-      named(page.locator(`[data-pin="event:${eventId}"]`)),
-      "a readable line that names the type, in the Pinned panel"
+      named(historyEntries(page)),
+      "a readable line that names the type, in History"
     ).toBeVisible();
-    await expect(failedRegion(page), "the new issue page").toHaveCount(0);
+    const pin = pinsList(page).locator(`[data-pin="event:${eventId}"]`);
+    await expect(named(pin), "a readable line that names the type, in Details' pins").toBeVisible();
+    await expect(pin.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
+    await expect(failedRegion(page), "the issue page").toHaveCount(0);
   } finally {
-    await outline.close();
+    await shown.close();
   }
   expect(typeErrors, "TypeErrors the pages raised").toEqual([]);
 });

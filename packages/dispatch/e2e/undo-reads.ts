@@ -30,7 +30,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { withDetailsShut, withIssuePage } from "./issue-page-option";
+import { withDetailsShut } from "./issue-page-option";
 import { issueTabList } from "./issue-views";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at } from "./undo-reading";
@@ -246,7 +246,6 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
     "Yes, window by window."
   );
   await expectUnread([root], issue);
-  await withIssuePage(page.context(), "alice");
   await withDetailsShut(page.context(), "alice");
   const held = await holdThreadRead(page);
   await page.goto(`/issues/${issue}/threads?section=waiting`);

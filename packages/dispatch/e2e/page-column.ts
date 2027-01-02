@@ -8,8 +8,7 @@ export const PHONE_SIZE = { height: 844, width: 390 } as const;
 export const BESIDE_THE_PAGE = {
   Navigation: 'aside[aria-label="Navigation"]:not([role="dialog"])',
   "the Navigation's rail": '[data-testid="sidebar-rail"]',
-  "the margin": "aside#review-margin",
-  "the margin's rail": '[data-testid="margin-rail"]',
+  Details: '[data-testid="desktop-margin-shell"]',
 } as const;
 
 export const NAVIGATION = ':is(aside, [role="dialog"])[aria-label="Navigation"]';

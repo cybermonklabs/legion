@@ -1,5 +1,6 @@
 /** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
  *  Pinned */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   createComment,
   createIssue,
@@ -9,8 +10,10 @@ import {
   putIssueState,
 } from "./api";
 import { barAction, selectEditorText } from "./editor";
+import { iconRail, openDetails } from "./issue-page";
+import { pinsList } from "./issue-page-h";
 import { openView } from "./issue-views";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const session = {
@@ -18,7 +21,21 @@ const session = {
   as: "agent" as const,
 };
 
-test("a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry", async ({
+async function expectPinnedInNavigation(page: Page, key: string, count: 0 | 1): Promise<void> {
+  await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+  const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+  await expect(navigation).toBeVisible();
+  await expect(
+    navigation
+      .getByRole("region", { exact: true, name: "Pinned" })
+      .getByRole("link")
+      .filter({ hasText: key })
+  ).toHaveCount(count);
+  await page.keyboard.press("Escape");
+  await expect(navigation).toBeHidden();
+}
+
+test("a failed pin shows a retryable error, never lies to the navigation's Pinned list, and recovers on retry", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "WR", name: "Writes" });
@@ -47,8 +64,8 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   });
 
   await page.goto(`/issues/${issue.key}`);
-  const header = page.locator("header");
-  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
+  const header = page.getByTestId("issue-header");
+  await expectPinnedInNavigation(page, issue.key, 0);
 
   await header.getByRole("button", { name: "Pin issue" }).click();
   await expect(header.getByRole("alert")).toContainText("Could not save pin status.");
@@ -56,7 +73,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await expect(retry).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("pin-error-retry.png"), fullPage: true });
   await expect(header.getByRole("button", { name: "Pin issue" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
+  await expectPinnedInNavigation(page, issue.key, 0);
 
   const retryResponse = page.waitForResponse(
     (response) =>
@@ -75,8 +92,8 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto("/");
   await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
+  await expectPinnedInNavigation(page, issue.key, 1);
+  await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();
 
   await context.close();
 });
@@ -150,12 +167,14 @@ test("a pre-fold comment lifecycle pin remains removable from Pinned", async ({ 
   await putIssueState(issue.key, { dismissed: [`pinned_items:event:${lifecycle.id}`] });
 
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Pinned" }).click();
-  const pinnedEvent = page.getByText("Comment resolved");
-  await expect(pinnedEvent).toBeVisible();
-  await page.getByRole("button", { name: "Unpin" }).click();
+  await openDetails(page);
+  const pinnedEvent = pinsList(page)
+    .locator("li[data-pin]")
+    .filter({ hasText: "Comment resolved" });
+  await expect(pinnedEvent).toHaveCount(1);
+  await pinnedEvent.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin }).click();
   await expect(pinnedEvent).toHaveCount(0);
-  await expect(page.getByText("No pinned items.")).toBeVisible();
+  await expect(pinsList(page)).toContainText(CONTROL_LABELS.none);
   await expect
     .poll(() => getIssueEvents(issue.key))
     .toContainEqual(expect.objectContaining({ id: lifecycle.id, type: "comment.resolved" }));

@@ -31,10 +31,13 @@ import {
   selectEditorText,
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
-import { openIssueDetails } from "./issue-details";
+import { closeDetails, detailsControl, marginShell, openDetails } from "./issue-page";
+import { pinsList } from "./issue-page-h";
+import { historyPanel } from "./issue-page-m";
 import { expectView, viewPanel } from "./issue-views";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
+import { everySelectionBarButton, phoneScreens } from "./phone-screens";
 import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
 import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
@@ -123,15 +126,13 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     );
 
     if (isPhone) {
-      await navigateInApp(page, `/issues/${issue.key}`);
+      await navigateInApp(page, `/issues/${issue.key}/spec`);
     } else {
-      await page.goto(`/issues/${issue.key}`);
+      await page.goto(`/issues/${issue.key}/spec`);
     }
     await expectView(page, "Spec");
     if (isPhone) {
-      const reviewToggle = page.getByRole("button", { name: "Open review panel (1 open ask)" });
-      await expect(reviewToggle).toBeVisible();
-      await reviewToggle.click();
+      await openDetails(page);
       const askCard = needsYouCards(page).getByTestId(`ask-${openAsk.id}`);
       await askCard.getByLabel("Your answer").fill("Yes.");
       await askCard.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -143,7 +144,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
       ).toBe(true);
-      await page.getByRole("button", { name: /Close review panel/ }).click();
+      await closeDetails(page);
     }
     await expect(viewPanel(page, "Spec").getByRole("article")).toContainText(
       "The quick brown fox jumps over the lazy dog"
@@ -167,7 +168,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     await expect(commentBody).toBeFocused();
 
     if (isPhone) {
-      await assertTabTrapped(page, '[data-testid="margin-sheet"]');
+      await assertTabTrapped(page, '[data-testid="desktop-margin-shell"]');
       await commentBody.focus();
     }
 
@@ -177,29 +178,22 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     await expect(commentComposer).toBeVisible();
     await commentBody.press("Escape");
     await expect(commentComposer).toHaveCount(0);
-    if (isPhone) {
-      await expect(page.getByRole("button", { name: /Close review panel/ })).toBeVisible();
-      await page.getByRole("button", { name: /Close review panel/ }).click();
-    }
+    if (isPhone) await closeDetails(page);
 
     await page.getByRole("tab", { name: "Conversation" }).click();
     const pinnedTurn = turn(page, pinnedMessage);
     await pinnedTurn.hover();
     await pinnedTurn.getByRole("button", { exact: true, name: "Pin" }).click();
-    if (isPhone) {
-      await page.getByRole("button", { name: /Open review panel/ }).click();
-    }
-    await page.getByRole("tab", { name: "Pinned" }).click();
-    const margin = page.getByTestId("margin-sheet");
-    await expect(margin.getByText(pinnedMessage)).toBeVisible();
-    await expect(margin.getByText(/^Event \d+$/)).toHaveCount(0);
+    await openDetails(page);
+    await expect(pinsList(page)).toContainText(pinnedMessage);
+    await expect(pinsList(page).getByText(/^Event \d+$/)).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
 
 // If this test fails because it is brittle, delete it.
-test("a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone", async ({
+test("a phone Details trap keeps Tab inside Details while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -213,10 +207,10 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(`/issues/${issue.key}`);
+    await page.goto(`/issues/${issue.key}/spec`);
     await selectEditorText(page, "brown");
     await barAction(page, "Comment");
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = marginShell(page);
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
     const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
@@ -284,7 +278,7 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
+test("a phone Details trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -298,10 +292,10 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(`/issues/${issue.key}`);
+    await page.goto(`/issues/${issue.key}/spec`);
     await selectEditorText(page, "brown");
     await barAction(page, "Comment");
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = marginShell(page);
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
     const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
@@ -339,106 +333,15 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
   }
 });
 
-type BarAndSheetEdges = { barBottom: number; sheetTop: number };
-
-async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
-  const bar = await actionBar(page).boundingBox();
-  const sheet = await page.getByTestId("margin-sheet").boundingBox();
-  if (bar === null || sheet === null) throw new Error("expected the bar and the sheet on screen");
-  return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
-}
-
-function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
-  return page.getByTestId("margin-sheet").evaluate(
-    (sheet, grow) =>
-      new Promise<BarAndSheetEdges>((resolve, reject) => {
-        const reading = new ResizeObserver(() => {
-          reading.disconnect();
-          const bar = document.querySelector(".dispatch-action-bar");
-          if (bar === null || !bar.checkVisibility()) {
-            reject(new Error("the selection bar is not on screen"));
-            return;
-          }
-          resolve({
-            barBottom: bar.getBoundingClientRect().bottom,
-            sheetTop: sheet.getBoundingClientRect().top,
-          });
-        });
-        reading.observe(sheet);
-        const block = document.createElement("div");
-        block.style.height = `${grow}px`;
-        sheet.append(block);
-      }),
-    height
-  );
-}
-
-// SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
-// If this test fails because it is brittle, delete it.
-test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: initialMarkdown,
-    title: "A bar above a growing sheet",
-  });
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(`/issues/${issue.key}`);
-    const sheet = page.getByTestId("margin-sheet");
-    await sheet.getByRole("button", { name: /Open review panel/ }).click();
-    await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown", { behindDialog: true });
-    await expect(actionBar(page)).toBeVisible();
-    const before = await barAndSheetEdges(page);
-    expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
-
-    const after = await growTheSheetAndReadTheEdges(page, 240);
-    expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
-    expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
-  } finally {
-    await alice.close();
-  }
-});
-
-const phoneScreens = [
-  { height: 342, width: 750 },
-  { height: 839, width: 412 },
-  { height: 640, width: 360 },
-  { height: 568, width: 320 },
-  { height: 664, width: 390 },
-];
-const everyButton = ["Comment", "Suggest", "Ask", "Define", "Quote reply"];
-
 function readTheBar(page: Page) {
-  return page.getByTestId("margin-sheet").evaluate((sheet) => {
-    const bar = document.querySelector(".dispatch-action-bar");
-    if (bar === null) throw new Error("the page holds no selection bar");
-    const over = bar.getBoundingClientRect();
+  return actionBar(page).evaluate((bar) => {
     const names = (elements: Element[]) =>
       elements.map((element) => element.ariaLabel ?? element.firstChild?.textContent ?? "");
-    const shown = (within: Element, selector: string) =>
-      [...within.querySelectorAll(selector)].filter((element) => element.checkVisibility());
-    const buttons = shown(bar, "button");
-    const controls = shown(sheet, "a, button, input, textarea, [contenteditable], [tabindex]");
+    const buttons = [...bar.querySelectorAll("button")].filter((button) =>
+      button.checkVisibility()
+    );
     return {
       buttons: names(buttons),
-      coveredInThePanel: names(
-        controls.filter((control) => {
-          const box = control.getBoundingClientRect();
-          return (
-            box.top < over.bottom &&
-            box.bottom > over.top &&
-            box.left < over.right &&
-            box.right > over.left
-          );
-        })
-      ),
       outOfReach: names(
         buttons.filter((button) => {
           const { bottom, left, right, top } = button.getBoundingClientRect();
@@ -451,29 +354,28 @@ function readTheBar(page: Page) {
   });
 }
 
-async function openOnAPhone(page: Page, title: string): Promise<Locator> {
+async function openOnAPhone(page: Page, title: string): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title });
-  await page.goto(`/issues/${issue.key}`);
-  return page.getByTestId("margin-sheet");
+  await page.goto(`/issues/${issue.key}/spec`);
 }
 
 // SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
-test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
+test("on a phone every button of the selection bar is in the window while Details is shut, and a tap on Comment opens the composer @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const sheet = await openOnAPhone(page, "A bar with the review panel closed");
+    await openOnAPhone(page, "A bar with Details shut");
     await selectEditorText(page, "brown");
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    await expect(marginShell(page)).toBeHidden();
     for (const screen of phoneScreens) {
       await page.setViewportSize(screen);
       await expect
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
+        .toEqual({ buttons: everySelectionBarButton, outOfReach: [] });
     }
     const lines = await actionBar(page)
       .getByRole("button")
@@ -484,58 +386,6 @@ test("on a phone every button of the selection bar is in the window, the bar lea
     expect(lines, "the lines of the bar at 390 px").toBe(2);
     await actionBar(page).getByRole("button", { exact: true, name: "Comment" }).tap();
     await expect(composer(page)).toBeInViewport();
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar over a full panel.
-test("on a phone a full review panel leaves every button of the selection bar in the window, and the bar leaves every control of the panel free @phone @phone-only", async ({
-  browser,
-}) => {
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    const sheet = await openOnAPhone(page, "A bar over a full review panel");
-    await sheet.getByRole("button", { name: /Open review panel/ }).click();
-    await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown", { behindDialog: true });
-    await growTheSheetAndReadTheEdges(page, 1000);
-    for (const screen of phoneScreens) {
-      await page.setViewportSize(screen);
-      await expect
-        .poll(async () => ((await sheet.boundingBox())?.height ?? 0) / screen.height)
-        .toBeCloseTo(0.85, 2);
-      await expect
-        .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
-    }
-    for (const small of [true, false]) {
-      await sheet.evaluate((element, hidden) => {
-        element.lastElementChild?.toggleAttribute("hidden", hidden);
-      }, small);
-      await expect
-        .poll(async () => ((await sheet.boundingBox())?.height ?? 0) < 500, {
-          message: `the panel is ${small ? "small" : "full again"}`,
-        })
-        .toBe(small);
-      await expect
-        .poll(() => readTheBar(page), { message: `over the ${small ? "small" : "full"} panel` })
-        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
-    }
-    await actionBar(page)
-      .getByRole("button", { exact: true, includeHidden: true, name: "Comment" })
-      .tap();
-    await expect(composer(page)).toBeInViewport();
-
-    await page.setViewportSize({ height: 568, width: 320 });
-    await selectEditorText(page, "lazy", { behindDialog: true });
-    await expect.poll(() => readTheBar(page)).toMatchObject({ outOfReach: [] });
-    await sheet
-      .getByRole("button", { name: /Close review panel/ })
-      .tap({ position: { x: 130, y: 2 } });
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
   } finally {
     await alice.close();
   }
@@ -633,7 +483,8 @@ test("on a phone, closing a thread gives the focus back to the card that opened 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
-    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    await detailsControl(page).tap();
+    await expect(marginShell(page)).toBeVisible();
     const card = marginCard(page, comments.at(-1) ?? "").getByRole("button", { expanded: false });
     const thread = page.getByRole("dialog", { name: "Thread" });
     for (const close of ["Back", "Escape"]) {
@@ -669,7 +520,8 @@ test("on a phone, Resolve and Reopen in a document's thread keep the focus in it
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
-    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    await detailsControl(page).tap();
+    await expect(marginShell(page)).toBeVisible();
     await marginCard(page, comment.id).getByRole("button", { expanded: false }).tap();
     const thread = page.getByRole("dialog", { name: "Thread" });
     const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
@@ -768,23 +620,18 @@ test("an inline link keeps its line and grows its hit box without covering its n
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}/activity`);
-    await expect(page.getByRole("link", { name: "view" }).first()).toBeVisible();
-    const inline = await page.evaluate(() => {
-      const view = [...document.querySelectorAll("main a")].find(
-        (link) => (link.textContent ?? "") === "view"
-      );
-      if (view === undefined) {
-        throw new Error("the activity is missing its seeded view link");
-      }
+    const timeLink = historyPanel(page).locator("a[data-history-time]").first();
+    await expect(timeLink).toBeVisible();
+    const inline = await timeLink.evaluate((link) => {
       const range = document.createRange();
-      range.selectNodeContents(view.parentElement ?? view);
+      range.selectNodeContents(link.parentElement ?? link);
       const lines = [...range.getClientRects()].map((rect) => rect.height);
       if (lines.length === 0) {
-        throw new Error("the activity line the view link sits in has no line box");
+        throw new Error("the history line the time link sits in has no line box");
       }
       return {
         lineHeight: Math.max(...lines),
-        viewHeight: view.getBoundingClientRect().height,
+        viewHeight: link.getBoundingClientRect().height,
       };
     });
 
@@ -1104,15 +951,12 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await expectEllipsis(authorChip);
     await expect.soft(authorName).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
-    await navigateInApp(page, `/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await expectEllipsis(page.getByRole("link", { name: longUrl }));
+    await navigateInApp(page, `/issues/${issue.key}/spec`);
     await expectEllipsis(
       page
         .getByRole("navigation", { name: "Open decisions" })
         .getByRole("link", { name: longQuestion })
     );
-    await expectEllipsis(page.locator(`button[title="${longRoute}"]`));
 
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
     const composer = page.getByRole("form", { name: "Comment composer" });
@@ -1127,7 +971,8 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await expect.soft(detail).toHaveAttribute("title", (await detail.textContent()) ?? "");
 
     await navigateInApp(page, `/issues/${labelled.key}`);
-    await page.getByRole("button", { name: "Edit labels" }).click();
+    await openDetails(page);
+    await marginShell(page).getByRole("button", { name: "Edit labels" }).click();
     const labelOption = page.getByRole("option", { exact: true, name: longLabel });
     await expectEllipsis(labelOption);
     await expect
@@ -1161,7 +1006,7 @@ test("on a wide touch screen the selection bar, the link box and the Edit table 
     title: "Bar buttons by touch",
   });
   await page.setViewportSize({ height: 1024, width: 1366 });
-  await page.goto(`/issues/${issue.key}`);
+  await page.goto(`/issues/${issue.key}/spec`);
   await selectEditorText(page, "brown");
   await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
   const sizes = await actionBar(page)

@@ -118,7 +118,6 @@ function drawRow(
               onSelect={onSelect}
               page={{
                 asked: undefined,
-                threads: true,
                 tree,
                 views,
                 works: true,

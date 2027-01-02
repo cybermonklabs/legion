@@ -43,7 +43,6 @@ import {
   putPlan,
   showWholeHistory,
 } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
 import { sql } from "./psql";
@@ -243,7 +242,6 @@ async function readerOn(
   { locale = "en-GB", timezoneId = "UTC" }: { locale?: string; timezoneId?: string } = {}
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await asUser(browser, login, { locale, timezoneId });
-  await withIssuePage(context, login);
   await context.route(
     (url) => isTimelineRead(url),
     async (route) => {

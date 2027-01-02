@@ -27,7 +27,7 @@ async function openTallRow(page: Page, project: string): Promise<TallRow> {
   const { key } = await createIssue({ project, title: "A diagram in the middle of a long text" });
   const post = await comment(key, `dispatch://${key}`, tallDiagramWords(), true);
   await page.setViewportSize(DESKTOP);
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(
     page.locator("[data-issue-page]"),
     "the address is not the one issue page"

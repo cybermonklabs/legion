@@ -4,7 +4,6 @@
 import { createComment, createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";
 import { issuePage } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -20,7 +19,6 @@ test("tester probe a wrong-issue comment lookup that redirects after the reader'
   });
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
     const released = Promise.withResolvers<void>();

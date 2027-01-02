@@ -23,7 +23,6 @@ import {
   type IssueDetails,
   type MyRepliesResponse,
   type MyReplyRow,
-  type Project,
 } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
@@ -114,7 +113,6 @@ import {
   inboxThreadsQuery,
   myAnswersQuery,
   myInboxCountQuery,
-  projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
@@ -122,11 +120,6 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { ViewportAnchor } from "../../components/ViewportAnchor";
 import { appKeymap, DIALOG_SCOPE, takesText } from "../../hooks/keymap";
 import type { DocumentRuntimeValue } from "../doc/runtime";
-import { IssueHeader } from "../issue/IssueHeader";
-import { stateForIssue } from "../issue/pins";
-import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
-import { MarginProvider } from "../margin/margin-context";
-import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import {
@@ -14550,61 +14543,6 @@ describe("the approval mark", () => {
     } finally {
       width.restore();
       restore();
-    }
-  });
-
-  test("an issue read with no gate field leaves the issue page's one chip", async () => {
-    const spec: Artifact = {
-      ...specArtifact,
-      approval: {
-        carries_version: null,
-        latest_version: 1,
-        state: "awaiting",
-        waiting_on: "human",
-      },
-    };
-    const issue = { ...issueFixture, artifacts: [spec] };
-    const projects: Project[] = [
-      {
-        created_at: "2026-09-09T00:00:00Z",
-        gated_steps: ["criteria", "spec"],
-        key: issue.project,
-        name: "Core",
-        open_asks: 0,
-        proven_sessions: false,
-      },
-    ];
-    const readProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-    const readSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-    });
-    client.setQueryData(projectsQuery().queryKey, projects);
-    const view = render(
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          <MarginProvider>
-            <IssueHeader
-              documentArtifact={spec}
-              documentPageVersion={undefined}
-              isClosed={false}
-              issue={issue}
-              priorityWrite={idlePriorityWrite}
-              state={stateForIssue(undefined, issue.key)}
-            />
-          </MarginProvider>
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    try {
-      const actions = within(await screen.findByTestId("issue-state-actions"));
-      expect(actions.getAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
-      expect(actions.queryByTestId("issue-approval-steps")).toBeNull();
-    } finally {
-      view.unmount();
-      client.clear();
-      readProjects.mockRestore();
-      readSources.mockRestore();
     }
   });
 });

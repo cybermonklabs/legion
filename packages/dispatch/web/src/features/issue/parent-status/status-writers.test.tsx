@@ -2,12 +2,10 @@ import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type {
   Issue,
   IssueChild,
-  IssueCoverage,
   IssueDetails,
   IssueSummary,
   StatusChangeAnswer,
   UpdateIssueInput,
-  UserIssueState,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,29 +18,19 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
-import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
 import { pickIn } from "../../../__tests__/issue-picks";
-import { pick, pickNamed } from "../../../__tests__/list-picks";
-import { answerRequests } from "../../../__tests__/network";
-import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
 import { KeymapProvider } from "../../../components/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
+import { appKeymap } from "../../../hooks/keymap";
 import { issueStatuses } from "../../../lib/issue-status";
-import { HeaderSlot } from "../../issue-page/slots/header";
-import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
+import { renderIssueHeader } from "../../issue-page/header-render-fixture";
 import { IssueBoard } from "../../project/IssueBoard";
-import { parseIssuePath } from "../../refs/page-routes";
-import { IssueHeader } from "../IssueHeader";
-import { issuePriority } from "../issue-priority";
-import { useIssuePriority } from "../useIssuePriority";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -116,8 +104,6 @@ const closedChild: IssueDetails = {
   status: "done",
 };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
-
 function signedIn(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -154,88 +140,6 @@ async function expectWriteWithNoDryRun(writes: Writes, key: string, status: stri
     expect.objectContaining({ status }),
   ]);
   expect(writes.statusChanges).not.toHaveBeenCalled();
-}
-
-function Header({ shown }: { shown: IssueDetails }): ReactNode {
-  useKeymapScope("issue");
-  const priorityWrite = useIssuePriority(shown.key, issuePriority(shown));
-  return (
-    <IssueHeader
-      documentArtifact={undefined}
-      documentPageVersion={undefined}
-      isClosed={shown.closed_at !== null}
-      issue={shown}
-      priorityWrite={priorityWrite}
-      state={state}
-    />
-  );
-}
-
-function renderHeader(shown: IssueDetails) {
-  const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-  ];
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={signedIn()}>
-        <KeymapProvider>
-          <Header shown={shown} />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return () => {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
-  };
-}
-
-function IssueScope(): null {
-  useKeymapScope("issue");
-  return null;
-}
-
-function renderOutlineHeader(shown: IssueDetails) {
-  const reads = [
-    spyOn(api, "getIssue").mockResolvedValue(shown),
-    spyOn(api, "getMyState").mockResolvedValue({ [shown.key]: state }),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-  ];
-  answerRequests(
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    ...decisionsAndReadMarkHandlers()
-  );
-  const path = `/issues/${shown.key}`;
-  const route = parseIssuePath(path, "");
-  if (route === undefined) throw new Error(`${path} is no issue's address`);
-  const view = render(
-    <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={signedIn()}>
-        <KeymapProvider>
-          <IssueScope />
-          <IssueWritesProvider issue={shown}>
-            <HeaderSlot issue={shown} route={route} />
-          </IssueWritesProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return () => {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
-  };
 }
 
 function paletteRow(label: string) {
@@ -322,50 +226,10 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
 }
 
 describe("every close of the page sends the rule's dry run first", () => {
-  test("the header's Close", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(issue);
-    try {
-      await user.click(await screen.findByRole("button", { name: "Close issue" }));
-      await expectDryRunFirst(writes, "CORE-1", "done");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the header's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(issue);
-    try {
-      const pressed = await screen.findByRole("button", { name: "Close issue" });
-      await pressHeld(user, pressed, {
-        name: "Close issue",
-        sent: () => writes.statusChanges.mock.calls.length,
-      });
-      expect(writes.patches).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the palette's Close issue", async () => {
-    const writes = answerWrites();
-    const cleanup = renderHeader(issue);
-    try {
-      await screen.findByRole("button", { name: "Close issue" });
-      await act(async () => paletteRow("Close issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "done");
-    } finally {
-      cleanup();
-    }
-  });
-
   test("the new issue page's Close", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(issue);
+    const cleanup = renderIssueHeader(issue).unmount;
     try {
       await user.click(await screen.findByRole("button", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
@@ -377,7 +241,7 @@ describe("every close of the page sends the rule's dry run first", () => {
   test("the new issue page's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(issue);
+    const cleanup = renderIssueHeader(issue).unmount;
     try {
       const pressed = await screen.findByRole("button", { name: "Close issue" });
       await pressHeld(user, pressed, {
@@ -397,7 +261,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     );
     const patches = answerIssuePatches().mockImplementation(() => new Promise<Issue>(() => {}));
     const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(issue);
+    const cleanup = renderIssueHeader(issue).unmount;
     try {
       const close = await screen.findByRole("button", { name: "Close issue" });
       await user.click(close);
@@ -417,7 +281,7 @@ describe("every close of the page sends the rule's dry run first", () => {
 
   test("the new issue page's palette Close issue", async () => {
     const writes = answerWrites();
-    const cleanup = renderOutlineHeader(issue);
+    const cleanup = renderIssueHeader(issue).unmount;
     try {
       await screen.findByRole("button", { name: "Issue actions" });
       await act(async () => paletteRow("Close issue").run());
@@ -479,47 +343,10 @@ describe("every close of the page sends the rule's dry run first", () => {
 });
 
 describe("every other status write of the page sends its write with no dry run", () => {
-  test("the header's status select", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(issue);
-    try {
-      await screen.findByRole("button", { name: pickNamed("Status") });
-      await pick(user, "Status", "Backlog");
-      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the header's Reopen", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(closedChild);
-    try {
-      await user.click(await screen.findByRole("button", { name: "Reopen issue" }));
-      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the palette's Reopen issue", async () => {
-    const writes = answerWrites();
-    const cleanup = renderHeader(closedChild);
-    try {
-      await screen.findByRole("button", { name: "Reopen issue" });
-      await act(async () => paletteRow("Reopen issue").run());
-      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
   test("the new issue page's status select", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(issue);
+    const cleanup = renderIssueHeader(issue).unmount;
     try {
       await screen.findByRole("combobox", { name: /^Status / });
       await pickIn(user, () => screen.getByRole("combobox", { name: /^Status / }), "Backlog");
@@ -532,7 +359,7 @@ describe("every other status write of the page sends its write with no dry run",
   test("the new issue page's Reopen", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(closedChild);
+    const cleanup = renderIssueHeader(closedChild).unmount;
     try {
       await user.click(await screen.findByRole("button", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
@@ -543,7 +370,7 @@ describe("every other status write of the page sends its write with no dry run",
 
   test("the new issue page's palette Reopen issue", async () => {
     const writes = answerWrites();
-    const cleanup = renderOutlineHeader(closedChild);
+    const cleanup = renderIssueHeader(closedChild).unmount;
     try {
       await screen.findByRole("button", { name: "Issue actions" });
       await act(async () => paletteRow("Reopen issue").run());

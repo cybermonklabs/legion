@@ -68,6 +68,8 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openDetails } from "./issue-page";
+import { pinsList } from "./issue-page-h";
 import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
@@ -440,66 +442,6 @@ function unknownId(id: string): string {
 function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
-
-// SLOW(>=2s): another page of the same reader moves the issue page to the new one and back.
-test("another tab's switch of the issue page to the new one and back keeps the Threads tab mounted at its open thread and leaves the focus out of its Reply", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
-  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
-  await createComment(
-    issue.key,
-    { body: "Its own clock, one per mirror.", reply_to: mine.id },
-    asSession()
-  );
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(threadsAt(issue.key, mine.id));
-    const reply = pane(page).getByRole("textbox", { name: "Reply" });
-    await expect(reply).toBeVisible();
-    await expect(reply).not.toBeFocused();
-    await page.locator("#issue-threads-panel").evaluate((element) => {
-      element.setAttribute("data-before-the-swap", "");
-    });
-    await page.evaluate(() => {
-      document.addEventListener("focusin", (event) => {
-        if (!(event.target instanceof Element)) return;
-        if (event.target.closest("textarea, [contenteditable]") === null) return;
-        const html = document.documentElement;
-        html.dataset.focusedText = `${html.dataset.focusedText ?? ""}${event.target.getAttribute("aria-label") ?? event.target.tagName};`;
-      });
-    });
-
-    const other = await alice.newPage();
-    await other.goto(`/issues/${issue.key}/spec`);
-    for (const choice of ["outline", "tabs"]) {
-      await other.evaluate((value) => {
-        window.localStorage.setItem("dispatch.issue.page:alice", value);
-      }, choice);
-      await expect(page.locator("[data-issue-page]")).toHaveCount(choice === "outline" ? 1 : 0);
-    }
-    await expect(reply).toBeVisible();
-    await expect(
-      page.locator("#issue-threads-panel[data-before-the-swap]"),
-      "the Threads tab was mounted again"
-    ).toHaveCount(1);
-    await nextFrames(page);
-    await expect(reply).not.toBeFocused();
-    expect(
-      await page.evaluate(() => document.activeElement?.closest("textarea, [contenteditable]")),
-      "the focus is in a text box"
-    ).toBeNull();
-    expect(
-      await page.evaluate(() => document.documentElement.dataset.focusedText ?? ""),
-      "the focus went into a text box after the swap"
-    ).toBe("");
-  } finally {
-    await alice.close();
-  }
-});
 
 // SLOW(>=2s): it seeds two issues and opens six addresses, each a page load.
 test("a thread's address opens only a thread of its issue: a reply's address opens its thread in its place, another issue's thread says where it is, an unknown one says it is not here, and a failed read says so", async ({
@@ -1499,7 +1441,7 @@ test("on a phone the back arrow of a thread its address opened, also scrolled by
 });
 
 // SLOW(>=2s): it seeds three threads and six child issues and opens one thread twice on a phone, from its row and by its address.
-test("on a phone a switch to Children, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
+test("on a phone a switch to Decisions, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it above the issue's children, for a thread a row opened and for one its address opened @phone", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(3);
@@ -1511,9 +1453,8 @@ test("on a phone a switch to Children, a tab that keeps no place of its own, whi
     const page = await alice.newPage();
     await page.setViewportSize({ height: 640, width: 360 });
     const threadId = nth(newest, 0);
-    const children = page
-      .getByRole("tablist", { name: "Issue detail" })
-      .getByRole("tab", { name: "Children" });
+    const tabs = page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
+    const children = page.getByTestId("issue-children").locator("li[data-child-row]");
     const words = pane(page).getByText("Mirror 3 caught up after the restart.").first();
     const scrollY = () => page.evaluate(() => window.scrollY);
     const putThePageAt = async (top: number) => {
@@ -1521,14 +1462,16 @@ test("on a phone a switch to Children, a tab that keeps no place of its own, whi
       await expect.poll(scrollY, `the page's place scrolled by hand to ${top}`).toBe(top);
     };
     const switchTo = async (opened: string) => {
-      await children.click();
-      await expect(children).toHaveAttribute("aria-selected", "true");
+      await tabs.click();
+      await page.getByRole("menuitemradio", { name: /^Decisions\b/ }).click();
+      await expect(tabs).toHaveText(/^Decisions\b/);
+      await expect(children).toHaveCount(6);
       await nextFrames(page);
       expect(
         await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight),
-        `the room Children leaves the page after ${opened}`
+        `the room Decisions and the children's section leave the page after ${opened}`
       ).toBeGreaterThanOrEqual(120);
-      expect(await scrollY(), `the page's place after Children from ${opened}`).toBe(60);
+      expect(await scrollY(), `the page's place after Decisions from ${opened}`).toBe(60);
     };
 
     await page.goto(threadsAt(key));
@@ -3460,14 +3403,13 @@ test("a thread the reader took no part in shows the issue's mark, opening it wri
   }
 });
 
-test("behind ?threads=1 the shell reads the Threads tab as its issue's page: the sidebar marks the issue, Recents, the search bar and Create issue name the issue and its project, and like the Inbox it draws no margin", async ({
+test("behind ?threads=1 the shell reads the Threads tab as its issue's page: the rail marks the issue's project, Recents, the search bar and Create issue name the issue and its project, and Details stands beside it", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "ALPHA", name: "Alpha" });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
   await createComment(issue.key, { body: "The mirror caught up after the restart." });
-  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -3475,13 +3417,13 @@ test("behind ?threads=1 the shell reads the Threads tab as its issue's page: the
     await page.goto(threadsAt(issue.key));
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
     await expect(
-      page.locator('a[aria-current="page"]').filter({ hasText: issue.key }),
-      "the sidebar marks the issue as the page"
-    ).toHaveCount(1);
+      page.getByTestId("icon-rail").getByRole("link", { exact: true, name: "CORE" }),
+      "the rail marks the issue's project as the page's"
+    ).toHaveAttribute("aria-current", "true");
     await expect(
-      page.getByTestId("margin-sheet"),
-      "the shell draws a margin beside the Threads tab"
-    ).toHaveCount(0);
+      page.getByTestId("desktop-margin-shell"),
+      "Details stands beside the Threads tab, as beside the issue's other tabs"
+    ).toBeVisible();
     await picture(page, testInfo, "threads-shell-1440.png");
 
     const bar = page.getByRole("dialog", { name: "Search" });
@@ -4345,8 +4287,8 @@ test("New thread in the Threads tab draws its sign in a browser that has no font
   });
 });
 
-// SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
-test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
+// SLOW(>=2s): it opens the Threads tab four times and the Conversation tab with Details twice.
+test("Pin on a thread, an ask and a handoff in the Threads tab is the pin Details lists, and Unpin there takes it out", async ({
   browser,
 }) => {
   const seeded = await seedHandoffs();
@@ -4388,17 +4330,16 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
 
     const pinned = async () => {
       await page.goto(`/issues/${seeded.key}/conversation`);
-      const margin = page.getByTestId("margin-sheet");
-      await margin.getByRole("tab", { exact: true, name: "Pinned" }).click();
-      return margin.getByRole("article");
+      await openDetails(page);
+      return pinsList(page).locator("li[data-pin]");
     };
     let cards = await pinned();
+    await expect(cards).toHaveCount(3);
     await expect(
-      page
-        .locator(`[data-turn="handoff:${seeded.second}"]`)
+      pinsList(page)
+        .locator(`li[data-pin="${handoffKey(seeded.second)}"]`)
         .getByRole("button", { exact: true, name: "Unpin" })
     ).toBeVisible();
-    await expect(cards).toHaveCount(2);
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
     ).toHaveCount(1);
@@ -4410,7 +4351,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
     await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
     cards = await pinned();
-    await expect(cards).toHaveCount(1);
+    await expect(cards).toHaveCount(2);
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
     ).toHaveCount(0);

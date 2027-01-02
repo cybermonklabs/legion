@@ -85,7 +85,7 @@ test.skip("on the new page the end of the tree on screen for a second marks the 
   const traffic = watchApiRequests(page);
   const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
   const emptyWrites = watchWrites(page, "PUT", `/api/v1/me/issues/${empty}/state`);
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const last = page.locator("[data-tree-blank]");
   await expect(last).toHaveCount(1);
   await expect(last, "the tree opens above its end").not.toBeInViewport();
@@ -100,7 +100,7 @@ test.skip("on the new page the end of the tree on screen for a second marks the 
   expect(writes, "the mark is written once").toHaveLength(1);
 
   const unread = await readThrough(empty);
-  await page.goto(`/issues/${empty}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${empty}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toBeVisible();
   await spendTwoDwells(page, traffic);
   expect(emptyWrites, "an empty tree wrote the mark").toEqual([]);

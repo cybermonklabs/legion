@@ -4,8 +4,8 @@ import { act } from "@testing-library/react";
 
 export function titleWrittenElsewhere(queryClient: QueryClient, title: string): void {
   act(() => {
-    queryClient.setQueryData<IssueDetails>(
-      ["issue", "CORE-1"],
+    queryClient.setQueriesData<IssueDetails>(
+      { queryKey: ["issue", "CORE-1"] },
       (current) => current && { ...current, title }
     );
   });

@@ -39,7 +39,7 @@ test("a refused coverage read of the written Spec offers Retry, which asks once 
     }
   );
 
-  await page.goto(`/issues/${issue.key}/spec?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${issue.key}/spec?conversation=tree`);
   const panel = page.locator("#issue-spec-panel");
   const line = panel.getByText("Could not load the requirement coverage.", { exact: true });
   await expect(line, "the refused coverage read is not said on the Spec tab").toBeVisible();

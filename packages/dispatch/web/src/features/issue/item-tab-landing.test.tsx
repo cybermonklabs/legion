@@ -11,7 +11,7 @@ import type { ConversationPage } from "./conversation-switch";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import type { ItemLanding } from "./useItemLanding";
 
-const TREE: Pick<ConversationPage, "threads" | "tree"> = { threads: true, tree: true };
+const TREE: Pick<ConversationPage, "tree"> = { tree: true };
 const OUTSIDE = "a-ask-nowhere";
 
 const ask = (id: string): IssueRoute => ({ id, key: KEY, kind: "ask" });
@@ -77,12 +77,9 @@ test("an item of a document that the tree holds opens at its row, and in the doc
 test("a page without the tree reads no tree and opens the thread", () => {
   const get = spyOn(api, "get");
   try {
-    expect(
-      landAt(ask(IDS.q1), { held: false, page: { threads: true, tree: false } }).result.current
-    ).toEqual(thread(IDS.q1));
-    expect(
-      landAt(ask(IDS.q1), { held: false, page: { threads: false, tree: false } }).result.current
-    ).toBeUndefined();
+    expect(landAt(ask(IDS.q1), { held: false, page: { tree: false } }).result.current).toEqual(
+      thread(IDS.q1)
+    );
     expect(get).not.toHaveBeenCalled();
     expect(
       landAt(ask(IDS.q1), { landing: { id: IDS.q1, kind: "redirect", owner: "CORE-2", to: "/" } })
@@ -94,22 +91,13 @@ test("a page without the tree reads no tree and opens the thread", () => {
   }
 });
 
-test("while the page cannot tell if it draws the tree, the item waits also where Threads is asked for", () => {
-  const page = { threads: true, tree: undefined };
+test("while the page cannot tell if it draws the tree, the item waits and a handoff opens in Threads", () => {
+  const page = { tree: undefined };
   expect(landAt(ask(IDS.q1), { held: false, page }).result.current).toEqual({ kind: "waits" });
   expect(
     landAt({ handoffId: "h-1", key: KEY, kind: "handoff" }, { held: false, page }).result.current,
     "a handoff stands in Threads alone"
   ).toEqual(thread("h-1"));
-});
-
-test("while the page cannot tell if it has Threads, an item, a thread and a handoff wait, and the Conversation does not", () => {
-  const page = { threads: undefined, tree: undefined };
-  const landed = (route: IssueRoute) => landAt(route, { held: false, page }).result.current;
-  expect(landed(ask(IDS.q1))).toEqual({ kind: "waits" });
-  expect(landed({ key: KEY, kind: "threads", record: IDS.q1 })).toEqual({ kind: "waits" });
-  expect(landed({ handoffId: "h-1", key: KEY, kind: "handoff" })).toEqual({ kind: "waits" });
-  expect(landed({ key: KEY, kind: "conversation" })).toBeUndefined();
 });
 
 test("the tree is read beside the item, the page waits for both, and then opens the row", async () => {

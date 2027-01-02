@@ -29,7 +29,6 @@ import { runDispatch } from "./dispatch-cli";
 import { listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { gotoIssue } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -232,7 +231,6 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await expect(card, "the preview card of the child").toContainText(TITLES.child);
     await expect(card, "the preview card of the child").toContainText(inherited("P0", tree.root));
 
-    await withIssuePage(alice, "alice");
     await gotoIssue(page, `/issues/${tree.child}`);
     const head = page.locator("[data-issue-header]");
     await expect(listTrigger(head, `Priority of ${tree.child}`)).toContainText("P0");

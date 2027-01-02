@@ -5,7 +5,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   heldIn,
@@ -20,6 +19,7 @@ import {
 import { pressHeld } from "../../__tests__/held-press";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import { heldSends } from "../conversation/held-sends";
 import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -51,7 +51,9 @@ function Page(): ReactNode {
   return (
     <>
       <button
-        onClick={() => navigate(buildIssuePath({ key: secondIssue.key, kind: "issue" }))}
+        onClick={() =>
+          navigate(buildIssuePath({ key: secondIssue.key, kind: "artifact", slug: "spec" }))
+        }
         type="button"
       >
         Open second issue
@@ -91,8 +93,8 @@ function drawPage(
     reads.set(key, made);
     return made;
   };
-  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
-    commentThreadPage(await read(key).promise)
+  const listComments = spyOn(api, "listComments").mockImplementation(
+    async (key) => await read(key).promise
   );
   const answers = [...issueAnswers];
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => {
@@ -103,7 +105,9 @@ function drawPage(
   });
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const view = render(
-    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+    <MemoryRouter
+      initialEntries={[buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" })]}
+    >
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <Page />
@@ -132,7 +136,7 @@ function drawPage(
 function threadsUnread(): QueryClient {
   const queryClient = marginClient([]);
   queryClient.removeQueries({ queryKey: ["comments", issue.key] });
-  queryClient.setQueryData(["issue", secondIssue.key], secondIssue);
+  queryClient.setQueryData(issueQuery(secondIssue.key, true).queryKey, secondIssue);
   queryClient.setQueryData(["asks", secondIssue.key], []);
   queryClient.setQueryData(
     ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
@@ -145,7 +149,7 @@ const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
 
 function issueUnread(): QueryClient {
   const queryClient = threadsUnread();
-  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  queryClient.removeQueries({ queryKey: issueQuery(issue.key, true).queryKey });
   queryClient.setQueryDefaults(["issue"], { retryDelay: 0 });
   return queryClient;
 }
@@ -375,7 +379,9 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
   ]);
   try {
     await waitFor(() => expect(page.issueReads()).toBe(1));
-    await act(async () => queryClient.invalidateQueries({ queryKey: ["issue", issue.key] }));
+    await act(async () =>
+      queryClient.invalidateQueries({ queryKey: issueQuery(issue.key, true).queryKey })
+    );
     const sheet = screen.getByTestId("margin-sheet");
     await within(sheet).findByText("Could not load this issue's margin.");
     expect(page.issueReads()).toBe(4);

@@ -31,7 +31,6 @@ import { askControls, inboxPane, inboxRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { gotoIssue, issuePage, issueRead, openDetails } from "./issue-page";
 import { detailsRow, liveUpdateTakesTheParentLink, propertyGroup } from "./issue-page-h";
-import { withIssuePage } from "./issue-page-option";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -707,7 +706,6 @@ test("the person's refused Approve on Dashboard that comes after a live update t
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
       method: "POST",
     });
@@ -746,7 +744,6 @@ test("the person's refused Approve in the Inbox's reading column that comes afte
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
       method: "POST",
     });
@@ -845,7 +842,6 @@ test("Details' kept Approve refused after the reader moved: body keeps the focus
       path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, `/issues/${tree.header.key}`);
     await openDetails(page);
@@ -885,7 +881,6 @@ test("Details' kept Approve refused as the reader stays: Approve takes the focus
       path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, `/issues/${tree.header.key}`);
     await openDetails(page);
@@ -915,7 +910,6 @@ test("Dashboard kept Approve refused after the reader moved: body keeps the focu
     const tree = await seedTree(home);
     const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
@@ -955,7 +949,6 @@ test("Dashboard kept Approve refused as the reader stays: Answer takes the focus
     const tree = await seedTree(home);
     const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
@@ -989,7 +982,6 @@ test("kept answer accepted after the reader left and returned: body keeps focus 
     const tree = await seedTree(home);
     const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
@@ -1040,7 +1032,6 @@ test("kept answer accepted as the reader stays in its form: main takes the focus
     const tree = await seedTree(home);
     const kept = { label: "Answer to", path: `/api/v1/asks/${tree.asks.card}/answer` };
     await page.setViewportSize({ height: 900, width: 1440 });
-    await withIssuePage(page.context(), "alice");
     await page.clock.install();
     await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
     const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });

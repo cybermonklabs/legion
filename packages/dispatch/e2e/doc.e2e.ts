@@ -395,9 +395,9 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/activity$`));
     await expect(dialog).toHaveCount(0);
-    const activity = page.getByRole("tab", { name: "Activity" });
-    await activity.focus();
-    await expect(activity).toBeFocused();
+    const conversation = page.getByRole("tab", { exact: true, name: "Conversation" });
+    await conversation.focus();
+    await expect(conversation).toBeFocused();
     await page.keyboard.press("Escape");
 
     await page.goForward();

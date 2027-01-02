@@ -35,6 +35,7 @@ import {
   setSheet,
 } from "./editor";
 import { nextFrames } from "./frames";
+import { closeDetails, marginShell } from "./issue-page";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
@@ -223,7 +224,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
   }
 });
 
-test("a bar Comment focuses its composer from the margin's rail and from its Pinned tab", async ({
+test("a bar Comment focuses its composer from shut Details and from Details' Pinned tab", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -235,20 +236,20 @@ test("a bar Comment focuses its composer from the margin's rail and from its Pin
     await expect(documentEditor(page)).toContainText(initialMarkdown);
     await expect(connectedDot(page)).toHaveText("connected");
     const form = page.getByRole("form", { name: "Comment composer" });
+    const details = marginShell(page);
 
-    await page.getByRole("button", { name: "Hide margin" }).click();
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    await closeDetails(page);
     await selectEditorText(page, "brown");
     await barAction(page, "Comment");
-    await expect(page.getByTestId("margin-rail")).toHaveCount(0);
+    await expect(details, "the bar Comment left Details shut").toBeVisible();
     await expect(form.getByLabel("Comment")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(form).toHaveCount(0);
 
-    await page.getByRole("tab", { name: "Pinned" }).click();
+    await details.getByRole("tab", { name: "Pinned" }).click();
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
-    await expect(page.getByRole("tab", { name: "Comments" })).toHaveAttribute(
+    await expect(details.getByRole("tab", { name: "Comments" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
@@ -544,12 +545,6 @@ test("anchored and unanchored comments reach Conversation for both viewers", asy
       expect(bobPage.locator(`[data-turn="comment:${anchored.id}"]`)).toContainText(
         "anchored first"
       ),
-      expect(
-        alicePage.getByTestId("margin-sheet").locator(`[data-margin-item="${anchored.id}"]`)
-      ).toContainText("anchored first"),
-      expect(
-        bobPage.getByTestId("margin-sheet").locator(`[data-margin-item="${anchored.id}"]`)
-      ).toContainText("anchored first"),
     ]);
 
     const comment = await createComment(issue.key, { body: "General remark" }, session);
@@ -600,14 +595,16 @@ test("a document mark opens its thread in the margin and stays on the document",
     await expect(card).toContainText("brown");
     await expect(card).toBeInViewport();
     await expect(
-      page.getByTestId("margin-sheet").getByRole("tab", { name: "Comments" })
+      marginShell(page).getByTestId("margin-sheet").getByRole("tab", { name: "Comments" })
     ).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
 
     await page.goto(`/issues/${issue.key}/comments/${comment.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
-    const deepLinked = page.getByTestId("margin-sheet").getByTestId(`margin-comment-${comment.id}`);
+    const deepLinked = marginShell(page)
+      .getByTestId("margin-sheet")
+      .getByTestId(`margin-comment-${comment.id}`);
     await expect(deepLinked).toHaveAttribute("aria-current", "true");
     await expect(deepLinked).toContainText("focus this");
   } finally {
@@ -830,50 +827,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
   }
 });
 
-test("on Dashboard the margin shows the document's answered ask without reading every ask", async ({
-  browser,
-}) => {
-  await createProject({ key: "DASH", name: "Dashboard margin" });
-  const issue = await createIssue({
-    project: "DASH",
-    spec: initialMarkdown,
-    title: "Answered ask on Dashboard",
-  });
-  const ask = await createAsk(
-    issue.key,
-    { anchor: { artifact: "spec", quote: "brown" }, question: "Why brown?" },
-    session
-  );
-  await answerAsk(
-    ask.id,
-    { expected_edited_at: null, selected: [], text: "Because it is precise." },
-    { login: "alice" }
-  );
-  const bob = await asUser(browser, "bob");
-
-  try {
-    const page = await bob.newPage();
-    const traffic = await watchLoad(page);
-    const wholeReads = askGet(issueAskReads(issue.key).whole);
-    await page.goto(`/issues/${issue.key}`);
-    const dashboard = page.getByRole("tab", { exact: true, name: "Dashboard" });
-    await dashboard.click();
-    await expect(dashboard).toHaveAttribute("aria-selected", "true");
-    const margin = page.getByRole("complementary", { name: "Review margin" });
-    const card = marginCard(page, ask.id);
-    await expect(card).toContainText("Why brown?");
-    await expect(card).toContainText("Answered by alice");
-    await expect(card).toContainText("Because it is precise.");
-    await expectNothingLater(page, traffic, async () => {
-      await margin.getByRole("tab", { name: "Comments" }).click();
-      await expect(card).toContainText("Answered by alice");
-    });
-    expect(traffic.requests.filter(wholeReads), "Comments read every ask on Dashboard").toEqual([]);
-  } finally {
-    await bob.close();
-  }
-});
-
 const firstMarginQuestion = "Which detail leads the report?";
 
 const marginQuestions = [
@@ -980,19 +933,17 @@ async function openMarginAskReads(
 }
 
 test.describe("margin ask reads", () => {
-  // SLOW(>=2s): Seed real asks, connect a live document and settle the sheet's automatic focus.
+  // SLOW(>=2s): Seed real asks, connect a live document and settle Details' automatic focus.
   test("a phone composer takes focus without reading every ask @phone-only", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 1024 });
     const { issue } = await seedMarginAskReads();
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    await expect(
-      page.getByRole("button", { name: "Open review panel (2 open asks)" })
-    ).toBeVisible();
+    const details = page.getByRole("dialog", { exact: true, name: "Details" });
+    await expect(details).toBeHidden();
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
     await capture.expectNoWholeRead("automatic phone focus read the issue's asks", async () => {
-      const panel = page.getByRole("dialog", { name: "Review panel" });
-      const form = panel.getByRole("form", { name: "Comment composer" });
+      const form = details.getByRole("form", { name: "Comment composer" });
       await expect(form.locator("blockquote")).toHaveText("fox");
       await expect(form.getByRole("textbox", { name: "Comment" })).toBeFocused();
     });
@@ -1003,7 +954,7 @@ test.describe("margin ask reads", () => {
     await page.setViewportSize({ width: 1440, height: 600 });
     const { issue } = await seedMarginAskReads(true);
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await expect(margin.getByText("Which detail leads the report?", { exact: true })).toBeVisible();
     await expect(
       margin.getByText("When should we review the result?", { exact: true })
@@ -1096,7 +1047,7 @@ test.describe("margin ask reads", () => {
       refusedReads += 1;
     });
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await capture.expectNoWholeRead("Comments fetched the pinned ask", async () => {
       await margin.getByRole("tab", { name: "Comments" }).click();
       await expect(margin.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
@@ -1183,9 +1134,10 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}`);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText(initialMarkdown);
     await setSheet(page, testInfo.project.name, true);
-    const card = needsYouCards(page).getByTestId(`ask-${ask.id}`);
+    const card = marginShell(page).locator(needsYouCards(page)).getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("severity table shape");
     await expect(card.getByLabel("Ask a question back")).toBeVisible();
     await page.screenshot({
@@ -1402,7 +1354,7 @@ for (const { name, press } of [
 
       await press(accept);
       await expect(
-        page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
+        marginShell(page).getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
       ).toHaveAttribute("aria-expanded", "false");
       await expect(
         card.getByRole("alert"),
@@ -1478,7 +1430,7 @@ for (const { decided, name, place } of [
           .and(cardAt(page, "Part A")),
         "the cards stand in the order of the text"
       ).toBeVisible();
-      await page
+      await marginShell(page)
         .getByTestId("margin-sheet")
         .getByRole("button", { name: "Resolved (1)" })
         .press("Enter");

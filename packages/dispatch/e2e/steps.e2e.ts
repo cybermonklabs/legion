@@ -17,7 +17,9 @@ import {
   putStep,
   recordCheckResult,
 } from "./api";
+import { openDetails } from "./issue-page";
 import { recorderActor } from "./issue-page-g";
+import { childrenSection } from "./issue-page-i";
 import { daemonOf, openWholeHistory, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { expectClearPresses } from "./press-areas";
@@ -235,7 +237,6 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(otherEmpty).toBeVisible();
   await expect(other.getByRole("table")).toHaveCount(0);
 
-  await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
   await page.goto(`/issues/${issue.key}/conversation`);
   await openWholeHistory(page);
   const historyAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
@@ -319,13 +320,11 @@ test("a child whose work finished and whose production check has no pass reads u
   );
 
   await page.goto(`/issues/${parent.key}/children`);
-  await expect(page.getByTestId("issue-progress-children")).toHaveText("0/1 child");
-  const childItem = page
-    .getByRole("tabpanel", { name: "Children" })
-    .getByRole("listitem")
-    .filter({ hasText: child.key });
+  await openDetails(page);
+  await expect(page.getByTestId("issue-progress-children")).toHaveText("0 of 1 done");
+  const childItem = childrenSection(page).locator(`li[data-child-row="${child.key}"]`);
   await expect(childItem).toContainText("In progress");
-  await expect(childItem).toContainText("0/1 done");
+  await expect(childItem).toContainText("0 of 1 done");
   await childItem.getByRole("link", { name: `${child.key} · ${child.title}` }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/[a-z]+)?$`));
 
@@ -375,7 +374,6 @@ test("History uses readable conversations for standalone handoffs", async ({ pag
            ('${issue.key}', 'test', 1, '{"summary":"Later recorded handoff"}',
             '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${missing}')`);
 
-  await page.addInitScript(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
   await page.goto(`/issues/${issue.key}/conversation`);
   await openWholeHistory(page);
   const lost = page.locator(`[data-handoff-step-session="${missing}"]`);
@@ -935,15 +933,11 @@ for (const [width, height] of [
     try {
       const page = await context.newPage();
       for (const [path, words] of [
-        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
-        [
-          `/issues/${issue.key}/plan?issue_page=new`,
-          ["Steps and runs", "Steps and runs", "Steps and runs"],
-        ],
+        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Steps and runs"]],
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
-        if (path.endsWith("=new")) {
+        if (path.endsWith("/plan")) {
           await page.getByRole("button", { exact: true, name: PLAN_WORDS.tasks }).tap();
         }
         const folds = page.getByTestId("main-content").getByRole("button", {

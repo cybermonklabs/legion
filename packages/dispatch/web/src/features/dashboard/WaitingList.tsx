@@ -18,7 +18,6 @@ import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
-  type CardPalette,
   DecisionCard,
   type DecisionCardProps,
   type DecisionText,
@@ -49,24 +48,10 @@ import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 
-export type DashboardPage = "today" | "new";
-
-const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
-
 export const WAITING_STEP = 5;
 
-function AskItem({
-  ask,
-  issueKey,
-  page,
-}: {
-  ask: IssueAskRow;
-  issueKey: string;
-  page: DashboardPage;
-}): ReactNode {
+function AskItem({ ask, issueKey }: { ask: IssueAskRow; issueKey: string }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
-  const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
-  if (page === "today") return body;
   const focus = () =>
     setFocusedNode({
       author: ask.author,
@@ -88,7 +73,7 @@ function AskItem({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: this observes focus bubbling from the ask body's own controls to publish the page's focused node for Details; the wrapper itself is not interactive.
     <div onBlur={release} onFocus={focus}>
-      {body}
+      <DashboardAskBody ask={ask} />
     </div>
   );
 }
@@ -130,12 +115,10 @@ function DecisionItem({
   decision,
   issue,
   names,
-  palette,
 }: {
   decision: DecisionEntry;
   issue: IssueDetails;
   names: DashboardNames;
-  palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
   const source = decisionTextSource(decision, documentId, issue.key);
@@ -152,7 +135,7 @@ function DecisionItem({
     decision: shown,
     heading: name,
     marks: textMarks,
-    palette,
+    palette: "page",
     paths: cardPaths(issue.key, primarySpec(issue)),
     renderText: (text) => (
       <WaitingDecisionText
@@ -196,36 +179,26 @@ function ItemBody({
   issue,
   item,
   names,
-  page,
   viewer,
 }: {
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
-  page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
+      return <AskItem ask={item.ask} issueKey={issue.key} />;
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
-      return (
-        <DecisionItem
-          decision={item.decision}
-          issue={issue}
-          names={names}
-          palette={PALETTES[page]}
-        />
-      );
+      return <DecisionItem decision={item.decision} issue={issue} names={names} />;
     case "thread":
       return (
         <ThreadItem
           closed={issue.closed_at !== null}
           issueKey={issue.key}
-          palette={PALETTES[page]}
           row={item.row}
           viewer={viewer}
         />
@@ -250,7 +223,6 @@ export function WaitingList({
   items,
   names,
   onMore,
-  page,
   viewer,
 }: {
   active?: boolean;
@@ -259,7 +231,6 @@ export function WaitingList({
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
   onMore: () => void;
-  page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {
   const [editing, setEditing] = useState<EditedReply>();
@@ -401,7 +372,7 @@ export function WaitingList({
                       }
                 }
               >
-                <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
+                <ItemBody issue={issue} item={item} names={names} viewer={viewer} />
               </DashboardReplyFocus.Provider>
             </li>
           ))}

@@ -205,25 +205,3 @@ test("a handoff written while the Conversation is open arrives without a reload"
     await alice.close();
   }
 });
-
-test("the Activity list has one line per recorded handoff version", async ({ browser }) => {
-  const key = await seedHandoffs();
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${key}/activity`);
-    await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-    await expect(rows.filter({ hasText: "recorded the implement handoff" })).toHaveCount(2);
-    for (const version of [1, 2]) {
-      const line = `recorded the implement handoff, version ${version}`;
-      await expect(rows.filter({ hasText: line })).toHaveCount(1);
-    }
-  } finally {
-    await alice.close();
-  }
-});

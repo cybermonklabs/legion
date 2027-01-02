@@ -4,8 +4,11 @@
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect } from "@playwright/test";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject } from "./api";
-import { openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { insertExternalLink } from "./seed";
 import { stubbed } from "./stub/stub-test";
 
@@ -19,13 +22,15 @@ const test = stubbed(async () => {
 });
 
 test("an unsafe stored external link is rendered as inert text", async ({ page, scene }) => {
-  await page.goto(`/issues/${scene.issue}`);
-  await openIssueDetails(page);
+  await gotoIssue(page, `/issues/${scene.issue}`);
+  await openDetails(page);
 
-  const unsafeLink = page.getByText(unsafeUrl);
-  await expect(unsafeLink).toHaveAttribute(
-    "title",
-    `Unsafe external link, not opened: ${unsafeUrl}`
-  );
+  const links = detailsRow(page, PROPERTY_LABELS.external_links);
+  const unsafeLink = links.getByText(unsafeUrl, { exact: true });
+  await expect(unsafeLink).toBeVisible();
   await expect(unsafeLink).not.toHaveAttribute("href");
+  await expect(
+    links.getByText(`(${CONTROL_LABELS.external_link_unsafe})`, { exact: true })
+  ).toBeVisible();
+  await expect(links.getByRole("link"), "Details links the unsafe address").toHaveCount(0);
 });

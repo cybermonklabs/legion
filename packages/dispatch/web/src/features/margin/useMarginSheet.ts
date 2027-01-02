@@ -290,7 +290,6 @@ export function useMarginSheet(
     // kept for one release: compat-objects
     issue: decisionDocuments,
     issueClosed: issue.data?.closed,
-    newPage: true,
     pathname,
   });
   const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);

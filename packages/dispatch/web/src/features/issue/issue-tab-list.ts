@@ -24,12 +24,9 @@ const TABS: readonly TabDefinition<IssueTab>[] = [
   { counted: true, id: "plan", label: "Plan" },
   { counted: true, id: "threads", label: "Threads" },
   { counted: true, id: "artifacts", label: "Artifacts" },
-  { id: "children", label: "Children" },
-  { id: "activity", label: "Activity" },
-  { id: "collaborators", label: "Collaborators" },
 ];
 
-export function issueTabs(counts: TabCounts = {}): readonly TabDefinition<IssueTab>[] {
+export function issueTabs(counts: TabCounts): readonly TabDefinition<IssueTab>[] {
   return TABS.map((tab) => {
     const count = counts[tab.id] ?? 0;
     return count === 0 ? tab : { ...tab, count };
@@ -38,12 +35,9 @@ export function issueTabs(counts: TabCounts = {}): readonly TabDefinition<IssueT
 
 export function useIssueTabs(
   { issue }: Pick<IssueTabRowProps, "issue">,
-  views?: TabCounts
+  views: TabCounts
 ): readonly TabDefinition<IssueTab>[] {
-  const threads = useThreadsWaiting(issue.key, true);
+  const threads = useThreadsWaiting(issue.key);
   const artifacts = issue.artifact_count ?? issue.artifacts?.length;
-  return useMemo(
-    () => issueTabs({ ...views, artifacts, threads }),
-    [artifacts, threads, views]
-  );
+  return useMemo(() => issueTabs({ ...views, artifacts, threads }), [artifacts, threads, views]);
 }

@@ -28,7 +28,7 @@ import {
   seededHistoryEntry,
   whollyInHistoryView,
 } from "./issue-page-m";
-import { withDetailsShut, withIssuePage } from "./issue-page-option";
+import { withDetailsShut } from "./issue-page-option";
 import { setCreatedAt, setEventCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -128,7 +128,6 @@ test("t v and t o open Details at the history and at the collaborators from the 
 }) => {
   test.setTimeout(120_000);
   const seeded = await seedAgentsThread();
-  await withIssuePage(context, "alice");
   await withDetailsShut(context, "alice");
   await page.setViewportSize(DESKTOP);
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -368,11 +367,9 @@ async function seedCachedCollaborators(): Promise<{
 
 // SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
 test("a cached Collaborators address followed back through a link in the other issue's tree keeps its own focus and position @webkit", async ({
-  context,
   page,
 }) => {
   const seeded = await seedCachedCollaborators();
-  await withIssuePage(context, "alice");
   await page.setViewportSize(DESKTOP);
   await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
   const collaborators = collaboratorsControl(page);

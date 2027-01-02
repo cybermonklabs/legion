@@ -44,7 +44,7 @@ function drawnRows(page: Page): Promise<string[]> {
 }
 
 async function openTree(page: Page, key: string, last: string): Promise<void> {
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(rowOf(page, last), "the tree does not draw its last row").toBeAttached();
   await expect
     .poll(

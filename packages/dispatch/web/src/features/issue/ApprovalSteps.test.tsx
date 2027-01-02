@@ -1,9 +1,19 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import type { ArtifactApprovalWithTrees, ArtifactWithTrees } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { signedInClient } from "../../__tests__/reloaded-write";
+import { answerRoute } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
+import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ApprovalSteps } from "./ApprovalSteps";
 import type { StepEntry } from "./gated-steps";
 
@@ -246,5 +256,71 @@ test("a changes-requested step's reason is drawn from the tree the issue read se
     }
   } finally {
     parses.restore();
+  }
+});
+
+test("Approve in the steps, landed past the write deadline, hands the focus on when its read takes Approve away", async () => {
+  jest.useFakeTimers();
+  const client = signedInClient();
+  let state: "approved" | "awaiting" = "awaiting";
+  const reread = Promise.withResolvers<void>();
+  const review = Promise.withResolvers<unknown>();
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/versions/*/reviews").mockImplementation(
+    () => review.promise
+  );
+  function Steps() {
+    const { data } = useQuery({
+      queryFn: async () => {
+        if (state === "approved") await reread.promise;
+        return [specEntry({ latest_version: 1, state })];
+      },
+      queryKey: ["issue", "CORE-1"],
+    });
+    return (
+      <main>
+        <button type="button">Back</button>
+        {data === undefined ? null : <ApprovalSteps entries={data} primaryArtifactId={SPEC_ID} />}
+      </main>
+    );
+  }
+  const view = render(<Steps />, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>{children}</MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    ),
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const approve = screen.getByRole("button", { name: "Approve" });
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    expect(reviews).toHaveBeenCalled();
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    state = "approved";
+    await act(async () => review.resolve({ id: "review-1", state: "approved" }));
+    await tick(2_000);
+    await act(async () => reread.resolve());
+    await tick(100);
+    expect(approve).not.toBeInTheDocument();
+    expect(
+      document.activeElement === screen.queryByRole("button", { name: "Request changes" }),
+      `Focus was ${document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent || document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    await act(async () => {
+      review.resolve({});
+      reread.resolve();
+    });
+    realClock();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
   }
 });

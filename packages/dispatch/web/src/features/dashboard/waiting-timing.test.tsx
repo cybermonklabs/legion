@@ -143,15 +143,14 @@ function serve(store: Store): void {
   );
 }
 
-function HeaderCount({ trees }: { trees: boolean }): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY, { trees }).items.length}</output>;
+function HeaderCount(): ReactNode {
+  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
 }
 
 const mismatches: string[] = [];
 
-function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
-  const trees = page === "new";
-  const { items } = useWaitingItems(KEY, { trees });
+function Harness({ store }: { store: Store }): ReactNode {
+  const { items } = useWaitingItems(KEY);
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -171,14 +170,13 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   }
   return (
     <PublishedReferenceNames published={names.published}>
-      <HeaderCount trees={trees} />
+      <HeaderCount />
       <WaitingList
         drawn={drawn}
         issue={store.issue}
         items={items}
         names={names}
         onMore={() => setDrawn((count) => count + WAITING_STEP)}
-        page={page}
         viewer={READER}
       />
     </PublishedReferenceNames>
@@ -187,7 +185,6 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
 
 function draw(
   store: Store,
-  page: "new" | "today" = "new",
   client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
@@ -201,13 +198,9 @@ function draw(
       <AppProviders client={client}>
         <main>
           <button type="button">Dashboard control</button>
-          {page === "new" ? (
-            <NoTooltips>
-              <Harness page={page} store={store} />
-            </NoTooltips>
-          ) : (
-            <Harness page={page} store={store} />
-          )}
+          <NoTooltips>
+            <Harness store={store} />
+          </NoTooltips>
         </main>
       </AppProviders>
     </MemoryRouter>
@@ -362,7 +355,7 @@ test("Send hands the focus on once its write lands", async () => {
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const read = Promise.withResolvers<MyRepliesResponse>();
   const save = Promise.withResolvers<void>();
-  const { view } = draw(store, "today");
+  const { view } = draw(store);
   spies.push(
     spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "createComment").mockImplementation(async (_key, input) => {
@@ -411,7 +404,6 @@ test.each([
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const { client, view } = draw(
     store,
-    "today",
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
@@ -478,7 +470,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const read = Promise.withResolvers<MyRepliesResponse>();
   const save = Promise.withResolvers<void>();
-  const { view } = draw(store, "today");
+  const { view } = draw(store);
   spies.push(
     spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "createComment").mockImplementation(async (_key, input) => {
@@ -528,7 +520,6 @@ test("Hand this question to hands the focus on when an earlier read of the asks 
   const ask = store.asks[0] as IssueAskRow;
   const { client, view } = draw(
     store,
-    "today",
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
@@ -574,7 +565,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
   const ask = store.asks[0] as IssueAskRow;
   const read = Promise.withResolvers<IssueAskRow[]>();
   const save = Promise.withResolvers<void>();
-  const { view } = draw(store, "today");
+  const { view } = draw(store);
   const handOn = answerAskHandOns().mockImplementation(async () => {
     await save.promise;
     return undefined as never;
@@ -612,7 +603,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
 });
 
 test.each(["Approve v3", "Request changes"] as const)(
-  "%s hands the focus on once its write lands",
+  "%s keeps the focus on the pressed control until the issue's read after its write lands, then hands it on",
   async (name) => {
     const user = userEvent.setup();
     const store = questions(0);
@@ -624,7 +615,7 @@ test.each(["Approve v3", "Request changes"] as const)(
     store.issue = { ...store.issue, artifacts: [{ ...stale, approval }] };
     const read = Promise.withResolvers<IssueDetails>();
     const review = Promise.withResolvers<void>();
-    const { view } = draw(store, "today");
+    const { view } = draw(store);
     const create = answerArtifactReviews().mockImplementation(async () => {
       await review.promise;
       return {} as never;
@@ -649,7 +640,10 @@ test.each(["Approve v3", "Request changes"] as const)(
       await act(async () => review.resolve());
       await waitFor(() => expect(reread).toHaveBeenCalled());
       await afterFrameAndTasks();
-      expect(opener).toHaveFocus();
+      expect(button).toHaveFocus();
+      if (name === "Request changes") {
+        expect(screen.getByRole("dialog", { name })).toBeTruthy();
+      }
       const state = name === "Approve v3" ? "approved" : "changes_requested";
       const notifications = holdNotifications();
       try {
@@ -664,6 +658,7 @@ test.each(["Approve v3", "Request changes"] as const)(
       }
       await expectCount(0);
       await afterFrameAndTasks();
+      expect(screen.queryByRole("dialog", { name })).toBe(null);
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: "Dashboard control" })
       );

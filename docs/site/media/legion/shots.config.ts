@@ -88,7 +88,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "admitted",
-      alt: "The issue after admission: status In progress, claimed by the issue's architect, with the claim on its Activity tab.",
+      alt: "The issue after admission: status In progress, claimed by the issue's architect, with the claim in the history in its Details.",
       route: activity,
       viewport: "desktop",
       theme: "light",
@@ -147,7 +147,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "status-events",
-      alt: "The issue after the architect accepted it: In progress in its header, and its Activity tab newest first: the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
+      alt: "The issue after the architect accepted it: In progress in its header, and the history in its Details newest first: the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
       route: activity,
       viewport: "desktop",
       theme: "light",

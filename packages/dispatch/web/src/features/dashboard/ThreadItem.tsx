@@ -20,7 +20,6 @@ import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import type { AskPalette } from "../ask-body/ask-text";
 import { agentThreadOf, type ReplyTarget } from "../conversation/composer-model";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -121,14 +120,12 @@ export function replySendKey(threadId: string): readonly unknown[] {
 function ReplyThread({
   closed,
   issueKey,
-  palette,
   replies,
   root,
   thread,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   replies: readonly CommentWithTrees[];
   root: CommentWithTrees;
   thread: ReplyTarget["thread"];
@@ -189,7 +186,7 @@ function ReplyThread({
               ]);
             }}
             owner={{ issueKey, kind: "issue" }}
-            palette={palette}
+            palette="page"
             replyParent={root}
             replyTo={{
               actor: root.author,
@@ -211,13 +208,11 @@ function ReplyThread({
 function CommentThread({
   closed,
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -227,7 +222,6 @@ function CommentThread({
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
-      palette={palette}
       replies={unreadEntries(row, read.replies ?? [], viewer)}
       root={read.comment}
       thread={agentThreadOf(read.comment, [read.comment, ...(read.replies ?? [])])}
@@ -237,12 +231,10 @@ function CommentThread({
 
 function AskThreadItem({
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -268,11 +260,7 @@ function AskThreadItem({
   const replies = unreadEntries(row, read.replies ?? [], viewer);
   return (
     <ReplyRowBody>
-      <DashboardAskBody
-        ask={ask}
-        palette={palette}
-        quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-      />
+      <DashboardAskBody ask={ask} quote={{ answer: answerQuoteKey, record: recordQuoteRef }} />
       {replies.length === 0 ? null : (
         <QuotableText
           onQuote={
@@ -318,32 +306,22 @@ function AskThreadItem({
 export function ThreadItem({
   closed,
   issueKey,
-  palette = "main",
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette?: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
   let thread: ReactNode;
   switch (row.kind) {
     case "ask":
-      thread = <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      thread = <AskThreadItem issueKey={issueKey} row={row} viewer={viewer} />;
       break;
     case "comment":
     case "message":
-      thread = (
-        <CommentThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
+      thread = <CommentThread closed={closed} issueKey={issueKey} row={row} viewer={viewer} />;
       break;
     default:
       return null;

@@ -100,7 +100,7 @@ function ReviewRows({
   issue: IssueDetails;
   specVersion: number | undefined;
 }): ReactNode {
-  const waiting = useWaitingItems(issue.key, { trees: true }).items;
+  const waiting = useWaitingItems(issue.key).items;
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );

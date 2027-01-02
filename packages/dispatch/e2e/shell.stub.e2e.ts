@@ -23,6 +23,7 @@ import {
   createAsk,
   createIssue,
   createProject,
+  createProjectDocument,
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
@@ -70,7 +71,10 @@ const abortsUnanswered = knownMisses(
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const unreachable = await createIssue({ project: "CORE", title: "Unreachable page" });
-  const withMargin = await createIssue({ project: "CORE", title: "Has a margin" });
+  const marginDocument = await createProjectDocument("CORE", {
+    content: "A document with a margin.\n",
+    name: "Has a margin",
+  });
   const markdown = await createIssue({
     project: "CORE",
     spec: "# The first heading\n\nThe spec's first paragraph.",
@@ -97,10 +101,10 @@ const test = stubbed(async () => {
   return {
     lastProject: "P16",
     markdown: markdown.key,
+    marginDocument: marginDocument.artifact.slug,
     person: "alice",
     project: "CORE",
     unreachable: unreachable.key,
-    withMargin: withMargin.key,
   };
 });
 
@@ -422,7 +426,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   });
 
   await test.step("a route with no margin reserves no gutter for a margin rail", async () => {
-    await page.goto(`/issues/${scene.withMargin}`);
+    await page.goto(`/projects/${scene.project}/documents/${scene.marginDocument}`);
     await page.getByRole("button", { name: "Hide margin" }).click();
     await expect.soft(page.getByTestId("margin-rail")).toBeVisible();
     const main = page.getByTestId("main-content");

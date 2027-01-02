@@ -43,7 +43,6 @@ import {
 } from "./foot-sweep.seeds";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
-import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
@@ -371,7 +370,6 @@ test("both floats leave the foot of the new issue page's frame clear on a phone 
   const { refused, reviewed } = await blockState(marginSeed);
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await sweepSurface(page, refused, {
       name: "issue-frame",

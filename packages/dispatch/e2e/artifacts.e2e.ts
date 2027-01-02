@@ -32,7 +32,9 @@ import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } fr
 import { versionPath } from "./file-kinds";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
+import { closeDetails, detailsControl, marginShell } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
+import { historyEntries } from "./issue-page-m";
 import { openView, viewPanel, viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -40,7 +42,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp, pasteFile } from "./sends";
-import { expandedState, settledValue } from "./settled";
+import { settledValue } from "./settled";
 import {
   expect,
   type Locator,
@@ -67,17 +69,8 @@ async function notesFile(testInfo: TestInfo): Promise<string> {
   return path;
 }
 
-function reviewPanelToggle(page: Page): Locator {
-  return page.getByRole("button", { name: /review panel/i });
-}
-
-async function shutReviewPanel(page: Page): Promise<void> {
-  const toggle = reviewPanelToggle(page);
-  if ((await expandedState("the review panel", toggle)) === "open") await toggle.click();
-}
-
 async function openArtifacts(page: Page, isPhone: boolean) {
-  if (isPhone) await shutReviewPanel(page);
+  if (isPhone) await closeDetails(page);
   await page.getByRole("tab", { name: "Artifacts" }).click();
 }
 
@@ -266,15 +259,15 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await page.getByRole("button", { name: "Close navigation" }).click();
     await navigateInApp(page, `/issues/${issue.key}`);
-    const openMargin = reviewPanelToggle(page);
-    await shutReviewPanel(page);
+    const opener = detailsControl(page);
+    await closeDetails(page);
     await expectFieldRow(openNavigation);
-    const marginBox = await openMargin.boundingBox();
-    expect(marginBox?.width).toBeGreaterThanOrEqual(44);
-    expect(marginBox?.height).toBeGreaterThanOrEqual(44);
-    await openMargin.click();
-    await expect(page.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
-    await page.screenshot({ path: testInfo.outputPath("iphone-margin-sheet.png"), fullPage: true });
+    const openerBox = await opener.boundingBox();
+    expect(openerBox?.width).toBeGreaterThanOrEqual(44);
+    expect(openerBox?.height).toBeGreaterThanOrEqual(44);
+    await opener.click();
+    await expect(marginShell(page)).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("iphone-details.png"), fullPage: true });
     await assertPageFits(page);
   }
 });
@@ -769,8 +762,8 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
-  // SLOW(>=2s): a real upload the live feed counts into the tab, and a keyboard tour of the tabs
-  test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
+  // SLOW(>=2s): a real upload the live feed counts into the tab, and its history lines read live
+  test("an uploaded document is linked from the history and counted on its own tab", async ({
     page,
   }, testInfo) => {
     await createProject({ key: "OPS", name: "Ops" });
@@ -785,67 +778,16 @@ test.describe("with touch on, as on a phone", () => {
     });
 
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
-    const tablist = page.getByRole("tablist", { name: "Issue detail" });
-    const tabs = tablist.getByRole("tab");
     await expect(viewTab(page, "Plan")).toBeVisible();
-    await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-    const tabNames = await tabs.allTextContents();
-    const wholeInTablist = (tab: Locator) =>
-      expect
-        .poll(async () => {
-          const [listBox, box, scrolls] = await Promise.all([
-            tablist.boundingBox(),
-            tab.boundingBox(),
-            tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
-          ]);
-          const listLeft = listBox?.x ?? 0;
-          const listRight = listLeft + (listBox?.width ?? 0);
-          const left = box?.x ?? Number.NEGATIVE_INFINITY;
-          const right = left + (box?.width ?? 0);
-          return (
-            !scrolls &&
-            left >= listLeft - 0.5 &&
-            right <= listRight + 0.5 &&
-            (box?.height ?? Number.POSITIVE_INFINITY) <= 48
-          );
-        })
-        .toBe(true);
-    const viewport = page.viewportSize();
-    await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-    await expect(tabs).toHaveText(tabNames);
-    const tops = await tabs.evaluateAll((nodes) =>
-      nodes.map((node) => Math.round(node.getBoundingClientRect().top))
-    );
-    expect(new Set(tops).size).toBeGreaterThan(1);
-    const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
-    await expect(conversationTab).toHaveAttribute("aria-selected", "true");
-    await wholeInTablist(conversationTab);
-    await tabs.first().focus();
-    for (const tab of (await tabs.all()).slice(1)) {
-      await page.keyboard.press("ArrowRight");
-      await expect(tab).toBeFocused();
-      await wholeInTablist(tab);
-      expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-    }
-    await page.keyboard.press("Home");
-    const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
-    await expect(dashboardTab).toBeFocused();
-    await wholeInTablist(dashboardTab);
-    expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-    await page.keyboard.press("End");
-    await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
-    await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
-    await page.getByRole("button", { name: "Hide margin" }).click();
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
-    const activityTab = page.getByRole("tab", { name: "Activity" });
-    await activityTab.click();
-    await expect(activityTab).toHaveAttribute("aria-selected", "true");
-    await page.getByRole("button", { name: "Show margin" }).click();
-    for (const tab of await tabs.all()) {
-      await wholeInTablist(tab);
-    }
+    await expect(
+      page
+        .getByRole("tablist", { name: "Issue detail" })
+        .getByRole("tab", { exact: true, name: "Steps" })
+    ).toHaveCount(0);
+    await pressChord(page, "t", "v");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/activity$`));
 
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const rows = historyEntries(page);
     const added = rows.filter({ hasText: `added ${name}` });
     await expect(added).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath("activity-added-artifact.png") });
@@ -867,7 +809,6 @@ test.describe("with touch on, as on a phone", () => {
     await expect(
       page.getByRole("list", { name: "Conversation turns" }).getByText(`added ${name}`)
     ).toHaveCount(0);
-    await page.getByRole("tab", { name: "Activity" }).click();
 
     await added.getByRole("link", { name }).click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
@@ -882,7 +823,6 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await createProject({ key: "WIDE", name: "Window narrowing" });
   const issue = await createIssue({ project: "WIDE", title: "An action the window moves" });
   await page.addInitScript(() => {
-    localStorage.setItem("dispatch.issue.page:alice", "tabs");
     localStorage.setItem("dispatch.shell.sidebar:alice", "shown");
     localStorage.setItem("dispatch.shell.margin:alice", "shown");
     localStorage.setItem("dispatch.shell.margin-width:alice", "384");
@@ -916,7 +856,6 @@ test("a window the reader widens takes More away and hands its focus, or the one
   await createProject({ key: "WIDER", name: "Window widening" });
   const issue = await createIssue({ project: "WIDER", title: "A menu the window empties" });
   await page.addInitScript(() => {
-    localStorage.setItem("dispatch.issue.page:alice", "tabs");
     localStorage.setItem("dispatch.shell.sidebar:alice", "shown");
     localStorage.setItem("dispatch.shell.margin:alice", "shown");
     localStorage.setItem("dispatch.shell.margin-width:alice", "384");

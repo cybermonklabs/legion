@@ -6,7 +6,7 @@
       "ref": "/issues/ACME-1/messages/b1658546-ca10-43dc-85f8-3b73bd0ff574",
       "issue": {
         "key": "ACME-1",
-        "title": "Dashboard on today's issue page"
+        "title": "Dashboard on the issue page"
       },
       "project": "ACME",
       "subject": "Planning started.",
@@ -52,7 +52,7 @@
       "ref": "/issues/ACME-1/messages/ee53d1a3-8aba-482c-b588-fb8dd705cadd",
       "issue": {
         "key": "ACME-1",
-        "title": "Dashboard on today's issue page"
+        "title": "Dashboard on the issue page"
       },
       "project": "ACME",
       "subject": "The tiles read the results and the coverage.",
@@ -101,7 +101,7 @@
       "ref": "/issues/ACME-1/comments/ed0a67b3-a35e-43cc-b2e5-702c95e29441",
       "issue": {
         "key": "ACME-1",
-        "title": "Dashboard on today's issue page"
+        "title": "Dashboard on the issue page"
       },
       "project": "ACME",
       "subject": "Does the count drop as soon as I act?",

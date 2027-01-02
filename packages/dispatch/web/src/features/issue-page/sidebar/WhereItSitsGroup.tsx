@@ -10,7 +10,7 @@ import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
-import { RowFailureReport } from "../../issue/HeaderDetails";
+import { RowFailureReport } from "../../issue/details-refusal";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { buildDispatchReference } from "../../refs/routes";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";

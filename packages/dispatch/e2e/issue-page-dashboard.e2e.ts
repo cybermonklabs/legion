@@ -105,7 +105,6 @@ import { focusThePage } from "./issue-page-g";
 import { childrenSection, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { SHOW_NEXT_NAME, threadsPath } from "./issue-page-threads";
 import { expectOpenTab, viewPanel } from "./issue-views";
@@ -563,7 +562,6 @@ test("a thread item's link opens the thread", async ({ browser }) => {
     timezoneId: "America/New_York",
   });
   try {
-    await withIssuePage(context, READER);
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     for (const id of [seed.threads.message, seed.threads.comment]) {
@@ -1381,7 +1379,6 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
   });
-  await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     const view = issuePage(page);
@@ -1554,45 +1551,6 @@ test("pressing a counted phase opens its newest handoff in Details @phone", asyn
   });
 });
 
-// SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
-test("with the setting off, a press from ?issue_page=new keeps the new page", async ({
-  browser,
-}) => {
-  const { key, rounds } = await seededRounds();
-  const context = await asUser(browser, READER);
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const reads = await watchLoad(page);
-    await gotoIssue(page, `${presetPath(key, "dashboard")}?issue_page=new`);
-    const view = issuePage(page).locator("[data-dashboard]");
-    const track = await trackBeforePress(view, reads, key, rounds, "?issue_page=new");
-
-    const implementing = newestOf(rounds, "Implementing");
-    const address = buildIssuePath({ handoffId: implementing, key, kind: "handoff" });
-    await phaseLink(track, "Implementing").click();
-    await expect(page, "the press from ?issue_page=new does not keep ?issue_page=new").toHaveURL(
-      new RegExp(`${literal(`${address}?issue_page=new`)}$`)
-    );
-    await expectHandoffLanded(
-      page,
-      `handoff:${implementing}`,
-      implementing,
-      "the press from ?issue_page=new"
-    );
-    await expect(
-      issuePage(page),
-      "the press from ?issue_page=new opened today's page, with no [data-issue-page] root"
-    ).toHaveCount(1);
-    await expect(
-      page.locator("header[data-issue-header]"),
-      "the press from ?issue_page=new opened today's page, with no head of the new page"
-    ).toHaveCount(1);
-  } finally {
-    await context.close();
-  }
-});
-
 // SLOW(>=2s): six handoffs written, a sign-in, and one load of Dashboard.
 test("a phase link takes the application's control floor and no floor of its own @phone", async ({
   browser,
@@ -1603,7 +1561,6 @@ test("a phase link takes the application's control floor and no floor of its own
   const at = `at ${viewport.width} px`;
   const context = await asUser(browser, READER, { hasTouch: touch });
   try {
-    await withIssuePage(context, READER);
     const page = await context.newPage();
     await page.setViewportSize(viewport);
     await gotoIssue(page, presetPath(key, "dashboard"));

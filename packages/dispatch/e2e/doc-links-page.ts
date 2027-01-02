@@ -3,8 +3,9 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { EDITOR_SELECTOR } from "../web/src/features/doc/editor-attributes";
 import type { ConversationPosts } from "./doc-links-seed";
 import { connectedDot, documentEditor } from "./editor";
+import { detailsControl } from "./issue-page";
 import { conversationTurn } from "./reference-surfaces";
-import { settledState } from "./settled";
+import { expandedState, settledState } from "./settled";
 
 export interface Drawn {
   readonly text: string;
@@ -281,10 +282,7 @@ export async function openConversation(page: Page, posts: ConversationPosts): Pr
 }
 
 export function marginState(page: Page): Promise<"open" | "shut"> {
-  return settledState("the review margin", [
-    ["open", page.getByRole("button", { exact: true, name: "Hide margin" })],
-    ["shut", page.getByRole("button", { exact: true, name: "Show margin" })],
-  ]);
+  return expandedState("Details", detailsControl(page));
 }
 
 export interface MarginCard {

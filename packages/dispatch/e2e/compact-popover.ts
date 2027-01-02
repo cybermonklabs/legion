@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
-import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer } from "./issue-page-option";
 
 const LONG_LABEL = "release-blocker-for-the-quarterly-review";
 
@@ -221,7 +221,6 @@ async function pressesWithFinger(page: Page, scene: PopoverScene): Promise<void>
 }
 
 async function openPageLabelPicker(page: Page, issue: string): Promise<string> {
-  await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${issue}/conversation`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(1);
   await expect(page.getByTestId("issue-body")).toBeVisible();

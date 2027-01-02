@@ -17,6 +17,7 @@ import {
 import { askBack } from "./ask-card";
 import { conversationFilter, marginCard, openMarginCard, openSpec, threadCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
+import { marginShell } from "./issue-page";
 import { openView } from "./issue-views";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expandedState } from "./settled";
@@ -109,20 +110,20 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await alicePage.goto(`/issues/${issue.key}`);
   await openView(alicePage, "Spec");
 
-  const margin = alicePage.getByTestId("margin-sheet");
-  const card = margin.getByTestId(`ask-${ask.id}`);
+  const details = marginShell(alicePage);
+  const card = details.getByTestId(`ask-${ask.id}`);
   await expect(card).toContainText("Ship the change?");
   await expect(card.locator("strong")).toHaveText("change");
-  const thread = margin.getByTestId(`thread-${ask.id}`);
+  const thread = details.getByTestId(`thread-${ask.id}`);
 
   await askBack(card, "Any blockers first?");
   await expect(thread.getByText("Any blockers first?")).toBeVisible();
 
   await card.getByRole("radio", { name: "Ship" }).check();
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
-  await expect(margin.getByText(/Answered by/)).toBeVisible();
+  await expect(details.getByText(/Answered by/)).toBeVisible();
 
-  const threadAfterAnswer = margin.getByTestId(`thread-${ask.id}`);
+  const threadAfterAnswer = details.getByTestId(`thread-${ask.id}`);
   await expect(threadAfterAnswer.getByLabel("Reply")).toBeVisible();
   await threadAfterAnswer.getByLabel("Reply").fill("Shipping now.");
   await expect(threadAfterAnswer.getByRole("button", { name: "Reply" })).toBeEnabled();
@@ -133,7 +134,7 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await expect(replies).toHaveCount(2);
   await expect(replies.nth(0)).toContainText("Any blockers first?");
   await expect(replies.nth(1)).toContainText("Shipping now.");
-  await expect(margin.getByText(/Answered by/)).toBeVisible();
+  await expect(details.getByText(/Answered by/)).toBeVisible();
 
   await createComment(issue.key, { ask_id: ask.id, body: "Thanks, merging." }, bobSession);
   await alicePage.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
@@ -177,10 +178,10 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await openView(page, "Spec");
-    const margin = page.getByTestId("margin-sheet");
-    const card = margin.getByTestId(`ask-${ask.id}`);
+    const details = marginShell(page);
+    const card = details.getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("Ship the change?");
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(details.getByRole("heading", { name: "Needs you" })).toBeVisible();
 
     const { promise: typed, resolve: releaseAsks } = Promise.withResolvers<void>();
     await page.route(
@@ -192,13 +193,13 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     );
     await card.getByRole("radio", { name: "Ship" }).check();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
-    await expect(margin.getByText(/Answered by/)).toBeVisible();
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toBeVisible();
+    await expect(details.getByText(/Answered by/)).toBeVisible();
+    await expect(details.getByRole("heading", { name: "Needs you" })).toBeVisible();
 
-    const thread = margin.getByTestId(`thread-${ask.id}`);
+    const thread = details.getByTestId(`thread-${ask.id}`);
     await thread.getByLabel("Reply").fill("Shipping now.");
     releaseAsks();
-    await expect(margin.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
+    await expect(details.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
     await expect(thread.getByLabel("Reply")).toHaveValue("Shipping now.");
     await thread.getByRole("button", { name: "Reply" }).click();
     await expect(thread.getByText("Shipping now.")).toBeVisible();
@@ -434,7 +435,7 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
   }
 });
 
-// SLOW(>=2s): one folded thread in the Conversation, another in the document's margin
+// SLOW(>=2s): one folded thread in the Conversation, another in Details beside the spec
 test("on a touch screen 1440 px wide, a tap on the line under a folded thread takes the agent or Reply, and a tap on the thread's text opens the thread", async ({
   browser,
 }) => {
@@ -660,8 +661,8 @@ test("a session retraction leaves its reason on the card and removes the human's
   const navigation = issuePage.getByRole("navigation", { name: "Navigation" });
   await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("1");
   await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("1");
-  const margin = issuePage.getByTestId("margin-sheet");
-  await expect(margin.getByTestId(`ask-${ask.id}`)).toBeVisible();
+  const details = marginShell(issuePage);
+  await expect(details.getByTestId(`ask-${ask.id}`)).toBeVisible();
 
   await resolveAsk(
     ask.id,
@@ -674,13 +675,13 @@ test("a session retraction leaves its reason on the card and removes the human's
   await expect(blockedOnYou).toHaveText("Blocked on you");
   await expect(inboxRow(inboxPage, ask.id)).toHaveCount(0);
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
-  await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
-  await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
-  await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
+  await expect(details.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
+  await details.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+  await expect(details.getByTestId(`ask-${ask.id}`)).toContainText(
     "Retracted by session:e2e-sess… - A newer question supersedes this one."
   );
   await expect(
-    margin.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })
+    details.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })
   ).toBeVisible();
   await issuePage.screenshot({
     fullPage: true,

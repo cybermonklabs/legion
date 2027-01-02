@@ -1,5 +1,5 @@
 import type { Artifact, IssueDetails } from "@legion/contracts";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -20,10 +20,9 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
-import { issueCoverageQuery, issueQuery, pageIssueRead } from "../../api/queries";
+import { issueCoverageQuery, pageIssueRead } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
-import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { tabInReach } from "../../components/tab-in-reach";
@@ -71,8 +70,6 @@ import { buildReferencePath, documentRoute } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { VerificationTab } from "../verification/VerificationTab";
-import { ChildrenTab } from "./ChildrenTab";
-import { CollaboratorsTab } from "./CollaboratorsTab";
 import { keptConversationSwitch, useConversationPage } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
@@ -95,9 +92,6 @@ import {
   useItemLanding,
 } from "./useItemLanding";
 
-const ActivityTab = React.lazy(() =>
-  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
-);
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
@@ -125,7 +119,7 @@ export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <section {...frame.root}>
-        {frame.Loading === undefined ? null : <frame.Loading contents={false} />}
+        <frame.Loading contents={false} />
         <Navigate
           replace
           to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
@@ -135,11 +129,7 @@ export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail
-        key={route.key}
-        {...frame}
-        route={opened === undefined ? route : opened(route, { hash, search })}
-      />
+      <IssueDetail key={route.key} {...frame} route={opened(route, { hash, search })} />
     </FollowingReaderActsProvider>
   );
 }
@@ -226,10 +216,7 @@ const TAB_CHORDS: readonly TabChord[] = [
   { keys: "t d", label: "Decisions tab", tab: "decisions" },
   { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
   { keys: "t t", label: "Threads tab", tab: "threads" },
-  { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
-  { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
@@ -306,7 +293,6 @@ function RoleDocumentPanel({
 function SpecDocument({
   besideTree,
   issueKey,
-  trees,
   ...documentProps
 }: Omit<
   Extract<ComponentProps<typeof ArtifactDocument>, { owner: { kind: "issue" } }>,
@@ -314,9 +300,8 @@ function SpecDocument({
 > & {
   besideTree: boolean;
   issueKey: string;
-  trees: boolean;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey, trees));
+  const coverage = useQuery(issueCoverageQuery(issueKey, true));
   const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
     failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
@@ -372,8 +357,8 @@ const DETAILS_ADDRESSES: ReadonlySet<IssueRoute["kind"]> = new Set([
   "handoff",
 ]);
 
-function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): IssueRoute {
-  const opensDetails = detailsHoldHistory && DETAILS_ADDRESSES.has(address.kind);
+function useBodyUnderDetails(address: IssueRoute): IssueRoute {
+  const opensDetails = DETAILS_ADDRESSES.has(address.kind);
   const [body, setBody] = useState<IssueRoute>(() => ({ key: address.key, kind: "dashboard" }));
   const under: IssueRoute = !opensDetails
     ? address
@@ -392,18 +377,14 @@ function IssueDetail({
   TabRow,
   Verification = VerificationTab,
   body,
-  contentsInSheet,
-  dashboard,
-  detailsHoldHistory = false,
   inset,
   moreWords,
   planChart = false,
   root,
   route: address,
-  threadsInset = "",
+  threadsInset,
 }: Omit<PageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
-  const whole = dashboard === "new";
-  const route = useBodyUnderDetails(address, detailsHoldHistory);
+  const route = useBodyUnderDetails(address);
   const {
     artifactFailure,
     artifactMissing,
@@ -419,14 +400,13 @@ function IssueDetail({
     highlightTerm,
     issue,
     state,
-  } = useIssueDetail(route, whole);
+  } = useIssueDetail(route);
   const { hash, search } = useLocation();
   const queried = queriedItem(route, search);
   const landing = useItemLanding(queried ?? route, issue.data);
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
   const itemTab = useItemTabLanding(queried ?? route, landing, conversationPage, {
-    historyInDetails: detailsHoldHistory,
     search,
     state: queried === undefined ? navigation : DOCUMENT_FIRST,
   });
@@ -435,8 +415,7 @@ function IssueDetail({
   const queriedSettles =
     queried !== undefined && itemTab?.kind !== "waits" && queriedInView !== undefined;
   const bodyShown = useShownOnce(
-    whole &&
-      issue.data !== undefined &&
+    issue.data !== undefined &&
       !state.isPending &&
       landing?.kind !== "pending" &&
       !waitsOnThreads
@@ -447,7 +426,7 @@ function IssueDetail({
       ? false
       : conversationPage.tree;
   const treeViews = conversationPage.views;
-  const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
+  const blockLanding = useBlockLanding(address, issue.data, conversationTree);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -473,7 +452,6 @@ function IssueDetail({
       activeTab in drawn
   );
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
   const [over, holdOver] = useKeptElement<HTMLDivElement>();
@@ -546,7 +524,7 @@ function IssueDetail({
   const treeReplacesList = useTreeReplacesList(
     activatedTabs.conversation === true && conversationTree === false
   );
-  const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
+  const issueRead = pageIssueRead(route.key, true, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
   const issueArtifacts = useMemo(
@@ -559,13 +537,12 @@ function IssueDetail({
   );
 
   const footPages = useMemo(
-    () =>
-      moreWords === undefined ? undefined : { window: referencedByWindow(), words: moreWords },
+    () => ({ window: referencedByWindow(), words: moreWords }),
     [moreWords]
   );
   const fills = activeTab === "threads";
   const framed = (children: ReactNode, head?: IssueHead, waiting?: ReactNode) => (
-    <WholeIssueRead.Provider value={whole}>
+    <WholeIssueRead.Provider value>
       <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
         <FocusedNodeProvider>
           <TreeReplyProvider
@@ -578,9 +555,9 @@ function IssueDetail({
             {waiting}
             <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
               <div
-                className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
+                className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : body.className}`}
                 data-testid="issue-body"
-                {...(fills ? {} : body?.attributes)}
+                {...(fills ? {} : body.attributes)}
               >
                 {children}
               </div>
@@ -592,13 +569,7 @@ function IssueDetail({
     </WholeIssueRead.Provider>
   );
 
-  const withFiles = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
-  const readAgain = () =>
-    Promise.all([
-      issue.refetch(),
-      state.refetch(),
-      ...(whole ? [] : [queryClient.refetchQueries(withFiles)]),
-    ]);
+  const readAgain = () => Promise.all([issue.refetch(), state.refetch()]);
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return framed(
       <IssueLoadError
@@ -616,7 +587,6 @@ function IssueDetail({
     (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
     waitsOnThreads
   ) {
-    if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
     return framed(
       <Loading contents={contents} part="body" />,
@@ -718,7 +688,7 @@ function IssueDetail({
   const composerDocked =
     queriedAbsent === undefined && activeTab === "conversation" && conversationTree === false;
   const decisionsInTree = treeView("decisions");
-  const decisionsPanel = (parts?: DecisionsParts) => (
+  const decisionsPanel = (parts: DecisionsParts) => (
     <DecisionsPanel
       besideTree={treeViews !== "today"}
       artifacts={issue.data?.artifacts ?? []}
@@ -784,7 +754,7 @@ function IssueDetail({
           />
         </div>
       ) : null}
-      {OverPanels === undefined ? null : <OverPanels activeTab={activeTab} issue={issue.data} />}
+      <OverPanels activeTab={activeTab} issue={issue.data} />
       <div className={footShown ? "min-h-dvh" : "contents"}>
         <KeptPanel
           aria-labelledby="issue-dashboard-tab"
@@ -797,7 +767,6 @@ function IssueDetail({
               <DashboardTab
                 active={activeTab === "dashboard"}
                 issueKey={issueKey}
-                page={dashboard}
                 views={treeViews}
               />
             </React.Suspense>
@@ -815,7 +784,6 @@ function IssueDetail({
               <React.Suspense fallback={null}>
                 <TreeReplacesListContext.Provider value={treeReplacesList}>
                   <ConversationTreeTab
-                    contentsInSheet={contentsInSheet}
                     isClosed={isClosed}
                     issueKey={issueKey}
                     target={treeRowOf(search)}
@@ -882,7 +850,6 @@ function IssueDetail({
                 selectDocumentVersion(spec, version);
               }}
               showDiff={specShowDiff}
-              trees={dashboard === "new"}
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
             />
           ) : null}
@@ -950,11 +917,7 @@ function IssueDetail({
         >
           {decisionsInTree}
           {activatedTabs.decisions && treeViews !== "wait" ? (
-            Decisions === undefined ? (
-              decisionsPanel()
-            ) : (
-              <Decisions issueKey={issueKey}>{decisionsPanel}</Decisions>
-            )
+            <Decisions issueKey={issueKey}>{decisionsPanel}</Decisions>
           ) : null}
         </KeptPanel>
         {activatedTabs.threads ? (
@@ -980,13 +943,6 @@ function IssueDetail({
             </React.Suspense>
           </KeptPanel>
         ) : null}
-        <KeptPanel
-          aria-labelledby="issue-children-tab"
-          id="issue-children-panel"
-          shown={activeTab === "children"}
-        >
-          {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
-        </KeptPanel>
         <ArtifactRoutePanel
           active={activeTab === "artifacts"}
           artifact={artifactMissing ? undefined : routeDocument}
@@ -1025,26 +981,6 @@ function IssueDetail({
             />
           ) : null}
         </ArtifactRoutePanel>
-        <KeptPanel
-          aria-labelledby="issue-activity-tab"
-          className={BELOW_THE_TABS}
-          id="issue-activity-panel"
-          shown={activeTab === "activity"}
-        >
-          {activatedTabs.activity ? (
-            <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
-              <ActivityTab issueKey={issueKey} state={state.data} />
-            </React.Suspense>
-          ) : null}
-        </KeptPanel>
-        <KeptPanel
-          aria-labelledby="issue-collaborators-tab"
-          className={BELOW_THE_TABS}
-          id="issue-collaborators-panel"
-          shown={activeTab === "collaborators"}
-        >
-          {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
-        </KeptPanel>
       </div>
       {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
       {blockLanding === undefined ? null : <Navigate replace to={blockLanding} />}

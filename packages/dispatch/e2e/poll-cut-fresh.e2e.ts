@@ -18,7 +18,6 @@ import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
 import { viewportAt } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { watchFrameTexts } from "./live-socket-watch";
 import { openInboxDrawer } from "./pick-writes";
 import { navigateInApp } from "./sends";
@@ -47,7 +46,6 @@ async function openIssuePage(
   { outline = false }: { readonly outline?: boolean } = {}
 ): Promise<{ alice: BrowserContext; page: Page; reads: WireReads }> {
   const alice = await asUser(browser, "alice");
-  if (outline) await withIssuePage(alice, "alice");
   const page = await alice.newPage();
   if (outline) await page.setViewportSize(viewportAt(1440));
   await page.clock.install();

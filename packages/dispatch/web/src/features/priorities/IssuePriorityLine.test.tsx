@@ -4,10 +4,8 @@ import type { PrioritiesV2, PriorityRow } from "@legion/contracts/dispatch-api-v
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
-import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { textBoxes } from "../../__tests__/list-picks";
@@ -54,12 +52,7 @@ const body = prioritiesAnswer([
 
 const REVISION = 41;
 
-function renderLine(
-  advances: Issue["advances"],
-  closed = false,
-  read: PrioritiesV2 = body,
-  around: (line: ReactNode) => ReactNode = (line) => line
-) {
+function renderLine(advances: Issue["advances"], closed = false, read: PrioritiesV2 = body) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(read);
   const patchIssue = answerIssuePatches();
   patchIssue.mockResolvedValue({} as never);
@@ -68,12 +61,10 @@ function renderLine(
   const line = (entries: Issue["advances"], revision: number) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        {around(
-          <IssuePriorityLine
-            disabled={closed}
-            issue={{ advances: entries, advances_revision: revision, key: "CORE-9" }}
-          />
-        )}
+        <IssuePriorityLine
+          disabled={closed}
+          issue={{ advances: entries, advances_revision: revision, key: "CORE-9" }}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -328,12 +319,7 @@ test.each(lateEndings)(
   "a write %s says it may have been saved, not that it failed",
   async (_ending, { end, stopped }) => {
     const user = userEvent.setup();
-    const view = renderLine(
-      [{ id: "evals-now", inherited: false }],
-      undefined,
-      undefined,
-      (line) => <InDetails label="Advances">{line}</InDetails>
-    );
+    const view = renderLine([{ id: "evals-now", inherited: false }]);
     view.patchIssue.mockRejectedValue(
       new NetworkError("/api/v1/issues/CORE-9", new TypeError("Failed to fetch"))
     );
@@ -345,7 +331,6 @@ test.each(lateEndings)(
           login: "alice",
         });
       });
-      pressDetails(true);
       await user.click(view.trigger());
       const listbox = await view.picker();
       await user.click(
@@ -359,7 +344,6 @@ test.each(lateEndings)(
         stopped,
       });
       expect(view.q.getByRole("alert").textContent).toBe(words);
-      expectSaidUnderClosedDetails("Advances", words, stopped);
     } finally {
       realClock();
       view.unmountAll();

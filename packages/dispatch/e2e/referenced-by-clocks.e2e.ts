@@ -1,5 +1,5 @@
-/** What the click on Referenced by waits for on the page's own clock, as the foot of today's
- *  page and of the new page draw the list, for a reader who may read every source and one who may
+/** What the click on Referenced by waits for on the page's own clock, as the foot of the issue
+ *  page draws the list, for a reader who may read every source and one who may
  *  not, at 1440 px and at 390 px. With the answer to the first page held, 200 ms bring the list's
  *  region and send the read. The answer goes as soon as both are there, and from that moment 200 ms
  *  bring the rows, so a wait that the page starts at the click counts against the rows as well.
@@ -18,7 +18,6 @@ import { viewportAt } from "./issue-page";
 import { CLOCK_LEAD_MS, pauseClock } from "./page-clock";
 import {
   LIST_PANEL,
-  type ListSurface,
   listControl,
   PAGE_ROUTE,
   PAGE_ROWS,
@@ -75,9 +74,9 @@ async function holdTheLimits(
   browser: Browser,
   testInfo: TestInfo,
   seeded: ReferencedBySeed,
-  surface: ListSurface,
   login: Reader
 ): Promise<void> {
+  const surface = "details";
   const what = `${surface}'s list as ${login} at ${widthOf(testInfo)} px`;
   const context = await asUser(browser, login);
   try {
@@ -135,17 +134,9 @@ async function holdTheLimits(
 }
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and click.
-test("the foot of today's page answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
+test("the foot of the issue page answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedReferencedBy();
-  for (const login of READERS) await holdTheLimits(browser, testInfo, seeded, "header", login);
-});
-
-// SLOW(>=2s): fifty links seeded, then two readers each load the issue and click.
-test("the foot of the new page answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
-  browser,
-}, testInfo) => {
-  const seeded = await seedReferencedBy();
-  for (const login of READERS) await holdTheLimits(browser, testInfo, seeded, "details", login);
+  for (const login of READERS) await holdTheLimits(browser, testInfo, seeded, login);
 });

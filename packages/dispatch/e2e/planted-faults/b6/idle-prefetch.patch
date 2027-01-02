@@ -17,7 +17,7 @@ new file mode 100644
 +// Planted fault (e2e/planted-faults/b6), the probe TNDeep10451 planted in its review of #10451:
 +// once the page's fetches have all answered and none has started for 300 ms, the page fetches the
 +// Dashboard's chunk, a prefetch on a page timer. The row of `issue-dashboard-today.e2e.ts` that
-+// loads today's page claims it fetches that chunk only when the Dashboard tab opens.
++// loads the issue page claims it fetches that chunk only when the Dashboard tab opens.
 +const realFetch = window.fetch.bind(window);
 +let inFlight = 0;
 +let idle: number | undefined;

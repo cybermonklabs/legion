@@ -57,7 +57,6 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { issueFootReferences } from "./issue-details";
-import { withIssuePage } from "./issue-page-option";
 import {
   keptAges,
   keptWrites,
@@ -388,10 +387,16 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
   });
 }
 
-for (const label of ["Close issue", "Reopen issue", "Status select", "Release", "Pin"] as const) {
+for (const label of [
+  "Close issue",
+  "Reopen into Backlog",
+  "Status select",
+  "Release",
+  "Pin",
+] as const) {
   test(`${label} keeps keyboard focus during its issue write`, async ({ page }) => {
     const issue = await seedIssue("Issue state controls");
-    if (label === "Reopen issue") await changeIssueStatus(issue.key, { status: "done" });
+    if (label === "Reopen into Backlog") await changeIssueStatus(issue.key, { status: "done" });
     if (label === "Release") {
       const id = "e2e-claim-holder";
       const token = await mintAgentToken("claim-e2e", "alice");
@@ -405,7 +410,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
     await page.goto(`/issues/${issue.key}`);
     if (label === "Status select") {
       await checkListPick(
-        listTrigger(page.getByTestId("issue-state"), "Status"),
+        listTrigger(page.getByTestId("issue-state-actions"), "Status"),
         "In progress",
         label,
         /Saving/,
@@ -743,7 +748,6 @@ for (const [label, field] of [
       },
       agent
     );
-    await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/threads/${root.id}`);
     const foot = page
       .locator("#issue-threads-panel")
@@ -1008,7 +1012,6 @@ async function issuePageChange(page: Page) {
       { message: "Issue-page Change: the decision waits for review" }
     )
     .toBe(true);
-  await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${issue.key}/decisions`);
   const waiting = page.getByRole("region", { name: "Waiting for your review" });
   const change = button(waiting, "Change");
@@ -1291,18 +1294,12 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
 });
 
 // SLOW(>=2s): The issue's refresh must fail three times, 500 ms apart, before Retry shows.
-test("Margin issue Retry keeps keyboard focus and says it is busy while retrying", async ({
+test("Issue refresh Retry keeps keyboard focus and says it is busy while retrying", async ({
   page,
 }) => {
-  const title = "Margin with no document";
+  const title = "Refresh that fails";
   const issue = await seedIssue(title);
-  await sql(
-    `UPDATE artifacts SET is_primary = false WHERE issue_key = ${sqlLiteral(issue.key)} AND is_primary`
-  );
   const read = new RegExp(`/api/v1/issues/${issue.key}(?:\\?.*)?$`);
-  const issueRead = page.waitForResponse(
-    (response) => response.request().method() === "GET" && read.test(response.url())
-  );
   const live = Promise.withResolvers<void>();
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -1312,23 +1309,10 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
     });
   });
   await page.goto(`/issues/${issue.key}`);
-  const response = await issueRead;
-  expect(response.status(), "Margin issue Retry: the initial issue read succeeds").toBe(200);
-  const loaded = await response.json();
-  expect(
-    loaded.primary_artifact_id ?? "",
-    "Margin issue Retry: the server returns no primary artifact id"
-  ).toBe("");
-  expect(
-    loaded.artifacts ?? [],
-    "Margin issue Retry: the issue has no visible primary artifact"
-  ).not.toContainEqual(expect.objectContaining({ id: loaded.primary_artifact_id }));
   const readTitle = `${issue.key} · ${title} · Dispatch`;
-  await expect(page, "Margin issue Retry: the issue page draws the issue it read").toHaveTitle(
+  await expect(page, "Issue refresh Retry: the issue page draws the issue it read").toHaveTitle(
     readTitle
   );
-  const sheet = page.getByTestId("margin-sheet");
-  await expect(sheet, "Margin issue Retry: the issue page draws its margin").toBeVisible();
   const refuse = async (route: Route) => {
     if (route.request().method() !== "GET") return route.fallback();
     await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
@@ -1337,13 +1321,13 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
   await untilRoutesSeeRequests(page);
   await live.promise;
   await patchIssue(issue.key, { title: `${title}, renamed` });
-  await expect(
-    sheet.getByText("Could not load this issue's margin."),
-    "Margin issue Retry: the refresh of the issue failed"
-  ).toBeVisible();
-  await expect(page, "Margin issue Retry: the page keeps the issue it read").toHaveTitle(readTitle);
+  const line = page.getByRole("alert").filter({ hasText: "Could not refresh this issue." });
+  await expect(line, "Issue refresh Retry: the refresh of the issue failed").toBeVisible();
+  await expect(page, "Issue refresh Retry: the page keeps the issue it read").toHaveTitle(
+    readTitle
+  );
   await page.unroute(read, refuse);
-  await checkPress(button(sheet, "Retry"), "Margin issue Retry", /Retrying/, "GET", read);
+  await checkPress(button(line, "Retry"), "Issue refresh Retry", /Retrying/, "GET", read);
 });
 
 test("Board Load more keeps keyboard focus and says it is busy while it reads the next page", async ({

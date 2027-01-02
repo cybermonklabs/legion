@@ -14,9 +14,10 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { useFailedReadLine } from "../conversation/failed-read-line";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
+import { collaboratorSections } from "./collaborator-sections";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
 import { pageChrome } from "./page-structure";
@@ -87,11 +88,13 @@ export function IssueCollaboratorList({
   issueKey: string;
   owner: RefObject<HTMLElement | null>;
 }): ReactNode {
-  const query = useQuery(issueCollaboratorsQuery(issueKey));
+  const read = issueCollaboratorsQuery(issueKey);
+  const query = useQuery(read);
   const legionPages = useListPages();
   const otherPages = useListPages<HTMLUListElement>();
   const peoplePages = useListPages<HTMLUListElement>();
   const retry = useRetryHandOff(() => owner.current);
+  const refreshFailed = useFailedReadLine("collaborators", read.queryKey, query);
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
       error={query.error}
@@ -121,6 +124,7 @@ export function IssueCollaboratorList({
     (collaborators.agents ?? []).length === 0 && (collaborators.people ?? []).length === 0;
   return (
     <section aria-label={PROPERTY_LABELS.collaborators} className="min-w-0 space-y-6">
+      {refreshFailed}
       {unavailable ? (
         <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
           {STATE_LINES.legion_record_unreadable}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { IssueChild, IssueDetails } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -8,7 +8,6 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { KEY } from "../decision-card/decision-fixture";
-import { ChildrenTab } from "../issue/ChildrenTab";
 import {
   buildIssuePath,
   type IssueTab,
@@ -118,33 +117,19 @@ function focusedChild(): string | undefined {
   return document.activeElement?.closest<HTMLElement>("[data-child-row]")?.dataset.childRow;
 }
 
-test("a row holds every fact today's Children tab draws for the same child, and its own status, blockers and holder", async () => {
-  const facts = child("CORE-2", {
-    active_at: "2026-11-04T00:00:00Z",
-    claim: { actor: { id: "alice", kind: "user" }, at: "2026-11-05T01:00:00Z" },
-    external_links: [{ kind: "url", url: "https://docs.example.com/widgets/rollout" }],
-    needs: ["CORE-9"],
-    status: "in_progress",
-    subtree_done: 2,
-    subtree_total: 3,
-    title: "Draw the children as rows",
-  });
-  const issue = withChildren([facts]);
-  const today = render(
-    <MemoryRouter>
-      <QueryClientProvider client={new QueryClient()}>
-        <ChildrenTab issue={issue} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const card = today.container.querySelector("li");
-  if (card === null) throw new Error("today's tab drew no row");
-  const todayLinks = [...card.querySelectorAll("a")].map((link) => link.getAttribute("href"));
-  const todayTime = card.querySelector("time")?.textContent;
-  const todayTitle = card.querySelector("a")?.textContent;
-  const todayPreview = card.querySelector("a")?.getAttribute("data-dispatch-ref");
-  expect(card.textContent).toContain("2/3 done");
-  today.unmount();
+test("a row holds the child's key and title as a link to it with its preview, its status, its done of total, its last activity, its links, and its own blockers and holder", async () => {
+  const issue = withChildren([
+    child("CORE-2", {
+      active_at: "2026-11-04T00:00:00Z",
+      claim: { actor: { id: "alice", kind: "user" }, at: "2026-11-05T01:00:00Z" },
+      external_links: [{ kind: "url", url: "https://docs.example.com/widgets/rollout" }],
+      needs: ["CORE-9"],
+      status: "in_progress",
+      subtree_done: 2,
+      subtree_total: 3,
+      title: "Draw the children as rows",
+    }),
+  ]);
 
   drawPage(tabPath("conversation"), issue);
   const row = await waitFor(() => {
@@ -153,16 +138,19 @@ test("a row holds every fact today's Children tab draws for the same child, and 
     return found;
   });
   const link = row.querySelector<HTMLAnchorElement>("a[data-child-link]");
-  expect(link?.textContent).toBe(todayTitle ?? "");
+  expect(link?.textContent).toBe("CORE-2 · Draw the children as rows");
   expect(link?.getAttribute("href")).toBe(buildIssuePath({ key: "CORE-2", kind: "issue" }));
-  expect(link?.getAttribute("data-dispatch-ref")).toBe(todayPreview ?? "");
+  expect(link?.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-2");
   expect(row.querySelector("[data-child-facts]")?.textContent).toContain("In progress");
   expect(within(row).getByTestId("issue-child-blocked-by").textContent).toContain("CORE-9");
   expect(row.querySelector("[data-child-holder]")).not.toBeNull();
   expect(row.querySelector("[data-child-done]")?.textContent).toBe("2 of 3 done");
-  expect(row.querySelector("[data-child-active] time")?.textContent).toBe(todayTime ?? "");
-  const drawnLinks = [...row.querySelectorAll("a")].map((one) => one.getAttribute("href"));
-  for (const href of todayLinks) expect(drawnLinks).toContain(href);
+  expect(row.querySelector("[data-child-active] time")?.getAttribute("datetime")).toBe(
+    "2026-11-04T00:00:00Z"
+  );
+  expect([...row.querySelectorAll("a")].map((one) => one.getAttribute("href"))).toContain(
+    "https://docs.example.com/widgets/rollout"
+  );
 });
 
 test("open children stand first and the done ones under one closed row that a press opens, and the choice is kept", async () => {

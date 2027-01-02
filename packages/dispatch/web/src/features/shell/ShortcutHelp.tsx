@@ -66,21 +66,20 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     enabled: true,
     id: "send-on-enter",
     keys: ["Enter"],
-    label: "Send or save in the live view's box and the new issue page's bottom box",
+    label: "Send in the live view's box",
   },
   {
     enabled: true,
     id: "new-line",
     keys: ["Enter"],
-    label:
-      "New line in every other box, including each box of the default issue page. The next option in an ask's option label",
+    label: "New line in every other box. The next option in an ask's option label",
   },
   {
     enabled: true,
     id: "new-line-where-enter-sends",
     keys: ["Shift+Enter"],
     label:
-      "New line in the live view's box and the new issue page's bottom box. A plain new line in every other box, but the next option in an ask's option label",
+      "New line in the live view's box. A plain new line in every other box, but the next option in an ask's option label",
   },
   {
     enabled: true,
@@ -127,14 +126,14 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "next-item",
     keys: ["Enter", "Shift+Enter"],
     label:
-      "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+      "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box",
   },
   {
     enabled: true,
     id: "end-list",
     keys: ["Enter", "Shift+Enter"],
     label:
-      "With the cursor at the end of a list item that holds only its marker, end the list: the line keeps only its quote marks, and the cursor goes to a new line below that starts with them. Shift+Enter in the live view's box and the new issue page's bottom box",
+      "With the cursor at the end of a list item that holds only its marker, end the list: the line keeps only its quote marks, and the cursor goes to a new line below that starts with them. Shift+Enter in the live view's box",
   },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },

@@ -6,7 +6,6 @@ import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-wo
 import { getIssue, patchIssue, requestApproval } from "./api";
 import { gotoIssue, phase } from "./issue-page";
 import { DESKTOP, focusThePage } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
 import {
   editTitleButton,
   expectHeaderDrawn,
@@ -25,16 +24,9 @@ import { TOUCH_PRESS } from "./press-areas";
 import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { settledValue } from "./settled";
-import { test as dispatchTest, expect, type Page } from "./test";
+import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
-
-const test = dispatchTest.extend({
-  context: async ({ context, signedIn }, use) => {
-    if (signedIn !== false) await withIssuePage(context, signedIn);
-    await use(context);
-  },
-});
 
 test.use({ conversation: "rule" });
 

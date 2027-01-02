@@ -52,7 +52,6 @@ import {
 } from "./harness-processes";
 import { inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { commentField, refPicker } from "./ref-picker";
@@ -424,7 +423,6 @@ interface Visit {
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly leaves?: (page: Page, reads: VisitReads) => Promise<void>;
-  readonly outline?: true;
   readonly addsNoAsset?: true;
 }
 
@@ -850,7 +848,9 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
     },
     {
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel > ul > li").getByText(shown.child)],
+      shows: (page) => [
+        page.getByTestId("issue-children").locator("[data-child-row]").getByText(shown.child),
+      ],
       url: `${issue}/children`,
     },
     {
@@ -1128,7 +1128,6 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
         await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
       },
       loads: ["plan-chart"],
-      outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
         page
@@ -1278,10 +1277,6 @@ function walkOf(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
     ),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
   ).toEqual([]);
-  expect(
-    planned.findIndex((visit) => visit.outline),
-    "the visit that turns the new issue page on is the walk's last"
-  ).toBe(planned.length - 1);
   return planned;
 }
 
@@ -1426,7 +1421,6 @@ async function walk(
       const opened = await openVisit(page, visit, watched, {
         broken: (reads) => problems.length + uncaughtBeside(reads, uncaught).length > 0,
         go: async () => {
-          if (visit.outline) await withIssuePage(page.context(), "alice");
           awaitingCommit = true;
           if (visit !== planned[0]) return page.goto(visit.url);
           return measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
@@ -1938,11 +1932,6 @@ async function roll(
       const opened = await openVisit(page, visit, watched, {
         broken: () => refused.length > before.refused,
         go: async () => {
-          if (visit.outline) {
-            await page.evaluate(() =>
-              window.localStorage.setItem("dispatch.issue.page:alice", "outline")
-            );
-          }
           await navigateInApp(page, visit.url);
         },
         settled: () => (refused.length > before.refused ? true : undefined),

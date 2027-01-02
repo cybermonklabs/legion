@@ -22,7 +22,7 @@ function longWords(count: number): string {
 }
 
 async function open(page: Page, key: string, hash = ""): Promise<void> {
-  await page.goto(`/issues/${key}/spec?conversation=tree&issue_page=new${hash}`);
+  await page.goto(`/issues/${key}/spec?conversation=tree${hash}`);
   await expect(
     page.locator("[data-issue-page]"),
     `${key}'s Spec is not the one issue page`

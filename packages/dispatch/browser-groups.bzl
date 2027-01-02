@@ -403,10 +403,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 65,
         "specs": [
             "e2e/board.e2e.ts",
-            "e2e/issue-page-switch.e2e.ts",
+            "e2e/project-document-sheet.e2e.ts",
         ],
     },
     {
@@ -537,7 +537,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/tester-details-history-chord-probe.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",
-            "e2e/tester-held-reply-preference-probe.e2e.ts",
             "e2e/tester-late-cross-issue-probe.e2e.ts",
         ],
     },

@@ -33,9 +33,9 @@ import {
 import { inboxAt } from "./inbox-pane-scroll";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
-import { issueDetailsButton, openIssueDetails } from "./issue-details";
+import { marginShell } from "./issue-page";
 import { drawerPlace } from "./issue-page-drawer";
-import { withIssuePage } from "./issue-page-option";
+import { DOCKED_DETAILS_WIDTH } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 
 interface PageUnderTest {
@@ -823,29 +823,26 @@ for (const under of PAGES) {
 
   for (const [width, drawn] of THREADS_WIDTHS) {
     // SLOW(>=2s): it seeds a document and twenty threads, waits out a read mark's dwell beside the list, and follows o out of the list and back.
-    test(`on ${under.name} with Details open from the first paint at ${width} px the Threads tab draws ${drawn === "columns" ? "two columns" : "one column"}, and Back after o puts the row the reader left where it stood with the focus on it${drawn === "columns" ? " and the words in its reply box, r reaches those words," : ", the words typed in its reading view stay,"} and j goes on from it`, async ({
+    test(`on ${under.name} at ${width} px${width >= DOCKED_DETAILS_WIDTH ? " with Details docked open from the first paint" : ""} the Threads tab draws ${drawn === "columns" ? "two columns" : "one column"}, and Back after o puts the row the reader left where it stood with the focus on it${drawn === "columns" ? " and the words in its reply box, r reaches those words," : ", the words typed in its reading view stay,"} and j goes on from it`, async ({
       page,
     }) => {
       test.slow();
       const seeded = await seedMany();
       const marks = readMarksOf(page);
       const threads = under.threads(seeded.key);
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await page.goto(threads);
-      await openIssueDetails(page);
       await page.setViewportSize({ height: 900, width });
       await page.goto(threads);
-      await expect(
-        issueDetailsButton(page),
-        `Details open from the first paint at ${width} px`
-      ).toHaveAttribute("aria-expanded", "true");
+      if (width >= DOCKED_DETAILS_WIDTH) {
+        await expect(
+          marginShell(page),
+          `Details docked open from the first paint at ${width} px`
+        ).toBeVisible();
+      }
       await expect(page.locator(`${LIST} [data-inbox-row]`).first()).toBeVisible();
       const box = page.locator("[data-issue-threads]");
       const layout = await box.getAttribute("data-issue-threads");
       const across = await box.evaluate((drawn) => Math.round(drawn.getBoundingClientRect().width));
-      console.log(
-        `at ${width} px with Details open the Threads tab is ${across} px across and draws ${layout}`
-      );
+      console.log(`at ${width} px the Threads tab is ${across} px across and draws ${layout}`);
       expect(layout, `the Threads tab's layout at ${width} px`).toBe(drawn);
       const later = replyRowId(seeded.later);
       const words = `${DRAFT} at ${width} px`;
@@ -919,14 +916,10 @@ for (const under of PAGES) {
   }
 
   // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the list and back.
-  test(`on ${under.name} in its new frame with Details docked open from the first paint at 1440 px, o from the list opens the second of two quoted comments in one document, and Back puts the focus on its row with the words in its reply box and Details open, and j goes on from it`, async ({
-    context,
+  test(`on ${under.name} with Details docked open from the first paint at 1440 px, o from the list opens the second of two quoted comments in one document, and Back puts the focus on its row with the words in its reply box and Details open, and j goes on from it`, async ({
     page,
-    signedIn,
   }) => {
     test.slow();
-    if (signedIn === false) throw new Error("the case reads a signed-in reader's page");
-    await withIssuePage(context, signedIn);
     const seeded = await seedMany();
     const threads = under.threads(seeded.key);
     const detailsDocked = async () => {

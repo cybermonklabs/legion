@@ -41,7 +41,7 @@ test("Dashboard draws Progress with the waiting list, not before it, so the list
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <DashboardTab issueKey={KEY} page="new" />
+        <DashboardTab issueKey={KEY} />
       </AppProviders>
     </MemoryRouter>
   );

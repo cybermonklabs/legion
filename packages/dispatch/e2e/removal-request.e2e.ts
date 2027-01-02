@@ -15,11 +15,9 @@ import {
   unfollowAsk,
 } from "./api";
 import { shownCardRecipients } from "./ask-card";
-import { openIssueDetails } from "./issue-details";
 import { gotoIssue } from "./issue-page";
 import { openAgentsFollowing } from "./issue-page-h";
 import { historyEntries, openWholeHistory } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, replayed } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -131,16 +129,7 @@ async function seedQuestion(): Promise<QuestionSubscription> {
 const subscribedAgents = (scope: Page | Locator) =>
   scope.getByRole("region", { exact: true, name: "Subscribed agents" });
 
-async function openIssuePage(page: Page, { at }: Subscription): Promise<Required<View>> {
-  await page.goto(`${at}/activity`);
-  const details = await openIssueDetails(page);
-  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
-  const activity = page.getByRole("list", { exact: true, name: "Issue activity" });
-  return { list: subscribedAgents(page), records: activity.getByRole("listitem") };
-}
-
 async function openFollowingList(page: Page, { at }: Subscription): Promise<View> {
-  await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1440 });
   await gotoIssue(page, at);
   const list = await openAgentsFollowing(page);
@@ -162,19 +151,13 @@ async function openQuestion(page: Page, seeded: Subscription): Promise<View> {
   return { list: await openQuestionPanel(page, seeded) };
 }
 
-const ISSUE_PAGE: Place = {
+const AGENTS_FOLLOWING: Place = {
   from: "CORE-1",
   gone: "ISSUE_NOT_FOUND",
-  name: "the issue page",
-  open: openIssuePage,
-  saved: "CORE-1",
-  seed: seedIssue,
-};
-
-const AGENTS_FOLLOWING: Place = {
-  ...ISSUE_PAGE,
   name: "the new issue page's Agents following",
   open: openFollowingList,
+  saved: "CORE-1",
+  seed: seedIssue,
 };
 
 const DOCUMENT: Place = {
@@ -195,7 +178,7 @@ const QUESTION: Place = {
   seed: seedQuestion,
 };
 
-const PLACES: readonly Place[] = [ISSUE_PAGE, AGENTS_FOLLOWING, DOCUMENT, QUESTION];
+const PLACES: readonly Place[] = [AGENTS_FOLLOWING, DOCUMENT, QUESTION];
 
 const agentIn = (list: Locator, agent: FakeSession) =>
   list.getByRole("listitem").filter({ hasText: agent.title });
@@ -459,7 +442,7 @@ for (const place of PLACES) {
 async function loseEveryAnswer(
   page: Page,
   seeded: Subscription,
-  place = ISSUE_PAGE
+  place = AGENTS_FOLLOWING
 ): Promise<Answers & View> {
   const answers = await interceptPress(page, seeded, "drop");
   await page.clock.install();
@@ -574,14 +557,13 @@ test("a press kept over a reload is one request, however often its answer is los
   await withAlice(browser, async (page) => {
     const answers = await interceptPress(page, seeded, "drop");
     await page.clock.install();
-    const { list } = await openIssuePage(page, seeded);
+    const { list } = await openFollowingList(page, seeded);
     await pressUnsubscribe(page, list);
     await expect.poll(() => answers.statuses.length, "the press was sent").toBeGreaterThan(0);
 
     await page.reload();
     await expect(pendingWrites(page), "the page took the press up").toBeVisible();
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
+    await openAgentsFollowing(page);
     await expect(unsubscribeControl(list, OTHER)).toHaveText("Unsubscribe");
     await expect(unsubscribeControl(list, OTHER)).toBeDisabled();
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
@@ -945,11 +927,11 @@ test("a second page open on the issue during a press shows the mark and no butto
       second.on("request", (request) => {
         if (loadsDocument(second, request)) loads.push(request.url());
       });
-      const watching = await openIssuePage(second, seeded);
+      const watching = await openFollowingList(second, seeded);
       await expect(unsubscribeControl(watching.list)).toBeEnabled();
 
       const answers = await interceptPress(first, seeded, "hold");
-      const pressing = await openIssuePage(first, seeded);
+      const pressing = await openFollowingList(first, seeded);
       await pressUnsubscribe(first, pressing.list);
       await expect.poll(() => answers.statuses.at(0), "the press reached Dispatch").toBe(202);
       await expectRequested(second, watching, 1);

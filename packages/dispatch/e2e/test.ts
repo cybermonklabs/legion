@@ -3,7 +3,6 @@ import { test as base } from "@playwright/test";
 import * as api from "./api";
 import { launchFirefoxInMemory } from "./browser-profiles";
 import { type ConversationChoice, setRowsConversation } from "./conversation-option";
-import type { IssuePageStart } from "./issue-page-option";
 import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
 import { signIn } from "./users";
 
@@ -19,7 +18,6 @@ export const NO_SERVER_STATE = {
 type DispatchOptions = {
   signedIn: string | false;
   conversation: ConversationChoice;
-  issuePage: IssuePageStart;
   seededByBlock: boolean;
 };
 
@@ -35,7 +33,6 @@ type DispatchWorkerFixtures = {
 export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWorkerFixtures>({
   signedIn: ["alice", { option: true }],
   conversation: ["today", { option: true }],
-  issuePage: ["today", { option: true }],
   seededByBlock: [false, { option: true }],
   blockState: [
     // biome-ignore lint/correctness/noEmptyPattern: the worker's states take no other fixture.
@@ -86,12 +83,9 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
     },
     { auto: true },
   ],
-  context: async (
-    { context, conversation, issuePage, signedIn, freshDatabase: _resetFirst },
-    use
-  ) => {
+  context: async ({ context, conversation, signedIn, freshDatabase: _resetFirst }, use) => {
     if (signedIn !== false) {
-      await signIn(context, signedIn, { conversation, issuePage });
+      await signIn(context, signedIn, { conversation });
     }
     await use(context);
   },

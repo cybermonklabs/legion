@@ -57,7 +57,7 @@ test("a pick in the Outline sheet by pointer and by Enter leaves the focused row
 }) => {
   const key = await seedTree("Picks in the sheet");
   await page.setViewportSize({ height: 844, width: 390 });
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const target = row(page, LINES - 3);
   const entry = sheet(page).getByRole("link", { name: `Line ${LINES - 3} of the log.` });
 
@@ -90,7 +90,7 @@ test("a pick in the Outline sheet by pointer and by Enter leaves the focused row
 test("the Outline sheet's list makes no unnamed Tab stop @firefox", async ({ page }) => {
   const key = await seedTree("The sheet's stops");
   await page.setViewportSize({ height: 320, width: 568 });
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await outline(page).click();
   const list = sheet(page).getByRole("navigation", { name: "Contents" });
   await expect(list.getByRole("link")).toHaveCount(LINES);

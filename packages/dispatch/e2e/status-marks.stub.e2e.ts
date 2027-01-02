@@ -6,10 +6,10 @@
  *  it (`refs/RefLink.tsx`) and as the Issues list's Status column draws it in its pill; an issue
  *  in progress, under test, in review or in its retro in the page's yellow; in the Inbox's rows,
  *  priority grey and urgency grey but for Blocking's red; an ask card's edge and a record's
- *  urgency notch grey but for Blocking's red; the Issues list's status bar in no blue; the issue
- *  page's priority "+" a ghost control at the one control height, which takes its press square
- *  with a finger; and the new issue page's "Add a priority" with its padding hung outside its
- *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
+ *  urgency notch grey but for Blocking's red; the Issues list's status bar in no blue; and the
+ *  issue page's "Add a priority" in Details a ghost control at the one control height, which
+ *  takes its press square with a finger and hangs its padding outside its place in the line.
+ *  Each row reads what the page draws over one fixed answer, so it runs
  *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
  *  status's column. The rows with a mouse and the row with a finger also run the
@@ -17,6 +17,8 @@
  *  (`compact-popover.ts`) in project POP. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { addPriorityControlName } from "../web/src/features/priorities/IssuePriorityLine";
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
 import {
   expectLongChoiceWraps,
@@ -28,7 +30,7 @@ import {
 import { type DesignAudit, designFindings, expectDesignAudits } from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
-import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer } from "./issue-page-option";
 import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
@@ -400,21 +402,18 @@ async function coreIssues(page: Page, project: string, where: string): Promise<v
   await expectListIcons(page, where);
 }
 
-async function expectGhostPlus(
+async function expectGhostAdd(
   page: Page,
   issue: string,
   width: number,
   pointer: "finger" | "mouse"
 ): Promise<void> {
   const where = `${width} px with a ${pointer}`;
-  await page.goto(`/issues/${issue}`);
-  const opener = page.getByRole("button", { exact: true, name: "Details" });
-  await expect(opener).toBeVisible();
-  if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
-  await expect(opener).toHaveAttribute("aria-expanded", "true");
-  const plus = page.getByTestId("issue-details").getByRole("button", { name: "Edit priorities" });
-  await expect(plus).toBeVisible();
-  const look = await plus.evaluate((button) => {
+  await page.goto(`/issues/${issue}/conversation`);
+  const details = await openDetailsDrawer(page);
+  const add = details.getByRole("button", { exact: true, name: addPriorityControlName(issue) });
+  await expect(add).toBeVisible();
+  const look = await add.evaluate((button) => {
     const style = getComputedStyle(button);
     return {
       border: [
@@ -427,19 +426,21 @@ async function expectGhostPlus(
       words: (button.textContent ?? "").trim(),
     };
   });
-  expect.soft(look, `${where}: the priority "+"`).toEqual({
+  expect.soft(look, `${where}: Details' "Add a priority"`).toEqual({
     border: ["0px", "0px", "0px", "0px"],
     height: width < 768 ? 36 : 28,
-    words: "+",
+    words: CONTROL_LABELS.add_priority,
   });
-  const ground = await drawnColour(plus, "backgroundColor");
-  expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
+  const ground = await drawnColour(add, "backgroundColor");
+  expect
+    .soft(ground.a, `${where}: Details' "Add a priority" has no fill at rest (${said(ground)})`)
+    .toBe(0);
   if (pointer === "finger") {
-    await plus.evaluate((button) => button.setAttribute("data-audit-root", ""));
+    await add.evaluate((button) => button.setAttribute("data-audit-root", ""));
     expect
       .soft(
         await designFindings(page, "[data-audit-root]", "presses"),
-        `${where}: the priority "+" takes a press anywhere on its square`
+        `${where}: Details' "Add a priority" takes a press anywhere on its box`
       )
       .toEqual([]);
   }
@@ -448,14 +449,14 @@ async function expectGhostPlus(
 async function ghostWithMouse(page: Page, scene: Scene): Promise<void> {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 900, width });
-    await expectGhostPlus(page, scene.source, width, "mouse");
+    await expectGhostAdd(page, scene.source, width, "mouse");
   }
 }
 
 async function ghostWithFinger(page: Page, scene: Scene): Promise<void> {
-  await expectGhostPlus(page, scene.source, 390, "finger");
+  await expectGhostAdd(page, scene.source, 390, "finger");
   await page.setViewportSize({ height: 768, width: 1024 });
-  await expectGhostPlus(page, scene.source, 1024, "finger");
+  await expectGhostAdd(page, scene.source, 1024, "finger");
 }
 
 async function expectAskCards(
@@ -508,7 +509,6 @@ async function marksAndColours(
 }
 
 async function expectAddPriority(page: Page, issue: string, where: string): Promise<void> {
-  await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${issue}/conversation`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(1);
   await expect(page.getByTestId("issue-body")).toBeVisible();
@@ -640,7 +640,7 @@ test("the design audits fail on their own seeded faults, and with a mouse the co
   await expectLongChoiceWraps(page, scene.popover.long, 28);
 });
 
-test('with a mouse every status mark and colour holds its look at 1440 and 1024 px, and the priority "+" at 1440 and 390 px', async ({
+test('with a mouse every status mark and colour holds its look at 1440 and 1024 px, and Details\' "Add a priority" at 1440 and 390 px', async ({
   page,
   scene,
 }) => {
@@ -670,7 +670,7 @@ test("with a mouse every surface that draws a mark passes the design audits at 1
   }
 });
 
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only', async ({
+test("every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, Details' \"Add a priority\" at 390 and 1024 px, the design audits read a finger's press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only", async ({
   page,
   scene,
 }) => {

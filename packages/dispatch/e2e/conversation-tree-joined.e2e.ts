@@ -8,7 +8,6 @@
 import { createIssue, createProject, getArtifact } from "./api";
 import { documentEditor } from "./editor";
 import { issuePage } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { childrenOf, comment, operate, readNodes, storedAt } from "./tree-store";
 
@@ -123,9 +122,8 @@ for (const { at, use } of SCREENS) {
   test.describe(() => {
     test.use({ conversation: "rule", ...use });
 
-    test.beforeEach(async ({ context }) => {
+    test.beforeEach(async () => {
       await createProject({ key: PROJECT, name: "One page for each act" });
-      await withIssuePage(context, "alice");
     });
 
     // SLOW(>=2s): six seeded rows, two page loads, four stored writes and a mark.

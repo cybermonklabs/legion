@@ -22,9 +22,7 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/NewIssueFrame";
 import "../features/margin/Margin";
-import type { IssuePageChoice } from "../features/issue-page/stored-choice";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -33,7 +31,6 @@ beforeAll(async () => {
 const LOGIN = "alice";
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const OPEN_KEY = `dispatch.agents.open:${LOGIN}`;
-const PAGE_KEY = userPreferenceStorageKey(LOGIN, "issue.page");
 const LAST_LIVE_KEY = `dispatch.agents.last-live:${LOGIN}`;
 
 const owner: IssueDetails = {
@@ -83,13 +80,9 @@ const conversation: MessageRead[] = [
 interface Held {
   readonly comments: readonly Comment[];
   readonly commentRead: Promise<void>;
-  readonly page: IssuePageChoice;
 }
 
-const PAGES: { landed: string; named: string; page: IssuePageChoice }[] = [
-  { landed: `/issues/CORE-2/comments/${ownedComment.id}`, named: "today's page", page: "tabs" },
-  { landed: `/issues/CORE-2/threads/${ownedComment.id}`, named: "the new page", page: "outline" },
-];
+const LANDED = `/issues/CORE-2/threads/${ownedComment.id}`;
 
 async function onShell(at: string, body: () => Promise<void>, held: Held) {
   const originalURL = location.href;
@@ -167,7 +160,6 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
         removeEventListener: () => {},
         removeListener: () => {},
       }) as MediaQueryList) as typeof window.matchMedia;
-    window.localStorage.setItem(PAGE_KEY, held.page);
     window.sessionStorage.setItem(OPEN_KEY, JSON.stringify([agent.session_id]));
     history.replaceState(null, "", at);
 
@@ -186,7 +178,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
     );
 
     await body();
-    expect(document.querySelector("[data-issue-page]") !== null).toBe(held.page === "outline");
+    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
   } finally {
     cleanup();
     if (queryClient !== undefined) liveSocketFor(queryClient).close();
@@ -194,7 +186,6 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
     for (const spy of spies.splice(0)) spy.mockRestore();
     sockets.restore();
     window.matchMedia = matchMedia;
-    window.localStorage.removeItem(PAGE_KEY);
     window.sessionStorage.removeItem(OPEN_KEY);
     window.sessionStorage.removeItem(LAST_LIVE_KEY);
     window.__dispatchLiveViews = liveViewsReport;
@@ -212,51 +203,45 @@ async function issueTitle(landed: IssueDetails, address: string): Promise<Elemen
   return title;
 }
 
-test.each(PAGES)(
-  "on $named an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control",
-  async ({ landed, named, page }) => {
-    const read = Promise.withResolvers<void>();
-    await onShell(
-      `/issues/CORE-1/comments/${ownedComment.id}`,
-      async () => {
-        await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
-        const control = screen.getByRole("link", { name: "Skip to content" });
-        act(() => {
-          control.focus();
-          control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
-        });
-        expect(document.activeElement).toBe(control);
+test("an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control", async () => {
+  const read = Promise.withResolvers<void>();
+  await onShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      const control = screen.getByRole("link", { name: "Skip to content" });
+      act(() => {
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+      });
+      expect(document.activeElement).toBe(control);
 
-        await act(async () => read.resolve());
-        await issueTitle(owner, landed);
-        expect(
-          document.activeElement,
-          `${named} took the focus from the reader's control as it went to the owner issue`
-        ).toBe(control);
-      },
-      { commentRead: read.promise, comments: [ownedComment], page }
-    );
-  }
-);
+      await act(async () => read.resolve());
+      await issueTitle(owner, LANDED);
+      expect(
+        document.activeElement,
+        "the page took the focus from the reader's control as it went to the owner issue"
+      ).toBe(control);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
+  );
+});
 
-test.each(PAGES)(
-  "on $named an item's link under another issue's key, its read answering before the reader acts, lands on main",
-  async ({ landed, named, page }) => {
-    const read = Promise.withResolvers<void>();
-    await onShell(
-      `/issues/CORE-1/comments/${ownedComment.id}`,
-      async () => {
-        await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
-        expect(document.activeElement).toBe(document.body);
+test("an item's link under another issue's key, its read answering before the reader acts, lands on main", async () => {
+  const read = Promise.withResolvers<void>();
+  await onShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      expect(document.activeElement).toBe(document.body);
 
-        await act(async () => read.resolve());
-        await issueTitle(owner, landed);
-        expect(
-          document.getElementById("main-content")?.contains(document.activeElement),
-          `${named} left the focus off main as it went to the owner issue`
-        ).toBe(true);
-      },
-      { commentRead: read.promise, comments: [ownedComment], page }
-    );
-  }
-);
+      await act(async () => read.resolve());
+      await issueTitle(owner, LANDED);
+      expect(
+        document.getElementById("main-content")?.contains(document.activeElement),
+        "the page left the focus off main as it went to the owner issue"
+      ).toBe(true);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
+  );
+});

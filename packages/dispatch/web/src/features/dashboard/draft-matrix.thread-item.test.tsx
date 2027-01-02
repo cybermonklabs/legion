@@ -133,7 +133,6 @@ function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
       items={items}
       names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
-      page="today"
       viewer="alice"
     />
   );

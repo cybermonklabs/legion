@@ -18,7 +18,6 @@ import { connectedDot, documentEditor } from "./editor";
 import { dispatchListening, printedPort } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
-import { keepTodaysIssuePage } from "./issue-page-option";
 import { Supervisor } from "./local-instance-support";
 import { createServerDatabase, dropDatabase } from "./psql";
 
@@ -306,7 +305,6 @@ servedTest(
     const signingKey = randomBytes(32).toString("base64url");
     const servers: Supervisor[] = [];
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
-    await keepTodaysIssuePage(context, person);
     try {
       await createServerDatabase(stackDatabase, name);
       servers.push(

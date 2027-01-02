@@ -204,6 +204,7 @@ const parallelProjects = [
       /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
       /\/document-first-paint\.e2e\.ts$/,
+      /\/project-document-sheet\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
     use: { ...devices["iPhone 13"] },

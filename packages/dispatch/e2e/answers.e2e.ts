@@ -31,6 +31,7 @@ import {
 } from "./inbox-pane";
 import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
+import { marginShell } from "./issue-page";
 import { onBody } from "./keyboard-issue";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { answeredReplyPreview } from "./reference-surfaces";
@@ -49,9 +50,8 @@ function doneRows(page: Page): Locator {
   return inboxList(page).locator("[data-inbox-row]");
 }
 
-async function expectSelectedMarginAsk(page: Page, id: string): Promise<void> {
-  const sheet = page.getByTestId("margin-sheet");
-  const item = sheet.locator(`[data-margin-item="${id}"]`);
+async function expectSelectedAskInDetails(page: Page, id: string): Promise<void> {
+  const item = marginShell(page).locator(`[data-margin-item="${id}"]`);
   await expect(item).toHaveAttribute("aria-current", "true");
   await expect(item).toBeInViewport();
 }
@@ -496,7 +496,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await selectRow(page, anchored.id);
     await (await open()).click();
     await expect(page).toHaveURL(`/issues/${anchoredIssue.key}/spec?ask=${anchored.id}`);
-    await expectSelectedMarginAsk(page, anchored.id);
+    await expectSelectedAskInDetails(page, anchored.id);
     for (const [id, issue] of [
       [changed.id, changedIssue],
       [replied.id, repliedIssue],

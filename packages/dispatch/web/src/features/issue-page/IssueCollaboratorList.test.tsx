@@ -1,62 +1,34 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  IssueCollaboratorAgent,
-  IssueCollaborators,
-  LegionStepRole,
-} from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Agent, IssueCollaborators } from "@legion/contracts";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { issueCollaboratorsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { legionAgent, otherAgent } from "./collaborators-fixture";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
-import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-function legionAgent(
-  sessionId: string,
-  role: LegionStepRole,
-  startedAt: string,
-  replacedBy: string | null = null
-): IssueCollaboratorAgent {
-  return {
-    kind: "session",
-    last_at: null,
-    legion: {
-      replaced_at: replacedBy === null ? null : "2026-10-26T05:00:00Z",
-      replaced_by: replacedBy,
-      role,
-      role_token: `legion-p-core-1-${role}`,
-      started_at: startedAt,
-    },
-    reasons: [],
-    session_id: sessionId,
-    title: `Legion ${role} · ${sessionId}`,
-  };
-}
+const COLLABORATORS = issueCollaboratorsQuery("CORE-1").queryKey;
 
-function otherAgent(sessionId: string, lastAt: string | null): IssueCollaboratorAgent {
-  return {
-    kind: "session",
-    last_at: lastAt,
-    legion: null,
-    reasons: ["posted"],
-    session_id: sessionId,
-    title: sessionId,
-  };
-}
+const REFRESH_FAILED = "Could not refresh the collaborators. Showing what was last loaded.";
+
+const REFRESH_RETRY = "Retry loading the collaborators";
+
+const READ_FAILED = new Error("the collaborators' read failed");
 
 function live(sessionId: string): Agent {
   return {
@@ -82,7 +54,7 @@ function renderCollaborators(
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const owner = createRef<HTMLButtonElement>();
   const view = render(
     <MemoryRouter>
@@ -113,24 +85,67 @@ function sessionsIn(container: HTMLElement): string[] {
   );
 }
 
-function failRefreshThenFirstRead(list: {
+async function failRefreshThenFirstRead(list: {
   readonly client: QueryClient;
   readonly read: Mock<typeof api.getIssueCollaborators>;
 }): Promise<void> {
-  const key = ["issue", "CORE-1", "collaborators"];
-  return failRefreshOverHeld({
-    client: list.client,
-    failNextFetch: () =>
-      list.read.mockRejectedValueOnce(new Error("the collaborators' read failed")),
-    held: "the list",
-    queryKey: key,
-    refresh: () => list.client.invalidateQueries({ queryKey: key }),
-    stillDrawn: () =>
-      expect(
-        sessionsIn(screen.getByRole("region", { name: CONTROL_LABELS.collaborators_others }))
-      ).toEqual(["writer"]),
+  list.read.mockRejectedValueOnce(READ_FAILED);
+  await act(async () => {
+    await list.client.invalidateQueries({ queryKey: COLLABORATORS });
+  });
+  expect(
+    await screen.findByRole("alert"),
+    "a failed refresh did not say so over the list it held"
+  ).toHaveTextContent(REFRESH_FAILED);
+  expect(
+    sessionsIn(screen.getByRole("region", { name: CONTROL_LABELS.collaborators_others }))
+  ).toEqual(["writer"]);
+  list.read.mockRejectedValueOnce(READ_FAILED);
+  await act(async () => {
+    await list.client.resetQueries({ queryKey: COLLABORATORS });
   });
 }
+
+test("a failed refresh of the collaborators keeps the list it holds, says so above it, and its Retry reads again", async () => {
+  const list = renderCollaborators({
+    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  });
+  try {
+    const others = await screen.findByRole("region", {
+      name: CONTROL_LABELS.collaborators_others,
+    });
+    list.read.mockRejectedValueOnce(READ_FAILED);
+    await act(async () => {
+      await list.client.invalidateQueries({ queryKey: COLLABORATORS });
+    });
+    expect(list.client.getQueryState(COLLABORATORS)?.status, "the refresh did not fail").toBe(
+      "error"
+    );
+    const line = await screen.findByRole("alert");
+    expect(line, "a failed refresh did not say so over the list it held").toHaveTextContent(
+      REFRESH_FAILED
+    );
+    expect(others.isConnected, "a failed refresh dropped the list it held").toBe(true);
+    expect(sessionsIn(others)).toEqual(["writer"]);
+    expect(
+      line.compareDocumentPosition(others) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the failed refresh's line is not above the list"
+    ).toBeTruthy();
+
+    const reads = list.read.mock.calls.length;
+    await userEvent.click(within(line).getByRole("button", { name: REFRESH_RETRY }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(list.read, "the failed refresh's Retry did not read again").toHaveBeenCalledTimes(
+      reads + 1
+    );
+    expect(sessionsIn(others)).toEqual(["writer"]);
+  } finally {
+    list.restore();
+  }
+});
 
 test("the collaborators split Legion agents into role sections and keep the server's order", async () => {
   const tab = renderCollaborators(
@@ -474,58 +489,42 @@ test("each list of collaborators draws 20 at a time, Legion's agents as one list
   }
 });
 
-test("collaboratorSections groups the server's list into the three sections the panel draws", () => {
-  const sections = collaboratorSections({
-    agents: [
-      legionAgent("new-planner", "planner", "2026-10-26T02:00:00Z"),
-      legionAgent("old-planner", "planner", "2026-10-26T00:00:00Z", "new-planner"),
-      legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
-      otherAgent("loud", "2026-10-26T04:00:00Z"),
-      otherAgent("quiet", null),
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [{ kind: "user", last_at: null, login: "alice", reasons: ["assignee"] }],
-  });
-
-  expect(
-    sections.legion.map(({ agents, role }) => [role, agents.map((agent) => agent.session_id)])
-  ).toEqual([
-    ["planner", ["new-planner", "old-planner"]],
-    ["tester", ["tester"]],
-  ]);
-  expect(sections.others.map((agent) => agent.session_id)).toEqual(["loud", "quiet"]);
-  expect(sections.people.map((person) => person.login)).toEqual(["alice"]);
-});
-
-test("collaboratorSections keeps an agent whose role or timestamps it cannot read", () => {
-  const skewed = {
-    ...legionAgent("future-role", "tester", "2026-10-26T00:00:00Z"),
-    legion: {
-      replaced_at: null,
-      replaced_by: null,
-      role: "Archivist",
-      role_token: "legion-archivist",
-      started_at: "2026-10-26T00:00:00Z",
-    },
-  };
-  const sections = collaboratorSections({
-    agents: [
-      skewed,
-      legionAgent("early", "tester", "2026-10-26T01:00:00Z"),
-      { ...legionAgent("unreadable", "tester", "yesterday"), last_at: null },
-      legionAgent("archivist", "archivist", "2026-10-26T02:00:00Z"),
-    ],
+test("a collaborator's row a refetch takes away from under the focus hands it to no other row", async () => {
+  const agents = [
+    otherAgent("newer", "2026-10-26T02:00:00Z"),
+    otherAgent("older", "2026-10-26T01:00:00Z"),
+    otherAgent("quiet", null),
+  ];
+  const collaborators: IssueCollaborators = {
+    agents,
     issue_key: "CORE-1",
     legion_registry: "ok",
     people: [],
-  });
+  };
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const list = renderCollaborators(collaborators);
+  try {
+    const others = await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
+    const name = within(others).getByRole("link", { name: "older" });
+    act(() => name.focus());
 
-  expect(sections.others.map((agent) => agent.session_id)).toEqual(["future-role"]);
-  expect(
-    sections.legion.map(({ agents, role }) => [role, agents.map((a) => a.session_id)])
-  ).toEqual([
-    ["tester", ["early", "unreadable"]],
-    ["archivist", ["archivist"]],
-  ]);
+    list.read.mockResolvedValue({
+      ...collaborators,
+      agents: agents.filter((agent) => agent.session_id !== "older"),
+    });
+    await act(async () => {
+      await list.client.refetchQueries({ queryKey: COLLABORATORS });
+    });
+    await waitFor(() => expect(name).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+
+    expect(sessionsIn(others)).toEqual(["newer", "quiet"]);
+    for (const row of within(others).getAllByRole("listitem")) {
+      expect(row.contains(document.activeElement)).toBe(false);
+    }
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    list.restore();
+    scrolls.mockRestore();
+  }
 });

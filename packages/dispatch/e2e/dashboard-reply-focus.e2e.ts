@@ -24,7 +24,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
-import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer } from "./issue-page-option";
 import { detailsLabels, issueHeader, priorityTrigger } from "./issue-page-p";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -113,7 +113,6 @@ for (const { after, before, crossTab, outcome, state } of cases) {
 
     const alice = await asUser(browser, login, { viewport: { height: 950, width: 1440 } });
     try {
-      await withIssuePage(alice, login);
       const inbox = crossTab ? await alice.newPage() : undefined;
       const dashboard = await alice.newPage();
       const dashboardPath = `/issues/${issue.key}/dashboard`;
@@ -389,7 +388,6 @@ test("One press sends the reply below a Dashboard thread that Inbox marked read"
     (await getComment(thread)).replies?.map((reply) => reply.body);
   const alice = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
   try {
-    await withIssuePage(alice, "alice");
     const inbox = await alice.newPage();
     const dashboard = await alice.newPage();
     await gotoIssue(dashboard, `/issues/${issue.key}/dashboard`);
@@ -443,7 +441,6 @@ test("A sent Dashboard reply leaves the focus on the list's heading", async ({ b
   const thread = await seedReply(issue.key, "The canary is green.", "alice");
   const alice = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
   try {
-    await withIssuePage(alice, "alice");
     const dashboard = await alice.newPage();
     const traffic = watchApiRequests(dashboard);
     const issueEdits: string[] = [];

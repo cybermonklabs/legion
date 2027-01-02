@@ -13,20 +13,6 @@ function storeScript(
   return `try { ${guarded} } catch {}`;
 }
 
-export async function withIssuePage(context: BrowserContext, login: string): Promise<void> {
-  await context.addInitScript(
-    storeScript(`dispatch.issue.page:${login.toLowerCase()}`, "outline", { unlessStored: false })
-  );
-}
-
-export type IssuePageStart = "nothing stored" | "today";
-
-export async function keepTodaysIssuePage(context: BrowserContext, login: string): Promise<void> {
-  await context.addInitScript(
-    storeScript(`dispatch.issue.page:${login.toLowerCase()}`, "tabs", { unlessStored: true })
-  );
-}
-
 export async function withDetailsShut(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
     storeScript(`dispatch.issue.drawer:${login.toLowerCase()}`, "shut", { unlessStored: true })

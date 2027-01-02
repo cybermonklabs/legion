@@ -962,6 +962,27 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
   }
 });
 
+test("a holder confirmed gone by the issue read has a takeable claim", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
+  );
+  const view = claimRow({ ...base, claim }, { holder_state: "gone" }, { tooltips: true });
+  try {
+    expect(await screen.findByText("not running")).toBeInTheDocument();
+    expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeInTheDocument();
+    const chip = screen.getByTestId("issue-claim");
+    expect(
+      chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
+    ).toBe("not-running");
+    expect(within(chip).getByRole("img", { name: "Not running" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);

@@ -24,7 +24,7 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 ## Hand an issue to Legion
 
-1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
+1. Open the issue in Dispatch and add the label **`legion`** under **Labels** in its **Details**.
 2. For a new issue (status `triage`) with no parent or a parent of another project, that is the
    whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
    child under a parent of its own project needs the label and an explicit move to **`todo`** as

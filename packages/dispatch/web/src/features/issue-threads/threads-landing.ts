@@ -35,22 +35,20 @@ function useHeldByHistory(key: string, item: ItemRoute | undefined): boolean | u
 export function useThreadsLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
-  threads: boolean,
   search: string,
-  inDocument: boolean,
-  historyInDetails: boolean
+  inDocument: boolean
 ): ThreadsLanding {
-  const item = threads ? itemRoute(route) : undefined;
+  const item = itemRoute(route);
   const comment = useQuery({
     ...commentQuery(item?.id),
     enabled: item !== undefined && item.kind !== "ask",
   }).data?.comment;
-  const held = useHeldByHistory(route.key, historyInDetails ? item : undefined);
+  const held = useHeldByHistory(route.key, item);
   const threadsAt = (record: string): ThreadsLanding => ({
     to: threadPath(route.key, record, search),
     waits: false,
   });
-  if (threads && route.kind === "handoff") return threadsAt(route.handoffId);
+  if (route.kind === "handoff") return threadsAt(route.handoffId);
   if (item === undefined || landing === undefined) return STAYS;
   if (landing.kind === "redirect" && (landing.owner !== undefined || inDocument)) return STAYS;
   if (landing.kind !== "turn" && landing.kind !== "redirect") return STAYS;

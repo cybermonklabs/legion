@@ -1,5 +1,6 @@
 /** @stack real names resolve from the live registry; an edit after load arrives live; the prefilled
  *  mention is sent and checked */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   type FakeSession,
   getSentMessages,
@@ -35,7 +36,10 @@ import { conversationFilter, holdFirstRequest, openedTurnThread, threadCard } fr
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
-import { openIssueDetails } from "./issue-details";
+import { closeDetails, marginShell, openDetails } from "./issue-page";
+import { openAgentsFollowing, pinsList } from "./issue-page-h";
+import { historyEntries, historyPanel } from "./issue-page-m";
+import { pressChord } from "./keyboard";
 import { boxesApart } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expectNoneOf } from "./none-of";
@@ -116,9 +120,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    const subscribedAgents = await openAgentsFollowing(page);
     await expect(subscribedAgents.getByText("Planner (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.getByText("ghost-session-0000", { exact: true })).toHaveCount(0);
 
@@ -182,12 +184,11 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await pin.click();
     await expect(firstTurn.getByRole("button", { name: "Unpin" })).toBeVisible();
 
-    const margin = page.getByTestId("margin-sheet");
-    await margin.getByRole("tab", { name: "Pinned" }).click();
-    const pinnedCard = margin.getByRole("article").filter({ hasText: "First bold line" });
-    await expect(pinnedCard).toHaveCount(1);
-    await pinnedCard.getByRole("button", { name: "Unpin" }).click();
-    await expect(margin.getByText("No pinned items.")).toBeVisible();
+    await openDetails(page);
+    const pinnedRow = pinsList(page).locator("li[data-pin]").filter({ hasText: "First bold line" });
+    await expect(pinnedRow).toHaveCount(1);
+    await pinnedRow.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin }).click();
+    await expect(pinsList(page)).toContainText(CONTROL_LABELS.none);
     await expect(pin).toBeVisible();
 
     const screenshot = testInfo.outputPath("conversation-pinned-turn-1280.png");
@@ -239,14 +240,11 @@ test("Conversation updates an open ask in place after an agent edit and preserve
     await expect(card.getByRole("list", { name: "Options" })).toContainText("REST");
     await expect(card.getByRole("list", { name: "Options" })).toContainText("gRPC");
 
-    await page.getByRole("tab", { name: "Activity" }).click();
+    await pressChord(page, "t", "v");
+    await expect(historyPanel(page)).toBeVisible();
     await expect(
-      page
-        .getByRole("list", { name: "Issue activity" })
-        .getByRole("listitem")
-        .filter({ hasText: 'edited the question "Which transport' })
+      historyEntries(page).filter({ hasText: 'edited the question "Which transport' })
     ).toHaveCount(1);
-    await page.getByRole("tab", { name: "Conversation" }).click();
 
     await navigateInApp(page, "/");
     const inboxCard = page.getByTestId(`ask-${ask.id}`);
@@ -972,10 +970,12 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
     expect(await handle.evaluate((element) => element.isConnected)).toBe(true);
 
-    await page.getByRole("tab", { name: "Activity" }).click();
-    const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-    await expect(activity.filter({ hasText: "updated the issue" })).not.toHaveCount(0);
-    await expect(activity.filter({ hasText: `moved ${child.key} from` })).toHaveCount(1);
+    await pressChord(page, "t", "v");
+    await expect(historyPanel(page)).toBeVisible();
+    await expect(historyEntries(page).filter({ hasText: "updated the issue" })).not.toHaveCount(0);
+    await expect(historyEntries(page).filter({ hasText: `moved ${child.key} from` })).toHaveCount(
+      1
+    );
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const refreshedTurn = page
@@ -1101,6 +1101,19 @@ async function toConversationEnd(page: Page): Promise<void> {
   await expect(page.getByTestId("jump-to-latest")).toBeVisible();
 }
 
+const DETAILS_STATES = ["open", "shut"] as const;
+
+async function setDetails(
+  page: Page,
+  details: (typeof DETAILS_STATES)[number],
+  width: number
+): Promise<boolean> {
+  const open = details === "open" && width > PHONE_SIZE.width;
+  if (open) await openDetails(page);
+  else await closeDetails(page);
+  return open;
+}
+
 const WIDE = { height: 900, width: 1440 };
 const DRAFT = "A draft that nobody has sent";
 
@@ -1166,7 +1179,7 @@ test("Jump to latest puts the focus on the newest message, in sight, at every wi
 });
 
 // SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
-test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({
+test("Jump to latest stands inside the Conversation's column, clear of Details open or shut, at every width", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1183,37 +1196,21 @@ test("Jump to latest stands inside the Conversation's column, clear of the margi
       float: '[data-testid="jump-to-latest"]',
     };
     const problems: string[] = [];
-    for (const margin of ["shown", "hidden"] as const) {
-      if (margin === "hidden") {
-        await resizeTo(page, { height: 900, width: 1600 });
-        await page.getByRole("button", { name: "Hide margin" }).click();
-        await expect(page.getByTestId("margin-rail")).toBeVisible();
-      }
+    for (const details of DETAILS_STATES) {
       for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
         await resizeTo(page, size);
+        const open = await setDetails(page, details, size.width);
         await toConversationEnd(page);
-        const beside = margin === "shown" ? "the margin" : "the margin's rail";
         problems.push(
           ...(await columnProblems(
             page,
-            `${size.width}x${size.height}, margin ${margin}`,
+            `${size.width}x${size.height}, Details ${open ? "open" : "shut"}`,
             pill,
-            size.width >= 1280 ? [beside] : []
+            open ? ["Details"] : []
           ))
         );
       }
     }
-    await resizeTo(page, { height: 900, width: 1024 });
-    await toConversationEnd(page);
-    await page.locator("aside#review-margin button[aria-expanded]").first().click();
-    problems.push(
-      ...(await columnProblems(
-        page,
-        "1024x900, Review sheet open",
-        { ...pill, beside: {}, under: { "the Review sheet": "aside#review-margin" } },
-        ["the Review sheet"]
-      ))
-    );
     expect(problems).toEqual([]);
   } finally {
     await alice.close();
@@ -1221,7 +1218,7 @@ test("Jump to latest stands inside the Conversation's column, clear of the margi
 });
 
 // SLOW(>=2s): forty messages seeded one at a time, a change refused on the issues table, and the
-test("Pending changes stands inside the page, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
+test("Pending changes stands inside the page, clear of Details open or shut and of Jump to latest, at every width", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -1244,22 +1241,18 @@ test("Pending changes stands inside the page, clear of the margin, its collapsed
       float: '[data-testid="pending-writes"]',
     };
     const problems: string[] = [];
-    for (const margin of ["shown", "hidden"] as const) {
-      if (margin === "hidden") {
-        await resizeTo(page, { height: 900, width: 1600 });
-        await page.getByRole("button", { name: "Hide margin" }).click();
-        await expect(page.getByTestId("margin-rail")).toBeVisible();
-      }
+    for (const details of DETAILS_STATES) {
       for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
         await resizeTo(page, size);
+        const open = await setDetails(page, details, size.width);
         await toConversationEnd(page);
-        const beside = margin === "shown" ? "the margin" : "the margin's rail";
         problems.push(
-          ...(await columnProblems(page, `${size.width}x${size.height}, margin ${margin}`, corner, [
-            "Jump to latest",
-            "the update banner",
-            ...(size.width >= 1280 ? [beside] : []),
-          ]))
+          ...(await columnProblems(
+            page,
+            `${size.width}x${size.height}, Details ${open ? "open" : "shut"}`,
+            corner,
+            ["Jump to latest", "the update banner", ...(open ? ["Details"] : [])]
+          ))
         );
       }
     }
@@ -1269,8 +1262,8 @@ test("Pending changes stands inside the page, clear of the margin, its collapsed
   }
 });
 
-// SLOW(>=2s): an issue page read at five widths with the margin shown and hidden.
-test("the chord indicator stands inside the page, clear of the margin and its collapsed rail, at every width", async ({
+// SLOW(>=2s): an issue page read at five widths with Details open and shut.
+test("the chord indicator stands inside the page, clear of Details open or shut, at every width", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1289,23 +1282,18 @@ test("the chord indicator stands inside the page, clear of the margin and its co
       float: '[data-testid="chord-indicator"]',
     };
     const problems: string[] = [];
-    for (const margin of ["shown", "hidden"] as const) {
-      if (margin === "hidden") {
-        await resizeTo(page, { height: 900, width: 1600 });
-        await page.getByRole("button", { name: "Hide margin" }).click();
-        await expect(page.getByTestId("margin-rail")).toBeVisible();
-      }
+    for (const details of DETAILS_STATES) {
       for (const width of COLUMN_WIDTHS) {
         await resizeTo(page, { height: 900, width });
+        const open = await setDetails(page, details, width);
         await page.keyboard.press("g");
         await expect(chord).toBeVisible();
-        const beside = margin === "shown" ? "the margin" : "the margin's rail";
         problems.push(
           ...(await columnProblems(
             page,
-            `${width}x900, margin ${margin}`,
+            `${width}x900, Details ${open ? "open" : "shut"}`,
             indicator,
-            width >= 1280 ? [beside] : [],
+            open ? ["Details"] : [],
             { intervals: [50], timeout: 800 }
           ))
         );
@@ -1419,7 +1407,7 @@ test("a half-typed chord moves nothing at the Conversation's end and leaves no e
 });
 
 // SLOW(>=2s): forty messages seeded one at a time, and two traced drags.
-test("a drag of the margin's handle restyles the floats, not the page", async ({ browser }) => {
+test("a drag of Details' handle restyles the floats, not the page", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const key = await seedLongConversation();
   const alice = await asUser(browser, "alice");
@@ -1433,11 +1421,12 @@ test("a drag of the margin's handle restyles the floats, not the page", async ({
     const elements = await settledValue("the page's element count", () =>
       page.evaluate(() => document.querySelectorAll("*").length)
     );
-    const handle = page.getByRole("separator", { name: "Resize margin" }).first();
+    await openDetails(page);
+    const handle = marginShell(page).getByRole("separator", { name: "Resize margin" });
     const problems: string[] = [];
     for (const dx of [-200, 200]) {
-      const box = await settledValue("the margin handle's box", () => handle.boundingBox());
-      if (box === null) throw new Error("no margin handle");
+      const box = await settledValue("Details' handle's box", () => handle.boundingBox());
+      if (box === null) throw new Error("no handle on Details");
       const x = box.x + box.width / 2;
       const y = Math.max(box.y, 0) + 200;
       const before = await handle.getAttribute("aria-valuenow");
@@ -1471,7 +1460,7 @@ test("a drag of the margin's handle restyles the floats, not the page", async ({
   }
 });
 
-test("the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only", async ({
+test("the iPhone Conversation fits controls and keeps the composer in the window @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1521,23 +1510,17 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     const message = page.getByRole("textbox", { name: "Comment" });
     await message.focus();
     const composer = page.getByRole("form", { name: "Comment composer" });
-    const reviewPanelButton = page.getByRole("button", { name: /Open review panel/ });
     const positions = [0, await page.evaluate(() => document.documentElement.scrollHeight)];
     for (const position of positions) {
       await page.evaluate((top) => window.scrollTo(0, top), position);
-      const [composerBox, reviewBox, viewportHeight] = await Promise.all([
+      const [composerBox, viewportHeight] = await Promise.all([
         composer.boundingBox(),
-        reviewPanelButton.boundingBox(),
         page.evaluate(() => window.innerHeight),
       ]);
       expect(composerBox).not.toBeNull();
       expect(composerBox?.y ?? -1).toBeGreaterThanOrEqual(0);
       expect((composerBox?.y ?? 0) + (composerBox?.height ?? 0)).toBeLessThanOrEqual(
         viewportHeight
-      );
-      expect(reviewBox).not.toBeNull();
-      expect((composerBox?.y ?? 0) + (composerBox?.height ?? 0)).toBeLessThanOrEqual(
-        reviewBox?.y ?? 0
       );
     }
 
@@ -1549,7 +1532,7 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
   }
 });
 
-test("a long session title never widens the Activity list past its column @phone", async ({
+test("a long session title never widens the history in Details past its column @phone", async ({
   browser,
 }, testInfo) => {
   const sessionId = "e2e-long-title-session";
@@ -1572,9 +1555,9 @@ test("a long session title never widens the Activity list past its column @phone
       await page.setViewportSize({ height: 900, width });
     }
     await page.goto(`/issues/${issue.key}/activity`);
-    const lines = page.getByRole("list", { name: "Issue activity" });
+    const lines = historyPanel(page);
     await expect(lines).toBeVisible();
-    const activity = lines.getByRole("listitem").filter({ hasText: "Transcript sketch" });
+    const activity = historyEntries(page).filter({ hasText: "Transcript sketch" });
     await expect(activity).toContainText("Reviewing PR #1478");
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -1586,7 +1569,10 @@ test("a long session title never widens the Activity list past its column @phone
     }));
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
 
-    const authorBox = await activity.locator("span[title]").first().boundingBox();
+    const authorBox = await activity
+      .locator(`[data-agent-name="${sessionId}"]`)
+      .first()
+      .boundingBox();
     const timeBox = await activity.locator("time").first().boundingBox();
     expect(authorBox).not.toBeNull();
     expect(timeBox).not.toBeNull();
@@ -1674,12 +1660,10 @@ test("a closed ask older than 200 events is listed under Closed with no paging",
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0);
     await conversationFilter(page, "Closed").click();
     const card = page.locator(`[data-turn="ask:${oldest.id}"]`);
     await expect(card).toHaveCount(1);
     await expect(card).toContainText("The oldest conversation?");
-    await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

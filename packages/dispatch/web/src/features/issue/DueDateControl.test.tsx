@@ -5,14 +5,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { realClock } from "../../__tests__/fake-clock";
-import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
-import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
@@ -56,11 +54,7 @@ function Host({ layout, read }: { layout: Layout; read: () => Promise<IssueDetai
   );
 }
 
-function renderControl(
-  layout: Layout,
-  start: Partial<IssueDetails> = {},
-  { inHeaderDetails = false }: { inHeaderDetails?: boolean } = {}
-) {
+function renderControl(layout: Layout, start: Partial<IssueDetails> = {}) {
   let held: IssueDetails = { ...marginIssue, last_seq: 10, ...start };
   const read = mock(async (): Promise<IssueDetails> => held);
   const store = (changes: Partial<IssueDetails>): Issue => {
@@ -77,10 +71,9 @@ function renderControl(
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(detailKey, held);
-  const host = <Host layout={layout} read={read} />;
   const view = render(
     <QueryClientProvider client={client}>
-      {inHeaderDetails ? <InDetails label="Due date">{host}</InDetails> : host}
+      <Host layout={layout} read={read} />
     </QueryClientProvider>
   );
   return {
@@ -442,12 +435,11 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
 test.each(lateEndings)(
   "a day whose save %s says what that save may have done, naming the due date",
   async (_ending, { end, stopped }) => {
-    const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
+    const view = renderControl("today", { due_date: HELD });
     view.patchIssue.mockRejectedValue(
       new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
     try {
-      pressDetails(true);
       await openBox(view.user, "today", HELD);
       await enterDay(view.user, "2026-12-10");
       jest.useFakeTimers();
@@ -458,11 +450,9 @@ test.each(lateEndings)(
         stopped,
       });
       expect(within(screen.getByRole("alert")).getByText(words)).toBeInTheDocument();
-      expectSaidUnderClosedDetails("Due date", words, stopped);
     } finally {
       realClock();
       view.unmount();
-      window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.details"));
     }
   }
 );
@@ -538,32 +528,6 @@ test.each(BOTH)(
     }
   }
 );
-
-test("a day refused with DUE_DATE_INPUT in today's Details is said under the header while Details is closed", async () => {
-  const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
-  const save = Promise.withResolvers<Issue>();
-  view.patchIssue.mockImplementationOnce(() => save.promise);
-  try {
-    const details = screen.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
-    await openBox(view.user, "today", HELD);
-    await enterDay(view.user, "2026-12-10");
-    await view.user.keyboard("{Enter}");
-    await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
-    await view.user.click(details);
-    expect(details).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("issue-details-refusals")).toBeNull();
-    await act(async () => {
-      save.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: "due_date is no day" }));
-      await save.promise.catch(() => undefined);
-    });
-    const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe(`Due date: ${DUE_DATE_REFUSAL_WORDS.input}`);
-  } finally {
-    view.unmount();
-    window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.details"));
-  }
-});
 
 test("a day answered by a Dispatch that predates due dates draws what the read after the landing answers", async () => {
   const view = renderControl("today", { due_date: null });

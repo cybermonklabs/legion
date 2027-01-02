@@ -30,6 +30,7 @@ import {
   placeCaret,
   selectEditorText,
 } from "./editor";
+import { detailsClose, marginShell } from "./issue-page";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -369,8 +370,8 @@ test("a saved copy of commented words pasted after their paragraph is deleted br
   }
 });
 
-// SLOW(>=2s): a cold load of the spec with its margin, then a tap for each of two controls
-test("on a touch screen 1280 px wide, a tap just over Clear filter clears it, and one just under Hide margin hides the margin", async ({
+// SLOW(>=2s): a cold load of the spec with Details open, then a tap for each of two controls
+test("on a touch screen 1280 px wide, a tap just over Clear filter in Details clears it, and one just under Details' Close shuts Details", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -393,7 +394,7 @@ test("on a touch screen 1280 px wide, a tap just over Clear filter clears it, an
     await page.goto(`/issues/${issue.key}/spec`);
     const gutter = page.getByRole("button", { name: "1 references on block" });
     const clear = page.getByRole("button", { exact: true, name: "Clear filter" });
-    const hide = page.getByRole("button", { exact: true, name: "Hide margin" });
+    const close = detailsClose(page);
     await gutter.tap();
     await expect(clear).toBeVisible();
     const over = await clear.boundingBox();
@@ -403,14 +404,10 @@ test("on a touch screen 1280 px wide, a tap just over Clear filter clears it, an
 
     await gutter.tap();
     await expect(clear).toBeVisible();
-    const above = await hide.boundingBox();
-    const below = await clear.boundingBox();
-    if (above === null || below === null) throw new Error("a control of the margin is not drawn");
-    const left = Math.max(above.x, below.x);
-    const right = Math.min(above.x + above.width, below.x + below.width);
-    expect(right, "Hide margin stands over Clear filter").toBeGreaterThan(left);
-    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 7);
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    const above = await close.boundingBox();
+    if (above === null) throw new Error("Details draws no Close");
+    await page.touchscreen.tap(above.x + above.width / 2, above.y + above.height + 7);
+    await expect(marginShell(page)).toBeHidden();
     await expect(clear).toBeHidden();
   } finally {
     await context.close();

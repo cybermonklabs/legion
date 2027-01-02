@@ -21,7 +21,6 @@ import { barAction, composer, documentEditor, selectEditorText } from "./editor"
 import { listTrigger } from "./filters";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
 import { loadShippedThreads, shippedPane } from "./issue-page-threads";
 import { messageRouteRequests } from "./message-routes";
 import { pickReference } from "./ref-picker";
@@ -58,7 +57,6 @@ interface Driver {
   readonly seed?: (world: World, row: ComposerModeRow) => Promise<World>;
   readonly linksMention?: true;
   readonly answers?: true;
-  readonly outline?: true;
   readonly send: (page: Page, world: World, row: ComposerModeRow) => Promise<string>;
 }
 
@@ -267,7 +265,6 @@ const DRIVERS: Record<Composer, Driver> = {
   },
   "Threads view reply in an agent thread": {
     answers: true,
-    outline: true,
     seed: async (world, row) => {
       const root = await createComment(world.issue.key, {
         body: "Can this ship today?",
@@ -323,7 +320,6 @@ for (const rows of groups()) {
     const world = (await driver.seed?.(bare, first)) ?? bare;
     const alice = await asUser(browser, "alice");
     try {
-      if (driver.outline === true) await withIssuePage(alice, "alice");
       const page = await alice.newPage();
       await page.setViewportSize({ height: 900, width: 1440 });
       const messageRoutes = messageRouteRequests(page);

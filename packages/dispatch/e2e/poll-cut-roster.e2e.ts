@@ -17,7 +17,6 @@ import {
   patchIssue,
 } from "./api";
 import { openedTurnThread } from "./editor";
-import { withIssuePage } from "./issue-page-option";
 import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -206,7 +205,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       "step 5: newest heartbeat first, then by id"
     ).toEqual(ordered.map((row) => row.session_id));
 
-    await withIssuePage(alice, "alice");
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(`/issues/${issue.key}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).click();

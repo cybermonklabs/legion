@@ -64,7 +64,7 @@ test("the Verification view keeps its checks when their read fails after it answ
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const read = await routeChecksRead(page, seeded.key);
-    await page.goto(`/issues/${seeded.key}/verification?issue_page=new`);
+    await page.goto(`/issues/${seeded.key}/verification`);
     await expectPageLanded(page);
     const panel = viewPanel(page, "Verification");
     const rows = panel.getByTestId("verification-tab").getByTestId("verification-check");

@@ -1,7 +1,9 @@
 /** @stack real the checks pill is the server's evaluation of fake GitHub runs */
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject, patchIssue } from "./api";
 import { type FakeGithubRepo, seedFakeGithub } from "./fake-github-helpers";
-import { openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -35,10 +37,12 @@ async function expectChecksPill(
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const link = page.getByRole("link", { name: `#${number} ${title}` });
-    await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    const link = detailsRow(page, PROPERTY_LABELS.pull_request).getByRole("link", {
+      name: `${repository}#${number} ${title}`,
+    });
+    await expect(link).toBeVisible();
     await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
   } finally {
     await context.close();

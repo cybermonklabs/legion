@@ -22,7 +22,6 @@ import "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { holdUnseenWindow } from "./details-drawer-fixture";
-import { KeepNewIssuePage } from "./new-page-parameter";
 import { CONTROL_LABELS } from "./page-words";
 import { stubReads } from "./slots/stage-fixtures";
 
@@ -32,7 +31,6 @@ beforeAll(async () => {
 
 const ISSUE = issueDetails();
 const KEY = ISSUE.key;
-const NEW = "?issue_page=new";
 const DRAWER = userPreferenceStorageKey("alice", "issue.drawer");
 const GROUPS = userPreferenceStorageKey("alice", "issue.property-groups");
 const HANDOFF: HandoffSummary = {
@@ -112,10 +110,8 @@ function drawAt(width: number, at: string, issue = Promise.resolve(ISSUE)): Quer
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[at]}>
-        <KeepNewIssuePage>
-          <AuthGate />
-          <Where />
-        </KeepNewIssuePage>
+        <AuthGate />
+        <Where />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -161,7 +157,7 @@ test("a load of /collaborators leaves the focus with a reader who moved it befor
   window.localStorage.setItem(DRAWER, "shut");
   const user = userEvent.setup();
   const read = Promise.withResolvers<typeof ISSUE>();
-  drawAt(1440, `/issues/${KEY}/collaborators${NEW}`, read.promise);
+  drawAt(1440, `/issues/${KEY}/collaborators`, read.promise);
   const reader = await screen.findByRole("link", { name: "Dispatch" });
   await waitFor(() => expect(document.querySelector("[data-issue-page]")).not.toBeNull());
   await user.tab();
@@ -191,7 +187,7 @@ test.each([
   const unseenWindow = holdUnseenWindow();
   restores.push(unseenWindow);
   const read = Promise.withResolvers<typeof ISSUE>();
-  drawAt(1024, `/issues/${KEY}/collaborators${NEW}`, read.promise);
+  drawAt(1024, `/issues/${KEY}/collaborators`, read.promise);
   await waitFor(() =>
     expect(details(), "Details was open before the read").toHaveAttribute("hidden")
   );
@@ -207,8 +203,8 @@ test.each([
 });
 
 test.each([
-  ["/activity", `/issues/${KEY}/activity${NEW}`, wholeHistory],
-  ["/collaborators", `/issues/${KEY}/collaborators${NEW}`, collaboratorsReached],
+  ["/activity", `/issues/${KEY}/activity`, wholeHistory],
+  ["/collaborators", `/issues/${KEY}/collaborators`, collaboratorsReached],
 ] as const)(
   "a load of %s on the new page opens Details there over Dashboard, and keeps the address",
   async (what, at, reached) => {
@@ -223,7 +219,7 @@ test.each([
 
 test("a load of /handoffs/<id> on the new page opens Details at the handoff in the history over Dashboard", async () => {
   window.localStorage.setItem(DRAWER, "shut");
-  const at = `/issues/${KEY}/handoffs/${HANDOFF.id}${NEW}`;
+  const at = `/issues/${KEY}/handoffs/${HANDOFF.id}`;
   drawAt(1440, at);
   await bodyOpens(/^Dashboard/);
   await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
@@ -235,7 +231,7 @@ test("a load of /handoffs/<id> on the new page opens Details at the handoff in t
 
 test("a load of /steps on the new page opens Plan and leaves Details shut", async () => {
   window.localStorage.setItem(DRAWER, "shut");
-  const at = `/issues/${KEY}/steps${NEW}`;
+  const at = `/issues/${KEY}/steps`;
   drawAt(1440, at);
   await bodyOpens(/^Plan/);
   expect(details()).toHaveAttribute("hidden");
@@ -251,20 +247,20 @@ test.each([
   async (what, keys, part, reached) => {
     window.localStorage.setItem(DRAWER, "shut");
     const user = userEvent.setup();
-    drawAt(1440, `/issues/${KEY}/plan${NEW}`);
+    drawAt(1440, `/issues/${KEY}/plan`);
     await bodyOpens(/^Plan/);
     expect(details()).toHaveAttribute("hidden");
     await user.keyboard(keys);
     await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
     await reached(what);
-    expect(address()).toBe(`/issues/${KEY}/${part}${NEW}`);
+    expect(address()).toBe(`/issues/${KEY}/${part}`);
     expect(openTab()).toMatch(/^Plan/);
 
     act(() => held.navigate?.(-1));
     await waitFor(() =>
       expect(details(), `Back after ${what} left Details open`).toHaveAttribute("hidden")
     );
-    expect(address()).toBe(`/issues/${KEY}/plan${NEW}`);
+    expect(address()).toBe(`/issues/${KEY}/plan`);
     expect(openTab()).toMatch(/^Plan/);
   }
 );
@@ -273,11 +269,11 @@ test("t o right after a load, with Details and People shut, opens People and lea
   window.localStorage.setItem(DRAWER, "shut");
   window.localStorage.setItem(GROUPS, "people");
   const user = userEvent.setup();
-  drawAt(1440, `/issues/${KEY}/plan${NEW}`);
+  drawAt(1440, `/issues/${KEY}/plan`);
   await bodyOpens(/^Plan/);
   expect(details()).toHaveAttribute("hidden");
   await user.keyboard("to");
-  await waitFor(() => expect(address()).toBe(`/issues/${KEY}/collaborators${NEW}`));
+  await waitFor(() => expect(address()).toBe(`/issues/${KEY}/collaborators`));
   await collaboratorsReached("t o");
   for (let frame = 0; frame < 4; frame += 1) await act(() => nextFrame());
   expect(details(), "t o shut Details again").not.toHaveAttribute("hidden");
@@ -288,54 +284,40 @@ test("t v and t o keep ?conversation=tree, so the body under Details keeps the t
   window.localStorage.setItem(DRAWER, "shut");
   answerRequests(http.get("/api/v2/issues/:key/tree", () => Response.json(samplePage())));
   const user = userEvent.setup();
-  drawAt(1440, `/issues/${KEY}/plan?conversation=tree&issue_page=new`);
+  drawAt(1440, `/issues/${KEY}/plan?conversation=tree`);
   await bodyOpens(/^Plan/);
   await user.keyboard("tv");
   await historyReached("t v");
-  expect(address()).toBe(`/issues/${KEY}/activity?conversation=tree&issue_page=new`);
+  expect(address()).toBe(`/issues/${KEY}/activity?conversation=tree`);
   await user.keyboard("to");
   await collaboratorsReached("t o");
-  expect(address()).toBe(`/issues/${KEY}/collaborators?conversation=tree&issue_page=new`);
+  expect(address()).toBe(`/issues/${KEY}/collaborators?conversation=tree`);
   expect(openTab()).toMatch(/^Plan/);
 });
 
 test("Back from an address that found Details open leaves it open", async () => {
   const user = userEvent.setup();
-  drawAt(1440, `/issues/${KEY}/plan${NEW}`);
+  drawAt(1440, `/issues/${KEY}/plan`);
   await bodyOpens(/^Plan/);
   await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
   await user.keyboard("tv");
   await historyReached("t v");
   act(() => held.navigate?.(-1));
-  await waitFor(() => expect(address()).toBe(`/issues/${KEY}/plan${NEW}`));
+  await waitFor(() => expect(address()).toBe(`/issues/${KEY}/plan`));
   expect(details()).not.toHaveAttribute("hidden");
   expect(openTab()).toMatch(/^Plan/);
 });
 
 test("a load of /activity at a phone's width opens the Details sheet at the history over Dashboard", async () => {
-  drawAt(390, `/issues/${KEY}/activity${NEW}`);
+  drawAt(390, `/issues/${KEY}/activity`);
   await waitFor(() => expect(history(), "no history in the Details sheet").not.toBeNull());
   await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
   expect(screen.getByRole("tabpanel", { hidden: true, name: "Dashboard" })).toBeDefined();
 });
 
-test.each([
-  ["/activity", "Activity"],
-  ["/collaborators", "Collaborators"],
-] as const)("today's page still opens %s as its own tab", async (what, tab) => {
-  drawAt(1440, `/issues/${KEY}${what}`);
-  await screen.findByRole("tab", { name: tab, selected: true });
+test("the body column beside the docked Details holds the foot's end room", async () => {
+  drawAt(1440, `/issues/${KEY}/plan`);
+  const body = await screen.findByTestId("issue-body");
+  expect(body.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)).toBe(true);
+  expect(body.classList.contains("xl:pb-6")).toBe(true);
 });
-
-test.each([
-  ["the new page", `/issues/${KEY}/plan${NEW}`, true],
-  ["today's page", `/issues/${KEY}/plan`, false],
-] as const)(
-  "on %s the body column beside the docked Details holds the foot's end room",
-  async (_, at, holds) => {
-    drawAt(1440, at);
-    const body = await screen.findByTestId("issue-body");
-    expect(body.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)).toBe(holds);
-    expect(body.classList.contains("xl:pb-6")).toBe(holds);
-  }
-);

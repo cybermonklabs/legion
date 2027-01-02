@@ -74,7 +74,7 @@ async function expectFoldedCardSaysWhoAndWhen(
   try {
     const page = await alice.newPage();
     await page.setViewportSize(viewport);
-    await page.goto(`/issues/${issue.key}/spec?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${issue.key}/spec?conversation=tree`);
     await expect(
       page.locator("[data-identity-block]"),
       "the address did not open the one issue page"

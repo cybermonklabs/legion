@@ -278,7 +278,7 @@ test("a session whose mention is still on its way reads as its words, and become
       0
     );
 
-    await gotoIssue(page, `/issues/${host.key}?issue_page=new`);
+    await gotoIssue(page, `/issues/${host.key}`);
     await openWholeHistory(page);
     const deliveryLine = (session: string) =>
       page.getByTestId("issue-history").locator(`[data-event-seq] [data-agent-name="${session}"]`);

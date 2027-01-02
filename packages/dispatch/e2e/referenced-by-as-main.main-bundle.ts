@@ -17,7 +17,6 @@ import { keepTodaysConversation } from "./conversation-option";
 import { viewportAt } from "./issue-page";
 import { blockNode } from "./issue-page-g";
 import { primarySpec, rowFacts } from "./issue-page-m";
-import { keepTodaysIssuePage, withIssuePage } from "./issue-page-option";
 import { Supervisor } from "./local-instance-support";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { conversationTurn } from "./reference-surfaces";
@@ -117,7 +116,6 @@ async function bothBundles(
   main: MainBundle,
   login: Reader,
   testInfo: TestInfo,
-  newPage: boolean,
   beforeLoad?: (head: Page) => Promise<void>
 ): Promise<BothBundles> {
   const contexts: BrowserContext[] = [];
@@ -128,11 +126,6 @@ async function bothBundles(
     contexts.push(atMain);
     await atMain.addCookies([await sessionCookie(login)]);
     await keepTodaysConversation(atMain, login);
-    await keepTodaysIssuePage(atMain, login);
-    if (newPage) {
-      await withIssuePage(head, login);
-      await withIssuePage(atMain, login);
-    }
     const viewport = viewportAt(widthOf(testInfo));
     const headPage = await head.newPage();
     const mainPage = await atMain.newPage();
@@ -349,19 +342,19 @@ function watchReferenceReads(page: Page): { readonly whole: string[]; readonly p
   return reads;
 }
 
-// SLOW(>=2s): fifty links written through the API, then for each of two readers today's issue
-test("the foot of today's page draws main's rows once every page is open, for each reader, as at main @phone", async ({
+// SLOW(>=2s): fifty links written through the API, then for each of two readers the issue page
+test("the foot of the issue page draws main's rows once every page is open, and a moved excerpt link changes no row's words, for each reader, as at main @phone", async ({
   browser,
   mainBundle,
 }, testInfo) => {
   test.setTimeout(300_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
-    const both = await bothBundles(browser, mainBundle, login, testInfo, false);
+    const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
-      const what = `the foot of today's page as ${login} with every page open`;
-      const reference = await referenceOf(both.main, seeded, "header", login);
-      const panel = await openList(both.head, seeded, "header");
+      const what = `the foot of the issue page as ${login} with every page open`;
+      const reference = await referenceOf(both.main, seeded, "details", login);
+      const panel = await openList(both.head, seeded, "details");
       await openEveryPage(panel, what);
       const atMain = { cards: reference.cards, control: reference.control, more: null, unnamed: 0 };
       await expect
@@ -401,7 +394,7 @@ test("the foot of the new page draws main's rows page by page with main's count,
   test.setTimeout(300_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
-    const both = await bothBundles(browser, mainBundle, login, testInfo, true);
+    const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const reference = await referenceOf(both.main, seeded, "details", login);
       expectCountAsAtMain(reference, `the foot of the new page as ${login}`);
@@ -430,7 +423,7 @@ test("the foot of the new page leaves out a private project's issue and comment 
   test.setTimeout(300_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
-    const both = await bothBundles(browser, mainBundle, login, testInfo, true);
+    const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const what = `the foot of the new page as ${login}`;
       const reference = await referenceOf(both.main, seeded, "details", login);
@@ -466,7 +459,7 @@ test("the new page's Show more takes a press while its count is out, and its num
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
     let counted = Promise.withResolvers<void>();
-    const both = await bothBundles(browser, mainBundle, login, testInfo, true, async (head) => {
+    const both = await bothBundles(browser, mainBundle, login, testInfo, async (head) => {
       await head.route(`**${COUNT_ROUTE}?**`, async (route) => {
         await counted.promise;
         await route.continue();
@@ -551,7 +544,7 @@ test("the new page's open list shows a link added and removed while it is open, 
   const addedCards = (state: ListState) =>
     state.cards.filter((card) => card.source.endsWith(` · ${added.key}`)).length;
   for (const login of READERS) {
-    const both = await bothBundles(browser, mainBundle, login, testInfo, true);
+    const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const what = `the open list at the new page's foot as ${login}`;
       const atStart = await referenceOf(both.main, seeded, "details", login);
@@ -661,7 +654,6 @@ function entriesOf(list: Locator): Promise<{ text: string; links: string[] }[]> 
 
 interface OtherSurface {
   readonly name: string;
-  readonly newPage: boolean;
   readonly reads: (to: string) => boolean;
   readonly open: (page: Page) => Promise<() => Promise<unknown>>;
 }
@@ -672,7 +664,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
   return [
     {
       name: "the focused node's list",
-      newPage: true,
       open: async (page) => {
         const facts = await rowFacts(page, seeded.issue, seeded.statement);
         const references = facts.locator("[data-node-references]");
@@ -686,7 +677,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
     },
     {
       name: "an ask's list",
-      newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/asks/${seeded.ask}`);
         const turn = conversationTurn(page, "ask", seeded.ask);
@@ -703,7 +693,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
     },
     {
       name: "a document's list",
-      newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/artifacts/runbook-md`);
         const panel = panelOf(page);
@@ -714,7 +703,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
     },
     {
       name: "a block's list",
-      newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.issue}/spec`);
         const requirement = page.locator(
@@ -731,7 +719,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
     },
     {
       name: "a block reference's title and card",
-      newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/comments/${seeded.comment}`);
         const turn = conversationTurn(page, "comment", seeded.comment);
@@ -751,7 +738,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
     },
     {
       name: "a short id's address",
-      newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/asks/${short}`);
         await expect(page).toHaveURL(`/issues/${seeded.citing}/asks/${seeded.ask}`);
@@ -774,7 +760,7 @@ test("the focused node's, an ask's, a document's and a block's lists, a block's 
   for (const login of READERS) {
     for (const surface of otherSurfaces(seeded, testInfo.project.name)) {
       const what = `${surface.name} as ${login}`;
-      const both = await bothBundles(browser, mainBundle, login, testInfo, surface.newPage);
+      const both = await bothBundles(browser, mainBundle, login, testInfo);
       try {
         const atMainReads = watchReferenceReads(both.main);
         const atMainRead = await surface.open(both.main);

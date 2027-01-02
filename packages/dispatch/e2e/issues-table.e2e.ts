@@ -67,6 +67,7 @@ import {
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { marginShell } from "./issue-page";
 import {
   distinctKeys,
   dropFirstAnswer,
@@ -521,7 +522,7 @@ test("no two of the broadcast composer, Pending changes and the update banner me
 
 // SLOW(>=2s): three pages, each read at three sizes after a change refused on the issues table,
 // If this test fails because it is brittle, delete it.
-test("the margin column, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot", async ({
+test("Details beside the spec, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot", async ({
   browser,
 }) => {
   const agent = {
@@ -609,9 +610,9 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
     };
 
     await openWithFloats(page, refused.key, `/issues/${reviewed.key}/spec`);
-    const margin = page.getByTestId("margin-sheet");
-    await expect(margin.locator("[data-margin-item]")).toHaveCount(words.length);
-    await expectEndClear("margin-sheet", "margin-column");
+    const details = marginShell(page).getByTestId("margin-sheet");
+    await expect(details.locator("[data-margin-item]")).toHaveCount(words.length);
+    await expectEndClear("margin-sheet", "details");
 
     await openWithFloats(page, refused.key, `/agents/${live.session_id}/live`);
     await expectConversationInFront(page, live.session_id);

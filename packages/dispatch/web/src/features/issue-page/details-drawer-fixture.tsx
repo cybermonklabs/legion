@@ -1,11 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
+import { issueCommentsKey, issueQuery } from "../../api/queries";
 
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
-import { issueMarginCommentsKey } from "../margin/useMarginItems";
 import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
 import { useMarginDrawerState } from "./margin-drawer-state";
@@ -19,6 +19,7 @@ export function detailsDrawerClient(): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueQuery(issue.key, true).queryKey, issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(
@@ -27,7 +28,7 @@ export function detailsDrawerClient(): QueryClient {
   );
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
+  queryClient.setQueryData(issueCommentsKey(issue.key), []);
   return queryClient;
 }
 

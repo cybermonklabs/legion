@@ -1,7 +1,6 @@
 /** @stack real a failed read and a refused one draw the same line, only the first has a Retry, and it is one button on every page */
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, createProjectDocument, patchIssue } from "./api";
-import { withIssuePage } from "./issue-page-option";
 import { expectClearPresses } from "./press-areas";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -61,7 +60,6 @@ test("Retry is the same text button on a page of the app and on an issue's page,
         viewport: { height: 900, width },
       });
       try {
-        await withIssuePage(context, "alice");
         const page = await context.newPage();
         for (const read of [
           `**/api/v1/projects/CORE/artifacts/${artifact.slug}`,
@@ -92,43 +90,40 @@ test("Retry is the same text button on a page of the app and on an issue's page,
   }
 });
 
-for (const drawn of ["the new", "today's"]) {
-  // SLOW(>=2s): each failed read is sent three times, half a second apart, before the page says so.
-  test(`an issue that Dispatch refuses after Retry puts the focus on Back to inbox, and comes back by itself after a live event and on the return to the tab, on ${drawn} issue page`, async ({
-    page,
-  }) => {
-    await createProject({ key: "CORE", name: "Core" });
-    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: "Lanterns" });
-    if (drawn === "the new") await withIssuePage(page.context(), "alice");
-    let status = 503;
-    const fail = () =>
-      page.route(
-        ({ pathname }) => pathname === `/api/v1/issues/${key}`,
-        (route) => route.fulfill({ json: { error: "no" }, status })
-      );
-    await fail();
-    await page.goto(`/issues/${key}`);
-    const line = page.getByRole("alert").filter({ hasText: "Couldn't load this issue." });
-    const retry = line.locator("xpath=..").getByRole("button", { name: "Retry" });
-    await expect(retry).toBeVisible();
+// SLOW(>=2s): each failed read is sent three times, half a second apart, before the page says so.
+test("an issue that Dispatch refuses after Retry puts the focus on Back to inbox, and comes back by itself after a live event and on the return to the tab, on the new issue page", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: "Lanterns" });
+  let status = 503;
+  const fail = () =>
+    page.route(
+      ({ pathname }) => pathname === `/api/v1/issues/${key}`,
+      (route) => route.fulfill({ json: { error: "no" }, status })
+    );
+  await fail();
+  await page.goto(`/issues/${key}`);
+  const line = page.getByRole("alert").filter({ hasText: "Couldn't load this issue." });
+  const retry = line.locator("xpath=..").getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
 
-    status = 403;
-    await retry.press("Enter");
-    await expect(retry).toHaveCount(0);
-    await expect(line).toBeVisible();
-    await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeFocused();
+  status = 403;
+  await retry.press("Enter");
+  await expect(retry).toHaveCount(0);
+  await expect(line).toBeVisible();
+  await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeFocused();
 
-    await page.unrouteAll();
-    await patchIssue(key, { title: "More lanterns" });
-    const title = `${key} · More lanterns · Dispatch`;
-    await expect(page, "a live event reads the refused issue again").toHaveTitle(title);
+  await page.unrouteAll();
+  await patchIssue(key, { title: "More lanterns" });
+  const title = `${key} · More lanterns · Dispatch`;
+  await expect(page, "a live event reads the refused issue again").toHaveTitle(title);
 
-    await fail();
-    await page.reload();
-    await expect(line).toBeVisible();
-    await expect(retry).toHaveCount(0);
-    await page.unrouteAll();
-    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
-    await expect(page, "the return to the tab reads the refused issue again").toHaveTitle(title);
-  });
-}
+  await fail();
+  await page.reload();
+  await expect(line).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await page.unrouteAll();
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(page, "the return to the tab reads the refused issue again").toHaveTitle(title);
+});

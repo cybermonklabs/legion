@@ -3,7 +3,6 @@ import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { wideNoteTable } from "./issue-page-g";
 import { historyPanel, openWholeHistory } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { conversationTurn } from "./reference-surfaces";
 import { issueFileVideoRoute, scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -314,7 +313,6 @@ test("a handoff whose data runs past its box makes no unnamed Tab stop @firefox"
     trace: deepTrace(),
   });
   await withAlice(browser, async (page) => {
-    await withIssuePage(page.context(), "alice");
     await page.setViewportSize({ height: 800, width: 1280 });
     await page.goto(`/issues/${issue.key}/conversation`);
     await openWholeHistory(page);

@@ -21,7 +21,6 @@ import {
 } from "../../fake/endpoint";
 import { shellEndpoints } from "../../fake/endpoints/shell";
 import type { Project, World } from "../../fake/world";
-import { keepTodaysIssuePage } from "../../issue-page-option";
 import { fixtured } from "./fixtured";
 
 interface LayoutInput {
@@ -406,7 +405,6 @@ export function layoutFixture(given: LayoutInput) {
   });
   test.beforeEach(async ({ context, world }) => {
     await keepTodaysConversation(context, world.signedInAs.login);
-    await keepTodaysIssuePage(context, world.signedInAs.login);
   });
   return { scene: { comment: given.comment.id, issue }, test };
 }

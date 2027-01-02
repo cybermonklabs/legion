@@ -1,5 +1,5 @@
-/** @stack real each row reads a conversation tree or a document's versions that the server seeded, and
- *  one row opens two tabs of one browser, which share the stored choice of page */
+/** @stack real each row reads a conversation tree or a document's versions that the server
+ *  seeded, and one row reads the server's 404 for a key it does not hold */
 import {
   createAsk,
   createComment,
@@ -20,6 +20,7 @@ import { historyPanel } from "./issue-page-m";
 import { expectOpenTab, settledPlace } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
+import { assertPageFits } from "./unclipped";
 import { withAlice } from "./users";
 
 const TABS = [
@@ -31,12 +32,7 @@ const TABS = [
   "Plan",
   "Threads",
   "Artifacts",
-  "Children",
-  "Activity",
-  "Collaborators",
 ];
-
-const ON_THE_NEW_PAGE = TABS.slice(0, 8);
 
 const LINES = 40;
 
@@ -57,11 +53,6 @@ function row(page: Page, line: number): Locator {
   return treeTab(page)
     .getByRole("treeitem")
     .filter({ hasText: new RegExp(`Line ${line} of the log\\.`) });
-}
-
-async function treeWords(page: Page): Promise<string> {
-  await expect(row(page, LINES)).toHaveCount(1);
-  return (await treeTab(page).getByRole("tree").innerText()).replace(/\n\s*\n/g, "\n");
 }
 
 const words = (drawn: readonly string[]) => drawn.map((name) => name.replace(/\s*\d+$/, "").trim());
@@ -129,30 +120,22 @@ async function contentsAndWords(
 }
 
 for (const width of [1440, 800, 390]) {
-  test(`at ${width} px the trial address draws the plain address's tabs and tree under the new head, and Details opens and closes over a tree that keeps its place`, async ({
+  test(`at ${width} px the page draws its eight tabs and the tree under its head, and Details opens and closes over a tree that keeps its place`, async ({
     page,
   }) => {
     const key = await seedTree("The one issue page");
     await page.setViewportSize(viewportAt(width));
 
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
-    const plainWords = await treeWords(page);
-    expect(words(await page.getByTestId("issue-tabs").getByRole("tab").allInnerTexts())).toEqual(
-      TABS
-    );
-    await expect(issuePage(page)).toHaveCount(0);
-    await expect(page.locator("[data-identity-block]")).toHaveCount(0);
-
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
     await expect(
       issuePage(page).locator("[data-issue-header] [data-identity-block]")
     ).toBeVisible();
     await expect(issuePage(page).getByRole("heading", { level: 1 })).toHaveText(
       "The one issue page"
     );
-    expect(await treeWords(page)).toBe(plainWords);
+    await expect(row(page, LINES)).toHaveCount(1);
     const tabs = await rowAndMenu(page);
-    expect(words([...tabs.row, ...tabs.menu])).toEqual(ON_THE_NEW_PAGE);
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
     expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
     await expect(page.getByTestId("issue-presets")).toHaveCount(0);
 
@@ -189,15 +172,15 @@ for (const width of [1023, 1024, 1025]) {
       await createIssueArtifact(key, { content: `# ${name}\n`, name });
     }
     await page.setViewportSize({ height: 768, width });
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await expect(row(page, LINES)).toHaveCount(1);
     const tabs = await rowAndMenu(page);
     expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
-    expect(words([...tabs.row, ...tabs.menu])).toEqual(ON_THE_NEW_PAGE);
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
     expect(
       [...tabs.row, ...tabs.menu].filter((name) => /^Artifacts\s*\d+$/.test(name))
     ).toHaveLength(1);
-    expect(words(tabs.row)).toEqual(one ? [] : ON_THE_NEW_PAGE);
+    expect(words(tabs.row)).toEqual(one ? [] : TABS);
     if (one) await expect(tabsMenu(page)).toHaveText("Conversation");
     else await expect(tabsMenu(page), "a menu with nothing in it is drawn").toBeHidden();
     const tabRow = page.getByTestId("issue-tabs");
@@ -236,7 +219,7 @@ test("at 1024 px Contents stands beside the conversation under the new head, wit
 }) => {
   const key = await seedTree("Contents beside the conversation");
   await page.setViewportSize({ height: 768, width: 1024 });
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(row(page, LINES)).toHaveCount(1);
   const details = page.getByTestId("desktop-margin-shell");
   await expect(details).toBeHidden();
@@ -262,7 +245,7 @@ for (const width of [390, 1023]) {
     const sheet = page.getByRole("dialog", { name: "Contents" });
     const last = row(page, LINES);
     for (const view of ["conversation", "spec"]) {
-      await page.goto(`/issues/${key}/${view}?conversation=tree&issue_page=new`);
+      await page.goto(`/issues/${key}/${view}?conversation=tree`);
       await expect(outline).toBeVisible();
       await expect(
         page.getByTestId("tree-tab").getByRole("navigation", { name: "Contents" })
@@ -301,7 +284,7 @@ for (const width of [1280, 390]) {
     await createComment(key, { body: "The comment that nobody placed." });
     await createMessage(key, { body: "The message that nobody placed." }, asSession());
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
 
     await expect(treeTab(page).getByRole("treeitem")).toHaveCount(1);
     await expect(treeTab(page).getByRole("textbox", { name: "Row words" })).toBeVisible();
@@ -324,13 +307,13 @@ for (const width of [1280, 390]) {
     };
     await count(questions.length);
 
-    await page.goto(`/issues/${key}/threads?issue_page=new`);
+    await page.goto(`/issues/${key}/threads`);
     const threads = page.getByRole("list", { name: "Threads" });
     for (const words of [...questions, "The comment that", "The message that"]) {
       await expect(threads.getByRole("listitem").filter({ hasText: words })).toBeVisible();
     }
     const open = async (question: string) => {
-      await page.goto(`/issues/${key}/threads?issue_page=new`);
+      await page.goto(`/issues/${key}/threads`);
       await threads.getByRole("listitem").filter({ hasText: question }).locator("time").click();
       const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
       await expect(pane).toContainText(question);
@@ -385,7 +368,7 @@ for (const width of [1280, 390]) {
       asSession()
     );
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/threads/${ask.id}?issue_page=new`);
+    await page.goto(`/issues/${key}/threads/${ask.id}`);
     const waits = issuePage(page).getByText(/^Waiting on you/);
     await expect(waits).toBeVisible();
     await settledPlace(page);
@@ -462,7 +445,7 @@ for (const { at, use } of [
               await route.continue();
             }
           );
-          await page.goto(`/issues/${key}/artifacts?issue_page=new`);
+          await page.goto(`/issues/${key}/artifacts`);
           await expect.poll(() => held.size, "the reads of the count are held").toBe(4);
           await expect(page.getByTestId("issue-tabs")).toBeVisible();
           await expect(turn).toHaveCount(0);
@@ -488,42 +471,6 @@ for (const { at, use } of [
     });
   });
 }
-
-test("a choice of page made in another tab of the browser leaves the line being written and the reader's place", async ({
-  page,
-}) => {
-  const key = await seedTree("A choice while writing");
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const middle = row(page, LINES / 2);
-  await middle.getByText(`Line ${LINES / 2} of the log.`).click();
-  await page.keyboard.press("Enter");
-  const field = treeTab(page).getByRole("textbox", { name: "Row words" });
-  await expect(field).toBeFocused();
-  await page.keyboard.type("Half a line");
-  await field.evaluate((element) => {
-    element.setAttribute("data-same-field", "");
-    element.scrollIntoView({ block: "center" });
-  });
-  const before = await topOf(field);
-
-  const settings = await page.context().newPage();
-  await settings.goto("/settings");
-  const choice = settings.getByRole("checkbox", { name: "New issue page" });
-  await choice.click();
-  await expect(choice).toBeChecked();
-
-  await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
-  const kept = treeTab(page).locator("[data-same-field]");
-  await expect(kept).toHaveValue("Half a line");
-  await expect(kept).toBeFocused();
-  expect(Math.abs((await topOf(kept)) - before)).toBeLessThanOrEqual(1);
-
-  await choice.click();
-  await expect(choice).not.toBeChecked();
-  await expect(issuePage(page)).toHaveCount(0);
-  await expect(kept).toHaveValue("Half a line");
-  await settings.close();
-});
 
 const PARAGRAPHS = 60;
 const ADDRESSED = 40;
@@ -553,17 +500,17 @@ async function seedDocument(
   };
 }
 
-test("the bare address opens Dashboard under the new head and keeps its address, Back returns to it, and today's page opens the tree there", async ({
+test("the bare address opens Dashboard under the head and keeps its address, and Back returns to it", async ({
   page,
 }) => {
   const key = await seedTree("The bare address");
   const tab = (name: string) =>
     page.getByTestId("issue-tabs").getByRole("tab", { name, selected: true });
   await page.setViewportSize({ height: 900, width: 1280 });
-  await page.goto(`/issues/${key}?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}?conversation=tree`);
   await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
   await expect(tab("Dashboard")).toBeVisible();
-  const bare = new RegExp(`/issues/${key}\\?conversation=tree&issue_page=new$`);
+  const bare = new RegExp(`/issues/${key}\\?conversation=tree$`);
   await expect(page).toHaveURL(bare);
 
   await page.getByTestId("issue-tabs").getByRole("tab", { name: "Conversation" }).click();
@@ -571,10 +518,6 @@ test("the bare address opens Dashboard under the new head and keeps its address,
   await page.goBack();
   await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
   await expect(page).toHaveURL(bare);
-
-  await page.goto(`/issues/${key}?conversation=tree`);
-  await expect(row(page, LINES)).toHaveCount(1);
-  await expect(tab("Conversation")).toBeVisible();
 });
 
 test("a panel whose content has no space above it starts below the tabs, and does not touch them", async ({
@@ -589,7 +532,7 @@ test("a panel whose content has no space above it starts below the tabs, and doe
     ["decisions", page.getByText("This issue has no decisions yet.")],
     ["artifacts", page.getByRole("tabpanel").getByRole("link", { name: "verification.md" })],
   ] as const) {
-    await page.goto(`/issues/${key}/${tab}?issue_page=new`);
+    await page.goto(`/issues/${key}/${tab}`);
     await expect(first).toBeVisible();
     const below = await page
       .getByTestId("issue-tabs")
@@ -615,11 +558,9 @@ for (const conversation of ["today", "tree"] as const) {
       .getByRole("tabpanel", { name: /^Artifacts\b/ })
       .getByText("First the walls, then the roof.");
     const shows = async (name: string) => {
-      await page.goto(`/issues/${key}/plan?conversation=${conversation}&issue_page=new`);
+      await page.goto(`/issues/${key}/plan?conversation=${conversation}`);
       await expect(planTab).toHaveAccessibleName(name);
-      await page.goto(
-        `/issues/${key}/artifacts/${artifact.slug}?conversation=${conversation}&issue_page=new`
-      );
+      await page.goto(`/issues/${key}/artifacts/${artifact.slug}?conversation=${conversation}`);
       await expect(words).toBeVisible();
       await expect(planTab).toHaveAccessibleName(name);
     };
@@ -642,30 +583,30 @@ for (const conversation of ["today", "tree"] as const) {
   });
 }
 
-test("at the trial address a document draws its plain text, its older version and the paragraph the address names, and Back returns to the list", async ({
+test("a document's address draws its plain text, its older version and the paragraph the address names, and Back returns to the list", async ({
   page,
 }) => {
   const { key, paragraph, path } = await seedDocument();
   const older = page.getByText("The words of the first version.");
 
-  await page.goto(`${path}?issue_page=new&v=1`);
+  await page.goto(`${path}?v=1`);
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
   await expect(older).toBeVisible();
 
-  await page.goto(`${path}?issue_page=new${paragraph}`);
+  await page.goto(`${path}${paragraph}`);
   await expect(page.getByText(`Plain paragraph ${ADDRESSED}.`)).toBeInViewport();
   await expect(page.getByText("Plain paragraph 1.", { exact: true })).not.toBeInViewport();
 
-  await page.goto(`/issues/${key}/artifacts?issue_page=new`);
+  await page.goto(`/issues/${key}/artifacts`);
   await page
     .getByRole("tabpanel", { name: "Artifacts" })
     .getByRole("link", { name: "plan.md" })
     .click();
-  await expect(page).toHaveURL(new RegExp(`${path}\\?issue_page=new$`));
+  await expect(page).toHaveURL(new RegExp(`${path}$`));
   await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
   await expect(older).toHaveCount(0);
   await page.goBack();
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts$`));
   await expect(
     page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "plan.md" })
   ).toBeVisible();
@@ -704,7 +645,7 @@ for (const width of [1280, 390]) {
       await page.keyboard.press(KEYS[name]);
     };
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}?issue_page=new`);
+    await page.goto(`/issues/${key}`);
     await expectOpenTab(page, "Dashboard");
     for (const name of Object.keys(KEYS) as (keyof typeof KEYS)[]) {
       await chord(name);
@@ -717,7 +658,7 @@ for (const width of [1280, 390]) {
       await expectOpenTab(page, name);
     }
 
-    await page.goto(`${path}?issue_page=new`);
+    await page.goto(path);
     await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
     const opened = await settledPlace(page);
     await press("Artifacts");
@@ -735,7 +676,7 @@ test("Escape shuts the menu that is open, then Details, then the opened document
 }) => {
   const { key, path } = await seedDocument("notes.md");
   await page.setViewportSize({ height: 900, width: 1024 });
-  await page.goto(`${path}?issue_page=new`);
+  await page.goto(path);
   await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
   await detailsControl(page).click();
   await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "true");
@@ -754,21 +695,21 @@ test("Escape shuts the menu that is open, then Details, then the opened document
   await expect(
     page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "notes.md" })
   ).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts$`));
   await page.keyboard.press("Escape");
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts$`));
 
   await page.keyboard.press("t");
   await page.keyboard.press("k");
   await expectOpenTab(page, "Verification");
   await page.keyboard.press("Escape");
   await expectOpenTab(page, "Conversation");
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation\\?issue_page=new$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
   await page.keyboard.press("Escape");
   await expectOpenTab(page, "Conversation");
 });
 
-test("the new page has a Threads tab on a child issue whose conversation tree holds nothing, where today's page has none", async ({
+test("a child issue whose conversation tree holds nothing has a Threads tab that lists its comment", async ({
   page,
 }) => {
   await createProject({ key: "ONE", name: "One issue page" });
@@ -777,10 +718,6 @@ test("the new page has a Threads tab on a child issue whose conversation tree ho
   await createComment(key, { body: "The comment on the child." });
   const threads = page.getByTestId("issue-tabs").getByRole("tab", { name: "Threads" });
   await page.goto(`/issues/${key}/conversation`);
-  await expect(page.getByTestId("issue-tabs").getByRole("tab", { name: "Spec" })).toBeVisible();
-  await expect(threads).toHaveCount(0);
-
-  await page.goto(`/issues/${key}/conversation?issue_page=new`);
   await threads.click();
   await expect(page.getByRole("list", { name: "Threads" }).getByRole("listitem")).toContainText(
     "The comment on the child."
@@ -794,7 +731,7 @@ test("on a touch screen the control of the tabs, Outline and the quiet line's Re
   await withAlice(
     browser,
     async (page) => {
-      await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
       await expect(row(page, LINES)).toHaveCount(1);
       expect(
         await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
@@ -825,7 +762,7 @@ test("a later read of the issue that fails leaves the page as it stands under a 
   page,
 }) => {
   const key = await seedTree("A later read fails");
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(row(page, LINES)).toHaveCount(1);
   const line = quietLine(page);
   await expect(line).toHaveCount(0);
@@ -844,7 +781,7 @@ test("a later read of the issue that fails leaves the page as it stands under a 
 });
 
 for (const font of [20, 32]) {
-  test(`with a root font of ${font} px at 1280 px no tab of the trial address stands beyond its row, the page scrolls no way but down, and the open tab is named in sight`, async ({
+  test(`with a root font of ${font} px at 1280 px no tab of the issue page stands beyond its row, the page scrolls no way but down, and the open tab is named in sight`, async ({
     page,
   }) => {
     await createProject({ key: "ONE", name: "One issue page" });
@@ -855,7 +792,7 @@ for (const font of [20, 32]) {
         document.documentElement.style.fontSize = `${size}px`;
       });
     }, font);
-    await page.goto(`/issues/${key}/artifacts?issue_page=new`);
+    await page.goto(`/issues/${key}/artifacts`);
     await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
     const selected = page.getByTestId("issue-tabs").getByRole("tab", { selected: true });
     const named = (await selected.isVisible()) ? selected : tabsMenu(page);
@@ -870,3 +807,62 @@ for (const font of [20, 32]) {
     ).toBe(0);
   });
 }
+
+// SLOW(>=2s): four loads of the issue page, two of which wait out the two retries a refused read
+test("an issue's loading, failure, absence and refused address are drawn inside the issue page @phone", async ({
+  page,
+}, testInfo) => {
+  const isPhone = testInfo.project.name === "iphone";
+  await createProject({ key: "ONE", name: "One issue page" });
+  const issue = await createIssue({ project: "ONE", title: "Ship the release notes" });
+  if (!isPhone) await page.setViewportSize({ height: 900, width: 1440 });
+  const heading = issuePage(page).getByRole("heading", { level: 1 });
+
+  let failing = false;
+  const held = Promise.withResolvers<void>();
+  const issueRead = (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`;
+  await page.route(issueRead, async (route) => {
+    if (failing) return route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
+    await held.promise;
+    return route.fallback();
+  });
+
+  await page.goto(`/issues/${issue.key}`);
+  await expect(
+    page
+      .getByTestId("main-content")
+      .getByRole("status")
+      .filter({ hasText: /^Loading issue…$/ })
+  ).toBeVisible();
+  held.resolve();
+  await expect(heading).toHaveText(issue.title);
+  await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);
+  if (isPhone) await assertPageFits(page);
+
+  failing = true;
+  await page.goto(`/issues/${issue.key}`);
+  await expect(heading).toHaveText("Couldn't load this issue");
+  const failure = issuePage(page)
+    .getByRole("alert")
+    .filter({ hasText: "Couldn't load this issue." });
+  await expect(failure).toBeVisible();
+  if (isPhone) await assertPageFits(page);
+  await page.unroute(issueRead);
+  await failure.locator("xpath=..").getByRole("button", { name: "Retry" }).click();
+  await expect(heading).toHaveText(issue.title);
+
+  const missing = "ONE-999";
+  await page.goto(`/issues/${missing}`);
+  await expect(heading).toHaveText("Issue not found");
+  await expect(
+    issuePage(page).getByText(`${missing} doesn't exist, or you don't have access to it.`, {
+      exact: true,
+    })
+  ).toBeVisible();
+  await expect(page).toHaveTitle("Dispatch");
+  if (isPhone) await assertPageFits(page);
+
+  await page.goto(`/issues/${issue.key}/no-such-tab`);
+  await expect(heading).toHaveText("Page not found");
+  if (isPhone) await assertPageFits(page);
+});

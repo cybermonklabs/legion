@@ -1,5 +1,5 @@
-/** @stack real each row signs in for real and turns the one issue page on through that login's
- *  stored preference, and reads a conversation tree, an ask and a spec that the server seeded */
+/** @stack real each row signs in for real and reads a conversation tree, an ask and a spec that
+ *  the server seeded */
 import { treeRowPath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import {
@@ -10,7 +10,7 @@ import {
   createProjectDocument,
   deleteComment,
 } from "./api";
-import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { nextFrames } from "./frames";
 import { holdRouteCode } from "./held-route-code";
 import {
   closeDetails,
@@ -25,10 +25,8 @@ import {
   phase,
   viewportAt,
 } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, threadsPath } from "./issue-page-threads";
 import { expectPageLanded } from "./one-issue-page-landed";
-import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { comment } from "./tree-arrivals";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -226,7 +224,7 @@ test("the one page draws an icon rail of Dispatch, the Inbox with its count, Age
         await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
         await expect(
           page.getByRole("complementary", { exact: true, name: "Navigation" }),
-          "Shift+S on the one page folded the sidebar of today's pages"
+          "Shift+S on the issue page folded the sidebar of the other pages"
         ).toBeVisible();
         await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
         await inbox.expectFallback();
@@ -663,75 +661,6 @@ test("at 390 px a press on Details' words keeps the focus in the sheet, and Shif
   );
 });
 
-const REQUIREMENTS = 60;
-
-async function seedTallSpec(): Promise<{ key: string }> {
-  await createProject({ key: "TALL", name: "A tall spec" });
-  const spec = Array.from(
-    { length: REQUIREMENTS },
-    (_unused, at) => `:::requirement{#r${at + 1}}\nRequirement ${at + 1} of the tall spec.\n:::\n`
-  ).join("\n");
-  const issue = await createIssue({ project: "TALL", spec, title: "A spec longer than a screen" });
-  return { key: issue.key };
-}
-
-// SLOW(>=2s): sixty requirements seeded, Details opened, and the page choice changed in another tab.
-test("another tab's choice of today's page closes the phone's Details on the Spec tab without scrolling @webkit", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    seedTallSpec,
-    async (page, { key }) => {
-      await page.setViewportSize(viewportAt(390));
-      await gotoIssue(page, `/issues/${key}/spec`);
-      await expect(
-        issuePage(page).getByText(`Requirement ${REQUIREMENTS} of the tall spec.`, { exact: true }),
-        "the Spec tab did not draw the last requirement"
-      ).toHaveCount(1);
-      const second = await page.context().newPage();
-      await second.goto("/settings");
-      await settingsDrawn(second);
-      const choice = second
-        .getByRole("region", { name: "Preview" })
-        .getByRole("checkbox", { exact: true, name: "New issue page" });
-      await expect(choice, "the second tab did not read the stored choice").toBeChecked();
-      await page.bringToFront();
-      const main = page.getByRole("main");
-      const opener = await main.evaluateHandle((element) => element);
-      const scroller = await page.locator(":root").evaluateHandle((element) => element);
-      await main.evaluate((element) => element.focus({ preventScroll: true }));
-      await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
-      await nextFrames(page);
-      await expect(main, "the persistent opener took no focus").toBeFocused();
-      await page.keyboard.press("Shift+M");
-      const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
-      await expect(dialog, "Shift+M opened no phone Details").toBeVisible();
-      await expect(detailsClose(page), "the phone's Details took no focus").toBeFocused();
-      const offsets = await scrollOffsets(page);
-      const before = await offsets();
-      expect(
-        await scroller.evaluate((box) => box.scrollTop),
-        "the scroll comparison started at the top"
-      ).toBeGreaterThan(0);
-      await choice.uncheck();
-      await expect(choice, "the second tab kept the choice of the one page").not.toBeChecked();
-      await expect(
-        issuePage(page),
-        "the stored choice did not replace the first tab's page"
-      ).toHaveCount(0);
-      await expect(dialog, "the stored choice left the phone's Details open").toHaveCount(0);
-      await expect(main, "the swap of pages removed the persistent opener").toHaveCount(1);
-      expect(
-        await opener.evaluate((element) => element.isConnected),
-        "the swap of pages disconnected the saved opener"
-      ).toBe(true);
-      await expectStillOnBody(page, offsets, before, "another tab replaced the phone's Details");
-    },
-    { details: "shut" }
-  );
-});
-
 // SLOW(>=2s): a signed-in issue with New thread's box open and the Inbox code held for Back.
 test("Back after the Inbox chord puts the focus back on Open navigation, not in New thread's box @phone", async ({
   browser,
@@ -1133,65 +1062,6 @@ test("adding one row to a page of many rows recalculates the style of that row a
   });
 });
 
-async function seedTodaysPage(): Promise<{ key: string }> {
-  await createProject({ key: "OFF", name: "Today" });
-  const target = await createIssue({ project: "OFF", title: "The issue the spec links" });
-  const issue = await createIssue({
-    project: "OFF",
-    spec: `See [the other issue](dispatch://${target.key}) for context.\n`,
-    title: "A reader with the preference off",
-  });
-  return { key: issue.key };
-}
-
-// If this test fails because it is brittle, delete it.
-test("a reader with the preference off keeps today's shell on the issue page", async ({
-  browser,
-}) => {
-  const { key } = await seedTodaysPage();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(`/issues/${key}/spec`);
-    await expect(page.getByTestId("main-content")).toBeVisible();
-    await expect(iconRail(page), "today's issue page draws the rail").toHaveCount(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "today's issue page lost its sidebar"
-    ).toBeVisible();
-    await expect(marginShell(page), "today's issue page lost its margin column").toBeVisible();
-    await expect(marginShell(page).getByRole("tab", { name: "Comments" })).toBeVisible();
-    await expect(marginResizeHandle(page)).toHaveCount(1);
-    await leaveForThePage(page);
-    await page.keyboard.press("Shift+M");
-    await expect(page.getByTestId("margin-rail"), "Shift+M did not fold the margin").toBeVisible();
-    await page.keyboard.press("Shift+M");
-    await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-    const reference = page.locator("[data-dispatch-href]").first();
-    await expect(reference).toBeVisible();
-    await reference.hover();
-    await expect(page.getByRole("tooltip"), "a hover opened no card on today's page").toBeVisible();
-
-    const held = Promise.withResolvers<void>();
-    await page.route("**/assets/IssuePage-*.js", async (route) => {
-      await held.promise;
-      await route.continue();
-    });
-    const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const frame = page.getByTestId("main-content").locator('[aria-busy="true"]');
-    await expect(frame).toBeVisible();
-    expect(
-      await frame.ariaSnapshot(),
-      "the loading frame tells a screen reader of a control or a word that no page has yet"
-    ).toBe("");
-    held.resolve();
-    await arrival;
-  } finally {
-    await alice.close();
-  }
-});
-
 const ISSUE_PANEL = "[data-details]";
 
 // If this test fails because it is brittle, delete it.
@@ -1205,7 +1075,6 @@ test("a project document page draws its margin, and none of the issue page's pan
   });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(`/projects/DOC/documents/${document.artifact.slug}`);
@@ -1227,7 +1096,6 @@ test("the Inbox keeps its margin-less layout", async ({ browser }) => {
   await createIssue({ project: "INB", spec: SPEC, title: "An issue to list" });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/");
@@ -1244,7 +1112,6 @@ test("the Inbox keeps its margin-less layout", async ({ browser }) => {
 test("an Agents page keeps its margin-less layout", async ({ browser }) => {
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/agents");

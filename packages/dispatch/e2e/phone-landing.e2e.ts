@@ -242,11 +242,10 @@ test("on a phone, a reader who leaves the Conversation while it loads lands on i
     await expect(page.getByText("Loading conversation…")).toBeVisible();
     await expect.poll(() => held.length).toBe(1);
 
-    await page.getByRole("tab", { name: "Activity" }).click();
-    await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    const tabs = page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
+    await tabs.click();
+    await page.getByRole("menuitemradio", { name: /^Artifacts\b/ }).click();
+    await expect(tabs).toHaveText(/^Artifacts\b/);
     const answered = page.waitForResponse(
       (response) => asksRead(new URL(response.url())) && response.status() === 200
     );
@@ -255,7 +254,9 @@ test("on a phone, a reader who leaves the Conversation while it loads lands on i
     const newestCard = newestTurn(page, newest.id);
     await expect(newestCard).toBeAttached();
 
-    await page.getByRole("tab", { name: "Conversation" }).click();
+    await tabs.click();
+    await page.getByRole("menuitemradio", { exact: true, name: "Conversation" }).click();
+    await expect(tabs).toHaveText("Conversation");
     await settle(newestCard, "back on the Conversation");
     await expectNewestInView(page, newestCard, "back on the Conversation");
   } finally {

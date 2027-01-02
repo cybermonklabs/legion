@@ -16,20 +16,9 @@ export function useItemTabLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
   page: Pick<ConversationPage, "tree">,
-  {
-    historyInDetails = false,
-    search,
-    state,
-  }: { readonly historyInDetails?: boolean; readonly search: string; readonly state: unknown }
+  { search, state }: { readonly search: string; readonly state: unknown }
 ): ItemTabLanding | undefined {
-  const { to: thread, waits } = useThreadsLanding(
-    route,
-    landing,
-    true,
-    search,
-    asksForDocument(state),
-    historyInDetails
-  );
+  const { to: thread, waits } = useThreadsLanding(route, landing, search, asksForDocument(state));
   const item = isItemRoute(route) ? route : undefined;
   const id = landing !== undefined && "id" in landing ? landing.id : item?.id;
   const tree = useQuery({

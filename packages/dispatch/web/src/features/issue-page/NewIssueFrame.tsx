@@ -58,9 +58,6 @@ export const NEW_FRAME: PageFrame = {
     // biome-ignore lint/plugin: the end room the shell gives every other page
     className: "pb-32 xl:pb-6",
   },
-  contentsInSheet: true,
-  dashboard: "new",
-  detailsHoldHistory: true,
   inset: PAGE_INSET,
   moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,

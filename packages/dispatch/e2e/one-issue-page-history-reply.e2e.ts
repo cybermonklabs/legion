@@ -53,7 +53,7 @@ for (const width of [390, 1440]) {
     const agentWords = "Status: the plan is drafted and waits on its review.";
     const agent = await comment(key, `dispatch://${key}`, agentWords, true);
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await expect(treeRow(page, agent), "the tree draws no row of the agent's comment").toHaveCount(
       1
     );
@@ -118,7 +118,7 @@ for (const width of [390, 1440]) {
       daemonOf(PROJECT)
     );
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
 
     await openWholeHistory(page);
     const turn = historyItem(page, daemon.id);
@@ -172,7 +172,7 @@ for (const width of [390, 1440]) {
       asSession()
     );
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await expect(treeRow(page, status.id), "the tree draws the agent's comment").toHaveCount(0);
 
     await openWholeHistory(page);

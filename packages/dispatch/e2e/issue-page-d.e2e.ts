@@ -1,5 +1,4 @@
-/** @stack real each row signs in for real and turns the new page on through that login's stored
- *  preference */
+/** @stack real each row signs in for real */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import { createAsk, createComment, createIssue, createIssueArtifact, createProject } from "./api";
@@ -78,7 +77,7 @@ async function boxOf(
   return box;
 }
 
-// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in, then makes several page loads.
 // If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
@@ -89,7 +88,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await inbox.whileHeld(async () => {
       await gotoIssue(page, `/issues/${key}/conversation`);
 
-      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect(iconRail(page), "the issue page draws no icon rail").toHaveCount(1);
       await expect
         .poll(
           async () =>
@@ -113,7 +112,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       );
       await expect(
         page.getByRole("complementary", { exact: true, name: "Navigation" }),
-        "the new page draws the sidebar beside its rail"
+        "the issue page draws the sidebar beside its rail"
       ).toHaveCount(0);
       await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
       const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
@@ -130,7 +129,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
       await expect(
         page.getByRole("complementary", { exact: true, name: "Navigation" }),
-        "Shift+S in the frame folded the sidebar of today's pages"
+        "Shift+S in the frame folded the sidebar of the other pages"
       ).toBeVisible();
       await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
       await inbox.expectFallback();
@@ -259,7 +258,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
             .evaluateAll(
               (all) => all.filter((one) => one.closest("[data-issue-header]") === null).length
             ),
-        { message: "the frame draws today's compact bar at 390 px" }
+        { message: "the frame draws the other pages' compact bar at 390 px" }
       )
       .toBe(0);
     await expectOpeningLanded(page);

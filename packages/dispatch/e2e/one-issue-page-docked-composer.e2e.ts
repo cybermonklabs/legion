@@ -19,7 +19,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   const { key } = await createIssue({
     force: true,
     project: "DOCK",
-    title: "Today's page in a window whose foot meets its composer",
+    title: "Today's conversation in a window whose foot meets its composer",
   });
   const context = await asUser(browser, READER);
   try {

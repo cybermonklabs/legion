@@ -34,7 +34,6 @@ import {
   OPENER_TITLE,
   phoneSheet,
   property,
-  READER,
   REVIEW_STATES,
   type ReviewState,
   ROWS,
@@ -49,7 +48,6 @@ import {
   watchBoxes,
   watchedLocator,
 } from "./issue-page-drawer";
-import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, issueHeader } from "./issue-page-p";
 import { stubbed } from "./stub/stub-test";
 import { assertNoSidewaysScroll } from "./unclipped";
@@ -61,10 +59,6 @@ const gatedTest = stubbed(seedGatedIssue);
 async function arrive(page: Page, path: string, width: number, height?: number): Promise<void> {
   await page.setViewportSize({ height: height ?? viewportAt(width).height, width });
   await gotoIssue(page, path);
-}
-
-async function onTheNewPage(page: Page): Promise<void> {
-  await withIssuePage(page.context(), READER);
 }
 
 async function openByControl(page: Page): Promise<void> {
@@ -140,7 +134,6 @@ async function expectGroupsIn(page: Page, width: number, kind: "docked" | "overl
 
 drawerTest(`${ROWS.groups} at 1440, 1280, 1279, 1024, 768 and 767 px`, async ({ page, scene }) => {
   drawerTest.setTimeout(120_000);
-  await onTheNewPage(page);
   for (const { kind, width } of PLACES) {
     await arrive(page, `/issues/${scene.issue}`, width);
     if (kind !== "docked") {
@@ -152,7 +145,6 @@ drawerTest(`${ROWS.groups} at 1440, 1280, 1279, 1024, 768 and 767 px`, async ({ 
 });
 
 drawerTest(`${ROWS.groups} at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   await expect(drawer(page), "at 390 px the drawer arrives open").toBeHidden();
   await detailsControl(page).tap();
@@ -216,7 +208,6 @@ async function expectFold(page: Page, width: number): Promise<void> {
 
 drawerTest(`${ROWS.openClose} at 1440, 1024 and 768 px`, async ({ page, scene }) => {
   drawerTest.setTimeout(120_000);
-  await onTheNewPage(page);
   for (const width of [1440, 1024, 768]) {
     await arrive(page, `/issues/${scene.issue}`, width);
     const where = `at ${width} px`;
@@ -255,7 +246,6 @@ drawerTest(`${ROWS.openClose} at 1440, 1024 and 768 px`, async ({ page, scene })
 });
 
 drawerTest(`${ROWS.openClose} as a sheet at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   const control = detailsControl(page);
   await expect(drawer(page)).toBeHidden();
@@ -274,7 +264,6 @@ drawerTest(`${ROWS.openClose} as a sheet at 390 px @phone @phone-only`, async ({
 
 drawerTest(ROWS.stored, async ({ page, scene }) => {
   drawerTest.setTimeout(120_000);
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page), "at 1440 px the drawer is not open on arrival").toBeVisible();
   await nextFrames(page);
@@ -378,7 +367,6 @@ async function holdEditorsAcross1280(page: Page, key: string, moves: string): Pr
 }
 
 drawerTest(`the focus on the way back across 1280 px: ${ROWS.stored}`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1279);
   await openByControl(page);
   await holdEditorsAcross1280(page, scene.issue, "with moveBefore");
@@ -464,7 +452,6 @@ for (const size of [
   { height: 768, width: 1024 },
 ]) {
   drawerTest(`${ROWS.scroll} at ${size.width}x${size.height}`, async ({ page, scene }) => {
-    await onTheNewPage(page);
     await arrive(page, `/issues/${scene.issue}`, size.width, size.height);
     await drawerOpenFor(page, size.width);
     const box = scroller(page);
@@ -554,7 +541,6 @@ const CONTROLS = 'a[href], button, input, select, textarea, [role="combobox"], [
 
 drawerTest(ROWS.census, async ({ page, scene }) => {
   drawerTest.setTimeout(120_000);
-  await onTheNewPage(page);
   expect(
     census.map((item) => item.id),
     "the census lost an item of the old Details"
@@ -600,7 +586,6 @@ drawerTest(ROWS.census, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.audits} with a mouse`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1024);
   await openByControl(page);
   await assertNoSidewaysScroll(scroller(page), "the Details drawer");
@@ -610,7 +595,6 @@ drawerTest(`${ROWS.audits} with a mouse`, async ({ page, scene }) => {
 drawerTest.describe("with touch", () => {
   drawerTest.use({ hasTouch: true });
   drawerTest(`${ROWS.audits} with touch`, async ({ page, scene }) => {
-    await onTheNewPage(page);
     await arrive(page, `/issues/${scene.issue}`, 1024);
     await expect(detailsControl(page)).toBeVisible();
     await detailsControl(page).tap();
@@ -639,7 +623,6 @@ async function expectEscapeCloses(page: Page, trigger: Locator, name: string): P
 }
 
 drawerTest(`${ROWS.escape} at 1440 px`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page)).toBeVisible();
   const head = page.getByTestId("issue-state-actions");
@@ -656,7 +639,6 @@ drawerTest(`${ROWS.escape} at 1440 px`, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.escape} at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   const head = issueHeader(page);
   await expectEscapeCloses(page, listTrigger(head, "Status"), "the head's Status list");
@@ -744,7 +726,6 @@ async function expectStill(
 
 drawerTest(`${ROWS.moves} at 1440 and 1024 px`, async ({ page, scene }) => {
   drawerTest.setTimeout(120_000);
-  await onTheNewPage(page);
   const watched = await watchBoxes(page, REVIEW_PARTS);
   await page.setViewportSize(viewportAt(1440));
   await gotoIssue(page, `/issues/${scene.issue}`);
@@ -782,7 +763,6 @@ drawerTest(`${ROWS.moves} at 1440 and 1024 px`, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.moves} at 390 px with touch @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   const watched = await watchBoxes(page, REVIEW_PARTS);
   await page.setViewportSize(viewportAt(390));
   for (const load of ["a load", "a reload"]) {
@@ -836,7 +816,6 @@ async function expectBlockers(page: Page, scene: DrawerScene, width: number): Pr
 }
 
 drawerTest(`${ROWS.blockers} at 1440 and 1024 px`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   for (const width of [1440, 1024]) {
     await arrive(page, `/issues/${scene.issue}`, width);
     await drawerOpenFor(page, width);
@@ -845,7 +824,6 @@ drawerTest(`${ROWS.blockers} at 1440 and 1024 px`, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.blockers} at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   await detailsControl(page).tap();
   await expect(phoneSheet(page)).toBeVisible();
@@ -869,7 +847,6 @@ async function expectNoTitles(page: Page, scene: DrawerScene, width: number): Pr
 }
 
 drawerTest(`${ROWS.noTitles} at 1440 and 1024 px`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   for (const width of [1440, 1024]) {
     await arrive(page, `/issues/${scene.issue}`, width);
     await drawerOpenFor(page, width);
@@ -878,7 +855,6 @@ drawerTest(`${ROWS.noTitles} at 1440 and 1024 px`, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.noTitles} at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   await detailsControl(page).tap();
   await expect(phoneSheet(page)).toBeVisible();
@@ -929,13 +905,11 @@ async function expectReviewStates(
 
 reviewTest(`${ROWS.review} at 1440 px`, async ({ page, scene }) => {
   reviewTest.setTimeout(120_000);
-  await onTheNewPage(page);
   await expectReviewStates(page, scene.reviews, 1440);
 });
 
 reviewTest(`${ROWS.review} at 390 px @phone @phone-only`, async ({ page, scene }) => {
   reviewTest.setTimeout(120_000);
-  await onTheNewPage(page);
   await expectReviewStates(page, scene.reviews, 390);
 });
 
@@ -967,7 +941,6 @@ async function expectKeyList(page: Page, width: number): Promise<void> {
 
 for (const width of [1440, 1024]) {
   drawerTest(`at ${width} px, ${ROWS.shiftM}`, async ({ page, scene }) => {
-    await onTheNewPage(page);
     await arrive(page, `/issues/${scene.issue}`, width);
     if (width >= 1280) {
       await expect(drawer(page), "the drawer is not open on arrival").toBeVisible();
@@ -1010,7 +983,6 @@ for (const width of [1440, 1024]) {
 }
 
 drawerTest(`${ROWS.shiftM} at 390 px @phone @phone-only`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 390);
   await expectKeyList(page, 390);
   const opener = detailsControl(page);
@@ -1030,7 +1002,6 @@ drawerTest(`${ROWS.shiftM} at 390 px @phone @phone-only`, async ({ page, scene }
 });
 
 gatedTest(`${ROWS.route}: no route and no claim`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.unclaimed}`, 1440);
   await expect(drawer(page)).toBeVisible();
   await expect(
@@ -1040,7 +1011,6 @@ gatedTest(`${ROWS.route}: no route and no claim`, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.claim} at 1440 and 390 px`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   for (const width of [1440, 390]) {
     await arrive(page, `/issues/${scene.issue}`, width);
     await drawerOpenFor(page, width);
@@ -1078,7 +1048,6 @@ drawerTest(`${ROWS.claim} at 1440 and 390 px`, async ({ page, scene }) => {
 });
 
 drawerTest(ROWS.progress, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page)).toBeVisible();
   for (const [label, testId] of [
@@ -1096,7 +1065,6 @@ drawerTest(ROWS.progress, async ({ page, scene }) => {
 });
 
 gatedTest(ROWS.gated, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page)).toBeVisible();
   const review = group(page, "review");
@@ -1107,7 +1075,6 @@ gatedTest(ROWS.gated, async ({ page, scene }) => {
 });
 
 drawerTest(ROWS.openedBy, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page)).toBeVisible();
   const opened = property(page, "Opened by");
@@ -1116,7 +1083,6 @@ drawerTest(ROWS.openedBy, async ({ page, scene }) => {
 });
 
 drawerTest(`${ROWS.tidy} at 1440 and 390 px`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   for (const width of [1440, 390]) {
     await arrive(page, `/issues/${scene.issue}`, width);
     await drawerOpenFor(page, width);
@@ -1147,7 +1113,6 @@ drawerTest(`${ROWS.tidy} at 1440 and 390 px`, async ({ page, scene }) => {
 
 for (const width of [1440, 1024]) {
   drawerTest(`${ROWS.keptWidth} at ${width} px`, async ({ page, scene }) => {
-    await onTheNewPage(page);
     await arrive(page, `/issues/${scene.issue}`, width);
     await drawerOpenFor(page, width);
     expect((await drawerPlace(page)).width, "the drawer's default width").toBe(
@@ -1175,7 +1140,6 @@ for (const width of [1440, 1024]) {
 }
 
 drawerTest(`${ROWS.foldTarget}: the l key`, async ({ page, scene }) => {
-  await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1440);
   await expect(drawer(page)).toBeVisible();
   const fold = groupFold(page, "labels");

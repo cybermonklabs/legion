@@ -9,6 +9,9 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
+import { addPriorityControlName } from "../web/src/features/priorities/IssuePriorityLine";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
 import {
@@ -27,7 +30,8 @@ import {
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { issueDetailsRow, openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
@@ -343,8 +347,7 @@ async function chooseTabAndReload(page: Page, tab: "none" | "backlog"): Promise<
 
 const railEntry = (page: Page): Locator => page.getByRole("link", { name: /^Priorities/ });
 
-const chipsLine = (page: Page): Locator =>
-  issueDetailsRow(page, "advances").getByTestId("issue-advances");
+const advancesRow = (page: Page): Locator => detailsRow(page, PROPERTY_LABELS.advances);
 
 // SLOW(>=2s): three projects, three priorities and ten issues, then the whole page read cell by
 // If this test fails because it is brittle, delete it.
@@ -2654,7 +2657,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
 
 // SLOW(>=2s): the seed and three issue pages.
 // If this test fails because it is brittle, delete it.
-test("an issue's header names the priorities it advances and links to each", async ({
+test("an issue's Details names the priorities it advances and links to each", async ({
   browser,
 }) => {
   const seed = await seedPriorities();
@@ -2662,22 +2665,17 @@ test("an issue's header names the priorities it advances and links to each", asy
   try {
     const page = await context.newPage();
     await priorityPage(page);
-    await page.goto(`/issues/${seed.rollout}`);
-    await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const stateRow = header.getByTestId("issue-state-actions");
-    const advancesRow = issueDetailsRow(page, "advances");
-    const line = chipsLine(page);
-    const link = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
+    await gotoIssue(page, `/issues/${seed.rollout}`);
+    await openDetails(page);
+    const stateRow = page.getByTestId("issue-header").getByTestId("issue-state-actions");
+    const line = advancesRow(page);
+    const link = line.getByRole("link", { exact: true, name: `#1 ${seed.titles[0]}` });
     await expect(link).toBeVisible();
-    await expect(link).toHaveText("#1");
-    await expect(link).toHaveAttribute("title", seed.titles[0]);
-    await expect(link.locator("span")).toHaveCSS("border-top-style", "solid");
-    await expect(advancesRow).toContainText("Advances");
-    await expect(line).not.toContainText("Advances");
+    await expect(link).toHaveAttribute("href", `/priorities/${seed.ids[0]}`);
     await expect(stateRow.getByTestId("issue-advances")).toHaveCount(0);
     for (const size of [WIDE, PHONE]) {
       await page.setViewportSize(size);
+      await openDetails(page);
       await expect
         .poll(() =>
           stateRow.evaluate((row) => {
@@ -2690,53 +2688,39 @@ test("an issue's header names the priorities it advances and links to each", asy
           })
         )
         .toEqual({ overflow: "visible", past: 0, wrap: "wrap" });
-      const rowBox = await advancesRow.boundingBox();
-      const chipsBox = await line.boundingBox();
-      const right = (chipsBox?.x ?? Number.NaN) + (chipsBox?.width ?? 0);
-      expect(chipsBox?.x ?? Number.NaN).toBeGreaterThanOrEqual(0);
-      expect(right).toBeLessThanOrEqual((rowBox?.x ?? Number.NaN) + (rowBox?.width ?? 0));
+      const rowBox = await line.boundingBox();
+      const right = (rowBox?.x ?? Number.NaN) + (rowBox?.width ?? 0);
+      expect(rowBox?.x ?? Number.NaN).toBeGreaterThanOrEqual(0);
       expect(right).toBeLessThanOrEqual(size.width);
       await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
-      if (size === PHONE) {
-        const gap = await line.evaluate((element) => {
-          const chips = element.querySelectorAll('[data-layout-group="advances"] > a > span');
-          const chip = chips.item(chips.length - 1)?.getBoundingClientRect();
-          const edit = element.querySelector('button[aria-label="Edit priorities"]');
-          if (chip === undefined || edit === null) return null;
-          const words = document.createTreeWalker(edit, NodeFilter.SHOW_TEXT).nextNode();
-          if (words === null) return null;
-          const sign = document.createRange();
-          sign.selectNodeContents(words);
-          return sign.getBoundingClientRect().left - chip.right;
-        });
-        expect(gap).not.toBeNull();
-        expect(Math.abs((gap ?? Number.NaN) - 8)).toBeLessThanOrEqual(1);
-      }
     }
     await priorityPage(page);
     await link.click();
     await expect(page).toHaveURL(`/priorities/${seed.ids[0]}`);
     await expect(titleHeading(page)).toHaveText(seed.titles[0]);
 
-    await page.goto(`/issues/${seed.clock}`);
-    await openIssueDetails(page);
-    await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
-    await expect(chipsLine(page)).not.toContainText("Advances");
-    await expect(page.getByRole("button", { name: "Edit priorities" })).toBeVisible();
+    await gotoIssue(page, `/issues/${seed.clock}`);
+    await openDetails(page);
+    await expect(advancesRow(page).getByRole("link")).toHaveCount(0);
+    await expect(
+      advancesRow(page).getByRole("button", {
+        exact: true,
+        name: addPriorityControlName(seed.clock),
+      })
+    ).toBeVisible();
 
-    await page.goto(`/issues/${seed.child}`);
-    await openIssueDetails(page);
-    const inherited = chipsLine(page);
-    const inheritedChip = inherited.getByRole("link", { name: `#3 ${seed.titles[2]}` });
-    await expect(inheritedChip).toBeVisible();
-    await expect(inheritedChip).toHaveText("#3");
-    await expect(inheritedChip).toHaveAccessibleName(`#3 ${seed.titles[2]}, inherited`);
-    await expect(inheritedChip).toHaveAttribute(
-      "title",
-      `${seed.titles[2]}, inherited from an issue above`
-    );
-    await expect(inheritedChip.locator("span")).toHaveCSS("border-top-style", "dashed");
-    await page.getByRole("button", { name: "Edit priorities" }).click();
+    await gotoIssue(page, `/issues/${seed.child}`);
+    await openDetails(page);
+    const inherited = advancesRow(page);
+    await expect(
+      inherited.getByRole("link", { exact: true, name: `#3 ${seed.titles[2]}` })
+    ).toBeVisible();
+    await expect(
+      inherited.getByText(CONTROL_LABELS.advances_inherited, { exact: true })
+    ).toBeVisible();
+    await inherited
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.edit_priorities })
+      .click();
     const offered = page.getByRole("listbox", { name: "Priorities options" });
     await expect(
       offered.getByRole("option", { exact: true, name: `#1 ${seed.titles[0]}` })
@@ -2829,10 +2813,10 @@ test("a person places an issue under a priority from the issue and takes it off 
   try {
     const page = await context.newPage();
     await priorityPage(page);
-    await page.goto(`/issues/${seed.clock}`);
-    await openIssueDetails(page);
+    await gotoIssue(page, `/issues/${seed.clock}`);
+    await openDetails(page);
 
-    const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
+    const picker = advancesRow(page).locator('button[aria-haspopup="listbox"]');
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
       .getByRole("option", { exact: true, name: `#2 ${seed.titles[1]}` });
@@ -2840,7 +2824,7 @@ test("a person places an issue under a priority from the issue and takes it off 
     await option.click();
     await expect(option).toHaveAttribute("aria-selected", "true");
     await picker.click();
-    const named = chipsLine(page).getByRole("link", { name: `#2 ${seed.titles[1]}` });
+    const named = advancesRow(page).getByRole("link", { name: `#2 ${seed.titles[1]}` });
     await expect(named).toBeVisible();
     await page.reload();
     await expect(named).toBeVisible();
@@ -2852,16 +2836,18 @@ test("a person places an issue under a priority from the issue and takes it off 
       `${seed.queue} Review queue triage`,
     ]);
 
-    await page.goto(`/issues/${seed.clock}`);
-    await openIssueDetails(page);
+    await gotoIssue(page, `/issues/${seed.clock}`);
+    await openDetails(page);
     await expect(named).toBeVisible();
     await picker.click();
     await expect(option).toHaveAttribute("aria-selected", "true");
     await option.click();
     await picker.click();
-    await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
+    await expect(advancesRow(page).getByRole("link")).toHaveCount(0);
     await page.reload();
-    await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
+    await openDetails(page);
+    await expect(advancesRow(page).getByRole("link")).toHaveCount(0);
+    await expect(picker).toBeVisible();
     await page.goto(`/priorities/${seed.ids[1]}`);
     await expectRowNames(section(page, "Work advancing this priority"), [
       `${seed.queue} Review queue triage`,
@@ -2896,19 +2882,19 @@ test("another person's delete of a priority leaves an open issue page, whose nex
     await reader.evaluate(() => {
       document.documentElement.dataset.heldOpen = "yes";
     });
-    await openIssueDetails(reader);
-    const line = reader.getByTestId("issue-advances");
+    await openDetails(reader);
+    const line = advancesRow(reader);
     const kept = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
     const deleted = line.locator(`a[href="/priorities/${seed.ids[2]}"]`);
     await expect(kept).toBeVisible();
-    await expect(deleted).toHaveText("#3");
+    await expect(deleted).toHaveText(`#3 ${seed.titles[2]}`);
     await expect(deleted).toHaveAccessibleName(`#3 ${seed.titles[2]}`);
 
     await endPriority(seed.ids[2], { login: "bob" });
     await expect(deleted).toHaveCount(0);
     await expect(kept).toBeVisible();
 
-    const picker = reader.getByRole("button", { name: "Edit priorities" });
+    const picker = line.locator('button[aria-haspopup="listbox"]');
     const offered = reader.getByRole("listbox", { name: "Priorities options" });
     await picker.click();
     await expect(

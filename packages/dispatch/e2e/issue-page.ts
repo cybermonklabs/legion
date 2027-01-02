@@ -14,7 +14,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { type ConversationChoice, rowsConversation } from "./conversation-option";
-import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer, withDetailsShut } from "./issue-page-option";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -41,7 +41,6 @@ export async function phase<T>(
   const context = await browser.newContext();
   await signIn(context, "alice", { conversation: options.conversation ?? rowsConversation() });
   try {
-    await withIssuePage(context, "alice");
     if (options.details === "shut") await withDetailsShut(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);

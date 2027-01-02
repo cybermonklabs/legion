@@ -31,7 +31,6 @@ import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { THREAD_SESSION } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
 import {
@@ -777,7 +776,6 @@ test("each box the writing list leaves without a picker opens none at any door",
       composer.getByRole("textbox", { exact: true, name: "Message" })
     );
 
-    await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);
     await editTitleButton(page).click();
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });

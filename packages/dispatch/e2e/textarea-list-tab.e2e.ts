@@ -16,7 +16,6 @@ import {
 import { sendAskBack } from "./ask-card";
 import { barAction, composer, marginCard, openSpec, selectEditorText } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
-import { withIssuePage } from "./issue-page-option";
 import { answerTo, keptWrites, watchWrites, watchWritesUnder } from "./keyed-writes";
 import { refPicker } from "./ref-picker";
 import { requestRoundTrip } from "./round-trips";
@@ -434,7 +433,6 @@ async function newThreadBox(page: Page, world: BoxWorld) {
 }
 
 async function messageThreadFoot(page: Page, world: BoxWorld) {
-  await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${world.host}/threads/${world.message}`);
   const box = inboxPane(page);
   const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });

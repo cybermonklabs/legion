@@ -91,7 +91,7 @@ async function seedCitingSpec(): Promise<string> {
 }
 
 async function openWrittenSpec(page: Page, key: string, words: string): Promise<Locator> {
-  await page.goto(`/issues/${key}/spec?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
   await expect(
     page.locator("[data-identity-block]"),
     "the address did not open the one issue page"

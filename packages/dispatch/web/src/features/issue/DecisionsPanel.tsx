@@ -43,7 +43,7 @@ import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
-import { decisionTextSource, isPersonDecision } from "./decision-entries";
+import { decisionTextSource } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
   DECISION_PART_ORDER,
@@ -118,12 +118,10 @@ function nodePath(ref: string): string | undefined {
 function Section({
   children,
   elementTiming,
-  empty,
   title,
 }: {
   children: ReactNode[];
   elementTiming?: string | undefined;
-  empty: string;
   title: string;
 }): ReactNode {
   const id = useId();
@@ -136,11 +134,7 @@ function Section({
       >
         {title}
       </h2>
-      {children.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>{empty}</p>
-      ) : (
-        <ul className="space-y-3">{children}</ul>
-      )}
+      <ul className="space-y-3">{children}</ul>
     </section>
   );
 }
@@ -210,7 +204,6 @@ function DecisionBlocks({
 }
 
 function TabDecision({
-  authorLine = false,
   Beside,
   decision,
   documentId,
@@ -219,8 +212,7 @@ function TabDecision({
   spec,
   writes,
 }: {
-  authorLine?: boolean;
-  Beside?: ComponentType<DecisionBesideProps> | undefined;
+  Beside: ComponentType<DecisionBesideProps>;
   decision: DecisionEntry;
   documentId: string | undefined;
   issueKey: string;
@@ -240,7 +232,7 @@ function TabDecision({
   const blockId = decisionBlockId(decision) ?? decision.node.id;
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
-    authorLine,
+    authorLine: true,
     children: (
       <MarkdownBody
         taskComments={taskComments}
@@ -282,11 +274,7 @@ function TabDecision({
       )}
     </>
   );
-  return Beside === undefined ? (
-    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
-      {drawn}
-    </li>
-  ) : (
+  return (
     <li data-decision={blockId}>
       <Beside entry={decision}>
         <div className={`rounded-lg border p-3 ${card}`}>{drawn}</div>
@@ -302,20 +290,16 @@ interface DecisionRow {
 }
 
 function DecisionSection({
-  authorLine,
   Beside,
   elementTiming,
-  empty,
   issueKey,
   rows,
   spec,
   title,
   writes,
 }: {
-  authorLine?: boolean;
-  Beside?: ComponentType<DecisionBesideProps> | undefined;
+  Beside: ComponentType<DecisionBesideProps>;
   elementTiming?: string | undefined;
-  empty: string;
   issueKey: string;
   rows: readonly DecisionRow[];
   spec: Artifact | undefined;
@@ -323,10 +307,9 @@ function DecisionSection({
   writes: boolean;
 }): ReactNode {
   return (
-    <Section elementTiming={elementTiming} empty={empty} title={title}>
+    <Section elementTiming={elementTiming} title={title}>
       {rows.map(({ decision, documentId, shown }) => (
         <TabDecision
-          authorLine={authorLine}
           Beside={Beside}
           decision={decision}
           documentId={documentId}
@@ -346,7 +329,7 @@ export interface DecisionsPanelProps {
   readonly besideTree?: boolean;
   readonly isClosed: boolean;
   readonly issueKey: string;
-  readonly parts?: DecisionsParts;
+  readonly parts: DecisionsParts;
 }
 
 export function partCard(entry: DecisionEntry, rules: DecisionPartRules): CardDecision {
@@ -439,7 +422,7 @@ function PartsList({
   return (
     <div className="space-y-4" ref={list}>
       {drawn.open_questions.length === 0 ? null : (
-        <Section elementTiming={timing("open_questions")} empty="" title={words.open_questions}>
+        <Section elementTiming={timing("open_questions")} title={words.open_questions}>
           {drawn.open_questions.map((entry) => (
             <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
           ))}
@@ -448,10 +431,8 @@ function PartsList({
       {(["review", "yours", "others", "agents"] as const).map((part) =>
         drawn[part].length === 0 ? null : (
           <DecisionSection
-            authorLine
             Beside={parts.Beside}
             elementTiming={timing(part)}
-            empty=""
             issueKey={issueKey}
             key={part}
             rows={drawn[part].map((entry) => rowOf(entry, partCard(entry, parts.rules)))}
@@ -529,14 +510,7 @@ export function DecisionsPanel({
     }),
     [documents, statementExcerpt]
   );
-  const rows = useMemo(
-    () =>
-      entries
-        .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
-        .map((entry) => rowOf(entry, fromEntry(entry))),
-    [entries, rowOf]
-  );
-  const waits = view.isPending || parts?.ready === false;
+  const waits = view.isPending || !parts.ready;
   if (besideTree && (treePending || waits)) return null;
   if (waits) {
     return <LoadingSkeleton label="Decisions loading" />;
@@ -552,35 +526,6 @@ export function DecisionsPanel({
     );
   }
   if (besideTree && entries.length === 0) return null;
-  if (parts !== undefined) {
-    return (
-      <div className="space-y-4">
-        {entries.length === 0 ? (
-          <p
-            className={`text-sm ${textMutedOnSurface}`}
-            {...{ elementtiming: "issue-panel-empty" }}
-          >
-            This issue has no decisions yet.
-          </p>
-        ) : null}
-        <StatementNamesError failure={namesFailure} />
-        <PartsList
-          entries={entries}
-          isClosed={isClosed}
-          issueKey={issueKey}
-          parts={parts}
-          rowOf={rowOf}
-          spec={spec}
-        />
-      </div>
-    );
-  }
-  const questions = entries.filter((entry) => entry.answer_state === "open");
-  const waiting = rows.filter((row) => row.decision.waiting_review);
-  const mine = rows.filter(
-    ({ decision }) => !decision.replaced && (isPersonDecision(decision) || decision.kept !== null)
-  );
-  const replaced = rows.filter((row) => row.decision.replaced);
   return (
     <div className="space-y-4">
       {entries.length === 0 ? (
@@ -589,47 +534,14 @@ export function DecisionsPanel({
         </p>
       ) : null}
       <StatementNamesError failure={namesFailure} />
-      {besideTree && questions.length === 0 ? null : (
-        <Section
-          elementTiming={entries.length === 0 ? undefined : PANEL_TIMING}
-          empty="No open questions."
-          title="Open questions"
-        >
-          {questions.map((entry) => (
-            <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
-          ))}
-        </Section>
-      )}
-      {besideTree && waiting.length === 0 ? null : (
-        <DecisionSection
-          empty="Nothing waits for your review."
-          issueKey={issueKey}
-          rows={waiting}
-          spec={spec}
-          title="Waiting for your review"
-          writes={!isClosed}
-        />
-      )}
-      {besideTree && mine.length === 0 ? null : (
-        <DecisionSection
-          empty="No decisions of yours."
-          issueKey={issueKey}
-          rows={mine}
-          spec={spec}
-          title="Your decisions"
-          writes={false}
-        />
-      )}
-      {besideTree && replaced.length === 0 ? null : (
-        <DecisionSection
-          empty="No replaced decisions."
-          issueKey={issueKey}
-          rows={replaced}
-          spec={spec}
-          title="Replaced"
-          writes={false}
-        />
-      )}
+      <PartsList
+        entries={entries}
+        isClosed={isClosed}
+        issueKey={issueKey}
+        parts={parts}
+        rowOf={rowOf}
+        spec={spec}
+      />
     </div>
   );
 }

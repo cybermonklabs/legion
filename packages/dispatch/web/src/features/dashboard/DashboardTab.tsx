@@ -27,12 +27,11 @@ import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems } from "./useWaitingItems";
-import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
+import { WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
   readonly active?: boolean;
   readonly issueKey: string;
-  readonly page: DashboardPage;
   readonly views?: TreeViewsDrawn;
 }
 
@@ -53,11 +52,9 @@ const RESULTS_JUST_READ_MS = 10_000;
 export default function DashboardTab({
   active = true,
   issueKey,
-  page,
   views = "today",
 }: DashboardTabProps): ReactNode {
-  const trees = page === "new";
-  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH });
+  const issue = useQuery({ ...issueQuery(issueKey, true), ...EVENT_FRESH });
   const readableIssue = isReadRefusal(issue.error) ? undefined : issue.data;
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
@@ -70,11 +67,11 @@ export default function DashboardTab({
     refetchOnMount: ({ state }) => Date.now() - state.dataUpdatedAt > RESULTS_JUST_READ_MS,
     staleTime: 0,
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, { trees });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, true), ...EVENT_FRESH });
+  const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
-    active: active && page === "new",
+    active,
     drawn,
     items,
     loaded,
@@ -142,7 +139,7 @@ export default function DashboardTab({
         <PublishedReferenceNames published={names.published}>
           <div
             className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-            data-dashboard={trees ? "" : undefined}
+            data-dashboard=""
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
@@ -153,7 +150,6 @@ export default function DashboardTab({
               items={loaded ? items : undefined}
               names={names}
               onMore={() => setDrawn((count) => count + WAITING_STEP)}
-              page={page}
               viewer={viewer.data?.login}
             />
             {readableIssue === undefined || !loaded ? null : (

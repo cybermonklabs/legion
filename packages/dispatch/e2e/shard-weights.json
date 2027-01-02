@@ -2,7 +2,7 @@
   "files": {
     "chromium": {
       "accessibility.e2e.ts": 8.41,
-      "activity.e2e.ts": 3.18,
+      "activity.e2e.ts": 2.99,
       "address-links.e2e.ts": 5.72,
       "agent-attach-file.e2e.ts": 3.3,
       "agent-bearer.e2e.ts": 5.23,
@@ -53,7 +53,7 @@
       "ask-part-references.e2e.ts": 1.88,
       "asked-of-cli.e2e.ts": 5.05,
       "asked-of.e2e.ts": 11.76,
-      "attention.e2e.ts": 3.97,
+      "attention.e2e.ts": 3.58,
       "attribution-move.e2e.ts": 4.23,
       "authored-input-rules.e2e.ts": 4.9,
       "autolink-backslash.e2e.ts": 3.24,
@@ -77,7 +77,7 @@
       "code-highlighting.e2e.ts": 3.09,
       "code-line-replace.e2e.ts": 2.38,
       "collab-cursor.e2e.ts": 3.88,
-      "collaborators.e2e.ts": 2.66,
+      "collaborators.e2e.ts": 2.8,
       "comment-edit-changed.e2e.ts": 2.55,
       "comment-focus.e2e.ts": 4.44,
       "compose-wait.e2e.ts": 4.61,
@@ -119,7 +119,7 @@
       "email-links.e2e.ts": 3.17,
       "emptied-task-item.e2e.ts": 3.75,
       "file-views-base.e2e.ts": 2.19,
-      "focus-after-close.e2e.ts": 1.97,
+      "focus-after-close.e2e.ts": 1.94,
       "followers.e2e.ts": 2.23,
       "foot-sweep.e2e.ts": 11.76,
       "gated-step-approvals.e2e.ts": 1.97,
@@ -130,7 +130,7 @@
       "going-new-issue.e2e.ts": 2.24,
       "going-operators.e2e.ts": 4.97,
       "graph-store.e2e.ts": 5.03,
-      "handoffs.e2e.ts": 1.93,
+      "handoffs.e2e.ts": 2.22,
       "header-only-table.e2e.ts": 4.43,
       "heavy-streamed-turn.e2e.ts": 4.79,
       "held-focus.e2e.ts": 2.25,
@@ -163,10 +163,10 @@
       "inbox.e2e.ts": 2.76,
       "insert-menu-items.e2e.ts": 13.44,
       "install.e2e.ts": 3.3,
-      "issue-dashboard-today.e2e.ts": 3.71,
-      "issue-due-date.e2e.ts": 2.74,
-      "issue-page-d.e2e.ts": 4.68,
-      "issue-page-dashboard.e2e.ts": 7.46,
+      "issue-dashboard-today.e2e.ts": 3.32,
+      "issue-due-date.e2e.ts": 2.86,
+      "issue-page-d.e2e.ts": 4.73,
+      "issue-page-dashboard.e2e.ts": 7.82,
       "issue-page-g-view.e2e.ts": 14.66,
       "issue-page-g.e2e.ts": 5.74,
       "issue-page-h.e2e.ts": 8.19,
@@ -174,18 +174,17 @@
       "issue-page-j.e2e.ts": 6.83,
       "issue-page-k.e2e.ts": 6.76,
       "issue-page-l.e2e.ts": 5.22,
-      "issue-page-m.e2e.ts": 4.55,
+      "issue-page-m.e2e.ts": 4.57,
       "issue-page-n-dialog-return.e2e.ts": 5,
       "issue-page-n-header.e2e.ts": 15.7,
       "issue-page-n-waiting.e2e.ts": 10.63,
       "issue-page-p.e2e.ts": 4.63,
       "issue-page-q.e2e.ts": 7.85,
-      "issue-page-switch.e2e.ts": 5.68,
       "issue-page-threads.e2e.ts": 10.22,
       "issue-page-v.e2e.ts": 6.63,
-      "issue-reference-count.e2e.ts": 4.11,
-      "issue.e2e.ts": 3.12,
-      "issues-table.e2e.ts": 5.05,
+      "issue-reference-count.e2e.ts": 4.02,
+      "issue.e2e.ts": 3.1,
+      "issues-table.e2e.ts": 5.45,
       "judged-grant.e2e.ts": 0.91,
       "kept-edits.e2e.ts": 8.07,
       "keyboard-agents-picker.e2e.ts": 1.87,
@@ -216,7 +215,7 @@
       "margin-composer-hold.e2e.ts": 2.87,
       "margin-kind-switch.e2e.ts": 3.47,
       "margin-order.e2e.ts": 1.68,
-      "margin-thread-reply.e2e.ts": 2.3,
+      "margin-thread-reply.e2e.ts": 2.31,
       "margin.e2e.ts": 4.22,
       "markdown-table-width.e2e.ts": 3.67,
       "mention-composer.e2e.ts": 2.26,
@@ -231,7 +230,7 @@
       "paste-recovery.e2e.ts": 2.04,
       "phone-conversation.e2e.ts": 2.22,
       "phone-landing.e2e.ts": 3.3,
-      "phone.e2e.ts": 2.73,
+      "phone.e2e.ts": 3,
       "picture-link-click.e2e.ts": 3.31,
       "pictures.e2e.ts": 2.62,
       "pinned-review-events.e2e.ts": 1.79,
@@ -250,6 +249,7 @@
       "priority-description.e2e.ts": 1.83,
       "progress.e2e.ts": 2.7,
       "project-default-assignee.e2e.ts": 5.01,
+      "project-document-sheet.e2e.ts": 1.63,
       "project.e2e.ts": 6.5,
       "push-device.e2e.ts": 3.06,
       "push-failover.e2e.ts": 13.86,
@@ -297,7 +297,7 @@
       "subject-extent.e2e.ts": 4.47,
       "sublist-kept.e2e.ts": 2.18,
       "table-alignment-loaders.e2e.ts": 10.94,
-      "table-controls-interactions.e2e.ts": 8.18,
+      "table-controls-interactions.e2e.ts": 8.15,
       "table-controls.e2e.ts": 9.34,
       "table-paste-undo.e2e.ts": 5.53,
       "task-comment-drawing.e2e.ts": 12.91,
@@ -309,7 +309,6 @@
       "tester-details-history-chord-probe.e2e.ts": 2.92,
       "tester-details-subscribers-probe.e2e.ts": 2.66,
       "tester-held-compose-reveal-probe.e2e.ts": 3.55,
-      "tester-held-reply-preference-probe.e2e.ts": 3.73,
       "tester-late-cross-issue-probe.e2e.ts": 2.85,
       "tester-shell-more-probe.e2e.ts": 2.45,
       "text-typed-blocks.e2e.ts": 2.96,
@@ -462,10 +461,9 @@
       "issue-page-n-waiting.e2e.ts": 6.66,
       "issue-page-p.e2e.ts": 5.73,
       "issue-page-q.e2e.ts": 7.45,
-      "issue-page-switch.e2e.ts": 5.64,
       "issue-page-threads.e2e.ts": 8.76,
       "issue-page-v.e2e.ts": 8.82,
-      "issue.e2e.ts": 3.41,
+      "issue.e2e.ts": 3.27,
       "issues-table.e2e.ts": 3.99,
       "keyboard-agents.e2e.ts": 2.37,
       "keyed-send.e2e.ts": 7.03,
@@ -479,8 +477,9 @@
       "nav.e2e.ts": 3.16,
       "phone-conversation.e2e.ts": 2.24,
       "phone-landing.e2e.ts": 4,
-      "phone.e2e.ts": 3.33,
+      "phone.e2e.ts": 3.52,
       "polish.e2e.ts": 1.5,
+      "project-document-sheet.e2e.ts": 2.39,
       "references.e2e.ts": 2.02,
       "search.e2e.ts": 2.67,
       "settings.e2e.ts": 1.09,
@@ -548,7 +547,7 @@
       "inbox-phone.e2e.ts": 5.65,
       "inbox-reply-focus.e2e.ts": 6.54,
       "inbox.e2e.ts": 10.06,
-      "issue-page-d.e2e.ts": 8.73,
+      "issue-page-d.e2e.ts": 8.82,
       "issue-page-h.e2e.ts": 10.19,
       "issue-page-i.e2e.ts": 6.9,
       "issue-page-j.e2e.ts": 8.65,
@@ -571,7 +570,7 @@
       "priorities.e2e.ts": 8.04,
       "search.e2e.ts": 4.63,
       "spec-form.e2e.ts": 12.18,
-      "table-controls-interactions.e2e.ts": 16.67,
+      "table-controls-interactions.e2e.ts": 16.28,
       "table-controls.e2e.ts": 16.44,
       "tester-askback-remount-probe.e2e.ts": 17.83,
       "textarea-undo.e2e.ts": 6.91,
@@ -593,19 +592,19 @@
     }
   },
   "projects": {
-    "chromium": 2.87,
+    "chromium": 2.86,
     "chromium-alone": 2.3,
     "chromium-bus": 1.51,
     "chromium-layout": 15.25,
     "chromium-plain-http": 3.01,
     "chromium-plain-http-sign-out": 3.94,
-    "firefox": 5.42,
+    "firefox": 5.43,
     "firefox-alone": 1.46,
     "firefox-download-navigation": 7.12,
-    "iphone": 3.07,
+    "iphone": 3.01,
     "stub": 1.35,
     "stub-phone": 1.5,
-    "webkit": 7.09,
+    "webkit": 7.05,
     "webkit-alone": 2.34,
     "webkit-iphone": 5.69
   },
@@ -644,14 +643,7 @@
         "settings has no serious or critical accessibility violation in light or dark": 8.97
       },
       "activity.e2e.ts": {
-        "Activity breaks its rows by day and marks where the reader stopped": 4.47,
-        "an Activity row for issue.pull_request_closed links the pull request and gives the reason": 2.99,
-        "an Activity row pins into the review margin and unpins from it": 2.86,
-        "an Activity row says a mention that could not be delivered was not delivered": 2.1,
-        "an Activity row whose comment event carried the body in part links to the whole comment": 5.06,
-        "the Activity tab lists the event rows the Conversation does not draw": 3.36,
-        "the activity line formats a quoted question": 1.94,
-        "the margin's pinned event line formats the same quoted question": 2.64
+        "a history line for issue.pull_request_closed links the pull request and gives the reason": 2.99
       },
       "address-links.e2e.ts": {
         "a bare web address is a link in a document written through the API, as in a comment › after punctuation or an escaped scheme colon": 5.72
@@ -912,13 +904,13 @@
         "changing a decision block's answer rewrites the block in the document": 3.98
       },
       "approval.e2e.ts": {
-        "Approve in today's issue header approves the primary document at a phone's width": 2.36,
+        "Approve in Details' Review approves the primary document at a phone's width": 2.36,
         "a change recorded while the Inbox is open": 8.8,
-        "a hand-back is an Activity line, live and after a reload, and leaves one ask card": 3.11,
+        "a hand-back is a line of the history in Details, live and after a reload, and leaves one ask card": 3.11,
         "a human comment, revision, and hand-back return an approval card to Waiting on you": 2.82,
         "a reason longer than the server takes shows the server's own refusal in the Request changes dialog": 4.44,
         "a row with no issue carries no mark": 4.84,
-        "a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the header": 5.51,
+        "a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the document's header": 5.51,
         "an agent's comment on part of an identifier in an approved spec leaves its approval current": 3.18,
         "an answer started before a hand-back that rewords nothing is saved, and the card gains no edit history": 4.04,
         "an approval ask keeps its document link and the version it asked about once it is answered, even after the document moves further": 2.48,
@@ -1195,7 +1187,7 @@
         "the Spec version picker fetches its history only on open and as it scrolls": 3.15,
         "the artifacts tab filter narrows rows by name and kind": 2.69,
         "the version history compares two versions of a document with the change view": 2.66,
-        "with touch on, as on a phone › an uploaded document is linked from the Activity tab and counted on its own tab": 5.34
+        "with touch on, as on a phone › an uploaded document is linked from the history and counted on its own tab": 5.34
       },
       "ask-answer-area.e2e.ts": {
         "Answer, Ask back and Reply refuse an empty ask box in place, sending nothing @phone": 4.42,
@@ -1219,6 +1211,12 @@
         "in the Inbox's reading column at 390 px a question with no options keeps Answer, and b and the menu's Ask back send the box at once": 2.22,
         "in the Inbox's reading column at 390 px a stopped question back stays held across reload": 32.67,
         "in the Inbox's reading column at 390 px an approval request's Reply asks back in one press": 1.94,
+        "on the comments in Details at 1280 px a question with options asks back in one press until an option is picked": 3.44,
+        "on the comments in Details at 1280 px an approval request asks back in one press until Approve is picked": 3.56,
+        "on the comments in Details at 1280 px b over a picked option asks back in one press": 2.73,
+        "on the comments in Details at 390 px a question with options asks back in one press until an option is picked": 2.9,
+        "on the comments in Details at 390 px an approval request asks back in one press until Approve is picked": 2.9,
+        "on the comments in Details at 390 px b over a picked option asks back in one press": 2.48,
         "on the conversation at 1280 px a question with options asks back in one press until an option is picked": 3.87,
         "on the conversation at 1280 px an approval request asks back in one press until Approve is picked": 3.64,
         "on the conversation at 1280 px b over a picked option asks back in one press": 2.67,
@@ -1231,12 +1229,6 @@
         "on the inbox row at 390 px a question with options asks back in one press until an option is picked": 2.57,
         "on the inbox row at 390 px an approval request asks back in one press until Approve is picked": 2.78,
         "on the inbox row at 390 px b over a picked option asks back in one press": 2.21,
-        "on the margin at 1280 px a question with options asks back in one press until an option is picked": 3.44,
-        "on the margin at 1280 px an approval request asks back in one press until Approve is picked": 3.56,
-        "on the margin at 1280 px b over a picked option asks back in one press": 2.73,
-        "on the margin at 390 px a question with options asks back in one press until an option is picked": 2.9,
-        "on the margin at 390 px an approval request asks back in one press until Approve is picked": 2.9,
-        "on the margin at 390 px b over a picked option asks back in one press": 2.48,
         "on the reading pane at 1280 px a question with options asks back in one press until an option is picked": 3.46,
         "on the reading pane at 1280 px b over a picked option asks back in one press": 2.54,
         "on the reading pane at 390 px a question with options asks back in one press until an option is picked": 2.63,
@@ -1282,20 +1274,20 @@
       },
       "ask-body-today.e2e.ts": {
         "Change answer on a recorded answer puts the focus on the answer form": 1.86,
-        "Keep and Change in the margin write as DecisionActions writes": 8.16,
+        "Keep and Change in the comments in Details write as DecisionActions writes": 8.16,
         "a question-shaped answer offers Ask back instead, and a settled ask draws its record": 7.02,
         "an answer from today's Conversation is drawn the same in the block and Change answer opens the body": 9.6,
         "each surface draws the ask with the one ask body": 16.08,
-        "in today's comments margin an agent's ask keeps each word of its question whole": 1.82,
-        "in today's comments margin an agent's decision keeps each word of its heading whole": 2.12,
+        "in the comments in Details an agent's ask keeps each word of its question whole": 1.82,
+        "in the comments in Details an agent's decision keeps each word of its heading whole": 2.12,
         "surfaces batch statement reads and defer Change reads until sending": 40.9,
         "the answer box stands in place on every surface": 13.05,
         "the first line of an answered ask stands above it in change mode @phone": 5.58,
         "the first line stands above the question on every surface @phone": 20.68,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 7.45,
         "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 8.16,
-        "today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone": 12.39,
-        "today's Decisions view and the margin draw every decision with the one card": 11.14
+        "today's Decisions view and the Spec's comments in Details draw every statement's first line from the Decisions read alone": 12.39,
+        "today's Decisions view and the comments in Details draw every decision with the one card": 11.14
       },
       "ask-card-define-ends.e2e.ts": {
         "Define ends (a): the model answers after 40 seconds": 3.41,
@@ -1451,11 +1443,10 @@
         "a read mark moving in a narrow Conversation keeps the lower card fixed": 2.52,
         "a read mark moving under a reader parked in a Conversation gap keeps the lower card fixed": 2.17,
         "a reader at the Conversation top follows a new card": 3.38,
-        "a reader scrolled up keeps their Conversation viewport when a new card arrives": 3.95,
-        "loading older Activity rows keeps the reader anchor": 6.27
+        "a reader scrolled up keeps their Conversation viewport when a new card arrives": 3.95
       },
       "attribution-move.e2e.ts": {
-        "both issues explain an attribution move in Activity and Pinned, and retain older events": 4.23
+        "both issues explain an attribution move in the history and Pinned, and retain older events": 4.23
       },
       "authored-input-rules.e2e.ts": {
         "a code block's marker typed on an empty line stores no authorship outside the typed text, and the block's text as the typist's": 4.73,
@@ -1548,7 +1539,7 @@
         "the document editor is named and multiline from its first usable batch": 1.55
       },
       "check-state-line.e2e.ts": {
-        "the Activity tab draws each check's state at a head, with its reason and CI case in words": 1.38
+        "the history in Details draws each check's state at a head, with its reason and CI case in words": 1.38
       },
       "claim-refilling.e2e.ts": {
         "a refilling agent list never lapses a session's claim on the chip or in the Claimed by filter": 3.98,
@@ -1561,8 +1552,8 @@
         "the Agents page lists an unresponsive claim holder as unresponsive since its last heartbeat": 0.93
       },
       "claim.e2e.ts": {
-        "Release beside the claim on today's issue header frees the issue": 2.01,
-        "a long holder name never widens the issue page": 2.86
+        "Release beside the claim in Details frees the issue at a phone's width": 2.01,
+        "a long holder name in Details never widens the issue page": 2.86
       },
       "close-withdraws-asks.e2e.ts": {
         "a closed issue's document names no unsent edit to a person who typed nothing": 3,
@@ -1620,8 +1611,6 @@
         "a mention of another issue's stopped role fails at once, with Retry": 1.65,
         "a stopped role's mention is stored as a link to the role and kept for its next session": 3.01,
         "an inline conversation reply keeps the active picker option visible as its field grows": 3.3,
-        "the Collaborators tab lists an issue's people and its Legion agents, running or not": 2.76,
-        "the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable": 1.85,
         "the mention picker offers the issue's stopped roles and sends one as a role mention": 2.34,
         "the no-tooltip issue page keeps picker selection visible and fits the draft @phone": 3.69
       },
@@ -1630,10 +1619,10 @@
         "newer body: a save over a comment another session changed since the editor read it is refused and leaves that body stored, which the editor shows read only with the edit beside it, refusing Save until Use my edit": 2.52
       },
       "comment-focus.e2e.ts": {
-        "k-comment-focus: at 1024x768 a sent comment closes the sheet and puts the caret back in the commented word while every frame of the page comes late": 3.98,
-        "k-comment-focus: at 1024x768, where the margin is a sheet, each new comment puts the caret in the box, Escape over a kept draft asks Discard draft? and keeps the sheet open, and once the draft is discarded Escape in the empty box and a send close the sheet and put the caret back in the commented word": 5.04,
+        "k-comment-focus: at 1024x768 a sent comment shuts Details and puts the caret back in the commented word while every frame of the page comes late": 3.98,
+        "k-comment-focus: at 1024x768, where Details lies over the page, each new comment puts the caret in the box, Escape over a kept draft asks Discard draft? and keeps Details open, and once the draft is discarded Escape in the empty box and a send shut Details and put the caret back in the commented word": 5.04,
         "k-comment-focus: at 1440x900 a sent comment puts the caret back in the commented word while every frame of the page comes late": 4.14,
-        "k-comment-focus: at 1440x900 each new comment puts the caret in the margin's box, with a box open and after the margin was hidden, and Escape and a send put it back in the commented word": 4.59
+        "k-comment-focus: at 1440x900 each new comment puts the caret in Details' box, with a box open and after Details was shut, and Escape and a send put it back in the commented word": 4.59
       },
       "compose-wait.e2e.ts": {
         "a comment is not moved to the block's other reading when its own words are deleted": 2.1,
@@ -1669,14 +1658,14 @@
         "Conversation marks unread conversations, sends with Ctrl+Enter, and jumps to newer ones": 4.23,
         "Conversation owns the route, lists one card per message newest first, and resolves live agent names": 4.13,
         "Conversation updates an open ask in place after an agent edit and preserves its prior question": 3.34,
-        "Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width": 6.34,
-        "Pending changes stands inside the page, clear of the margin, its collapsed rail and Jump to latest, at every width": 6.81,
+        "Jump to latest stands inside the Conversation's column, clear of Details open or shut, at every width": 6.34,
+        "Pending changes stands inside the page, clear of Details open or shut and of Jump to latest, at every width": 6.81,
         "a closed ask older than 200 events is listed under Closed with no paging": 5.44,
         "a compact answered ask's Write a reply opens its composer as the next keyboard stop": 1.98,
         "a deep link to an old unanchored comment scrolls its Conversation turn into view": 2.69,
-        "a drag of the margin's handle restyles the floats, not the page": 6.32,
+        "a drag of Details' handle restyles the floats, not the page": 6.32,
         "a half-typed chord moves nothing at the Conversation's end and leaves no end room, at every width": 5.46,
-        "a long session title never widens the Activity list past its column @phone": 1.56,
+        "a long session title never widens the history in Details past its column @phone": 1.56,
         "a reply in a session-authored comment thread pre-fills a deletable agent mention": 2.4,
         "a reply quotes the passage it names": 2.7,
         "a retracted ask takes a reply in its thread, drawn under the ask": 2.07,
@@ -1684,7 +1673,7 @@
         "no card of the Conversation's turn list may shrink, the open thread with its reply box among them": 1.75,
         "the Conversation draws one card per conversation and no event row": 1.7,
         "the chord indicator stands above Jump to latest while both show, at every width": 3.02,
-        "the chord indicator stands inside the page, clear of the margin and its collapsed rail, at every width": 3.3,
+        "the chord indicator stands inside the page, clear of Details open or shut, at every width": 3.3,
         "the editor keeps a cited passage's id through move, reword, split, delete and restore": 3.79,
         "the editor keeps a cited passage's id when its whole text is typed over": 2.08,
         "the filter opens on All in a fresh context and ignores the settings an older build stored": 3.05,
@@ -1771,14 +1760,15 @@
         "the Decisions view lists the answered ask of an issue that holds no decisions document": 1.71
       },
       "deep-links.e2e.ts": {
-        "a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox": 3.13,
+        "Details stops holding a landed card once the reader works the document": 5.68,
+        "a composer opened from the document is in Details' view after a comment link @phone @webkit @firefox": 3.13,
         "a desktop document item link shows its far-away card and its quote": 2.78,
         "a document item that reaches the phone's review sheet after the reader's first act leaves the sheet closed and preserves the focus @webkit": 1.87,
         "a document link followed while the page before it is still downloading its document opens the link @webkit @firefox": 2.57,
         "a hidden live editor withdraws its report before returning from a historical version @webkit @firefox": 4.28,
         "a hidden spec editor withdraws its report before Open in document returns to it @webkit @firefox": 3.77,
-        "a linked card the margin's later cards push down is scrolled back into view": 2.14,
-        "a linked card's placement ignores the margin's own scroll @webkit @firefox": 4.73,
+        "a linked card Details' later cards push down is scrolled back into view": 2.14,
+        "a linked card's placement ignores Details' own scroll @webkit @firefox": 4.73,
         "a past version's comment link lands on its quote in a document with no diagram @webkit @firefox": 1.9,
         "a past version's comment link marks its quote where the answer carried no reading": 2.27,
         "a press in the document while a comment link is still landing does not end the hold @webkit @firefox": 3.18,
@@ -1789,8 +1779,7 @@
         "an unanchored comment deep link still focuses its Conversation turn": 1.51,
         "an unanchored project-document comment is selected in its only discussion surface": 1.51,
         "emitted document item hrefs select and scroll their anchored thread": 2.63,
-        "every item link lands on exactly one marked card, and a reply link marks its row too @phone": 3.79,
-        "the margin stops holding a landed card once the reader works the document": 5.68
+        "every item link lands on exactly one marked card, and a reply link marks its row too @phone": 3.79
       },
       "define-fold-anchor-key.e2e.ts": {
         "Define anchors a hidden selection endpoint at its fold and reads no hidden text box": 2.35
@@ -2009,8 +1998,6 @@
         "an SVG file uploaded as application/octet-stream draws from the page's typed copy @firefox @webkit": 1.18
       },
       "focus-after-close.e2e.ts": {
-        "Cancel parent editor returns focus to its opener": 2,
-        "Cancel route editor returns focus to its opener": 1.89,
         "Dismiss in the Inbox list with empty list hands off focus": 1.86,
         "Dismiss in the Inbox list with next row hands off focus": 1.93,
         "Dismiss in the Inbox list with previous row hands off focus": 2.07,
@@ -2020,8 +2007,6 @@
         "Dismiss using the e key on a focused thread row with empty list hands off focus": 1.77,
         "Dismiss using the e key on a focused thread row with next row hands off focus": 1.87,
         "Dismiss using the e key on a focused thread row with previous row hands off focus": 1.95,
-        "Escape parent editor returns focus to its opener": 2.14,
-        "Escape route editor returns focus to its opener": 1.84,
         "Move to Inbox in the Inbox list with empty list hands off focus": 1.82,
         "Move to Inbox in the Inbox list with next row hands off focus": 1.97,
         "Move to Inbox in the Inbox list with previous row hands off focus": 2.08,
@@ -2030,9 +2015,7 @@
         "Move to Inbox in the Inbox reading pane with previous row hands off focus": 1.95,
         "Move to Inbox using the e key on a focused thread row with empty list hands off focus": 2.07,
         "Move to Inbox using the e key on a focused thread row with next row hands off focus": 1.99,
-        "Move to Inbox using the e key on a focused thread row with previous row hands off focus": 2.03,
-        "Save parent editor returns focus to its opener": 2.48,
-        "Save route editor returns focus to its opener": 2.11
+        "Move to Inbox using the e key on a focused thread row with previous row hands off focus": 2.03
       },
       "followers.e2e.ts": {
         "the ask card lists every session that wrote to the ask and a human can unfollow one": 2.22,
@@ -2053,17 +2036,17 @@
         "the floats leave the foot of the issues table clear with the selection bar hidden @foot": 8.76
       },
       "gated-step-approvals.e2e.ts": {
-        "Approve on the spec step of today's issue header approves the spec on the server": 1.95,
-        "a child issue of a gated project keeps the header's one chip: only a root issue stands in the gate": 2.39,
+        "Approve on the spec step in Details' Review approves the spec on the server": 1.95,
+        "a child issue of a gated project keeps Details' one chip: only a root issue stands in the gate": 2.39,
         "a deployment that gates the Verification document, but not the spec, keeps the primary document's own approval and its controls": 1.64,
         "a gate with no step for the primary document, and the longest awaiting label, fits every width @phone": 1.9,
         "a gated step whose document nobody has written reads Not requested rather than nothing": 1.55,
         "a long changes-requested reason names its step and its reviewer whole, and fits every width @phone": 1.75,
-        "a project whose deployment publishes no gate keeps the header's one chip for the primary document": 1.67,
+        "a project whose deployment publishes no gate keeps Details' one chip for the primary document": 1.67,
         "a root issue of a project gating both steps reads each step's own document: approved and changed since, and awaiting": 1.61,
         "one request over two documents reads the same on both steps, and one Request changes answers it once for both": 2.12,
         "the issue page follows a change of its project's gate": 3,
-        "the longest awaiting label alone in an ungated header fits every width @phone": 2.05
+        "the longest awaiting label alone in Details of an ungated issue fits every width @phone": 2.05
       },
       "github-checks.e2e.ts": {
         "the checks pill ignores a cancelled run its newer run of the same event passed": 2.1,
@@ -2103,7 +2086,6 @@
       },
       "handoffs.e2e.ts": {
         "a handoff written while the Conversation is open arrives without a reload": 2.61,
-        "the Activity list has one line per recorded handoff version": 1.35,
         "the Conversation lists each handoff version, and expanding one shows its fields and every proof entry": 1.83
       },
       "header-only-table.e2e.ts": {
@@ -2154,7 +2136,7 @@
         "Rebuild from the latest version keeps keyboard focus while rebuilding": 2.03,
         "Referenced by Retry keeps keyboard focus while reading references again": 3.52,
         "Release keeps keyboard focus during its issue write": 2.56,
-        "Reopen issue keeps keyboard focus during its issue write": 2.32,
+        "Reopen into Backlog keeps keyboard focus during its issue write": 2.32,
         "Reply box keeps keyboard focus while replying to a settled ask": 2.09,
         "Sign out keeps keyboard focus while signing out": 1.69,
         "Status select keeps keyboard focus during its issue write": 2.3,
@@ -2210,14 +2192,14 @@
         "the n key opens a message to one or more agents from the Inbox": 10.78
       },
       "inbox-decline.e2e.ts": {
+        "Details folds a declined ask away with a retracted one and keeps the answered decision": 3.16,
         "a document's decision block and the issue page both draw Decline to answer": 3.3,
         "a question declined from the Inbox with a note leaves the list and reads declined on the issue page": 2.82,
         "a question waiting on its agent is declined from the Inbox": 2.75,
         "an answered ask and a declined ask draw no Decline to answer, which an open one draws": 3.55,
         "an approval request beside a question in one Inbox draws no Decline to answer": 1.96,
         "the Inbox's reading pane declines a question with no note at all": 2.86,
-        "the decline dialog counts what is left of the note's bound and takes a note of exactly it": 4.17,
-        "the margin folds a declined ask away with a retracted one and keeps the answered decision": 3.16
+        "the decline dialog counts what is left of the note's bound and takes a note of exactly it": 4.17
       },
       "inbox-dismiss.e2e.ts": {
         "Done lists the dismissed threads, survives a reload, and Move to Inbox brings each back": 3.25,
@@ -2421,12 +2403,10 @@
         "Chromium can install Dispatch": 3.3
       },
       "issue-dashboard-today.e2e.ts": {
-        "Dashboard is today's first tab, opens at /dashboard and loads its chunk only when opened": 5.75,
-        "Dashboard sends only the reads R8 names": 10.93,
+        "Dashboard opens at /dashboard and loads its chunk only when opened": 5.75,
         "an issue Legion does not run draws no track, no agents and the nothing-waits line": 2.02,
         "each item is acted on in place and leaves the list and the count": 8.27,
         "every text node of Dashboard is a number, a name, a time, a declared word or a record's text": 6.03,
-        "pressing a counted phase opens its newest handoff in Conversation": 3.91,
         "the agents at work are the roles that hold a claim, in the role words": 2.02,
         "the decision card on Dashboard draws the author from the read it makes": 5.75,
         "the four tiles count what the reads hold and open their lists": 6.54,
@@ -2445,8 +2425,6 @@
       },
       "issue-due-date.e2e.ts": {
         "Add on the new issue page lists Due date and opens its box": 2.45,
-        "the default issue page says DUE_DATE_INPUT in its own words and keeps its day": 2.12,
-        "the default issue page sets, changes and clears the due date in its header's Details": 3,
         "the new issue page says DUE_DATE_INPUT in its own words and keeps its day": 2.41,
         "the new issue page sets, changes and clears the due date in its Details row": 3.71
       },
@@ -2455,7 +2433,6 @@
         "a reader with the preference off keeps today's shell on the issue page": 3.02,
         "adding one row to a page of many rows recalculates the style of that row alone, not of the whole page": 3.08,
         "an Agents page keeps its margin-less layout": 1.17,
-        "another tab's issue.page choice closes phone Details on the body without scrolling @webkit": 4.02,
         "at 390 px a focus that enters the view row leaves a scrolled page where it is: Escape in the view menu, Tab and the Outline sheet's Close": 2.95,
         "at 390 px a press on Details' text keeps the focus in the sheet, and Shift+M then closes it": 2.36,
         "at 760 px the header scrolls away and the view row stays at the top of a scrolled page": 2.44,
@@ -2479,8 +2456,7 @@
         "pressing Dashboard from Spec sends only R8's reads, and a cold load stays under 40": 13.9,
         "pressing a counted phase opens its newest handoff in Details @phone": 3.75,
         "the bare address opens Dashboard, and a bare address naming a node opens Conversation at it @phone": 16.2,
-        "the header counts Dashboard's items on every view and drops one per act": 12.1,
-        "with the setting off, a press from ?issue_page=new keeps the new page": 3.45
+        "the header counts Dashboard's items on every view and drops one per act": 12.1
       },
       "issue-page-g-view.e2e.ts": {
         "no cut moves the words at the middle of the view after a long jump or a landing inside the tallest row @phone": 14.66
@@ -2632,7 +2608,7 @@
         "a keyboard press of the history's last Show more leaves the focus in view": 8.98,
         "a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body": 3.58,
         "a link in Details' Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document": 2.07,
-        "a link in the Reviews dialog, pressed at ?issue_page=new with the setting off, loads the issue's address with the parameter and leaves no dialog over the new page": 2.37,
+        "a link in the Reviews dialog to the issue itself loads the issue's address and leaves no dialog over the new page": 2.37,
         "a mention that could not be delivered reads as not delivered in the focused row's facts": 2.45,
         "a new entry arriving while the reader is on a filter leaves Details where they left it": 3.25,
         "a person hands an ask to another person and it moves between the two Inboxes": 18.04,
@@ -2650,7 +2626,6 @@
         "a row's chip whose target is gone wraps inside the page at 390 px": 3.83,
         "a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways": 3.29,
         "an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body": 2.76,
-        "an issue address with ?issue_page=new opens the new page with the setting off, keeps it through a view, a reload and Back, and stores nothing": 3.1,
         "at 1440 px Tab from a row passes through the box at the foot into its facts in Details, and reaches What references this row": 2.49,
         "at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document": 2.08,
         "each handoff in the history is drawn open, and the reader folds it": 2.16,
@@ -2775,12 +2750,6 @@
         "the Decisions view draws Keep and Change on each decision that waits, and Keep moves it @phone": 5.44,
         "under Decisions a row draws the outline's layout, short names and the six-line cut @phone": 6.11
       },
-      "issue-page-switch.e2e.ts": {
-        "a reader turns the new issue page on in Settings and off again, by links and with no reload @phone": 8.98,
-        "a second tab of the same login follows the setting with no reload @phone": 3.7,
-        "with the setting on, an issue's loading, failure, absence and refused address are drawn inside the new page @phone": 6.31,
-        "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.71
-      },
       "issue-page-threads.e2e.ts": {
         "Mine, Waiting on me and Agents each list their own threads from their own reads": 7.9,
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 25.68,
@@ -2815,37 +2784,34 @@
         "the Verification view says nothing of a check's statements before the Verification document's blocks are read": 9.57
       },
       "issue-reference-count.e2e.ts": {
-        "the new issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens": 4.02,
-        "today's issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens": 4.2
+        "the issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens": 4.02
       },
       "issue.e2e.ts": {
         "Details stays as the reader left it, open or closed, from one issue to the next": 3.63,
+        "Details' Opened by names the session or the person who opened the issue, and None when no one is recorded": 3.09,
+        "Details' Repository follows its project's default repository as it is set and cleared": 3.18,
+        "Details' Repository suggests its project's default repository, and a child resolves to the repository the issue takes": 4.41,
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 3.18,
         "a human can request an agent's unsubscribe from an issue and the session is told": 3.08,
         "a pointer press of Save route, as Safari makes it, hands the focus back to the button that opens the editor @webkit": 1.86,
-        "a quote-anchored ask identifies its document in the margin and Conversation": 2.25,
+        "a quote-anchored ask identifies its document in Details and Conversation": 2.25,
         "a subscriber no longer live shows its last heartbeat, not its subscription's last write": 1.94,
         "an answered ask remains in the issue conversation": 2.72,
-        "an issue takes a repository other than its project's default, and keeps it across a reload": 2.96,
         "an issue's whole title wraps at every width, whether prose or one unbroken word @phone": 3.23,
-        "an open issue's header follows its project's default repository as it is set and cleared": 3.18,
-        "at 360 px the Repository line puts the server's refusal under the list's trigger": 2.18,
+        "at 360 px the Repository row puts the server's refusal under its control": 2.18,
         "closing an issue removes its asks from the inbox and pinning stays private": 5.25,
         "database reset clears fake Envoy subscribers before the next issue": 1.52,
-        "editing the parent line moves the issue across Children tabs live": 4.11,
-        "issue header closes an issue and reopens it into Backlog": 3.13,
-        "issue header copies its key and persists its title, status, and route": 3.03,
-        "issue header delivers the click that ends a title edit to the control under the pointer": 4.1,
-        "issue header flips between Waiting on you and Waiting on agents as the newest reply changes": 3.05,
-        "issue header identifies session and human creators": 3.09,
-        "issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone": 3.21,
-        "issue header keeps the title at least half the card beside busy State and Attention groups": 3.66,
-        "issue header reassigns through the Assignee picker; a personal token's issues go to its owner": 3.71,
-        "issue header suggests its project's default repository, and a child resolves to the repository the issue takes": 4.41,
+        "editing the parent in Details moves the issue between the parents' children live": 4.11,
         "issue pages show subscribers, external-link fallbacks, and children": 2.44,
-        "pinning survives an immediate full navigation": 3.19
+        "pinning survives an immediate full navigation": 3.19,
+        "the Assignee picker reassigns an issue; a personal token's issues go to its owner": 3.71,
+        "the head closes an issue and reopens it into Backlog": 3.13,
+        "the head copies its key and persists its title and status, and Details persists the route": 3.03,
+        "the head delivers the click that ends a title edit to the control under the pointer": 4.1,
+        "the head flips between Waiting on you and Waiting on agents as the newest reply changes": 3.05
       },
       "issues-table.e2e.ts": {
+        "Details beside the spec, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot": 11.98,
         "Escape closes a panel after a click on its own text": 1.63,
         "List and Board share case-insensitive every-label matching": 1.65,
         "a live insertion above a vertically and horizontally scrolled reader keeps their row in place": 7.39,
@@ -2866,7 +2832,6 @@
         "picker keeps a pick on screen: the priority on the table of an item of the Priorities view, over a read that answers while its save is out": 5.45,
         "reload mid Start next finishes the recorded order without repeating its completed rank @phone": 3.38,
         "the issues table box makes no unnamed Tab stop @firefox": 21.66,
-        "the margin column, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot": 11.98,
         "the project List's View menu offers every grouping, and each one bands the table under its heading": 5.84,
         "the table sorts, searches facets and fuzzy text, groups, pages and receives a second page's edit live": 11.32,
         "with a refused change pending, Start next and Clear selection still take a press @foot": 2.86,
@@ -3159,7 +3124,7 @@
         "live: another request's source update refreshes Settings without reload": 2.11,
         "live: answering an ask updates the Inbox and project badges immediately": 3.39,
         "live: bob's ask updates alice's Inbox and project badges without reload": 3.08,
-        "live: closing a grandchild updates every loaded ancestor's Children rollup": 1.54,
+        "live: closing a grandchild updates its parent's done count in the root's Children section": 1.54,
         "live: new events on the open issue appear in Conversation and mark it read as they are viewed": 2.58,
         "live: resolving an ask updates its pinned issue's open-ask count": 1.61,
         "live: the stream recovers after the connection drops": 1.6
@@ -3186,11 +3151,11 @@
       },
       "margin-composer-hold.e2e.ts": {
         "a bar Comment on another document while a margin send is out opens its own composer": 2.71,
-        "a bar Comment while the collapsed margin's send is out shows the margin and why": 2.67,
+        "a bar Comment while a margin send is out and Details is shut opens Details and says why": 2.67,
         "a margin comment out when its issue closes posts": 2.45,
         "a margin suggestion out when its issue closes keeps the draft and shows the refusal": 2.45,
         "a newer bar Comment while a margin send is out leaves the composer on the send's own mark": 2.46,
-        "collapsing the margin while its send is out keeps the composer, its draft and its refusal": 2.14,
+        "closing Details while a margin send is out keeps the composer, its draft and its refusal": 2.14,
         "leaving a document while a margin send is out keeps its draft and refusal for the return": 2.96,
         "on a phone, a margin thread opened while the margin's send is out keeps the composer and its refusal @phone": 2.23,
         "the Pinned tab while a margin send is out keeps the composer, its draft and its refusal": 2.2,
@@ -3218,7 +3183,7 @@
         "Cancel reply keeps a margin thread's refused reply, and the card's Reply brings it back": 2.72,
         "a margin thread expanded a second time from the keyboard has its reply field focused": 2.01,
         "a margin thread someone else resolves while its reply is out keeps the reply's draft and refusal": 2.58,
-        "collapsing the margin to its rail while a thread's reply is out keeps the reply's draft and refusal": 2.14,
+        "closing Details while a margin thread's reply is out keeps the reply's draft and refusal": 2.14,
         "leaving a margin thread while its reply is out keeps the reply's draft and refusal for the return": 2.46,
         "leaving the document while a margin thread's reply is out keeps the reply's draft and refusal for the return": 2.48,
         "the Pinned tab while a margin thread's reply is out keeps the reply's draft and refusal": 1.9,
@@ -3226,7 +3191,7 @@
       },
       "margin.e2e.ts": {
         "a Conversation reply to an agent's anchored comment carries no anchor and stays in one thread": 3.34,
-        "a bar Comment focuses its composer from the margin's rail and from its Pinned tab": 2.94,
+        "a bar Comment focuses its composer from shut Details and from Details' Pinned tab": 2.94,
         "a browser reconnecting after an accept keeps the accepted text": 2.44,
         "a comment a verified service token wrote names its service account in the margin": 2.25,
         "a document mark opens its thread in the margin and stays on the document": 4.12,
@@ -3367,9 +3332,8 @@
       },
       "phone.e2e.ts": {
         "a long name ends in an ellipsis wherever a link or control truncates it @phone": 4.26,
-        "a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone": 2.47,
-        "a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone": 2.59,
-        "on a phone the selection bar stays above an open review panel that grows @phone": 1.63,
+        "a phone Details trap keeps Tab inside Details while the composer holds a send @phone": 2.59,
+        "a phone Details trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone": 2.47,
         "the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone": 2.68
       },
       "picture-link-click.e2e.ts": {
@@ -3384,7 +3348,7 @@
         "a picture written into a spec draws in the editor and in a past version, with or without a version, and its markdown is kept": 3.81
       },
       "pinned-review-events.e2e.ts": {
-        "the Pinned tab names the document and the version of each review event": 1.79
+        "Details' pins name the document and the version of each review event pinned from History": 1.79
       },
       "polish.e2e.ts": {
         "an untitled session reads the same on the Agents page, the ask card, its followers, and the Conversation": 2.82
@@ -3449,7 +3413,7 @@
         "a priority's own page writes its title and description and lists only its work": 4.52,
         "a priority's page offers no versions and no delete, and carries no line about its order": 2.44,
         "a writer's keystroke on a description the editor cannot keep whole writes nothing, and a one-word edit keeps the rest": 3.86,
-        "an issue's header names the priorities it advances and links to each": 4.74,
+        "an issue's Details names the priorities it advances and links to each": 4.74,
         "another person's delete of a priority leaves an open issue page, whose next write lands": 4.3,
         "another person's description the editor cannot keep whole, landing while the reader types, is not written over": 2.24,
         "another person's rename and delete of a priority redraw an open page with no reload": 5.82,
@@ -3516,6 +3480,9 @@
       "project-default-assignee.e2e.ts": {
         "a question without an explicit recipient on an unassigned issue follows its project's default assignee between two open Inboxes": 4.86,
         "issue and document pages follow a default move: a question's card names the new default as the person it waits on, on the issue page and on the document page": 5.16
+      },
+      "project-document-sheet.e2e.ts": {
+        "on a phone the selection bar stays above a project document's open review panel that grows @phone": 1.63
       },
       "project.e2e.ts": {
         "a pick that is late and still being tried stays on screen over a read, and is stored once a save gets through": 4.18,
@@ -3591,13 +3558,13 @@
         "broadcasts-list-body: a Broadcasts row's one-line body draws every form but a question id as a name inside the row's link": 1.89
       },
       "reading-conversation.e2e.ts": {
-        "activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer": 2.45,
         "conversation-handoff-body: a handoff card's field of words draws every form but a question id through the renderer": 2.47,
-        "event-line: an Activity event's line draws every form of the record's text it quotes through the renderer": 2.54,
+        "event-line: a history event's line draws every form of the record's text it quotes through the renderer": 2.54,
         "issue-decision: a decision's paragraph draws every form of a stored reference through the renderer": 3.02,
         "issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer": 2.95,
         "issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer": 3.07,
-        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 2.59
+        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 2.59,
+        "pinned-event-body: an event pinned in Details' Pinned tab draws every form of a stored reference through the renderer": 2.45
       },
       "reading-documents.e2e.ts": {
         "approval-review-reason: a reviewer's reason in the Reviews dialog draws every form of a stored reference through the renderer": 3.19,
@@ -3674,7 +3641,7 @@
         "the picker reaches every kind, and each pick reads as its node's name and opens it": 21.31
       },
       "reference-link-marks.e2e.ts": {
-        "a link whose words hold a mark is one link on today's page, in the document and on the new page": 6.15
+        "a link whose words hold a mark is one link in the list Conversation, in the document and in the tree's row": 6.15
       },
       "reference-naming.e2e.ts": {
         "a bare address is named by the target's current name, a worded link reads as its author's words, and a rename moves only the first": 3.75,
@@ -3744,7 +3711,7 @@
       "refresh-freshness.e2e.ts": {
         "architecture: an attached issue's new title shows in its component's open work list within 2 s": 2.12,
         "budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page": 2.58,
-        "children: a child's priority write moves its active time in the open parent's Children tab within 2 s": 1.39,
+        "children: a child's priority write moves its active time in the open parent's Children section within 2 s": 1.39,
         "document panel: a new comment citing a project document shows in its open Referenced by panel within 2 s": 2.16,
         "document panel: an edit of a comment on a project document shows its new text in the document's open Referenced by panel within 2 s": 2.08,
         "inbox: a snooze from alice's other tab moves the row to Snoozed in this tab within 2 s": 1.08,
@@ -3925,7 +3892,7 @@
       "table-controls-interactions.e2e.ts": {
         "Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit": 3.82,
         "Clear filters stays in view in the Inbox's bar however many narrowings are on, wherever the bar is 640 px wide or wider, and is not drawn below": 8.31,
-        "Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit": 3.84,
+        "Details' priority picker opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit": 3.84,
         "Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit": 4.91,
         "Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit": 6.68,
         "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit": 4.96,
@@ -3937,7 +3904,6 @@
         "a filter panel cut to a short window scrolls to its last control @firefox @webkit": 2.13,
         "a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit": 11.61,
         "a page's single-key shortcuts do not act from inside an open panel": 2.26,
-        "a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit": 3.3,
         "a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit": 6.86,
         "a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the item after it or to the view's empty message, never the body": 7.47,
         "a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit": 2.64,
@@ -4241,9 +4207,6 @@
       },
       "tester-held-compose-reveal-probe.e2e.ts": {
         "tester probe revealing a held margin compose after an unrelated live focus loss leaves focus on the body and scrolls nothing": 3.55
-      },
-      "tester-held-reply-preference-probe.e2e.ts": {
-        "tester probe returning to today's issue page through another tab's stored preference leaves the lost reader control's focus on the body instead of focusing a refused reply": 3.73
       },
       "tester-late-cross-issue-probe.e2e.ts": {
         "tester probe a wrong-issue comment lookup that redirects after the reader's Tab preserves the reader's focus": 2.85
@@ -4617,7 +4580,7 @@
         "a document with escapes beside emphasis around a tilde is stored, and its page draws the runs the engine reads": 1.92
       },
       "writes.e2e.ts": {
-        "a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry": 4.15,
+        "a failed pin shows a retryable error, never lies to the navigation's Pinned list, and recovers on retry": 4.15,
         "a pre-fold comment lifecycle pin remains removable from Pinned": 2.8,
         "double-clicking Submit posts exactly one comment": 2.33
       },
@@ -4868,11 +4831,11 @@
         "a script from an origin the page's policy does not allow is reported and counted @firefox @webkit": 4.38
       },
       "deep-links.e2e.ts": {
-        "a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox": 7.31,
+        "a composer opened from the document is in Details' view after a comment link @phone @webkit @firefox": 7.31,
         "a document link followed while the page before it is still downloading its document opens the link @webkit @firefox": 6.66,
         "a hidden live editor withdraws its report before returning from a historical version @webkit @firefox": 7.01,
         "a hidden spec editor withdraws its report before Open in document returns to it @webkit @firefox": 5.43,
-        "a linked card's placement ignores the margin's own scroll @webkit @firefox": 6.36,
+        "a linked card's placement ignores Details' own scroll @webkit @firefox": 6.36,
         "a past version's comment link lands on its quote in a document with no diagram @webkit @firefox": 4.11,
         "a press in the document while a comment link is still landing does not end the hold @webkit @firefox": 4.56
       },
@@ -5270,14 +5233,13 @@
         "the no-tooltip issue page keeps picker selection visible and fits the draft @phone": 3.01
       },
       "conversation.e2e.ts": {
-        "a long session title never widens the Activity list past its column @phone": 1.45,
+        "a long session title never widens the history in Details past its column @phone": 1.45,
         "clearing a conversation's New mark moves no card @phone": 2.96,
-        "the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only": 2.81
+        "the iPhone Conversation fits controls and keeps the composer in the window @phone @phone-only": 2.81
       },
       "deep-links.e2e.ts": {
-        "a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox": 3.33,
-        "an iPhone document item link brings its far-away mark above the closed review sheet @phone @phone-only": 2.92,
-        "an iPhone secondary-document link scrolls its selected card after opening the review sheet @phone @phone-only": 1.84,
+        "a composer opened from the document is in Details' view after a comment link @phone @webkit @firefox": 3.33,
+        "an iPhone secondary-document link scrolls its selected card into Details once Details opens @phone @phone-only": 1.84,
         "every item link lands on exactly one marked card, and a reply link marks its row too @phone": 3.56
       },
       "doc.e2e.ts": {
@@ -5302,7 +5264,7 @@
       "gated-step-approvals.e2e.ts": {
         "a gate with no step for the primary document, and the longest awaiting label, fits every width @phone": 2.44,
         "a long changes-requested reason names its step and its reviewer whole, and fits every width @phone": 2,
-        "the longest awaiting label alone in an ungated header fits every width @phone": 2.36
+        "the longest awaiting label alone in Details of an ungated issue fits every width @phone": 2.36
       },
       "going-bar.e2e.ts": {
         "Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a document being written in, and the agents page @phone": 3.38,
@@ -5461,12 +5423,6 @@
         "the Decisions view draws Keep and Change on each decision that waits, and t d at 390 px leaves the focus on a row of its list @phone @phone-only": 2.95,
         "under Decisions a row draws the outline's layout, short names and the six-line cut @phone": 4.76
       },
-      "issue-page-switch.e2e.ts": {
-        "a reader turns the new issue page on in Settings and off again, by links and with no reload @phone": 8.48,
-        "a second tab of the same login follows the setting with no reload @phone": 4.44,
-        "with the setting on, an issue's loading, failure, absence and refused address are drawn inside the new page @phone": 6.43,
-        "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.21
-      },
       "issue-page-threads.e2e.ts": {
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 7.79,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 8.97,
@@ -5479,8 +5435,7 @@
         "the Verification view draws a check's links, its agent's role and a child's checks @phone": 3.56
       },
       "issue.e2e.ts": {
-        "an issue's whole title wraps at every width, whether prose or one unbroken word @phone": 3.27,
-        "issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone": 3.54
+        "an issue's whole title wraps at every width, whether prose or one unbroken word @phone": 3.27
       },
       "issues-table.e2e.ts": {
         "a refused bulk write retries after reload while the other operations have already landed @phone": 3.12,
@@ -5511,7 +5466,7 @@
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 5.31
       },
       "live.e2e.ts": {
-        "live: the Reconnecting pill never covers the phone margin sheet toggle @phone @phone-only": 1.89
+        "live: the Reconnecting pill never covers a project document's phone margin sheet toggle @phone @phone-only": 1.89
       },
       "machines.e2e.ts": {
         "@machines-width › at a phone width the strip wraps with every window in sight, the drawn panes keep their proportions, and a 22-pane window is listed in layout order @phone @phone-only": 1.51
@@ -5559,14 +5514,16 @@
       },
       "phone.e2e.ts": {
         "a long name ends in an ellipsis wherever a link or control truncates it @phone": 3.65,
-        "a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone": 3.38,
-        "a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone": 3.38,
+        "a phone Details trap keeps Tab inside Details while the composer holds a send @phone": 3.38,
+        "a phone Details trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone": 3.38,
         "an inline link keeps its line and grows its hit box without covering its neighbours @phone @phone-only": 2.64,
-        "on a phone the selection bar stays above an open review panel that grows @phone": 2.39,
         "the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone": 4.53
       },
       "polish.e2e.ts": {
         "the project board's columns stay inside the screen @phone @phone-only": 1.5
+      },
+      "project-document-sheet.e2e.ts": {
+        "on a phone the selection bar stays above a project document's open review panel that grows @phone": 2.39
       },
       "references.e2e.ts": {
         "an issue header's count follows an ask whose question cites it @phone": 2.02
@@ -5704,8 +5661,8 @@
         "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue": 1.24
       },
       "layout.stub.e2e.ts": {
-        "a comment deep link keeps the compact review-panel toggle hit-testable": 1.56,
-        "tablet keeps the Conversation readable and exposes the review sheet": 1.82
+        "a comment deep link keeps the Details control hit-testable": 1.56,
+        "tablet keeps the Conversation readable and exposes Details": 1.82
       },
       "machines.stub.e2e.ts": {
         "@machines-accounts-for-every-session › a session in a pane the drawn layout does not name is still accounted for": 0.81,
@@ -5717,7 +5674,7 @@
         "@machines-width › at 1440 pixels the strip is one row, the drawing fills the width of the page, and every pane keeps its proportion": 1.34
       },
       "nav.stub.e2e.ts": {
-        "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes": 3.73,
+        "issue tabs are URL-driven and keyboard-navigable, the children's address opens the children's section, and titles follow direct issue routes": 3.73,
         "the rail's New issue button opens the create dialog, preselecting the page's project": 1.03
       },
       "plan-tab.stub.e2e.ts": {
@@ -5838,12 +5795,12 @@
         "a script from an origin the page's policy does not allow is reported and counted @firefox @webkit": 2.75
       },
       "deep-links.e2e.ts": {
-        "a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox": 10.46,
+        "a composer opened from the document is in Details' view after a comment link @phone @webkit @firefox": 10.46,
         "a document item that reaches the phone's review sheet after the reader's first act leaves the sheet closed and preserves the focus @webkit": 4.95,
         "a document link followed while the page before it is still downloading its document opens the link @webkit @firefox": 8.31,
         "a hidden live editor withdraws its report before returning from a historical version @webkit @firefox": 11.24,
         "a hidden spec editor withdraws its report before Open in document returns to it @webkit @firefox": 10.08,
-        "a linked card's placement ignores the margin's own scroll @webkit @firefox": 8.72,
+        "a linked card's placement ignores Details' own scroll @webkit @firefox": 8.72,
         "a past version's comment link lands on its quote in a document with no diagram @webkit @firefox": 4.56,
         "a press in the document while a comment link is still landing does not end the hold @webkit @firefox": 8.78
       },
@@ -5885,7 +5842,6 @@
         "a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit": 10.06
       },
       "issue-page-d.e2e.ts": {
-        "another tab's issue.page choice closes phone Details on the body without scrolling @webkit": 8.46,
         "below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit": 8.55,
         "below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit": 9.46,
         "below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit": 8.46
@@ -6004,7 +5960,7 @@
       },
       "table-controls-interactions.e2e.ts": {
         "Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit": 8.55,
-        "Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit": 9.16,
+        "Details' priority picker opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit": 9.16,
         "Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit": 17.6,
         "Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit": 19.07,
         "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit": 8.25,
@@ -6013,7 +5969,6 @@
         "a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit": 4.58,
         "a filter panel cut to a short window scrolls to its last control @firefox @webkit": 6.07,
         "a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit": 22.04,
-        "a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit": 7.44,
         "a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit": 14.94,
         "a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit": 5.54,
         "a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @webkit": 7.42,

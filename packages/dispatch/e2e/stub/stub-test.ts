@@ -3,7 +3,6 @@ import { dirname } from "node:path";
 import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
-import { keepTodaysIssuePage } from "../issue-page-option";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
 import { holdsInTheReplay } from "./held-writes";
 import {
@@ -72,7 +71,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         }
         const origin = new URL(baseURL ?? "").origin;
         await keepTodaysConversation(context, "alice");
-        await keepTodaysIssuePage(context, "alice");
         const unanswered: SentRequest[] = [];
         const replay: Replay = {
           har: retargeted(readFileSync(har, "utf8"), origin),

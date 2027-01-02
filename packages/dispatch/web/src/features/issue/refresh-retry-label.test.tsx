@@ -93,6 +93,7 @@ test("Retry on the line of a failed refresh reads Retrying… while the issue is
   const user = userEvent.setup();
   const client = drawPage();
   await screen.findByRole("tablist", { name: "Issue detail" });
+  await waitFor(() => expect(document.querySelector("[data-dashboard]")).not.toBeNull());
   expect(screen.queryByText(LINE)).not.toBeInTheDocument();
 
   readIssue = () =>

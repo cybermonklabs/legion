@@ -36,6 +36,7 @@ import {
 import { waitingOf } from "./dashboard-support";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
+import { historyPanel } from "./issue-page-m";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import {
   ensureLegacyPre6421WebDist,
@@ -340,10 +341,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const first = page.waitForEvent("websocket", isLiveSocket);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByText("Rotation target", { exact: true })).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expect(historyPanel(page)).toBeVisible();
     await first;
     await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
     await untilIssueReadsSettle(reads, traffic);
@@ -382,7 +380,7 @@ async function expectRetirementNotice(page: Page, sockets: LiveSockets) {
   return notice;
 }
 
-// SLOW(>=2s): an Activity load whose live socket starts its feed, the build retired, then the
+// SLOW(>=2s): a history load whose live socket starts its feed, the build retired, then the
 test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
   browser,
 }) => {

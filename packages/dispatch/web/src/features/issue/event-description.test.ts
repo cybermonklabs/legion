@@ -6,7 +6,7 @@ import {
   type DispatchEvent,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
-import { activityDescription, buildActivityItems } from "../activity/activity-model";
+import { activityDescription } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
@@ -1165,11 +1165,6 @@ test("a node.changed that moved a question or a post says who moved which, as th
   expect(activityDescription(question)).toEqual([
     'moved a question: "Should writes keep their order?"',
   ]);
-  expect(
-    buildActivityItems({ events: [question], lastReadSeq: 0, today: "2026-09-11" }).find(
-      (item) => item.kind === "event"
-    )
-  ).toMatchObject({ author: { id: "alice", kind: "user" } });
   expect(
     activityDescription(
       nodeChangedEvent([moved("comment", "Writes keep the order they were sent in.")])

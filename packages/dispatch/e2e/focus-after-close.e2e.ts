@@ -20,9 +20,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -44,121 +42,66 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
 const ROUTE = "role:legion-controller-core";
 
 const EDITORS = {
-  parent: {
-    box: PROPERTY_LABELS.parent,
-    oldBox: "Parent",
-    oldOpener: "None, set parent issue",
-    oldReturning: "None, set parent issue",
-    oldSave: "Save parent",
-    save: CONTROL_LABELS.save_parent,
-  },
-  route: {
-    box: PROPERTY_LABELS.route,
-    oldBox: "Message route",
-    oldOpener: "Messages default to no route",
-    oldReturning: `Messages default to ${ROUTE}`,
-    oldSave: "Save route",
-    save: CONTROL_LABELS.save_route,
-  },
+  parent: { box: PROPERTY_LABELS.parent, save: CONTROL_LABELS.save_parent },
+  route: { box: PROPERTY_LABELS.route, save: CONTROL_LABELS.save_route },
 } as const;
 
 type Editor = keyof typeof EDITORS;
 
-const PAGES = [
-  {
-    editorOf: async (page: Page, key: string, editor: Editor) => {
-      await page.goto(`/issues/${key}`);
-      await openIssueDetails(page);
-      const { oldBox, oldOpener, oldReturning, oldSave } = EDITORS[editor];
-      return {
-        box: page.getByRole("textbox", { exact: true, name: oldBox }),
-        cancel: page.getByRole("button", { exact: true, name: "Cancel" }),
-        opener: page.getByRole("button", { name: oldOpener }),
-        returning: page.getByRole("button", { name: oldReturning }),
-        row: page.locator("body"),
-        save: page.getByRole("button", { exact: true, name: oldSave }),
-      };
-    },
-    issuePages: 0,
-    labelOf: (action: string, editor: Editor) => `${action} ${editor} editor`,
-  },
-  {
-    editorOf: async (page: Page, key: string, editor: Editor) => {
-      await withIssuePage(page.context(), "alice");
-      await gotoIssue(page, `/issues/${key}`);
-      await openDetails(page);
-      const row = marginShell(page).locator(`[data-details-row="${editor}"]`);
-      const opener = row.locator('[data-details-opener="control"]');
-      return {
-        box: row.getByRole("textbox", { exact: true, name: EDITORS[editor].box }),
-        cancel: row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
-        opener,
-        returning: opener,
-        row,
-        save: row.getByRole("button", { exact: true, name: EDITORS[editor].save }),
-      };
-    },
-    issuePages: 1,
-    labelOf: (action: string, editor: Editor) =>
-      `${action} in the ${editor} editor of the new issue page`,
-  },
-] as const;
+async function editorOf(page: Page, key: string, editor: Editor) {
+  await gotoIssue(page, `/issues/${key}`);
+  await openDetails(page);
+  const row = marginShell(page).locator(`[data-details-row="${editor}"]`);
+  return {
+    box: row.getByRole("textbox", { exact: true, name: EDITORS[editor].box }),
+    cancel: row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
+    opener: row.locator('[data-details-opener="control"]'),
+    row,
+    save: row.getByRole("button", { exact: true, name: EDITORS[editor].save }),
+  };
+}
 
-for (const { editorOf, issuePages, labelOf } of PAGES) {
-  for (const editor of ["route", "parent"] as const) {
-    for (const action of ["Save", "Cancel", "Escape"] as const) {
-      const label = labelOf(action, editor);
-      test(`${label} returns focus to its opener`, async ({ page }) => {
-        await createProject({ key: "CORE", name: "Core" });
-        const issue = await createIssue({ project: "CORE", title: "Configure routing" });
-        const parent =
-          editor === "parent" && action === "Save"
-            ? await createIssue({ project: "CORE", title: "Parent issue" })
-            : undefined;
-        const { box, cancel, opener, returning, row, save } = await editorOf(
-          page,
-          issue.key,
-          editor
-        );
-        await expect(opener, `${label}: opener is visible`).toBeVisible();
-        await expect(
-          page.locator("[data-issue-page]"),
-          `${label}: the other issue page is drawn`
-        ).toHaveCount(issuePages);
-        await opener.press("Enter");
-        await expect(box, `${label}: opening the editor focuses the field`).toBeFocused();
-        if (action === "Save") {
-          await box.fill(parent?.key ?? ROUTE);
-          const held = await holdRequests(
-            page,
-            "PATCH",
-            new RegExp(`/api/v1/issues/${issue.key}$`)
-          );
-          try {
-            await save.press("Enter");
-            await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
-            await expect(box, `${label}: the editor closes before the response`).toBeHidden();
-            await expectHandoff(page, returning, label);
-          } finally {
-            await held.release();
-          }
-          if (parent !== undefined) {
-            await expect(
-              row.getByRole("link", { name: parent.key }),
-              `${label}: saved parent link`
-            ).toBeVisible();
-          }
-        } else {
-          if (action === "Cancel") {
-            await cancel.press("Enter");
-          } else {
-            await page.keyboard.press("Escape");
-          }
-          await expect(box, `${label}: the editor closes`).toBeHidden();
+for (const editor of ["route", "parent"] as const) {
+  for (const action of ["Save", "Cancel", "Escape"] as const) {
+    const label = `${action} in the ${editor} editor of the new issue page`;
+    test(`${label} returns focus to its opener`, async ({ page }) => {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Configure routing" });
+      const parent =
+        editor === "parent" && action === "Save"
+          ? await createIssue({ project: "CORE", title: "Parent issue" })
+          : undefined;
+      const { box, cancel, opener, row, save } = await editorOf(page, issue.key, editor);
+      await expect(opener, `${label}: opener is visible`).toBeVisible();
+      await opener.press("Enter");
+      await expect(box, `${label}: opening the editor focuses the field`).toBeFocused();
+      if (action === "Save") {
+        await box.fill(parent?.key ?? ROUTE);
+        const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
+        try {
+          await save.press("Enter");
+          await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
+          await expect(box, `${label}: the editor closes before the response`).toBeHidden();
           await expectHandoff(page, opener, label);
+        } finally {
+          await held.release();
         }
-      });
-    }
+        if (parent !== undefined) {
+          await expect(
+            row.getByRole("link", { name: parent.key }),
+            `${label}: saved parent link`
+          ).toBeVisible();
+        }
+      } else {
+        if (action === "Cancel") {
+          await cancel.press("Enter");
+        } else {
+          await page.keyboard.press("Escape");
+        }
+        await expect(box, `${label}: the editor closes`).toBeHidden();
+        await expectHandoff(page, opener, label);
+      }
+    });
   }
 }
 

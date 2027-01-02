@@ -20,6 +20,7 @@ import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { marginShell } from "./issue-page";
 import { openView } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { SPLIT_WIDTH } from "./reading-pane";
@@ -243,8 +244,8 @@ test("a question waiting on its agent is declined from the Inbox", async ({ page
   await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
 });
 
-// SLOW(>=2s): three anchored asks settled into the document's margin, with a decline written in
-test("the margin folds a declined ask away with a retracted one and keeps the answered decision", async ({
+// SLOW(>=2s): three anchored asks settled into Details beside the spec, with a decline written in
+test("Details folds a declined ask away with a retracted one and keeps the answered decision", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -283,16 +284,16 @@ test("the margin folds a declined ask away with a retracted one and keeps the an
 
   await page.goto(`/issues/${issue.key}`);
   await openView(page, "Spec");
-  const margin = page.getByTestId("margin-sheet");
+  const details = marginShell(page);
 
-  await expect(margin.getByTestId(`ask-${answered.id}`)).toBeVisible();
-  await expect(margin.getByTestId(`ask-${declined.id}`)).toHaveCount(0);
-  await expect(margin.getByTestId(`ask-${retracted.id}`)).toHaveCount(0);
+  await expect(details.getByTestId(`ask-${answered.id}`)).toBeVisible();
+  await expect(details.getByTestId(`ask-${declined.id}`)).toHaveCount(0);
+  await expect(details.getByTestId(`ask-${retracted.id}`)).toHaveCount(0);
 
-  await margin.getByRole("button", { exact: true, name: "Resolved (2)" }).click();
-  await expect(margin.getByTestId(`ask-${declined.id}`)).toContainText("alice declined to answer");
-  await expect(margin.getByTestId(`ask-${retracted.id}`)).toContainText("Retracted by");
-  await expect(margin.getByTestId(`ask-${answered.id}`)).toBeVisible();
+  await details.getByRole("button", { exact: true, name: "Resolved (2)" }).click();
+  await expect(details.getByTestId(`ask-${declined.id}`)).toContainText("alice declined to answer");
+  await expect(details.getByTestId(`ask-${retracted.id}`)).toContainText("Retracted by");
+  await expect(details.getByTestId(`ask-${answered.id}`)).toBeVisible();
 });
 
 // SLOW(>=2s): three asks on one issue, a decline written in the Inbox, and the issue page's

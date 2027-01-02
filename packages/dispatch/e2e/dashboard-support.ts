@@ -249,12 +249,7 @@ export async function expectLinkedSteps(track: Locator): Promise<void> {
   }
 }
 
-async function expectPhaseLinks(
-  track: Locator,
-  key: string,
-  rounds: RoundIds,
-  search = ""
-): Promise<void> {
+async function expectPhaseLinks(track: Locator, key: string, rounds: RoundIds): Promise<void> {
   await expectLinkedSteps(track);
   const mostRoundsFirst = [...LINKED_STEPS].sort(
     (one, other) => idsOf(rounds, other).length - idsOf(rounds, one).length
@@ -265,7 +260,7 @@ async function expectPhaseLinks(
       `${step}'s link is not the address of its newest handoff`
     ).toHaveAttribute(
       "href",
-      `${buildIssuePath({ handoffId: newestOf(rounds, step), key, kind: "handoff" })}${search}`
+      buildIssuePath({ handoffId: newestOf(rounds, step), key, kind: "handoff" })
     );
   }
   for (const step of STEPS.filter((one) => !LINKED_STEPS.includes(one))) {
@@ -284,13 +279,12 @@ export async function trackBeforePress(
   view: Locator,
   reads: ApiRequests,
   key: string,
-  rounds: RoundIds,
-  search = ""
+  rounds: RoundIds
 ): Promise<Locator> {
   const track = await roundsTrack(view);
   await expectNothingLater(view.page(), reads, () => expect(track).toBeVisible());
   expectIssueReadsOnce(reads, key);
   await expectNoHandoffList(view, track, key, rounds);
-  await expectPhaseLinks(track, key, rounds, search);
+  await expectPhaseLinks(track, key, rounds);
   return track;
 }

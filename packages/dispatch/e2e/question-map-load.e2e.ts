@@ -21,6 +21,7 @@ import {
 import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
 import { holdRequests } from "./held-press";
+import { historyEntries, historyPanel } from "./issue-page-m";
 import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
 import { questionMapOf, SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
 import {
@@ -759,8 +760,8 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const traffic = watchTraffic(page);
     await uncachedQuestionMaps(page);
     await page.goto(`/issues/${world.a.key}/activity`);
-    const activity = page.getByRole("list", { name: "Issue activity" });
-    const loadedLine = activity.getByRole("listitem").filter({ hasText: cited.lead });
+    const activity = historyPanel(page);
+    const loadedLine = historyEntries(page).filter({ hasText: cited.lead });
     await expect(loadedLine).toBeVisible();
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + SETTLE_MS);
     await drainMaps(page, requests, traffic.quietFor);

@@ -13,15 +13,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { drawer } from "./issue-page-drawer";
-import { withIssuePage } from "./issue-page-option";
-import { test as dispatchTest, expect, type Locator, type Page } from "./test";
-
-const test = dispatchTest.extend({
-  context: async ({ context, signedIn }, use) => {
-    if (signedIn !== false) await withIssuePage(context, signedIn);
-    await use(context);
-  },
-});
+import { expect, type Locator, type Page, test } from "./test";
 
 interface TwoIssues {
   readonly first: string;

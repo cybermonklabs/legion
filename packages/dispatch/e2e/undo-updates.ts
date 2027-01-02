@@ -4,7 +4,6 @@ import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
 import { versionPath } from "./file-kinds";
 import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
-import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page } from "./test";
@@ -230,7 +229,6 @@ type RoomChange = "takes room" | "releases room" | "resizes with room";
 export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> {
   return async (page) => {
     const issue = await seedRefusedMove();
-    await withIssuePage(page.context(), "alice");
     await routeFloats(page, issue.key);
     await page.setViewportSize({ height: 720, width: 1280 });
     await page.goto(`/issues/${issue.key}/conversation`);

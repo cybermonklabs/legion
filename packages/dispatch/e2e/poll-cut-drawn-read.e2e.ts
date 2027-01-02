@@ -13,7 +13,6 @@ import {
   patchIssue,
 } from "./api";
 import { viewportAt } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { threadsPath } from "./issue-page-threads";
 import { navigateInApp } from "./sends";
 import { settledState } from "./settled";
@@ -246,7 +245,6 @@ test("each states read after a step names every session the page draws and none 
   test.setTimeout(150_000);
   const seeded = await seedWalk();
   const alice = await asUser(browser, "alice");
-  await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize(viewportAt(TREE_ALONE));

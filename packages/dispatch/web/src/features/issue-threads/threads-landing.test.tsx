@@ -19,25 +19,16 @@ afterEach(() => {
 
 interface Landing {
   readonly client?: QueryClient;
-  readonly history?: boolean;
   readonly inDocument?: boolean;
   readonly landing?: ItemLanding;
   readonly path: string;
   readonly search?: string;
-  readonly threads: boolean;
 }
 
-function Probe({
-  history = false,
-  inDocument = false,
-  landing,
-  path,
-  search = "",
-  threads,
-}: Landing): ReactNode {
+function Probe({ inDocument = false, landing, path, search = "" }: Landing): ReactNode {
   const route = parseIssuePath(path);
   if (route === undefined) throw new Error(`${path} names no route`);
-  const { to, waits } = useThreadsLanding(route, landing, threads, search, inDocument, history);
+  const { to, waits } = useThreadsLanding(route, landing, search, inDocument);
   return <p data-testid="landing">{to ?? (waits ? "waits" : "stays")}</p>;
 }
 
@@ -52,34 +43,30 @@ function landingOf({ client = new QueryClient(), ...landing }: Landing): string 
   return shown;
 }
 
-test("a handoff's address opens that handoff in the Threads tab where the issue has the tab, keeps the switches of its address, and stays where it is otherwise", () => {
+test("a handoff's address opens that handoff in the Threads tab and keeps the switches of its address", () => {
   const path = buildIssuePath({ handoffId: "handoff-7", key: "CORE-1", kind: "handoff" });
   const record = buildIssuePath({ key: "CORE-1", kind: "threads", record: "handoff-7" });
-  expect(landingOf({ path, threads: true })).toBe(record);
-  expect(landingOf({ path, search: "?threads=1", threads: true })).toBe(`${record}?threads=1`);
-  expect(landingOf({ path, search: "?conversation=tree&q=x", threads: true })).toBe(
-    `${record}?conversation=tree`
-  );
-  expect(landingOf({ path, threads: false })).toBe("stays");
+  expect(landingOf({ path })).toBe(record);
+  expect(landingOf({ path, search: "?threads=1" })).toBe(`${record}?threads=1`);
+  expect(landingOf({ path, search: "?conversation=tree&q=x" })).toBe(`${record}?conversation=tree`);
 });
 
 test("an ask in a document opens its thread in the Threads tab from its own address, and leaves the page to the document when o asked for it; an ask in no document opens its thread either way", () => {
   const path = buildIssuePath({ id: "ask-1", key: "CORE-1", kind: "ask" });
   const thread = buildIssuePath({ key: "CORE-1", kind: "threads", record: "ask-1" });
   const inSpec: ItemLanding = { id: "ask-1", kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
-  expect(landingOf({ landing: inSpec, path, threads: true })).toBe(thread);
-  expect(landingOf({ inDocument: true, landing: inSpec, path, threads: true })).toBe("stays");
-  expect(
-    landingOf({ inDocument: true, landing: { id: "ask-1", kind: "turn" }, path, threads: true })
-  ).toBe(thread);
+  expect(landingOf({ landing: inSpec, path })).toBe(thread);
+  expect(landingOf({ inDocument: true, landing: inSpec, path })).toBe("stays");
+  expect(landingOf({ inDocument: true, landing: { id: "ask-1", kind: "turn" }, path })).toBe(
+    thread
+  );
   const moved: ItemLanding = {
     id: "ask-1",
     kind: "redirect",
     owner: "CORE-2",
     to: "/issues/CORE-2/ask/ask-1",
   };
-  expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
-  expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");
+  expect(landingOf({ landing: moved, path })).toBe("stays");
 });
 
 const KEY = "CORE-1";
@@ -142,15 +129,11 @@ test.each([
   ["a person's comment", "comment", "c-person", "c-person", false],
   ["an agent's reply in a thread a person wrote in", "comment", "c-agent-reply", "c-person", false],
 ] as const)(
-  "where Details holds the history, the address of %s stays on the page when the history holds it and opens its thread in Threads otherwise; today's page opens Threads",
+  "the address of %s stays on the page when the history holds it and opens its thread in Threads otherwise",
   (_, kind, id, thread, inHistory) => {
     const path = buildIssuePath({ id, key: KEY, kind });
-    const client = heldTurns();
-    expect(landingOf({ client, history: true, landing: turn(id), path, threads: true })).toBe(
+    expect(landingOf({ client: heldTurns(), landing: turn(id), path })).toBe(
       inHistory ? "stays" : threadOf(thread)
-    );
-    expect(landingOf({ client, landing: turn(id), path, threads: true }), "on today's page").toBe(
-      threadOf(thread)
     );
   }
 );
@@ -159,7 +142,7 @@ test.each([
   ["a person's comment", "comment", "c-person", threadOf("c-person")],
   ["the root of a thread the Legion daemon began", "message", "m-daemon", "stays"],
 ] as const)(
-  "where Details holds the history, the address of %s waits for the issue's reads it needs, then lands",
+  "the address of %s waits for the issue's reads it needs, then lands",
   async (_, kind, id, lands) => {
     const comments = Promise.withResolvers<Comment[]>();
     const reads = [
@@ -169,7 +152,7 @@ test.each([
     try {
       render(
         <QueryClientProvider client={heldTurns({ issueReads: false })}>
-          <Probe history landing={turn(id)} path={buildIssuePath({ id, key: KEY, kind })} threads />
+          <Probe landing={turn(id)} path={buildIssuePath({ id, key: KEY, kind })} />
         </QueryClientProvider>
       );
       expect(screen.getByTestId("landing").textContent, "the landing did not wait").toBe("waits");

@@ -37,7 +37,6 @@ import {
 import { pickFromList } from "./filters";
 import { issuePage } from "./issue-page-g";
 import { rowFacts } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import {
   CHOOSER,
   loadShippedThreads,
@@ -214,7 +213,6 @@ test("New thread in the Threads view is a comment that mentions its agent in the
   const issue = await createIssue({ project: "CORE", title: "Threads writer" });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
@@ -316,7 +314,6 @@ test("a reply in the thread of an old message whose mention only an edit gave na
       await form.getByRole("button", { exact: true, name: SEND }).click();
     });
 
-    await withIssuePage(alice, "alice");
     await loadShippedThreads(page, issue.key, root.id);
     const box = shippedPane(page);
     await sendReply(async () => {
@@ -578,7 +575,6 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
   const { id, issue } = await failedMention({ placed: true });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
@@ -799,7 +795,6 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
   };
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await plantKept(page, kept);

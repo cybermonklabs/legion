@@ -1,4 +1,4 @@
-/** @stack real the result line is read in the document margin's Pinned tab */
+/** @stack real the result line is read in the issue's History and in Details' pins */
 import {
   createIssue,
   createIssueArtifact,
@@ -8,6 +8,8 @@ import {
   recordCheckResult,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { pinsList } from "./issue-page-h";
+import { historyEntries } from "./issue-page-m";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -88,7 +90,7 @@ A result's line names the whole commit it ran at.
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const rows = historyEntries(page);
     const mistypedRow = rows.filter({ hasText: "as tester" });
     const headRow = rows.filter({ hasText: "as implementer" });
     await expect(mistypedRow).toHaveCount(1);
@@ -103,24 +105,22 @@ A result's line names the whole commit it ran at.
     );
     await expect(headRow).not.toContainText(mistyped);
 
-    await mistypedRow.getByRole("button", { name: "Pin" }).click();
-    await headRow.getByRole("button", { name: "Pin" }).click();
+    await mistypedRow.getByRole("button", { exact: true, name: "Pin" }).click();
+    await headRow.getByRole("button", { exact: true, name: "Pin" }).click();
 
-    const margin = page.getByTestId("margin-sheet");
-    await margin.getByRole("tab", { name: "Pinned" }).click();
-    const cards = margin.getByRole("article");
-    const mistypedCard = cards.filter({ hasText: "recorded by tester" });
-    const headCard = cards.filter({ hasText: "recorded by implementer" });
-    await expect(mistypedCard).toHaveCount(1);
-    await expect(headCard).toHaveCount(1);
-    await expect(mistypedCard).toContainText(
-      `Check c-whole passed at ${mistyped}, recorded by tester`
+    const pins = pinsList(page).locator("li[data-pin]");
+    const mistypedPin = pins.filter({ hasText: "as tester" });
+    const headPin = pins.filter({ hasText: "as implementer" });
+    await expect(mistypedPin).toHaveCount(1);
+    await expect(headPin).toHaveCount(1);
+    await expect(mistypedPin).toContainText(
+      `recorded pass for check c-whole at ${mistyped} as tester`
     );
-    await expect(mistypedCard).not.toContainText(head);
-    await expect(headCard).toContainText(
-      `Check c-whole passed at ${head}, recorded by implementer`
+    await expect(mistypedPin).not.toContainText(head);
+    await expect(headPin).toContainText(
+      `recorded pass for check c-whole at ${head} as implementer`
     );
-    await expect(headCard).not.toContainText(mistyped);
+    await expect(headPin).not.toContainText(mistyped);
   } finally {
     await alice.close();
   }

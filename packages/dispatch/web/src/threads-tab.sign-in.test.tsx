@@ -1,10 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http } from "msw";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import { commentB } from "./__tests__/draft-matrix-fixture";
-import { answerRequests } from "./__tests__/network";
+import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { renderApp } from "./app-sign-out-fixture";
@@ -35,6 +34,8 @@ function answerThreadsReads() {
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([commentB]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentB])),
     spyOn(api, "listAskThreads").mockResolvedValue(NO_THREADS),
     spyOn(api, "getInbox").mockResolvedValue([]),
@@ -45,9 +46,7 @@ function answerThreadsReads() {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerIssuePageReads((id) => issue.artifacts?.find((artifact) => artifact.id === id));
   return {
     replies,
     restore: () => {
@@ -70,6 +69,12 @@ async function replyBox(): Promise<HTMLTextAreaElement> {
   });
 }
 
+async function signedInAs(user: UserEvent, login: string): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: "Open navigation" }));
+  await screen.findByText(wholeText(`Signed in as ${login}`));
+  await user.click(screen.getByRole("button", { name: "Close navigation" }));
+}
+
 test("the same person's sign-in from another tab keeps the Threads tab, its open thread and the words typed in its Reply", async () => {
   const user = userEvent.setup();
   const reads = answerThreadsReads();
@@ -85,7 +90,7 @@ test("the same person's sign-in from another tab keeps the Threads tab, its open
   const tab = new BroadcastChannel("dispatch-sign-in");
   const typed = "Alice's reply in the Threads tab";
   try {
-    await screen.findByText(wholeText("Signed in as alice"));
+    await signedInAs(user, "alice");
     const field = await replyBox();
     const opened = pane();
     await user.click(field);
@@ -113,7 +118,7 @@ test("another person signed in from another tab gets the Threads tab drawn again
   const tab = new BroadcastChannel("dispatch-sign-in");
   const typed = "Alice's reply in the Threads tab";
   try {
-    await screen.findByText(wholeText("Signed in as alice"));
+    await signedInAs(user, "alice");
     const field = await replyBox();
     await user.click(field);
     await user.paste(typed);
@@ -121,7 +126,8 @@ test("another person signed in from another tab gets the Threads tab drawn again
 
     login = "bob";
     act(() => tab.postMessage("bob"));
-    await screen.findByText(wholeText("Signed in as bob"));
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await signedInAs(user, "bob");
     const drawn = await replyBox();
     expect(drawn, "a Reply box drawn for the person now signed in").not.toBe(field);
     expect(drawn.value).toBe("");

@@ -90,7 +90,7 @@ async function openHeld(page: Page, seeded: Seeded): Promise<Held> {
   );
   const held = { asked: () => asked, release: () => names.resolve() };
   await page.setViewportSize(WINDOW);
-  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
   await expect(rowOf(page, seeded.posts.at(-1) ?? "")).toBeAttached();
   await expect
     .poll(() => focusedRow(page), { message: "the page opened with the focus on no row" })
