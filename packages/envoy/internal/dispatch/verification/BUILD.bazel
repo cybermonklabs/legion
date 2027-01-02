@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "verification",
     srcs = [
+        "carry.go",
         "decide.go",
         "repos.go",
         "task_evidence.go",
@@ -10,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -22,11 +24,13 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "carry_test.go",
         "decide_test.go",
         "repos_test.go",
     ],
     embed = [":verification"],
     deps = [
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_stretchr_testify//require",

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -48,10 +49,16 @@ type Record struct {
 	Carried *Carry `json:"carried"`
 }
 
-// Carry names the earlier commit a counted record comes from: a check result an agent recorded at
-// the head as carried from that commit.
+// Carry names the earlier commit a counted record comes from and the answer that carries it (spec
+// R31, R41): for an attestation or an acceptance, or a task's report, the conflict worker's answer
+// for the range from that commit to the head (CarryForwardMergeOnly, CarryBaseMergesOnly), or the
+// merge gate's joined reads for a joined component (CarryJoinedInput); for a check result, the
+// agent that recorded it at the head as carried from that commit (CarryAgent), which Dispatch
+// stores in the result's carried_from and never reads from its observed text. A carried record is
+// never a new attestation or acceptance.
 type Carry struct {
-	From string `json:"from"`
+	From   string `json:"from"`
+	Answer string `json:"answer"`
 }
 
 // Missing is one item a decision found missing.
@@ -82,7 +89,8 @@ type CheckResult struct {
 }
 
 // Reader reads the records a decision is made of. Every read answers its error; Decide answers no
-// decision where a read fails. Decide makes each read at most once.
+// decision where a read fails. Decide makes each read at most once, but for JoinedContains, which
+// it makes once for each joined component.
 type Reader interface {
 	DesignGateOpen(ctx context.Context, issueKey string) (bool, error)
 	Checks(ctx context.Context, issueKey string, pr PR) ([]Check, error)
@@ -90,6 +98,15 @@ type Reader interface {
 	LegionPR(ctx context.Context, issueKey string, pr PR, steps []workflowstore.StepRead) (bool, error)
 	Attestations(ctx context.Context, issueKey string) ([]workflowstore.Attestation, error)
 	TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error)
+	// CarryBase answers the base that a carry to pr.Head is read against, or why it is unread.
+	CarryBase(ctx context.Context, pr PR) (Base, error)
+	// Carries answers the conflict worker's answer for each range of pairs in repo against base,
+	// in one call of conflicts.Client.ForwardMerges. A failed or refused call answers each pair
+	// unread, with no error: an error is a read of Dispatch's own records that failed.
+	Carries(ctx context.Context, repo, base string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error)
+	// JoinedContains and JoinedTree are the merge gate's joined reads (MergeEvidenceReads).
+	JoinedContains(ctx context.Context, repo, base, joinedHead, commit string) (bool, error)
+	JoinedTree(ctx context.Context, pr PR, base, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error)
 }
 
 // Decide decides pr at pr.Head for the issue (spec R25). pr is a Legion pull request where the
@@ -98,8 +115,9 @@ type Reader interface {
 // launch placed on it or a report, in any state, whose result names it). On a Legion pull request
 // Decide reads the task workflow once and decides from its plan; the design gate must stand open.
 // Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
-// with no carry, so a report counts only at the head, and only where the merge gate counts it. A
-// checking task's report other than an acceptance is missing where its attempt was made for another
+// with the merge gate's carry, so a report counts only where the merge gate counts it: at the head,
+// at an earlier commit where the conflict worker's answer carries it, or as a joined component that
+// the merge gate's joined reads hold. A checking task's report other than an acceptance is missing where its attempt was made for another
 // role or type than its task has now, where the attempt did not have as attested inputs the work
 // its task attests now, or where the report or its launch names another pull request (spec R25: a
 // run that names another pull request decides nothing for it). Only a testing or review task attests
@@ -117,8 +135,15 @@ type Reader interface {
 // each of its attesters, and the daemon's acceptance must name the head. There an attestation record
 // that names no pull request counts only where its task's daemon run names pr and its attesting
 // run's step record names no other pull request. On any other pull request the assignee's
-// acceptance must name the head. Each applicable before-merge check must hold a standing pass at
-// the head. A record at another commit counts nothing. Each counted record names its source (spec
+// acceptance must name the head. An attestation at an earlier commit (its ReadHead where it names a
+// pull request, else its SourceHead) and an acceptance of an earlier commit count at the head only
+// where the conflict worker answers that merges of the base alone lead from that commit to the head
+// (spec R41): Decide reads the base once (Reader.CarryBase) and asks one Carries call for every such
+// range, reads an unread base, a failed call and an unread answer as no carry, and names each
+// carried record's earlier commit and the worker's answer, never as a new record. Each applicable
+// before-merge check must hold a standing pass at the head, and no check's pass is carried: a result
+// an agent recorded at the head as carried from an earlier commit names that commit (CarryAgent).
+// Any other record at another commit counts nothing. Each counted record names its source (spec
 // R31). The description of GET /api/v2/verification in packages/contracts and the page
 // dispatch-verification.md state this rule too: a change to it changes all three.
 //
@@ -134,7 +159,7 @@ func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, er
 	if err := d.classify(); err != nil {
 		return Decision{}, err
 	}
-	steps := []func() error{d.checks, d.acceptance}
+	steps := []func() error{d.checks, d.assigneeAcceptance}
 	if d.decision.LegionPR {
 		steps = []func() error{d.designGate, d.checks, d.legionEvidence}
 	}
@@ -161,6 +186,8 @@ type decider struct {
 	decision Decision
 	steps    []workflowstore.StepRead
 	workflow *workflowstore.TaskWorkflow
+	base     *Base
+	answers  map[conflicts.ForwardMergePair]CarryAnswer
 }
 
 func (d *decider) classify() error {
@@ -228,7 +255,7 @@ func (d *decider) checks() error {
 		for _, result := range check.Results {
 			record := Record{Kind: KindCheck, ID: check.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
 			if result.CarriedFrom != "" {
-				record.Carried = &Carry{From: result.CarriedFrom}
+				record.Carried = &Carry{From: result.CarriedFrom, Answer: CarryAgent}
 			}
 			d.count(record)
 		}
@@ -241,46 +268,75 @@ func (d *decider) legionEvidence() error {
 	if plan.TaskForm() {
 		return d.taskEvidence()
 	}
-	if err := d.attestations(plan); err != nil {
+	wanted, err := d.attestations(plan)
+	if err != nil {
 		return err
 	}
-	return d.acceptance()
-}
-
-func (d *decider) attestations(plan *workflowstore.Plan) error {
-	if plan == nil {
-		d.miss(KindAttestation, "%s records no plan", d.issue)
-		return nil
+	step, commit, accepted := d.acceptance()
+	var pairs []conflicts.ForwardMergePair
+	for _, want := range wanted {
+		if want.newest != nil && want.newest.Verdict == workflowstore.VerdictPass {
+			pairs = d.addPair(pairs, attestedHead(want.newest))
+		}
 	}
-	own := d.ownTasks(plan, d.steps)
-	if len(own) == 0 {
-		d.miss(KindAttestation, "no run of plan generation %d names #%d", plan.Generation, d.pr.Number)
-		return nil
+	if accepted {
+		pairs = d.addPair(pairs, commit)
 	}
-	carried, ok := d.carriedTasks(plan, own)
-	if !ok {
-		return nil
-	}
-	attestations, err := d.r.Attestations(d.ctx, d.issue)
-	if err != nil {
+	if err := d.ask(pairs); err != nil {
 		return err
 	}
 	sessions := make(map[string]string, len(d.steps))
 	for _, step := range d.steps {
 		sessions[step.ID] = step.Session
 	}
+	for _, want := range wanted {
+		d.attestation(sessions, want)
+	}
+	if accepted {
+		d.countAcceptance(step, commit)
+	}
+	return nil
+}
+
+// wantedAttestation is the newest attestation record of one attester of one task that counts for
+// the pull request, nil where there is none.
+type wantedAttestation struct {
+	task     string
+	attester workflowstore.PlanAttester
+	newest   *workflowstore.Attestation
+}
+
+func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, error) {
+	if plan == nil {
+		d.miss(KindAttestation, "%s records no plan", d.issue)
+		return nil, nil
+	}
+	own := d.ownTasks(plan, d.steps)
+	if len(own) == 0 {
+		d.miss(KindAttestation, "no run of plan generation %d names #%d", plan.Generation, d.pr.Number)
+		return nil, nil
+	}
+	carried, ok := d.carriedTasks(plan, own)
+	if !ok {
+		return nil, nil
+	}
+	attestations, err := d.r.Attestations(d.ctx, d.issue)
+	if err != nil {
+		return nil, err
+	}
+	var wanted []wantedAttestation
 	for _, task := range carried {
 		if task.Attesters == nil {
 			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
 			continue
 		}
 		for _, attester := range *task.Attesters {
-			d.attestation(plan, sessions, attestations, task.ID, attester)
+			wanted = append(wanted, wantedAttestation{task: task.ID, attester: attester,
+				newest: d.newestAttestation(plan, attestations, task.ID, attester)})
 		}
 	}
-	return nil
+	return wanted, nil
 }
-
 func (d *decider) ownTasks(plan *workflowstore.Plan, steps []workflowstore.StepRead) []string {
 	named := map[string]bool{}
 	for _, step := range steps {
@@ -336,7 +392,7 @@ func (d *decider) carriedTasks(plan *workflowstore.Plan, own []string) ([]workfl
 	return carried, complete
 }
 
-func (d *decider) attestation(plan *workflowstore.Plan, sessions map[string]string, attestations []workflowstore.Attestation, task string, attester workflowstore.PlanAttester) {
+func (d *decider) newestAttestation(plan *workflowstore.Plan, attestations []workflowstore.Attestation, task string, attester workflowstore.PlanAttester) *workflowstore.Attestation {
 	var newest *workflowstore.Attestation
 	for i := range attestations {
 		a := &attestations[i]
@@ -347,22 +403,33 @@ func (d *decider) attestation(plan *workflowstore.Plan, sessions map[string]stri
 			newest = a
 		}
 	}
+	return newest
+}
+
+func (d *decider) attestation(sessions map[string]string, want wantedAttestation) {
+	task, attester, newest := want.task, want.attester, want.newest
 	step := "step " + strconv.Itoa(attester.Place) + " of task " + attester.Task
 	id := task + "/" + attester.Task + "." + strconv.Itoa(attester.Place)
-	if newest == nil || attestedHead(newest) != d.pr.Head {
+	if newest == nil {
 		d.miss(KindAttestation, "task %s: %s has no attestation record at %s", task, step, d.head10())
 		return
 	}
+	at := attestedHead(newest)
 	if newest.Verdict != workflowstore.VerdictPass {
-		d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, newest.Verdict, d.head10())
+		d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, newest.Verdict, short(at))
+		return
+	}
+	carried, counts := d.carry(at)
+	if !counts {
+		d.miss(KindAttestation, "task %s: %s: %s", task, step, d.noCarry("the attestation", at))
 		return
 	}
 	source := "step " + newest.Step
 	if session := sessions[newest.Step]; session != "" {
 		source = "session " + session + " (step " + newest.Step + ")"
 	}
-	d.count(Record{Kind: KindAttestation, ID: id, Commit: attestedHead(newest), Source: source,
-		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict)})
+	d.count(Record{Kind: KindAttestation, ID: id, Commit: at, Source: source,
+		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict), Carried: carried})
 }
 
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
@@ -393,28 +460,47 @@ func newerAttestation(a, b *workflowstore.Attestation) bool {
 	return cmp.Or(a.WrittenAt.Compare(b.WrittenAt), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Entry, b.Entry)) > 0
 }
 
-func (d *decider) acceptance() error {
+// acceptance reads the acceptance that pr needs, missing it where none names pr or where it
+// accepts nothing; accepted reports whether its accepted commit is to be judged.
+func (d *decider) acceptance() (step workflowstore.Step, commit string, accepted bool) {
 	step, found := workflowstore.AcceptanceOf(d.steps, d.decision.LegionPR, d.plan(), d.pr.Repo, d.pr.Number)
 	if !found {
 		d.miss(KindAcceptance, "no acceptance names #%d", d.pr.Number)
-		return nil
+		return step, "", false
 	}
-	commit, accepted := workflowstore.AcceptedCommit(step)
+	commit, accepted = workflowstore.AcceptedCommit(step)
 	if !accepted {
 		d.miss(KindAcceptance, "the acceptance of #%d reads %s", d.pr.Number, orNone(step.Result))
+	}
+	return step, commit, accepted
+}
+
+// assigneeAcceptance decides the acceptance off Legion: the assignee's acceptance of the head, or
+// of an earlier commit that the worker's answer carries to the head.
+func (d *decider) assigneeAcceptance() error {
+	step, commit, accepted := d.acceptance()
+	if !accepted {
 		return nil
 	}
-	if commit != d.pr.Head {
-		d.miss(KindAcceptance, "the acceptance of #%d is at %s, not at %s", d.pr.Number, short(commit), d.head10())
-		return nil
+	if err := d.ask(d.addPair(nil, commit)); err != nil {
+		return err
+	}
+	d.countAcceptance(step, commit)
+	return nil
+}
+
+func (d *decider) countAcceptance(step workflowstore.Step, commit string) {
+	carried, counts := d.carry(commit)
+	if !counts {
+		d.miss(KindAcceptance, "%s", d.noCarry(fmt.Sprintf("the acceptance of #%d", d.pr.Number), commit))
+		return
 	}
 	source := step.MadeBy.Kind + " " + step.MadeBy.ID
 	if step.Session != "" {
 		source += ", acting through " + step.Session
 	}
 	d.count(Record{Kind: KindAcceptance, ID: step.ID, Commit: commit, Source: source,
-		Detail: "role " + step.Role + ", " + step.Result})
-	return nil
+		Detail: "role " + step.Role + ", " + step.Result, Carried: carried})
 }
 
 func short(commit string) string {

@@ -2,7 +2,6 @@ package verification
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,21 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type noCarry struct{}
-
-func (noCarry) Carries(context.Context, string, string) (bool, error) { return false, nil }
-
-func (noCarry) JoinedContains(context.Context, string, string, string) (bool, error) {
-	return false, nil
-}
-
-func (noCarry) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
-	return "", nil
-}
-
 func (d *decider) taskEvidence() error {
 	w := d.workflow
-	decided, err := w.MergeEvidence(d.ctx, noCarry{}, d.pr.Head, d.pr.Repo, "", d.pr.Number)
+	reads := &taskReads{d: d}
+	decided, err := w.MergeEvidence(d.ctx, reads, d.pr.Head, d.pr.Repo, "", d.pr.Number)
 	if err != nil {
 		return err
 	}
@@ -39,7 +27,7 @@ func (d *decider) taskEvidence() error {
 		a := w.Attempt(deciding.Attempt)
 		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
-		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
+		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding), Carried: reads.carriedReport(deciding.Commit)}
 		role, acceptance := cmp.Or(task.Role, task.Type), task.Role == workflowstore.RoleAcceptance
 		var unattested []string
 		if !acceptance {
@@ -77,7 +65,11 @@ func (d *decider) taskEvidence() error {
 		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
-		d.miss(KindAttestation, "%s", evidenceDetail(w, item))
+		detail := evidenceDetail(w, item)
+		if _, asked := d.answers[d.carryPair(item.Found)]; asked && item.Found != "" {
+			detail += ": " + d.noCarry("the report", item.Found)
+		}
+		d.miss(KindAttestation, "%s", detail)
 	}
 	if decided.Producer != nil {
 		d.unattestedWork(w, decided.Producer)
@@ -89,12 +81,41 @@ func (d *decider) taskEvidence() error {
 		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
 	}
 	if !decided.Accepted && decided.Producer != nil {
-		d.miss(KindAcceptance, "an acceptance task the merge gate needs has no standing pass for #%d at %s", d.pr.Number, d.head10())
+		detail := fmt.Sprintf("an acceptance task the merge gate needs has no standing pass for #%d at %s", d.pr.Number, d.head10())
+		for _, refused := range d.uncarriedAcceptances() {
+			detail += ": " + refused
+		}
+		d.miss(KindAcceptance, "%s", detail)
 	}
 	for _, record := range acceptances {
 		d.count(record)
 	}
 	return nil
+}
+
+// uncarriedAcceptances names each acceptance task's standing report at an earlier commit that the
+// worker's answer did not carry to the head.
+func (d *decider) uncarriedAcceptances() []string {
+	var refused []string
+	for _, task := range d.workflow.Plan.Tasks {
+		if task.Role != workflowstore.RoleAcceptance {
+			continue
+		}
+		slot := d.workflow.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		a := d.workflow.TaskResultAttempt(slot)
+		if a == nil || !a.PassStands || a.Report == nil {
+			continue
+		}
+		if _, asked := d.answers[d.carryPair(a.Report.Commit)]; asked {
+			if _, carries := d.carry(a.Report.Commit); !carries {
+				refused = append(refused, "task "+task.ID+": "+d.noCarry("report "+a.Report.ID, a.Report.Commit))
+			}
+		}
+	}
+	return refused
 }
 
 func (d *decider) namedHere(pull *report.ResultPullRequest) bool {

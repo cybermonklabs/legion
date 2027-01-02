@@ -11,20 +11,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // VerificationReader reads the records verification.Decide decides from. It reads the checks with
 // the merge gate's own rules at the head, with no carry of a manual check's pass, reads the task
-// workflow as the merge gate reads it, and makes no conflict worker read and no write.
+// workflow as the merge gate reads it, reads a carry across merges of the base from the conflict
+// worker that the merge gate and the window ask (conflicts.Client.ForwardMerges), and writes
+// nothing.
 type VerificationReader struct {
 	gate *GateReader
 }
 
-// NewVerificationReader reads through deps.
+// NewVerificationReader reads through deps and its conflict worker (core.Deps.ConflictWorker).
 func NewVerificationReader(deps core.Deps) *VerificationReader {
-	return &VerificationReader{gate: NewGateReader(deps, nil)}
+	return &VerificationReader{gate: NewGateReader(deps, deps.ConflictWorker)}
 }
 
 // DesignGateOpen applies the merge bot's design gate rule (mergebot.DesignGateOpen) to the stored
@@ -141,4 +144,61 @@ func (v *VerificationReader) Attestations(ctx context.Context, issueKey string) 
 func (v *VerificationReader) TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error) {
 	snapshot, err := (&Server{Server: v.gate.S}).ReadIssueWorkflow(ctx, issueKey)
 	return snapshot.TaskWorkflow, err
+}
+
+// CarryBase answers the base that a carry to pr's head is read against, from the one base lookup
+// of such a carry (workflowstore.ReadCarryBase).
+func (v *VerificationReader) CarryBase(ctx context.Context, pr verification.PR) (verification.Base, error) {
+	base, err := workflowstore.ReadCarryBase(ctx, v.gate.S.Deps.Store.Pool, pr.Repo, pr.Number)
+	return verification.Base{Ref: base.Ref, SHA: base.SHA, Unread: base.Unread}, err
+}
+
+// Carries asks the conflict worker, in one ForwardMerges call against base with a contents token of
+// repo, whether only merges of base lead along each range of pairs, as the merge gate's acceptance
+// carry asks it (acceptanceCarries), and reads each answer with its guards (verification.AnswerOf).
+// With no worker, no token or a failed call, each pair is unread, with no error.
+func (v *VerificationReader) Carries(ctx context.Context, repo, base string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
+	answers := make(map[conflicts.ForwardMergePair]verification.CarryAnswer, len(pairs))
+	unread := func(reason string) (map[conflicts.ForwardMergePair]verification.CarryAnswer, error) {
+		for _, pair := range pairs {
+			answers[pair] = verification.CarryAnswer{Unread: reason}
+		}
+		return answers, nil
+	}
+	if len(pairs) == 0 {
+		return answers, nil
+	}
+	if v.gate.worker == nil {
+		return unread("Dispatch has no conflict worker")
+	}
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return unread(fmt.Sprintf("%q is not a repository", repo))
+	}
+	token, err := v.gate.contentsToken(ctx, owner, name, repo)
+	if err != nil {
+		v.gate.S.Log().Info("dispatch: verification: the carry read has no contents token", "repo", repo, "error", docs.LoggedFault(err))
+		return unread("Dispatch holds no contents token of " + repo)
+	}
+	response, err := v.gate.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
+	if err != nil {
+		v.gate.S.Log().Info("dispatch: verification: the conflict worker did not answer a carry", "repo", repo, "base", base, "error", docs.LoggedFault(err))
+		return unread("the conflict worker did not answer")
+	}
+	for i, pair := range pairs {
+		if i < len(response.Answers) {
+			answers[pair] = verification.AnswerOf(pair, response.Answers[i])
+		}
+	}
+	return answers, nil
+}
+
+// JoinedContains is the merge gate's joined ancestry read (joinedHeadContains).
+func (v *VerificationReader) JoinedContains(ctx context.Context, repo, base, joinedHead, commit string) (bool, error) {
+	return v.gate.joinedHeadContains(ctx, repo, base, joinedHead, commit)
+}
+
+// JoinedTree is the merge gate's read of the protected merge candidate's tree (joinedMergeTree).
+func (v *VerificationReader) JoinedTree(ctx context.Context, pr verification.PR, base, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
+	return v.gate.joinedMergeTree(ctx, pr.Repo, pr.Number, base, pr.Head, joinedHead, scopes)
 }
