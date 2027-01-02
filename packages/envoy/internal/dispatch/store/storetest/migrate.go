@@ -27,6 +27,17 @@ func MigrateThrough(ctx context.Context, database *store.Store, version int) err
 	return err
 }
 
+// CopiesEndedMigration is the first migration that refuses a database whose messages are not all comments, or whose
+// links are not all in text_links.
+const CopiesEndedMigration = 20270102083000
+
+// MigrateToMovedPostsCopy applies each embedded migration before CopiesEndedMigration: the schema on which a server
+// copies the messages of an older build.
+func MigrateToMovedPostsCopy(ctx context.Context, database *store.Store) error {
+	_, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigrate.Through(CopiesEndedMigration-1))
+	return err
+}
+
 // MigrateOlderEvents applies every embedded migration to a database whose events are older than event_delivery_state.
 // Between the two it does what the release before facts.DeliveryStateOnlyVersion does there (facts.CopyDeliveryState).
 func MigrateOlderEvents(ctx context.Context, database *store.Store) error {

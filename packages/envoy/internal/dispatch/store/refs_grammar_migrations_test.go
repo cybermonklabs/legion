@@ -62,7 +62,7 @@ func (f refsGrammarFixture) directTwin() owedSource { return owedSource{"comment
 func migrateAndCopy(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, linksCopiedVersion)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := CopyMovedPosts(ctx, store.Pool, MovedPostsCopy{}); err != nil {
