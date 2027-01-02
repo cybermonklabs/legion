@@ -154,6 +154,8 @@ func (m *Memory) Sets(sessionID string) []Change {
 	return slices.Clone(m.setSeen[sessionID])
 }
 
+func (m *Memory) Connecting(string) bool { return false }
+
 func (m *Memory) Watch(sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

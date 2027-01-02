@@ -74,6 +74,7 @@ type replayAnswer int
 const (
 	replayAsked replayAnswer = iota
 	replayNoResponder
+	replayConnecting
 	replayUnanswered
 	replayAnswered
 )
@@ -81,6 +82,7 @@ const (
 type AgentStreamReplay struct {
 	frame     agentstream.Frame
 	state     replayAnswer
+	crowded   bool
 	readerErr error
 }
 
@@ -97,6 +99,10 @@ func (s *Server) ReplayAgentStream(
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return AgentStreamReplay{state: replayNoResponder}
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		return AgentStreamReplay{state: replayNoResponder, crowded: true}
+	case errors.Is(err, agentstream.ErrConnecting):
+		return AgentStreamReplay{state: replayConnecting}
 	case err != nil:
 		return AgentStreamReplay{state: replayUnanswered}
 	}
@@ -108,4 +114,11 @@ func responderEvent(responding bool) []byte {
 		return []byte(`{"v":1,"responding":true}`)
 	}
 	return []byte(`{"v":1,"responding":false}`)
+}
+
+func (r AgentStreamReplay) responderEvent() []byte {
+	if r.crowded {
+		return []byte(`{"v":1,"responding":false,"reason":"too_many_views"}`)
+	}
+	return responderEvent(r.state != replayNoResponder)
 }

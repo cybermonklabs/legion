@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  One Dispatch process can have up to 2,000 live views open of agents that Legion's launcher runs over the Agent Client Protocol, and fewer while a connection to Envoy is lost. The next one waits, and its page says that too many live views are open. A stop, a change of a setting or a read of earlier turns that finds no room says that nothing was sent.
+time: 2027-01-02T01:39:52Z
+custom:
+  Issue: INFRA-8609

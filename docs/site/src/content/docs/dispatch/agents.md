@@ -639,6 +639,11 @@ It differs in these points:
   The header reads **The agent does not answer** until the program answers again.
   The rows that came before stay.
 
+- **Too many open views.**
+  Dispatch can have only so many of these views open at one time, and fewer while a connection to Envoy is lost.
+  When there is no room for one more, the header reads **Too many open views**.
+  The agent is not affected, and the view opens when there is room.
+
 ### A Claude Code session in the live view
 
 A Claude Code session on Claude Code 2.1.310 or newer streams its conversation here, like any
