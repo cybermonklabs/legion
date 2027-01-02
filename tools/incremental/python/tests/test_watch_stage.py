@@ -290,7 +290,10 @@ def test_what_it_made_from_nothing_and_then_read_is_its_own_and_no_input(
 
 IN_PLACE = {
     "open('held.txt', 'a').write('2'); open('held.txt').read()": ("1", "12"),
-    "f = open('held.txt', 'r+'); f.seek(0); f.write('2'); f.close(); open('held.txt').read()": ("1", "2"),
+    "f = open('held.txt', 'r+'); f.seek(0); f.write('2'); f.close(); open('held.txt').read()": (
+        "1",
+        "2",
+    ),
     "open('held.txt').read(); open('held.txt', 'w').write('2')": ("1", "2"),
     "open('held.txt').read(); os.replace('other.txt', 'held.txt')": ("1", "of other"),
     "os.replace('other.txt', 'held.txt'); open('held.txt').read()": ("of other", "of other"),
@@ -413,7 +416,11 @@ def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
     assert used(record) == {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
     assert record["found_in"] == {"work": answer(), "work/deep": answer()}
     # And now it is there
-    assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
+    assert used(stage(work)) == {
+        "dirs": ["work", "work/deep"],
+        "made_in": {"work": ["one.txt"]},
+        "itself": ["work/deep"],
+    }
 
 
 def test_what_others_put_into_a_directory_that_it_empties_first_does_not_count(
@@ -647,7 +654,7 @@ def test_a_name_that_it_saw_before_it_made_it_anew_is_not_its_own(
 @pytest.mark.parametrize(
     ("before", "expected"),
     [
-        ("os.listdir('notes')", {"dirs": ["notes"]}),
+        ("os.listdir('notes')", {"dirs": ["notes"], "itself": ["notes"]}),
         ("open('notes/own.txt').read()", {"left": ["notes/own.txt"]}),
         ("os.path.exists('notes/sub/deep.txt')", {"links": ["notes/sub/deep.txt"]}),
         ("os.listdir('notes/sub')", {"dirs": ["notes/sub"]}),
@@ -780,7 +787,8 @@ def test_a_look_whether_something_is_there_asks_no_content(
     (root / "words.txt").write_text("old")
     (root / "link.txt").symlink_to("words.txt")
     asks = getattr(os if look == "readlink" else os.path, look)
-    assert used(stage(lambda: asks("link.txt"))) == {"links": ["link.txt"]}
+    behind = ["words.txt"] if look in {"exists", "isfile"} else []
+    assert used(stage(lambda: asks("link.txt"))) == {"links": ["link.txt", *behind]}
 
 
 @pytest.mark.parametrize("look", ["getsize", "stat", "Path.stat"])
@@ -946,12 +954,12 @@ FOUND = {
     "os.path.exists('no')": {"no": None},
     "os.path.exists('notes')": {"notes": "directory"},
     "os.path.exists('words.txt')": {"words.txt": "file"},
-    "os.path.exists('led')": {},
-    "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
+    "os.path.exists('led')": {"notes": "directory"},
+    "os.path.exists('led to nothing')": {"led to nothing": "nowhere", "nowhere": None},
     "open('led to nothing')": {"led to nothing": "nowhere"},
     "os.symlink('nowhere', 'new'); open('new')": {"nowhere": None},
     "os.lstat('led to nothing')": {},
-    "os.path.exists('led to nothing'); another('nowhere')": {},
+    "os.path.exists('led to nothing'); another('nowhere')": {"nowhere": None},
     "os.symlink('nowhere', 'new'); os.path.exists('new')": {"nowhere": None},
     "os.symlink('nowhere', 'new'); os.path.islink('new')": {},
     "os.path.exists('no'); another_link('no')": {},
@@ -966,7 +974,7 @@ FOUND = {
     "os.path.exists('words.txt'); open('words.txt')": {},
     "os.open('notes', os.O_RDONLY)": {"notes": "directory"},
     "os.path.isdir('notes'); os.open('notes', os.O_RDONLY)": {"notes": "directory"},
-    "os.open('led', os.O_RDONLY)": {},
+    "os.open('led', os.O_RDONLY)": {"notes": "directory"},
     "os.mkdir('notes')": {"notes": "directory"},
     "os.remove('no')": {"no": None},
     # Somebody else makes it: after the look, and between two of them.
@@ -1173,21 +1181,21 @@ def test_an_import_does_not_count_but_a_read_of_the_source_does(root: pathlib.Pa
 
 
 @pytest.mark.parametrize(
-    ("look", "kind"),
+    ("look", "kinds"),
     [
         (lambda folder: os.stat("one.txt", dir_fd=folder), "files"),
-        (lambda folder: os.lstat("one.txt", dir_fd=folder), "files"),
+        (lambda folder: os.lstat("one.txt", dir_fd=folder), "files itself"),
         (lambda folder: os.access("one.txt", os.R_OK, dir_fd=folder), "links"),
     ],
 )
 def test_a_look_from_an_open_directory_counts(
-    look: Callable[[int], object], kind: str, root: pathlib.Path, stage: Finish
+    look: Callable[[int], object], kinds: str, root: pathlib.Path, stage: Finish
 ) -> None:
     (root / "notes").mkdir()
     (root / "notes/one.txt").write_text("one")
     folder = os.open("notes", os.O_RDONLY)
     try:
-        assert used(stage(lambda: look(folder))) == {kind: ["notes/one.txt"]}
+        assert used(stage(lambda: look(folder))) == dict.fromkeys(kinds.split(), ["notes/one.txt"])
     finally:
         os.close(folder)
 
@@ -3359,7 +3367,7 @@ def test_a_look_at_a_file_system_asks_whether_the_path_is_there(
     [
         ("os.remove('dir')", "links", "dir"),
         ("os.rmdir('file')", "links", "file"),
-        ("os.rmdir('dir')", "dirs", "dir"),
+        ("os.rmdir('dir')", "dirs itself", "dir"),
     ],
 )
 def test_a_removal_that_fails_asks_for_what_is_there(
@@ -3373,7 +3381,7 @@ def test_a_removal_that_fails_asks_for_what_is_there(
         with pytest.raises(OSError):
             eval(change)
 
-    assert used(stage(work)) == {kind: [path]}
+    assert used(stage(work)) == dict.fromkeys(kind.split(), [path])
 
 
 def test_a_directory_that_a_stage_made_and_could_not_remove_is_its_own(
@@ -3437,7 +3445,9 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
     [b"a" + "\N{EURO SIGN}".encode() * 5, b"\xff", b") Z 1 (", b"a\nb) (", b"\x85) \x1c"],
     ids=["ends in a letter", "no text", "brackets", "the end of a line", "other ends of a line"],
 )
-def test_the_name_of_another_process_fails_no_stage(name: bytes, root: pathlib.Path, stage: Finish) -> None:
+def test_the_name_of_another_process_fails_no_stage(
+    name: bytes, root: pathlib.Path, stage: Finish
+) -> None:
     """A stage that leaves a program running makes the next one look at each process of the machine.
     Any of them, also another user's, can have a name, a word of its command and a file that is no
     text: the kernel ends a name after 15 bytes, also in a letter."""
@@ -3452,7 +3462,9 @@ def test_the_name_of_another_process_fails_no_stage(name: bytes, root: pathlib.P
         "time.sleep(600)\n"
     )
     started = list[subprocess.Popen[bytes]]()
-    with subprocess.Popen([sys.executable, "-c", says, held, name], stdout=subprocess.PIPE) as other:
+    with subprocess.Popen(
+        [sys.executable, "-c", says, held, name], stdout=subprocess.PIPE
+    ) as other:
         try:
             assert other.stdout is not None
             assert other.stdout.readline() == b"there\n"

@@ -1249,7 +1249,7 @@ def test_a_program_that_follows_a_link_to_nothing(root: pathlib.Path, stages: St
     (root / "led").symlink_to("maybe")
     time.sleep(0.03)  # whoever sees the link knows that it is older
     (one,) = stages("import subprocess; subprocess.run(['test', '-e', 'led'])")
-    assert (one["links"], one["got"]) == (["led"], {"led": "nowhere"})
+    assert (one["links"], one["got"]) == (["led", "maybe"], {"led": "nowhere", "maybe": None})
 
 
 def test_what_a_forked_process_removes_and_looks_for(stages: Stages) -> None:
@@ -1966,7 +1966,7 @@ ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
         ("test -w nothing.txt", {}, {}),
         ("echo more >> closed.txt", {"closed.txt": {"write": False}}, {}),
         ("echo more > closed.txt", {"closed.txt": {"write": False}}, {}),
-        ("python3 -c \"open('closed.txt', 'r+')\"", {"closed.txt": {"write": False}}, {"closed.txt": False}),
+        ("python3 -c \"open('closed.txt', 'r+')\"", {"closed.txt": {"write": False}}, {}),
         ("truncate -s 0 closed.txt", {"closed.txt": {"write": False}}, {}),
         ("python3 -c \"import os; os.truncate('closed.txt', 0)\"", {"closed.txt": {"write": False}}, {}),
         ("echo more >> open.txt", {}, {"open.txt": True}),

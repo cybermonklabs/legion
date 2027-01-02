@@ -194,4 +194,5 @@ def test_after_a_load_a_look_is_no_more_than_pythons_own(tmp_path: pathlib.Path,
         """,
         tmp_path,
     )
-    assert said == "['look'] True 1\n"
+    asked = 2 if look == "lstat" else 1  # also whether the file is a link
+    assert said == f"['look'] True {asked}\n"

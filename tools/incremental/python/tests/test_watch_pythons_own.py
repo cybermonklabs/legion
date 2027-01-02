@@ -128,7 +128,7 @@ CASES = {
     "a look by C in an opener": Case(
         "_ctypes",
         "open('none', opener=lambda p, f: c.access(b'led', 0) * 0 + os.open('words.txt', 0)).read()",
-        ["none", "led", "words.txt"],
+        ["none", "led", "nowhere", "words.txt"],
         "",
         C,
     ),

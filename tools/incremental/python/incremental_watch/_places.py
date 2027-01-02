@@ -257,6 +257,11 @@ def normal(path: str) -> str:
     return path
 
 
+def goes_through(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> bool:
+    """Whether the kernel goes through a link at this path, whatever the call: the name ends so."""
+    return os.fsdecode(path).endswith(("/", "/."))
+
+
 def _is_plain(path: str) -> bool:
     """Whether each `..` in it leads back to where the text says. The parent of a link is where the
     link points, and there is none of what is not there."""
@@ -336,6 +341,21 @@ def _names(folder: str) -> frozenset[str]:
 
 def folder_of(path: str) -> str:
     return path.rpartition("/")[0] or "/"
+
+
+MOST_LINKS = 40  # by way of which a path can lead, as for the kernel
+
+
+def behind_links(path: str) -> Iterator[str]:
+    """Where the link at this path leads, where a link there leads, and so on. What a look finds at
+    the path changes with each of them."""
+    for _ in range(MOST_LINKS):
+        try:
+            to = link_of(path)
+        except (OSError, ValueError):
+            return
+        path = normal(os.path.join(os.path.dirname(path), to))
+        yield path
 
 
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:

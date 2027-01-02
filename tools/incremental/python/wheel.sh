@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wheel.sh [--target x86_64|aarch64] [OUT]: the wheel of incremental-python for Linux on the machine it runs on, x86-64 or arm64,
+# wheel.sh [--target x86_64|aarch64] [--plain] [OUT]: the wheel of incremental-python for Linux on the machine it runs on, x86-64 or arm64,
 # manylinux_2_28 (glibc 2.28 or newer), into OUT (default: target/wheels beside this file). It holds the module
 # `incremental_python`, with the C library that hears started programs inside it (`watch_library()`), and the package
 # `incremental_watch` of the same sources. The library is for x86-64 alone (`build.rs`): the wheel for arm64 is without it, and
@@ -18,24 +18,26 @@
 #                       Default: ~/.cache/incremental-python/glibc-2.28-<machine>.
 #   CARGO_TARGET_DIR    as for cargo. Default: target beside this file.
 #
-# The version is the crate's with the commit as a local part, 0.2.0+g<first 12 of the commit>: no index takes a local version,
-# so a requirement of exactly that version is met by this wheel alone. At the end the script checks what the wheel holds: the
+# The version is the crate's with the commit as a local part, 0.2.1+g<first 12 of the commit>: no index takes a local version,
+# so a requirement of exactly that version is met by this wheel alone. With --plain it is the crate's alone, as an index wants it;
+# the commit then has to be given (INCREMENTAL_COMMIT) or the checkout has to be clean. At the end the script checks what the wheel holds: the
 # module and the package give one revision (`revision()`, `incremental_watch/_revision.py`), the package is every file of the
 # source package and nothing else, the C library is there on x86-64, and neither the module nor the library needs a glibc newer than 2.28.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 python=${PYO3_PYTHON:-python3}
-usage="wheel.sh [--target x86_64|aarch64] [OUT], or wheel.sh --root"
+usage="wheel.sh [--target x86_64|aarch64] [--plain] [OUT], or wheel.sh --root"
 
 machine=$(uname -m)
 case $machine in
 x86_64 | aarch64) ;;
 *) echo "wheel.sh: builds on Linux on x86_64 or aarch64, not on $machine" >&2; exit 64 ;;
 esac
-target=$machine only_root= out_arg=
+target=$machine only_root= plain= out_arg=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--root) only_root=1; shift ;;
+	--plain) plain=1; shift ;;
 	--target)
 		[ $# -ge 2 ] || { echo "wheel.sh: --target names x86_64 or aarch64 ($usage)" >&2; exit 64; }
 		target=$2; shift 2 ;;
@@ -109,6 +111,10 @@ fi
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "wheel.sh: the commit is not 40 hex digits: $commit" >&2; exit 64; }
 base=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/Cargo.toml" | sed -n 1p)
 version="$base+g${commit:0:12}$dirty"
+if [ -n "$plain" ]; then
+	[ -z "$dirty" ] || { echo "wheel.sh: --plain is for an index, and tools/incremental differs from $commit" >&2; exit 64; }
+	version=$base
+fi
 
 # The sources in a directory of their own, where the version can be written down: the crate, and the crates it names by path.
 work=$(mktemp -d)

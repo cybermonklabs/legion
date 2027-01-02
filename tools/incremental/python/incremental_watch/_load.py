@@ -23,6 +23,7 @@ import incremental_watch._library as _library
 from incremental_watch._places import (
     PACKAGES,
     STANDARD_LIBRARY,
+    behind_links,
     names_of_modules,
     normal,
     places,
@@ -172,6 +173,8 @@ class _Load:
 
     def ask(self, path: str, *, is_link: bool = False) -> None:
         self.note("link", path)
+        for behind in () if is_link else behind_links(path):
+            self.note("link", behind)
 
     opens_directory = ask
 

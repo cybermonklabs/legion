@@ -83,8 +83,10 @@ Nothing names these:
 - what a look found first, where the same place in the code looks until others change it:
   `while os.path.exists("lock"): time.sleep(1)` is over by the last one;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
-- the size of a file that a started program asks for and does not read:
+- the size of a file that C code or a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
+- the number of a file: `os.stat("words.txt").st_ino`, or `ftok("words.txt", 1)` in C, when the
+  same content is put there anew;
 - the rights of a file or directory, or its owner, where a look at it gives them:
   `os.stat("tool").st_mode`, when a `chmod` follows. What `os.access` says is compared;
 - that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a

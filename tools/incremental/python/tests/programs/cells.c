@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -245,6 +246,7 @@ int main(int count, char **a) {
     LOOK(canonicalize_file_name, "", canonicalize_file_name(P) ? 0 : -1)
     LOOK(name_to_handle_at, "", by_handle(P))
     LOOK(inotify_add_watch, "", watched(P))
+    LOOK(ftok, "", ftok(P, 1) == -1 ? -1 : 0)
     LOOK(chmod, "", chmod(P, 0644))
     LOOK(fchmodat, "", fchmodat(AT_FDCWD, P, 0644, 0))
     LOOK(chown, "", chown(P, getuid(), (gid_t)-1))

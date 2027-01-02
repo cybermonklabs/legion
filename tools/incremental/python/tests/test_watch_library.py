@@ -37,8 +37,9 @@ MAPPED = 1 << 30
 
 def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[str, str]], int]:
     """The notes as kind and text, and how many were lost. Unless `tells`, a look that found a
-    directory or a file is an l as any other one that found something, a read is an r without how the
-    file looked, and how the files of its own looked is left out."""
+    directory or a file is an l as any other one that found something, also where it asked for what is
+    at the path itself (Q), a read is an r without how the file looked, and how the files of its own
+    looked is left out."""
     data = pathlib.Path(notes).read_bytes()
     assert data[:8] == MAGIC
     used, _, lost, at = struct.unpack_from("<QQQQ", data, USED)
@@ -56,6 +57,7 @@ def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[
             kind, text = text[0], text[1:]
             if not tells:
                 kind, text = ("r", text.split(" ", 5)[5]) if kind == "O" else (kind, text)
+                kind, text = (text[0], text[1:]) if kind == "Q" else (kind, text)
                 kind = "l" if kind in "yz" else kind
             if tells or kind != "c":
                 found.append((kind, text))
@@ -469,7 +471,7 @@ def test_a_rename_that_failed_for_the_new_name_finds_the_old_one(
         stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout
         == "-1 2\n"
     )
-    assert stage.kinds("s") == [str(tmp_path / "no-folder/x")]
+    assert stage.kinds("s") == [str(tmp_path / "no-folder/x"), str(tmp_path / "no-folder")]
     assert stage.kinds("l") == [str(tmp_path / "there")]
 
 
@@ -664,8 +666,11 @@ def test_a_link_that_was_read_is_noted(
     (tmp_path / "target").write_text("")
     stage.run(programs["calls"], function, "link", cwd=tmp_path)
     stage.run(programs["calls"], function, "absent", cwd=tmp_path)
-    assert stage.kinds("l") == [str(tmp_path / "link")]
-    assert stage.kinds("s") == [str(tmp_path / "absent")]
+    found = {path for path in stage.kinds("l") if path.startswith(f"{tmp_path}/")}
+    assert found == {str(tmp_path / "link")} | (
+        set() if "readlink" in function else {str(tmp_path / "target")}
+    )
+    assert set(stage.kinds("s")) == {str(tmp_path / "absent")}
 
 
 @pytest.mark.parametrize("function", ["mkdir", "mkdirat"])
@@ -965,7 +970,8 @@ def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, 
     )
     found = stage.run(programs["calls"], "old_realpath-buffer", "file.txt", cwd=tmp_path)
     assert found.stdout == "0 0\n"
-    assert stage.kinds("l") == [str(tmp_path / "file.txt")] * 2  # also where it was refused
+    of_it = [path for path in stage.kinds("l") if path == str(tmp_path / "file.txt")]
+    assert len(of_it) == 2 * 2  # as a part of the way and as the path, also where it was refused
     for way in ("posix_spawn", "posix_spawnp"):
         found = stage.run(programs["calls"], f"old_{way}", "./script", cwd=tmp_path)
         assert found.stdout == "0 0\n"
@@ -2654,6 +2660,65 @@ def test_a_handler_on_a_small_signal_stack_that_opens_a_file(stage: Stage, progr
     assert str(tmp_path / "on-signal-stack") in stage.kinds("u")
 
 
+ROOMS = re.findall(r"^    CALL\((\w+),", (PROGRAMS / "room.c").read_text(), re.M)
+
+
+@pytest.fixture(scope="session")
+def room(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    return compile_c(tmp_path_factory.mktemp("room") / "room", PROGRAMS / "room.c", "-Wl,-z,now", "-pthread")
+
+
+@pytest.mark.parametrize("kind", ["file", "shut", "script"])
+@pytest.mark.parametrize("call", ROOMS)
+def test_a_handler_on_its_own_stack_has_to_leave_no_more_room_than_without_the_library(
+    call: str, kind: str, stage: Stage, room: pathlib.Path, tmp_path: pathlib.Path
+):
+    """Where the library has no room for its own work it does none, and says so by a note that is lost: a program that can do
+    with what is left never ends because it is heard. `shut` and a script of a script are where the library works most."""
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "shut").symlink_to("closed/file")
+    (tmp_path / "file").write_text("text")
+    runs = "/bin/true"
+    for name in ("s4", "s3", "s2", "script"):
+        (tmp_path / name).write_text(f"#!{runs}\n")
+        (tmp_path / name).chmod(0o755)
+        runs = tmp_path / name
+    (tmp_path / "closed").chmod(0)
+    without = int(subprocess.run([room, call, tmp_path / kind], stdout=subprocess.PIPE).stdout)
+    for name in ("file", "file.XXXXXX", "made"):  # as the first time
+        (tmp_path / name).unlink(missing_ok=True)
+    (tmp_path / "file").write_text("text")
+    assert 0 <= int(stage.run(room, call, tmp_path / kind).stdout) <= without < 16384
+    # A started program asks dlsym itself: only in the process of a stage is ours asked.
+    assert (stage.read()[1] > 0) == (call not in ("nothing", "dlsym"))
+
+
+@uses("sigaltstack", "open")
+def test_a_stack_that_a_thread_gave_up_is_none_of_its_own(stage: Stage, room: pathlib.Path, tmp_path):
+    """Nothing is lost of a program that works where a stack for its handlers was before."""
+    assert stage.run(room, "given-up", tmp_path / "file.txt").stdout == "well\n"
+    notes, lost = stage.read()
+    assert ("u", str(tmp_path / "file.txt")) in notes and lost == 0
+
+
+@uses("sigaltstack", "open")
+@pytest.mark.parametrize("how", ["untold", "asks"])
+def test_a_stack_that_a_thread_got_unheard_is_known_by_its_first_call(
+    how: str, stage: Stage, room: pathlib.Path, tmp_path: pathlib.Path
+):
+    (tmp_path / "file.txt").write_text("text")
+    assert stage.run(room, how, tmp_path / "file.txt", check=False).returncode == 0
+    assert stage.read()[1] == 1
+
+
+@uses("open")
+def test_a_thread_that_is_cancelled_in_a_call_ends_as_without_the_library(stage: Stage, tmp_path: pathlib.Path):
+    """The C library goes up through each function to what the thread put up for its end."""
+    program = compile_c(tmp_path / "cancels", PROGRAMS / "cancels.c", "-pthread")
+    os.mkfifo(tmp_path / "fifo")
+    assert stage.run(program, tmp_path / "fifo").stdout == "clean\n"
+
+
 @uses("open", "fopen", "syscall", "execve", "execveat", "posix_spawn")
 def test_a_pointer_that_can_not_be_read_fails_as_without_the_library(
     stage: Stage, programs, tmp_path
@@ -2962,7 +3027,7 @@ looks(syscalls("stat lstat newfstatat statx access faccessat faccessat2"))
 looks("realpath old_realpath __realpath_chk canonicalize_file_name")
 looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE)
 looks(syscalls("statfs name_to_handle_at"), NO_FILE)
-looks("inotify_add_watch")
+looks("inotify_add_watch ftok")
 looks("chmod fchmodat chown lchown fchownat", RIGHTS)
 looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS)
 looks("utime utimes lutimes futimesat utimensat", TIME)
@@ -3177,7 +3242,7 @@ def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
     stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
-    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys() | {*LETS_GO}  # no name of a file is in these
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys() | {*LETS_GO, "sigaltstack"}  # no name of a file is in these
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
 

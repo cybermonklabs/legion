@@ -158,7 +158,7 @@ def test_the_reader_refuses_another_file(tmp_path: pathlib.Path) -> None:
 
 def test_lost_notes_are_said(root: pathlib.Path) -> None:
     assert record(root, "r~/a", lost=1)["unheard"] == [
-        "1 uses of C code or programs found no place in the notes"
+        "1 uses of C code or programs could not be noted"
     ]
 
 
@@ -176,15 +176,31 @@ def test_each_kind_of_path(root: pathlib.Path) -> None:
         "s~/s",
         "l~/l",
         "q~/q",
+        "Qz~/z",
+        "Qz~/a",
+        "Qq~/y",
         "m~/m",
         "w~/m/x",
         "r~/m/x",
     )
     assert found["files"] == ["a"]
     assert found["left"] == ["b"]
-    assert found["links"] == ["l", "q", "s"]
+    assert found["links"] == ["l", "q", "s", "y", "z"]
+    assert found["itself"] == ["a"]  # which it also read: of the others that is the question
     assert found["dirs"] == ["there"]
     assert found["made_in"] == {"there": ["own"]}
+
+
+def test_what_others_did_behind_a_link_after_a_program_looked_is_not_what_it_found(
+    root: pathlib.Path,
+) -> None:
+    (root / "led").symlink_to("came")
+    (root / "came").write_text("")
+    (root / "latest").symlink_to("led too")
+    (root / "led too").symlink_to("went")
+    found = record(root, "s~/led", "l~/latest")
+    assert found["links"] == ["came", "latest", "led", "led too", "went"]
+    assert found["got"] == {"came": None}
 
 
 def test_a_file_at_whose_end_a_program_only_wrote_is_said(root: pathlib.Path) -> None:

@@ -25,6 +25,8 @@ class Ability(TypedDict):
 # Nor did one know what came with newer C libraries: `pidfd_spawn` and `pidfd_spawnp` (2.39), which
 # start a program, `openat2` (2.43), and how `fts` says that it may not go into a directory (2.44).
 # Programs and the C code of a stage call them, and no word says which C library there was.
+#
+# One that looked whether something is there, by way of a link, noted the link and not what it leads to.
 ABILITIES: tuple[Ability, ...] = (
     {
         "name": "hears-c-code-and-imports",
@@ -34,6 +36,11 @@ ABILITIES: tuple[Ability, ...] = (
     {
         "name": "hears-c-library-2.44",
         "lacks": "an earlier version missed files that a stage uses, with a C library from 2.39 on",
+        "concerns": EVERY_RECORD,
+    },
+    {
+        "name": "looks-behind-links",
+        "lacks": "an earlier version did not note what a link leads to, where a stage only looked for it",
         "concerns": EVERY_RECORD,
     },
 )

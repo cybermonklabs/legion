@@ -720,6 +720,50 @@ def test_a_variable_that_a_module_takes_at_its_import_counts_for_a_later_stage(
     assert "TABLE" in stage(ask_for_all)["variables"]
 
 
+@pytest.mark.parametrize(
+    ("look", "paths"),
+    [
+        ("os.path.exists('maybe.txt')", ["maybe.txt"]),
+        ("os.path.exists('to-maybe')", ["maybe.txt", "to-maybe"]),
+        ("os.path.exists('to-own')", ["own.txt", "to-own"]),
+        ("os.path.islink('to-own')", ["to-own"]),
+        ("os.access('own.txt', os.R_OK)", ["own.txt"]),
+        ("os.close(os.open('folder', os.O_RDONLY))", ["folder"]),
+        ("makes('folder')", ["folder"]),
+    ],
+)
+def test_what_a_module_looks_at_as_it_is_imported_counts_for_a_later_stage(
+    look: str, paths: list[str], root: pathlib.Path, stage: Finish, imports: Callable[..., Work]
+) -> None:
+    (root / "folder").mkdir()
+    (root / "to-maybe").symlink_to("maybe.txt")
+    (root / "to-own").symlink_to("own.txt")
+    source = f"""
+        import os
+        def makes(name):
+            try: os.mkdir(name)
+            except OSError: return False
+        found = {look}
+    """
+    # As a host does that wants no look of the package's own told
+    watch.install(own=[root / "host", pathlib.Path(watch.__file__).parent])
+    stage(imports(source))
+    assert [path for path in stage(ask_for_all)["links"] if path in paths] == paths
+
+
+def test_a_file_that_an_import_opened_and_not_through_a_link_is_so_for_a_later_stage(
+    stage: Finish, imports: Callable[..., Work]
+) -> None:
+    source = """
+        import os
+        with open(os.open("table.txt", os.O_RDONLY | os.O_NOFOLLOW)) as file:
+            text = file.read()
+    """
+    stage(imports(source))
+    later = stage(ask_for_all)
+    assert (later["files"], later["itself"]) == (["table.txt"], ["table.txt"])
+
+
 LIBRARY = """
     import dataclasses, importlib.util, os
     kept = []

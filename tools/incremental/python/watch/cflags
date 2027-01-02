@@ -4,7 +4,8 @@
 -shared
 -fvisibility=hidden
 -fno-stack-protector
--fno-asynchronous-unwind-tables
+-fasynchronous-unwind-tables
+-fexceptions
 -nostartfiles
 -Wall
 -Wextra

@@ -37,7 +37,9 @@ from incremental_watch._places import (
     PACKAGES,
     STANDARD_LIBRARY,
     Places,
+    behind_links,
     folder_of,
+    goes_through,
     is_of_library,
     is_told,
     link_of,
@@ -48,6 +50,7 @@ from incremental_watch._places import (
 )
 
 _PATHS = (str, bytes, os.PathLike)
+_names_of = is_told(os.listdir)
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
 _MAKES = os.O_CREAT | os.O_TRUNC
@@ -558,6 +561,7 @@ def _hear(
             path, mode, flags = given
             if path is None or type(path) is int or (flags & os.O_NONBLOCK and _is_removal()):
                 return
+            is_itself = flags & os.O_NOFOLLOW and not goes_through(path)
             path = _whole_from(_here.folder, path)
             if path.endswith(_SOURCES) and _is_import():
                 if told.hears_all or (is_of_project(path) and not _is_import_of_code()):
@@ -568,7 +572,14 @@ def _hear(
                     return
                 if _asker().startswith(own):
                     return
-            if not flags & _WRITES:
+            if is_itself:
+                itself = there(path, follow=False)
+                if itself is not None or not flags & os.O_CREAT:
+                    told.ask(path, is_link=True)
+                    told.found(path, NOTHING if itself is None else itself.st_ino)
+                    if itself is None or stat.S_ISLNK(itself.st_mode):
+                        return  # it fails, or is of the link itself
+            if not (flags & _WRITES or (flags & os.O_CREAT and there(path) is None)):
                 # `os.open` alone can open a directory, and says no mode.
                 at = there(path) if mode is None else None
                 if at is not None and stat.S_ISDIR(at.st_mode):
@@ -576,11 +587,13 @@ def _hear(
                 else:
                     told.read(path)
                 return
-            at, through = there(path, follow=False), None
+            at, through, led = there(path, follow=False), None, path
             if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):
                 return
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
-                told.ask(path)
+                *links, led = [path, *behind_links(path)]
+                for link in links:
+                    told.ask(link, is_link=True)
                 through = path
                 with quiet():
                     path = os.path.realpath(path)
@@ -593,7 +606,7 @@ def _hear(
                 if flags & os.O_TMPFILE == os.O_TMPFILE:
                     _tell_right(told, path)
                 return
-            if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
+            if (reason := _fails_for(led, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
             else:
                 if at is None:
@@ -628,20 +641,28 @@ def _hear(
             path = _whole_from(given[2], given[0])
             if told.has_made(path):
                 return
-            if there(path, follow=False) is None:
+            if there(path, follow=False) is not None:
+                _fails(told, path)
+            elif not _is_folder(folder_of(path)):
+                _fails(told, folder_of(path), is_link=False)
+            else:
                 _tell_right(told, folder_of(path))
                 told.make(path)
                 if not told.is_of_host(path) and _asker().startswith(own):
                     told.makes_place(path)
-            else:
-                _fails(told, path)
         elif event in {"os.rename", "os.link"}:
             source, made = _whole_from(given[2], given[0]), _whole_from(given[3], given[1])
-            if there(source, follow=False) is None:
-                _fails(told, source)
+            if (reasons := _fails_to_name(source, made, is_link=event == "os.link")) is not None:
+                for reason in reasons:
+                    _fails(told, reason, is_link=reason != folder_of(made))
                 return
-            if event == "os.link" and there(made, follow=False) is not None:
-                _fails(told, made)
+            if (
+                event == "os.rename"
+                and source != made
+                and _is_folder(source)
+                and _fails_for_names(told, made)
+            ):
+                told.ask(source, is_link=True)
                 return
             if told.hears_all or not (told.is_of_host(source) or _asker().startswith(own)):
                 told.hand_on(source)
@@ -657,16 +678,18 @@ def _hear(
             at = there(path, follow=False)
             if at is None or stat.S_ISDIR(at.st_mode) != (event == "os.rmdir"):
                 _fails(told, path)
-            else:
+            elif event != "os.rmdir" or not _fails_for_names(told, path):
                 _tell_right(told, folder_of(path))
                 told.remove(path)
         elif event == "os.symlink":
             path = _whole_from(given[2], given[1])
-            if there(path, follow=False) is None:
+            if there(path, follow=False) is not None:
+                _fails(told, path)
+            elif not _is_folder(folder_of(path)):
+                _fails(told, folder_of(path), is_link=False)
+            else:
                 _tell_right(told, folder_of(path))
                 told.write(path, anew=True)
-            else:
-                _fails(told, path)
         elif event in _OF_WHAT_IS_THERE:
             is_heard = told.hears_all or not _asker().startswith(own)
             if type(given[0]) is not int and is_heard:
@@ -681,8 +704,8 @@ def _hear(
         elif event == "os.truncate":
             if type(given[0]) is not int:
                 path = whole(given[0])
-                if there(path) is None:
-                    _fails(told, path)
+                if (at := there(path)) is None or stat.S_ISDIR(at.st_mode):
+                    _fails(told, path, is_link=False)
                 else:
                     told.may_write(path)
                     told.write(path, anew=not given[1])
@@ -728,13 +751,53 @@ def _hear(
         told.failed(error)
 
 
-def _fails(told: Listener, path: str) -> None:
+def _fails(told: Listener, path: str, *, is_link: bool = True) -> None:
     """A change fails for what is at the path, or is not. The host makes each directory of an output
     whether it is there or not, and that is no look of the stage."""
     if not _asker(3).startswith(own):
-        told.ask(path)
+        told.ask(path, is_link=is_link)
         at = there(path, follow=False)
         told.found(path, NOTHING if at is None else at.st_ino)
+
+
+def _fails_to_name(source: str, made: str, *, is_link: bool) -> tuple[str, ...] | None:
+    """Of a rename or a link that fails for what is at one of the two paths, or is not: where that
+    is. None for one that can go on."""
+    ats = there(source, follow=False), there(made, follow=False)
+    if ats[0] is None:
+        return (source,)
+    if not _is_folder(folder_of(made)):
+        return (folder_of(made),)
+    is_folder = stat.S_ISDIR(ats[0].st_mode)
+    if is_link:
+        return (made,) if ats[1] is not None else (source,) if is_folder else None
+    if ats[1] is not None and is_folder != stat.S_ISDIR(ats[1].st_mode):
+        return source, made
+    return None
+
+
+def _fails_for_names(told: Listener, folder: str) -> bool:
+    """No call takes this folder away, as there is something in it: so it asked for the names."""
+    if told.has_made(folder) or not (names := _names_in(folder)):
+        return False
+    told.list(folder)
+    told.gave(folder, names)
+    told.ask(folder, is_link=True)
+    return True
+
+
+def _is_folder(path: str) -> bool:
+    at = there(path)
+    return at is not None and stat.S_ISDIR(at.st_mode)
+
+
+def _names_in(folder: str) -> tuple[str, ...]:
+    """Nobody is told of this look."""
+    try:
+        with quiet():
+            return tuple(_names_of(folder))
+    except OSError:
+        return ()
 
 
 def _tell_right(told: Listener, folder: str) -> None:
@@ -749,7 +812,7 @@ def _fails_for(path: str, flags: int, *, is_there: bool) -> str | None:
     if is_there:
         return path if flags & os.O_EXCL else None
     folder = path.rpartition("/")[0] or "/"
-    if there(folder) is None:
+    if not _is_folder(folder):
         return folder
     return None if flags & os.O_CREAT else path
 
@@ -924,14 +987,15 @@ def _put_before(name: str) -> None:
                     told.look_for(place, PACKAGES)
                     place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
-                    is_link = name in ("lstat", "readlink") or named.get("follow_symlinks") is False
-                    if is_link and (at := there(place, follow=False)) is not None:
-                        is_link = stat.S_ISLNK(at.st_mode)
+                    itself = name in ("lstat", "readlink") or named.get("follow_symlinks") is False
+                    itself = itself and not goes_through(path)
+                    at = there(place, follow=False) if itself else None
+                    is_link = itself and (at is None or stat.S_ISLNK(at.st_mode))
                     is_read = _asks_all(name) and not is_link and not _is_removal()
                     if is_read:
                         told.read(place)
-                    else:
-                        told.ask(place, is_link=is_link)
+                    if itself or not is_read:
+                        told.ask(place, is_link=itself)
                 else:
                     place = None
         except Exception as error:
@@ -1132,18 +1196,22 @@ class DirEntry(metaclass=_KindOfEntry):
             _hear_entry(self, found, is_file=found is not None and stat.S_ISREG(found.st_mode))
 
     def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        entry = getattr(self, "_entry", self)
-        found = _places.is_dir(entry, follow_symlinks=follow_symlinks)
-        if follow_symlinks and _places.is_link(entry):
-            _hear_entry(self, found)
-        return found
+        entry, found = getattr(self, "_entry", self), False
+        try:
+            found = _places.is_dir(entry, follow_symlinks=follow_symlinks)
+            return found
+        finally:
+            if follow_symlinks and _places.is_link(entry):
+                _hear_entry(self, found)
 
     def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        entry = getattr(self, "_entry", self)
-        found = _places.is_file(entry, follow_symlinks=follow_symlinks)
-        if follow_symlinks and _places.is_link(entry):
-            _hear_entry(self, found)
-        return found
+        entry, found = getattr(self, "_entry", self), False
+        try:
+            found = _places.is_file(entry, follow_symlinks=follow_symlinks)
+            return found
+        finally:
+            if follow_symlinks and _places.is_link(entry):
+                _hear_entry(self, found)
 
     def is_symlink(self) -> bool:
         return _places.is_link(getattr(self, "_entry", self))

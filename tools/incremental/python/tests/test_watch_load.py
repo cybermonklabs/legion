@@ -100,7 +100,10 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ("open('/etc/hostname').read()", {}),
         ("[e.stat() for e in os.scandir('sub')]", {"file": ["sub/one.txt"], "dir": ["sub"]}),
         ("[e.is_file() for e in os.scandir('sub')]", {"dir": ["sub"]}),
-        ("[e.is_file() for e in os.scandir('links')]", {"link": ["links/one"], "dir": ["links"]}),
+        (
+            "[e.is_file() for e in os.scandir('links')]",
+            {"link": ["links/one", "sub/one.txt"], "dir": ["links"]},
+        ),
         (
             "at = os.open('sub', os.O_RDONLY); os.stat('one.txt', dir_fd=at)",
             {"link": ["sub"], "file": ["sub/one.txt"]},
@@ -113,7 +116,7 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ),
         ("os.chdir('sub')", {"link": ["sub"]}),
         ("os.statvfs('sub')", {"link": ["sub"]}),
-        ("try: os.rmdir('sub')\nexcept OSError: pass", {"dir": ["sub"]}),
+        ("try: os.rmdir('sub')\nexcept OSError: pass", {"dir": ["sub"], "link": ["sub"]}),
     ],
 )
 def test_what_the_load_read(root: pathlib.Path, line: str, kinds: dict[str, list[str]]) -> None:

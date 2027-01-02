@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import zipimport
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import NamedTuple, TypedDict
@@ -34,9 +35,11 @@ import incremental_watch._ways as _ways
 from incremental_watch._heard import heard
 from incremental_watch._kept import Kept
 from incremental_watch._places import (
+    MOST_LINKS,
     PACKAGES,
     Places,
     answer_of_names,
+    behind_links,
     is_dir,
     is_link,
     kind_of,
@@ -66,6 +69,9 @@ class Record(TypedDict):
     runs the stage once more than it has to, where an empty file comes or goes."""
     links: list[str]
     """Where it was asked whether something is there, or where a link points."""
+    itself: list[str]
+    """Those of `files` and `dirs` of which it also asked what is at the path itself, as
+    `os.lstat` does. A link in its place is another answer, also where it leads to the same."""
     dirs: list[str]
     """Whose names were read."""
     before_python: list[str]
@@ -249,7 +255,6 @@ _COLLECTIONS = dict, set, list
 type _Look = tuple[int, int, int, int, int]  # how a file looked at a read, as `_stamp` gives it
 _GONE: _Look = (0, 0, 0, 0, 0)  # nothing was there
 _UNKNOWN: _Look = (-1, 0, 0, 0, 0)
-_MOST_LINKS = 40  # by way of which a path can lead, as for the kernel
 
 
 def _link_as_it_is(path: str) -> tuple[int, int] | None:
@@ -357,6 +362,8 @@ class Seen:
         self.landed: set[str] = set()
         # Those of `links` of which it asked only as of a symbolic link, as `lstat` does.
         self.as_links: set[str] = set()
+        # And those of which it asked that at all, also beside another look.
+        self.itself: set[str] = set()
         # Names, each with what an open of it gave, where that is not what is at the name itself.
         self.led: dict[tuple[str, str], None] = {}
 
@@ -413,7 +420,7 @@ class Seen:
         whole = "reads", "links", "lists", "variables", "before_python", "missed", "unheard", "ways"
         for what in whole:
             getattr(self, what).update(getattr(other, what))
-        for what in ("of_project", "named_in", "searched"):
+        for what in ("of_project", "named_in", "searched", "itself"):
             getattr(self, what).update(getattr(other, what))
         for path, found in other.got.items():
             if self.got.setdefault(path, found) != found:
@@ -507,7 +514,7 @@ class Seen:
     def behind(self, path: str) -> str | None:
         """Where this link leads, by way of those that the stage gave a name itself: none of these
         says anything of what it leads to. None where it is no link, or leads in a circle."""
-        for _ in range(_MOST_LINKS):
+        for _ in range(MOST_LINKS):
             try:
                 to = link_of(path)
             except (OSError, ValueError):
@@ -721,17 +728,33 @@ class Seen:
             if is_other or any(f"{path}/{name}" not in changed for name in others):
                 lists.append(names)
 
-    def ask(self, path: str, *, is_link: bool = False) -> None:
+    def ask(self, path: str, *, is_link: bool = False, as_told: int | None = None) -> None:
+        """`as_told` is what the look found, where a program or C code tells of it later: what is
+        behind a link now can have come since."""
+        self._asks(path, is_link=is_link)
+        for behind in () if is_link else behind_links(path):
+            if behind in self.wrote and _is_a_link(behind):
+                continue  # one of its own says nothing of what it leads to
+            self._asks(behind)
+            if as_told is None:
+                at = there(behind)
+                self.found(behind, _hooks.NOTHING if at is None else at.st_ino)
+            elif as_told == _hooks.NOTHING and not _is_a_link(behind):
+                self.found(behind, _hooks.NOTHING)
+            elif self.got.get(behind, _hooks.NOTHING) == _hooks.NOTHING:
+                self.found(behind, _hooks.SOMETHING)
+
+    def _asks(self, path: str, *, is_link: bool = False) -> None:
         self._looks_at_own(path)
         self.unfound.discard(path)  # until somebody says what this look found
+        if is_link:
+            self.itself.add(path)
         if not is_link:
             self.as_links.discard(path)
         elif path not in self.links:
             self.as_links.add(path)
         self.links[path] = None
         _find_askers(path)
-        if not is_link and path in self.wrote and (behind := self.behind(path)) is not None:
-            self._looks_at(behind)
 
     def opens_directory(self, path: str) -> None:
         self.ask(path)
@@ -1057,7 +1080,7 @@ class _Forked:
     def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
 
     def ask(self, path: str, *, is_link: bool = False) -> None:
-        self._tell(b"q", path)
+        self._tell(b"Q" if is_link else b"q", "q" * is_link + path)
 
     def opens_directory(self, path: str) -> None:
         self._tell(b"y", path)
@@ -1355,7 +1378,10 @@ def missed_in(pickle: bytes) -> list[str]:
 def _find_askers(path: str) -> None:
     """Not for the notes of the library, which are read when the stage is over."""
     if _hooks.listener is not None and not _places.is_installed(path + "/"):
-        _kept.asked_by(path, _hooks.caller(3), _hooks.own)
+        frame: types.FrameType | None = _hooks.caller(1)
+        while frame is not None and frame.f_globals.get("__package__") == __package__:
+            frame = frame.f_back  # how many of ours are on the way depends on what was asked
+        _kept.asked_by(path, frame, _hooks.own)
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
@@ -1835,6 +1861,8 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
                 seen.has_unknown_own = True
             else:
                 seen.has_open(text[0], _look_of(text[1:].split()))
+        elif kind == "Q":
+            _hear_path(seen, text[0], normal(text[1:]), is_link=True)
         elif kind == "o":
             seen.may_as_told(normal(text[2:]), int(text[0]), is_given=text[1] == "1")
         else:
@@ -1859,7 +1887,10 @@ _FOUND = {
 }
 
 
-def _hear_path(seen: Seen, kind: str, path: str, look: _Look | None = None) -> None:
+def _hear_path(
+    seen: Seen, kind: str, path: str, look: _Look | None = None, *, is_link: bool = False
+) -> None:
+    """`is_link`: for a look at what is at the path itself, and not where a link there leads."""
     if _places.is_installed(path + "/"):
         return
     if path.endswith("-shm") and path[:-4] + "-wal" in seen.reads:
@@ -1872,10 +1903,12 @@ def _hear_path(seen: Seen, kind: str, path: str, look: _Look | None = None) -> N
             _hear_change(seen, kind, path, look)
             seen.hollow.add(path)
         return
-    _hear_change(seen, kind, path, look)
+    _hear_change(seen, kind, path, look, is_link=is_link)
 
 
-def _hear_change(seen: Seen, kind: str, path: str, look: _Look | None = None) -> None:
+def _hear_change(
+    seen: Seen, kind: str, path: str, look: _Look | None = None, *, is_link: bool = False
+) -> None:
     if kind in "wabmg":
         _hear_right(seen, kind, path)
         if path in seen.through:
@@ -1932,8 +1965,9 @@ def _hear_change(seen: Seen, kind: str, path: str, look: _Look | None = None) ->
     elif kind in "ij":  # j: where no name in the directory was that of the module
         seen.look_for(_folder(path), path.rpartition("/")[2], () if kind == "j" else None)
     else:
-        seen.ask(path)
-        seen.found(path, _FOUND.get(kind, _hooks.SOMETHING))
+        what = _FOUND.get(kind, _hooks.SOMETHING)
+        seen.ask(path, is_link=is_link, as_told=what)
+        seen.found(path, what)
     if kind in "wabruh" and (path in seen.wrote or path in seen.removed):
         # C code or a program read or changed it, and its note comes only now: in which order that
         # was beside what Python heard, nobody knows
@@ -2243,6 +2277,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "files": sorted(map(short, files)),
         "hollow": sorted(map(short, hollow)),
         "links": sorted(map(short, links)),
+        "itself": sorted(short(path) for path in {*files, *dirs} & (seen.itself | before.itself)),
         "dirs": sorted(map(short, dirs)),
         "before_python": sorted(
             short(path)
@@ -2799,6 +2834,8 @@ def _put(earlier: Seen, seen: Seen, paths: Paths, is_left: Callable[[str], bool 
                 elif found is seen.reads and path not in seen.hollow:
                     earlier.hollow.discard(path)
                 left[path] = None
+                if path in seen.itself:
+                    earlier.itself.add(path)
                 earlier.ways.update(seen.ways)
                 earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
                 earlier.since.setdefault(path, seen.since.get(path, seen.began))
