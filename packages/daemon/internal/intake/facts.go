@@ -1904,7 +1904,8 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 // the sequence of the status move that started the issue's newer run (record.Issue.ReadmittedSeq).
 // A notice below that sequence was written before that move, so the readmission came after the
 // stop and overrides it: the notice applies nothing, and the readmission's sequence is reported as
-// OutdatedBy. A notice at a later sequence is a later stop, and it applies.
+// OutdatedBy. A notice at a later sequence is a later stop, and it applies. The first start of an
+// issue at a todo or a label that is newer than the stop above it records that sequence there too.
 //
 // Only a readmission outdates a notice. A later comment, a title change, or a status move that
 // starts no newer run (in_progress to in_review) leaves the stop to apply: no newer run exists for
