@@ -93,6 +93,10 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			err:     fmt.Errorf("retire delivery delivery-1: the row holds delivery delivery-2: %w", supervise.ErrOtherDelivery),
 			says:    []string{"The store call was RetireDelivery.", "the claim's row holds another delivery than the one the daemon retired"},
 			saysNot: []string{"before it sent a statement"}},
+		{name: "a phase worker's claim older than its row", issue: "LEGION-2", role: claim.RoleImplementer, constraint: supervise.RuleStaleWriter, architect: "LEGION-2",
+			err:     &supervise.RowRefusedError{Rule: supervise.RuleStaleWriter, Err: fmt.Errorf("put claim at generation 1: %w", store.ErrStaleWriter)},
+			says:    []string{"the claim's row is of a later launch generation, or that the claim's issue is in another tree than the write says"},
+			saysNot: []string{"before it sent a statement"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

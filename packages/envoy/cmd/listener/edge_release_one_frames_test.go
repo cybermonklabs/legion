@@ -1,0 +1,161 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var releaseOneFrameKinds = []string{
+	"direct post",
+	"reply in a direct conversation",
+	"broadcast copy",
+	"Ask Rewrite side question",
+	"Define side question",
+	"carried direct post",
+}
+
+type releaseOneFrame struct {
+	Kind  string          `json:"kind"`
+	Frame json.RawMessage `json:"frame"`
+}
+
+type releaseOneEdgeSend struct {
+	kind   string
+	item   contracts.Envelope
+	passes bool
+}
+
+// TestTheEdgeRulePassesEachReleaseOneDirectPostFrame holds the edge listener's rule
+// (edge_frames.go) to the frames release 1 sends for a direct post: an edge listener passes each
+// of the six to its session on the session's own agent subject, and withholds the direct post's
+// frame from another session, on whose own subject it is stored too. Each frame is stored as the
+// listener's send route stores Dispatch's send, and the session's relay is read up to a marker
+// stored after them, and holds each payload as it was sent, with the words that the reply quotes. The rule that passes a direct post's comment.created frame is the guard's; an
+// edge listener whose rule takes a direct message alone withholds all six. Under
+// ENVOY_EDGE_PROJECTS set empty, the control of every edge row, the listener passes the other
+// session's frame too, and the test fails naming it.
+func TestTheEdgeRulePassesEachReleaseOneDirectPostFrame(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/release_one_direct_post_frames.json")
+	if err != nil {
+		t.Fatalf("read the frames fixture: %v", err)
+	}
+	var entries []releaseOneFrame
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatalf("decode the frames fixture: %v", err)
+	}
+	kinds := map[string]releaseOneFrame{}
+	for _, entry := range entries {
+		switch {
+		case !slices.Contains(releaseOneFrameKinds, entry.Kind):
+			t.Errorf("the frames fixture holds a frame of kind %q, which is none of the six %q", entry.Kind, releaseOneFrameKinds)
+		case kinds[entry.Kind].Frame != nil:
+			t.Errorf("the frames fixture holds more than one frame of kind %q", entry.Kind)
+		default:
+			kinds[entry.Kind] = entry
+		}
+	}
+	for _, kind := range releaseOneFrameKinds {
+		if kinds[kind].Frame == nil {
+			t.Errorf("the frames fixture holds no frame of kind %q; the capture of TestReleaseOneWritesNoMessage writes one of each of the six kinds", kind)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	sends := map[string][]releaseOneEdgeSend{}
+	for _, kind := range releaseOneFrameKinds {
+		frame := kinds[kind].Frame
+		session, found := strings.CutPrefix(releaseOneDeliveryTarget(t, frame), "session:")
+		if !found {
+			t.Fatalf("the %s frame's delivery names %q, not a session", kind, releaseOneDeliveryTarget(t, frame))
+		}
+		sends[session] = append(sends[session], releaseOneEdgeSend{kind: kind, item: releaseOneSent(t, session, kind, frame), passes: true})
+	}
+	const outsider, kind = "s-outside", "direct post"
+	sends[outsider] = []releaseOneEdgeSend{{kind: kind, item: releaseOneSent(t, outsider, kind, kinds[kind].Frame)}}
+
+	rig := newEdgeRig(t)
+	for _, session := range slices.Sorted(maps.Keys(sends)) {
+		token := rig.personToken(session, "PRIV")
+		standIn := startSessionStandIn(t, rig.url, session, answerDone)
+		requireStatus(t, rig.subscribe(t, token, session), http.StatusOK, "the registration of "+session)
+		for _, send := range sends[session] {
+			if _, err := rig.harness.client.JS().Publish(send.item.Topic, marshalListenerEnvelope(t, send.item)); err != nil {
+				t.Fatalf("store the %s frame on %s: %v", send.kind, send.item.Topic, err)
+			}
+		}
+		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+		received := map[string]string{}
+		for {
+			frame := testwait.Receive(t, fmt.Sprintf("the marker frame of %s, after its direct posts' frames", session), standIn.frames)
+			if frame.item.EventID == marker.EventID {
+				break
+			}
+			received[frame.item.EventID] = frame.item.Payload
+		}
+		for _, send := range sends[session] {
+			switch payload, passed := received[send.item.EventID]; {
+			case send.passes && !passed:
+				t.Errorf("the edge withheld the %s frame from %s on its own agent subject: %s", send.kind, session, send.item.Payload)
+			case !send.passes && passed:
+				t.Errorf("the edge passed the %s frame to %s, whose delivery names another session: %s", send.kind, session, send.item.Payload)
+			case passed && payload != send.item.Payload:
+				t.Errorf("the edge gave %s the %s frame as %s, want %s", session, send.kind, payload, send.item.Payload)
+			}
+		}
+	}
+}
+
+func releaseOneSent(t *testing.T, session, kind string, frame json.RawMessage) contracts.Envelope {
+	t.Helper()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, frame); err != nil {
+		t.Fatalf("compact the %s frame: %v", kind, err)
+	}
+	payload := compact.String()
+	return contracts.AgentSendEnvelope(session, "release-one-"+id.New(), contracts.Message{Source: "dispatch", Text: kind, Payload: &payload})
+}
+
+func releaseOneDeliveryTarget(t *testing.T, frame json.RawMessage) string {
+	t.Helper()
+	var read struct {
+		Delivery struct {
+			Target string `json:"target"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal(frame, &read); err != nil {
+		t.Fatalf("decode a frame of the fixture: %v", err)
+	}
+	return read.Delivery.Target
+}
+
+func releaseOneDirectSession(t *testing.T, frame json.RawMessage) string {
+	t.Helper()
+	var read struct {
+		Event struct {
+			Payload struct {
+				DirectSessionID *string `json:"direct_session_id"`
+			} `json:"payload"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal(frame, &read); err != nil {
+		t.Fatalf("decode a frame of the fixture: %v", err)
+	}
+	if read.Event.Payload.DirectSessionID == nil {
+		return ""
+	}
+	return *read.Event.Payload.DirectSessionID
+}
