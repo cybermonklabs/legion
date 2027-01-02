@@ -1598,7 +1598,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			err = errors.Join(err, readErr)
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
+			logMessage(c.spec.Logger, run.warned.level(issueLineFailed, hint.Issue, c.spec.Clock.Now()),
 				"intake: the issue worker could not settle the notification and is returning it for retry", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
@@ -1607,6 +1607,10 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
+		logMessage(c.spec.Logger, run.warned.level(issueLineRefused, hint.Issue, c.spec.Clock.Now()),
+			"intake: the reconcile queue took no more work for the issue, so the notification is returned for retry", message,
+			"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered,
+			"retry_in", issueReturnDelay(metadata.NumDelivered, c.spec).String())
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
@@ -1714,8 +1718,12 @@ func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
 
 func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
 	if cause != nil {
-		logMessage(r.spec.Logger, r.warned.level(issue, r.spec.Clock.Now()), "intake: could not reconcile the issue affected by a retained event", message,
+		logMessage(r.spec.Logger, r.warned.level(issueLineFailed, issue, r.spec.Clock.Now()), "intake: could not reconcile the issue affected by a retained event", message,
 			"issue", issue, "delivered", metadata.NumDelivered, "error", cause)
+	} else {
+		logMessage(r.spec.Logger, r.warned.level(issueLineRefused, issue, r.spec.Clock.Now()),
+			"intake: the reconcile queue took no more work for the issue, so the retained event is returned for retry", message,
+			"issue", issue, "delivered", metadata.NumDelivered, "retry_in", issueReturnDelay(metadata.NumDelivered, r.spec).String())
 	}
 	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, r.spec)); err != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)

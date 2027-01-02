@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon's log now names a Dispatch notification or a retained event that its reconcile queue took
+  no more work for, with the issue, the delivery count and how long until the retry. Before, that refusal
+  returned the message to JetStream without a line, so a reader of the log saw only a gap between the
+  message and the reconcile that ran a second or more later. These lines warn once a minute for each
+  issue, apart from the warning of a failed reconcile, so a refusal never hides that issue's next error.
+time: 2027-01-02T11:30:00Z
