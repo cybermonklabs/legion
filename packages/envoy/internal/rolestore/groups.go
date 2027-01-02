@@ -70,10 +70,7 @@ var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
 
-var (
-	groupKey  = map[contracts.CutoffGroup]string{contracts.CutoffSmall: bus.RoleGroupSmall, contracts.CutoffRest: bus.RoleGroupRest}
-	ruleSides = map[roles.GroupSide]rolelease.Side{roles.GroupListener: rolelease.SideListener, roles.GroupService: rolelease.SideService}
-)
+var groupKey = map[contracts.CutoffGroup]string{contracts.CutoffSmall: bus.RoleGroupSmall, contracts.CutoffRest: bus.RoleGroupRest}
 
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
@@ -440,9 +437,7 @@ func (g groups) giveUpStop(ctx context.Context, group contracts.CutoffGroup, num
 	if joined[key].Stop != "" || record.Number != number {
 		return nil
 	}
-	next, may := rolelease.GiveUpStop(rolelease.GroupNote{
-		Side: ruleSides[record.From], Stopped: record.Side == roles.GroupMoving, Number: record.Number, Place: record.Place,
-	}, !first.silent && first.Said == roles.GroupGood, known)
+	next, may := rolelease.GiveUpStop(record.Note(true), !first.silent && first.Said == roles.GroupGood, known)
 	if !may {
 		return nil
 	}
@@ -463,7 +458,7 @@ func (g groups) endDeadMove(ctx context.Context, group contracts.CutoffGroup) er
 	read, joined := g.both(ctx, groupKeys)
 	record, first := joined[key].Group, read[0].records[key]
 	if joined[key].Stop != "" || first.silent || first.Said != roles.GroupGood ||
-		!rolelease.MoveDied(ruleSides[record.Side], ruleSides[record.Goal], record.StartedAt, read[0].at) {
+		!rolelease.MoveDied(rolelease.Side(record.Side), rolelease.Side(record.Goal), record.StartedAt, read[0].at) {
 		return nil
 	}
 	startedAt, goal := record.StartedAt, record.Goal
