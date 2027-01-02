@@ -1,0 +1,5 @@
+claude-stop-question|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-beside-a-question|
+claude-stop-card-question|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-beside-a-question-after-a-card|
+claude-stop-question-first|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-beside-a-question-first|
+claude-stop-steer-then-aside|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send|
+claude-stop-aside-then-steer|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send-aside-first|
