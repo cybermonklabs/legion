@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sjawhar/envoy/agenthost/tmuxpane"
+	"github.com/sjawhar/envoy/agenthost/transport"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/cmd/agent-host/internal/hook"
@@ -23,6 +25,12 @@ func Run(ctx context.Context, args []string, lookup agentsession.Lookup, streams
 			config, err := envoysettings.Load(settings.Lookup, "")
 			if err != nil || !config.Enabled {
 				return serveTools(ctx, "", version, settings.Lookup, streams)
+			}
+			inbound := transport.Config{Settings: config, Lookup: settings.Lookup, Build: version}
+			if _, err := transport.Select(inbound, nil); errors.Is(err, transport.ErrInboundOff) {
+				return serveTools(ctx, "", version, settings.Lookup, streams)
+			} else if err != nil {
+				return err
 			}
 			return fmt.Errorf("%s host components are unavailable", host)
 		},

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agenthost/abi"
+	"github.com/sjawhar/envoy/agenthost/transport"
 )
 
 type sessionConfig struct {
@@ -14,6 +15,7 @@ type sessionConfig struct {
 	socketPath   string
 	sink         abi.Sink
 	store        abi.Store
+	transport    transport.Config
 }
 
 type deliveryRunner interface {
@@ -21,19 +23,9 @@ type deliveryRunner interface {
 	Recent(limit int) []abi.Message
 }
 
-type transportView struct {
-	kind, build string
-	connected   bool
-}
-
-type selectedInbound struct {
-	abi.Inbound
-	status func() transportView
-}
-
 type observedRegistrar struct {
 	abi.Registrar
-	status func() transportView
+	status func() transport.Status
 }
 
 func (r observedRegistrar) Describe(ctx context.Context) (abi.SessionView, error) {
@@ -42,12 +34,12 @@ func (r observedRegistrar) Describe(ctx context.Context) (abi.SessionView, error
 		return abi.SessionView{}, err
 	}
 	status := r.status()
-	view.Transport, view.Build, view.Connected = status.kind, status.build, status.connected
+	view.Transport, view.Build, view.Connected = string(status.Transport), status.Build, status.Connected
 	return view, nil
 }
 
 type sessionComponents struct {
-	inbound   func(context.Context, abi.Registration) (selectedInbound, error)
+	inbound   func(context.Context, transport.Config) (selectedInbound, error)
 	registrar func(context.Context, abi.Inbound, abi.Sink) (abi.Registrar, error)
 	delivery  func(context.Context, abi.Inbound, abi.Registrar, abi.Sink, abi.Store) (deliveryRunner, error)
 	socket    func(context.Context, string, string, abi.Registrar, func(int) []abi.Message) error
@@ -57,7 +49,12 @@ type sessionComponents struct {
 const sessionCloseBudget = 2 * time.Second
 
 func runSession(ctx context.Context, config sessionConfig, components sessionComponents) (result error) {
-	inbound, err := components.inbound(ctx, config.registration)
+	openInbound := components.inbound
+	if openInbound == nil {
+		openInbound = openSessionInbound
+	}
+	config.transport.Session = config.registration.SessionID
+	inbound, err := openInbound(ctx, config.transport)
 	if err != nil {
 		return fmt.Errorf("open inbound: %w", err)
 	}
@@ -73,6 +70,10 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 	sessionCtx, cancelSession := context.WithCancelCause(ctx)
 	inboundCtx, stopInbound := context.WithCancel(context.WithoutCancel(ctx))
 	inboundDone := startWorker(inboundCtx, cancelSession, "inbound", inbound.Run)
+	var renewalDone <-chan struct{}
+	if inbound.renew != nil {
+		renewalDone = startWorker(inboundCtx, cancelSession, "renew inbound credential", inbound.renew)
+	}
 	var deliveryDone <-chan struct{}
 	defer func() {
 		cancelSession(nil)
@@ -83,6 +84,9 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 		}
 		stopInbound()
 		result = errors.Join(result, waitForWorker(cleanup, "inbound", inboundDone))
+		if renewalDone != nil {
+			result = errors.Join(result, waitForWorker(cleanup, "renew inbound credential", renewalDone))
+		}
 	}()
 
 	if _, err := registrar.Register(sessionCtx, config.registration); err != nil {
