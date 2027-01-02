@@ -14,6 +14,12 @@ const (
 	ownedDirectory    = "testnats-owned-"
 )
 
+// KeepAbandoned is the variable that leaves the directories of killed tests to RemoveAbandoned.
+const KeepAbandoned = "TESTNATS_KEEP_ABANDONED"
+
+// RemoveAbandoned removes the directories that killed tests left in memory.
+func RemoveAbandoned(logf func(format string, args ...any)) { removeAbandoned(memoryRoot, logf) }
+
 func memoryDirectoryOrDisk(t testing.TB) string {
 	t.Helper()
 	removeAbandonedOnce(t)

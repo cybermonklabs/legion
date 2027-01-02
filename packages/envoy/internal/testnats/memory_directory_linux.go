@@ -19,21 +19,27 @@ var abandoned sync.Once
 
 func removeAbandonedOnce(t testing.TB) {
 	t.Helper()
-	abandoned.Do(func() { removeAbandoned(t) })
+	abandoned.Do(func() { removeAbandonedUnlessKept(t, memoryRoot) })
 }
 
-func removeAbandoned(t testing.TB) {
+func removeAbandonedUnlessKept(t testing.TB, root string) {
 	t.Helper()
-	directories, _ := filepath.Glob(filepath.Join(memoryRoot, ownedDirectory+"*"))
+	if os.Getenv(KeepAbandoned) == "" {
+		removeAbandoned(root, t.Logf)
+	}
+}
+
+func removeAbandoned(root string, logf func(format string, args ...any)) {
+	directories, _ := filepath.Glob(filepath.Join(root, ownedDirectory+"*"))
 	for _, dir := range directories {
 		lock, err := lockDirectory(dir)
 		if err != nil {
 			continue
 		}
 		if err := os.RemoveAll(dir); err != nil {
-			t.Logf("testnats: %s, which a killed test left, stays: %v", dir, err)
+			logf("testnats: %s, which a killed test left, stays: %v", dir, err)
 		} else {
-			t.Logf("testnats: removed %s, which a killed test left", dir)
+			logf("testnats: removed %s, which a killed test left", dir)
 		}
 		_ = unix.Close(lock)
 	}

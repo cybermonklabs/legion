@@ -29,3 +29,13 @@ A test that is killed runs no cleanup, and nothing else empties `/dev/shm`.
 Each cluster in memory, and each single server there, has a directory of its own, `testnats-owned-*`, which is locked with `flock` by the process that made it, for as long as the process lives.
 Before its first start in memory, a test process removes each such directory whose lock is free.
 It never goes by a process id, because a sandbox has process ids of its own.
+
+A tool that runs a test again only when something changed that the test used sees that listing as an input, and it changes with every test that runs beside it.
+Such a tool can do the clean-up once for the whole run and turn it off in the tests, from `packages/envoy`:
+
+```sh
+go run ./internal/testnats/cmd/cleanmemory
+export TESTNATS_KEEP_ABANDONED=1
+```
+
+Nothing else sets that variable, so under `go test` and Bazel each test process cleans up as before.

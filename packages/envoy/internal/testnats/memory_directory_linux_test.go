@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +24,41 @@ func TestAKeptMemoryDirectoryStaysLockedOnceItsOwnerIsGone(t *testing.T) {
 	collectGarbage(t)
 	if !lockedElsewhere(t, owned) {
 		t.Fatalf("%s, kept for a server's directory, lost its lock once its owner was collected", owned)
+	}
+}
+
+func TestOnlyTheDirectoriesOfKilledTestsAreRemoved(t *testing.T) {
+	root := t.TempDir()
+	left, held, other := filepath.Join(root, ownedDirectory+"left"), filepath.Join(root, ownedDirectory+"held"), filepath.Join(root, "other")
+	for _, dir := range []string{left, held, other} {
+		if err := os.MkdirAll(filepath.Join(dir, "store"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := lockDirectory(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(lock) })
+
+	t.Setenv(KeepAbandoned, "1")
+	removeAbandonedUnlessKept(t, root)
+	requireDirectories(t, root, left, held, other)
+
+	t.Setenv(KeepAbandoned, "")
+	removeAbandonedUnlessKept(t, root)
+	requireDirectories(t, root, held, other)
+}
+
+func requireDirectories(t *testing.T, root string, want ...string) {
+	t.Helper()
+	got, err := filepath.Glob(filepath.Join(root, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s holds %q, want %q", root, got, want)
 	}
 }
 
