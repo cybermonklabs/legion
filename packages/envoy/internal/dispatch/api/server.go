@@ -796,6 +796,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", apiusecases.UndecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
+	statingWhatNoneCan, leavingOut := s.rowRulesNotStated()
+	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: ", statingWhatNoneCan)
+	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes, and leaves that rule out: ", leavingOut)
+	refuse("api.Register: an operation gives Reread beside a hook that judges the kept answer, which the server would then never ask: ", rereadPastJudge(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
 }

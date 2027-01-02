@@ -56,9 +56,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"PATCH /me/marks":                          routing.KeptMarks,
 	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
 	"PUT /members/{email}":                     routing.KeptNoProject,
-	"POST /priorities":                         routing.KeptNoProject,
 	"PATCH /priorities/{id}":                   routing.KeptNoProject,
-	"DELETE /priorities/{id}":                  routing.KeptNoProject,
 	"POST /search-records/{id}/opened-hits":    routing.KeptNoProject,
 	"PUT /settings/delivery":                   routing.KeptNoProject,
 	"DELETE /settings/new-issue":               routing.KeptNoProject,
@@ -75,6 +73,14 @@ func KeptAnswerOf(route core.ApiRoute) routing.KeptAnswer {
 		return routing.KeptNoProject
 	}
 	return names
+}
+
+// LeavesOutRowsKeptAnswer is whether route is an operation that states no KeptAnswer at the address of a
+// row that has one. The server does not start with it: once the row's line is gone, the operation's sight
+// class alone would judge a repeat, by another rule than the row's.
+func LeavesOutRowsKeptAnswer(route core.ApiRoute) bool {
+	row := route.RowAddress()
+	return route.Ref.NamesOperation() && route.KeptAnswer == routing.KeptUnstated && keptAnswers[row.Method+" "+row.Pattern] != routing.KeptUnstated
 }
 
 var (

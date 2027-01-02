@@ -2352,6 +2352,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
+  An operation of a module says it in its policy (`KeptAnswer`).
+  Where an operation takes the place of a row, its policy and its binding (`routing.Hooks`) state each rule that the row has for repeated writes, or the server does not start (`rowRulesNotStated`).
   A write of the caller's own things or of the deployment needs no entry there.
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
   Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
