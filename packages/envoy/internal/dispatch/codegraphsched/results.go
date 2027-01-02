@@ -150,7 +150,7 @@ func (s *Scheduler) recordPendingResult(ctx context.Context, attempt attemptRow,
 		}
 		updated, err := tx.Exec(ctx, `update codegraph_attempts a set outcome = $2, result = $3
 			from codegraph_runs r where a.run_id = r.run_id and r.test = $4 and r.state = 'open'
-			  and a.job_name = $1 and a.finished_at is null and a.request->>'JobUID' = $5`,
+			  and a.job_name = $1 and a.finished_at is null and coalesce(a.request->>'JobUID', '') = $5`,
 			request.Name, outcome, result, request.Test, request.JobUID)
 		recorded = updated.RowsAffected() == 1
 		return err
@@ -169,9 +169,23 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	var initializerReadErr error
 	savedReadback := result
 	readingSaved := outcome == initializerReadbackPending
-	if outcome == initializerReadbackPending {
-		initializerReadErr = s.requireInitializerIndexReadback(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}, request)
-		if initializerReadErr == nil {
+	if request.Kind == KindInitializeIndex && (readingSaved || outcome == "ok") {
+		sealed := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
+		if readingSaved {
+			state, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, nil, false)
+		} else {
+			current, err := readChain(s.db.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+			if err != nil {
+				return err
+			}
+			if sameIndexStorage(current, request) {
+				state, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, result, true)
+			} else {
+				// Reconcile again if this address returns before the closure transaction.
+				initializerReadErr = errors.New("UNKNOWN: initializer index address changed during settlement")
+			}
+		}
+		if readingSaved && initializerReadErr == nil {
 			verified := *result
 			verified.Outcome = ""
 			verified.Buckets = maps.Clone(result.Buckets)
@@ -392,9 +406,7 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 	}
 	switch request.Kind {
 	case KindInitializeIndex:
-		_, err := tx.Exec(ctx, `update codegraph_chains set indexes_initialized_at = coalesce(indexes_initialized_at, $3)
-			where test = $1 and chain_id = $2`, request.Test, request.ChainID, now)
-		return err
+		return recordIndexBootstrap(ctx, tx, chain, state, now)
 	case KindRetire:
 		_, err := tx.Exec(ctx, `update codegraph_chains
 			set retired_at = $3, next_gc_at = $4, gc_stopped = false, retirement_run_id = $5

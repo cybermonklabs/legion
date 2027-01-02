@@ -122,10 +122,21 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		})
 	}
 	reads.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var unverified []error
+	if !req.Test {
+		for _, region := range req.ProductionBuckets.Regions() {
+			if req.Buckets[region] == "" {
+				unverified = append(unverified, fmt.Errorf("%s parent index skipped because the bucket role is unverified", region))
+			}
+		}
+	}
 	var candidates []parentCandidate
 	for i, index := range indexes {
 		if errs[i] != nil {
-			continue
+			unverified = append(unverified, fmt.Errorf("%s parent index: %w", regions[i], errs[i]))
 		}
 		for _, entry := range index.Entries {
 			if !codegraphbases.EntryWithdrawn(index, entry) {
@@ -146,6 +157,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		return b.entry.PublishedAt.Compare(a.entry.PublishedAt)
 	})
 	transfers := make(map[string]context.Context, len(regions))
+	var missing []error
 	for _, candidate := range candidates {
 		transfer, ok := transfers[candidate.region]
 		if !ok {
@@ -157,7 +169,8 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
-		if transfer.Err() != nil {
+		if err := transfer.Err(); err != nil {
+			unverified = append(unverified, fmt.Errorf("%s parent %s download skipped: %w", candidate.region, candidate.entry.Generation, err))
 			continue
 		}
 		stage, err := os.MkdirTemp(scratch, "parent-")
@@ -177,7 +190,12 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			if errors.As(err, &local) {
 				return nil, 0, err
 			}
-			errs = append(errs, fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err))
+			cause := fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
+			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
+				missing = append(missing, cause)
+			} else {
+				unverified = append(unverified, cause)
+			}
 			continue
 		}
 		base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", candidate.entry.Generation)
@@ -189,7 +207,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, bytes, nil
 	}
-	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, errs...)...)}
+	if len(unverified) != 0 {
+		return nil, 0, fmt.Errorf("could not verify parent absence: %w", errors.Join(append(unverified, missing...)...))
+	}
+	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, missing...)...)}
 }
 
 func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (preparedBuild, error) {

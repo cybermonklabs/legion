@@ -100,24 +100,26 @@ func (b *codegraphBackend) initializerBucketsForChain(chain codegraphsched.Chain
 		!maps.Equal(request.Engine.Settings, chain.Engine.Settings) {
 		return nil, fmt.Errorf("initializer Job %s belongs to another index address", request.Name)
 	}
-	return b.sealedInitializerBuckets(request)
+	requireUID := !chain.InitializerReceiptReadback || len(chain.AdditionalInitializerReadbacks) != 0
+	return b.sealedInitializerBuckets(request, requireUID)
 }
 
 func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.Chain) ([2]codegraphsched.BucketState, error) {
 	if len(chain.AdditionalInitializerReadbacks) != 0 {
 		return b.readGroupedInitializerState(ctx, chain)
 	}
-	var buckets codegraphbases.BucketPair
-	var err error
-	if chain.InitializerReadback != nil {
-		buckets, err = b.initializerObservationBuckets(ctx, chain, *chain.InitializerReadback)
-	} else {
-		buckets, err = b.observationBuckets(ctx, chain.Source.Test)
-	}
+	buckets, err := b.chainObservationBuckets(ctx, chain)
 	if err != nil {
 		return [2]codegraphsched.BucketState{}, err
 	}
 	return b.readBucketStates(ctx, chain, buckets)
+}
+
+func (b *codegraphBackend) chainObservationBuckets(ctx context.Context, chain codegraphsched.Chain) (codegraphbases.BucketPair, error) {
+	if chain.InitializerReadback != nil {
+		return b.initializerObservationBuckets(ctx, chain, *chain.InitializerReadback)
+	}
+	return b.observationBuckets(ctx, chain.Source.Test)
 }
 
 func (b *codegraphBackend) readBucketStates(ctx context.Context, chain codegraphsched.Chain, buckets codegraphbases.BucketPair) ([2]codegraphsched.BucketState, error) {
@@ -134,7 +136,7 @@ func (b *codegraphBackend) readBucketStates(ctx context.Context, chain codegraph
 }
 
 func (b *codegraphBackend) ReadSeedReceipts(ctx context.Context, chain codegraphsched.Chain) (codegraphsched.SeedReceipts, error) {
-	buckets, err := b.observationBuckets(ctx, chain.Source.Test)
+	buckets, err := b.chainObservationBuckets(ctx, chain)
 	if err != nil {
 		return codegraphsched.SeedReceipts{}, err
 	}
@@ -255,8 +257,19 @@ type codegraphReceiptScan struct {
 	rejected error
 }
 
+func (b *codegraphBackend) receiptObservationBuckets(ctx context.Context, request codegraphsched.JobRequest) (codegraphbases.BucketPair, error) {
+	if request.Kind != codegraphsched.KindInitializeIndex || len(request.JobManifest) == 0 {
+		return b.observationBuckets(ctx, request.Test)
+	}
+	buckets, err := b.sealedInitializerBuckets(request, false)
+	if err != nil {
+		return nil, err
+	}
+	return buckets, b.verifyObservationBuckets(ctx, request.Test, buckets)
+}
+
 func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched.JobRequest) (*codegraphsched.Result, error) {
-	buckets, err := b.observationBuckets(ctx, request.Test)
+	buckets, err := b.receiptObservationBuckets(ctx, request)
 	if err != nil {
 		return nil, err
 	}

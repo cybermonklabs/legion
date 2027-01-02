@@ -43,10 +43,12 @@ type Index struct {
 	Retired   []RetiredEntry `json:"retired"`
 }
 
-// RetiredEntry records when a generation left a bucket's index.
+// RetiredEntry keeps a generation's publication identity through index removal.
 type RetiredEntry struct {
 	Generation  string    `json:"generation"`
 	RunSequence int64     `json:"runSequence"`
+	Run         string    `json:"run,omitempty"`
+	Commit      string    `json:"commit,omitempty"`
 	LeftAt      time.Time `json:"leftAt"`
 }
 

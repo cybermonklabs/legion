@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -232,13 +234,46 @@ func establishedIndexError(chainID string, state [2]BucketState, readErr error) 
 
 func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain Chain, request JobRequest) error {
 	chain.InitializerReadback = &request
+	_, err := s.readInitializerIndexes(ctx, chain)
+	return err
+}
+
+func (s *Scheduler) readInitializerIndexes(ctx context.Context, chain Chain) ([2]BucketState, error) {
 	state, err := s.ports.ReadState(ctx, chain)
 	historyErr := s.checkIndexState(ctx, chain, &state, &err)
 	err = errors.Join(historyErr, indexInventoryError(chain.ID, state, err))
 	if missing := missingIndexRegions(state); len(missing) > 0 {
 		err = errors.Join(err, fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", chain.ID, missing))
 	}
-	return err
+	return state, err
+}
+
+func (s *Scheduler) readInitializerInventory(ctx context.Context, chain Chain, request JobRequest, receipt *Result, freshReceipt bool) ([2]BucketState, error) {
+	chain.InitializerReadback = &request
+	chain.InitializerReceiptReadback = freshReceipt
+	receipts, seedErr := s.readSeedReceipts(ctx, chain)
+	state, readErr := s.readInitializerIndexes(ctx, chain)
+	if err := errors.Join(seedErr, readErr); err != nil {
+		return state, err
+	}
+	if freshReceipt && receipt != nil {
+		for i, region := range indexRegions {
+			prior := receipt.Buckets[region].ObservedIndex
+			if prior != nil && !sameInitializerHistory(prior, state[i].Index) {
+				return state, fmt.Errorf("chain %s: UNKNOWN: %s initializer index changed after receipt verification", chain.ID, region)
+			}
+		}
+	}
+	return state, checkSeedReceiptJoins(receipts, state)
+}
+
+func sameInitializerHistory(before, after *IndexObservation) bool {
+	return after != nil && before.Bucket == after.Bucket && !before.ConflictingSequences && !after.ConflictingSequences &&
+		slices.Equal(before.Retired, after.Retired) &&
+		slices.EqualFunc(before.Entries, after.Entries, func(a, b codegraphbases.Entry) bool {
+			return a.Generation == b.Generation && a.RunSequence == b.RunSequence && a.Run == b.Run &&
+				a.Commit == b.Commit && a.Manifest == b.Manifest && a.Database == b.Database
+		})
 }
 
 func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain) ([]JobRequest, error) {
@@ -281,13 +316,21 @@ func nextRunSequence(lastSequence int64) (int64, error) {
 	return lastSequence + 1, nil
 }
 
-func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, before [2]BucketState) ([2]BucketState, SeedReceipts, error) {
+func (s *Scheduler) readSeedReceipts(ctx context.Context, chain Chain) (SeedReceipts, error) {
 	receipts, err := s.ports.ReadSeedReceipts(ctx, chain)
 	if err != nil {
-		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: read seed receipts: %w", chain.ID, err)
+		return receipts, fmt.Errorf("chain %s: UNKNOWN: read seed receipts: %w", chain.ID, err)
 	}
 	if receipts[0] == nil || receipts[1] == nil {
-		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: seed receipt inventory incomplete", chain.ID)
+		return receipts, fmt.Errorf("chain %s: UNKNOWN: seed receipt inventory incomplete", chain.ID)
+	}
+	return receipts, nil
+}
+
+func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, before [2]BucketState) ([2]BucketState, SeedReceipts, error) {
+	receipts, err := s.readSeedReceipts(ctx, chain)
+	if err != nil {
+		return before, receipts, err
 	}
 	state, err := s.ports.ReadState(ctx, chain)
 	for i, region := range indexRegions {
@@ -301,26 +344,41 @@ func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, bef
 	return state, receipts, nil
 }
 
-func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState, state [2]BucketState, readErr error, now time.Time) ([2]BucketState, bool, error) {
+func recordIndexBootstrap(ctx context.Context, tx pgx.Tx, chain chainState, state [2]BucketState, now time.Time) error {
+	floor := chain.lastSequence
+	if chain.needsIndexBootstrap {
+		for i, region := range indexRegions {
+			sequence := bucketSequence(state[i])
+			if err := saveIndexWatermark(ctx, tx, chain.Chain, region, state[i].Index, sequence); err != nil {
+				return fmt.Errorf("save %s bootstrap watermark: %w", region, err)
+			}
+			floor = max(floor, sequence)
+		}
+	}
+	_, err := tx.Exec(ctx, `update codegraph_chains
+		set indexes_initialized_at = coalesce(indexes_initialized_at, $3), last_run_sequence = $4
+		where test = $1 and chain_id = $2`, chain.Source.Test, chain.ID, now, floor)
+	return err
+}
+
+func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState, state [2]BucketState, readErr error, now time.Time) (bool, error) {
 	if err := indexInventoryError(snapshot.ID, state, readErr); err != nil {
-		return state, false, err
+		return false, err
 	}
 	missing := missingIndexRegions(state)
 	if len(missing) > 0 && snapshot.indexesInitializedAt != nil {
-		return state, false, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", snapshot.ID, missing)
+		return false, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", snapshot.ID, missing)
 	}
 	state, receipts, err := s.readSeedIndexInventory(ctx, snapshot.Chain, state)
 	if err != nil {
-		return state, false, err
+		return false, err
 	}
 	missing = missingIndexRegions(state)
 	unjoined := checkSeedReceiptJoins(receipts, state)
 	if len(missing) > 0 && unjoined != nil {
-		return state, false, errors.Join(fmt.Errorf("chain %s: UNKNOWN: regional index missing in %v", snapshot.ID, missing), unjoined)
+		return false, errors.Join(fmt.Errorf("chain %s: UNKNOWN: regional index missing in %v", snapshot.ID, missing), unjoined)
 	}
-	if len(missing) == 0 && unjoined == nil {
-		return state, true, nil
-	}
+	var ready bool
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockTenant(ctx, tx, snapshot.Source.Test); err != nil {
 			return err
@@ -330,7 +388,13 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		if err != nil || !chain.accepts(snapshot.request(KindInitializeIndex)) || chain.coveredVersion >= snapshot.dueVersion {
+		if err != nil || !chain.accepts(snapshot.request(KindInitializeIndex)) || chain.coveredVersion >= snapshot.dueVersion ||
+			!chain.needsIndexBootstrap || chain.lastError == sequenceHistoryLost {
+			return err
+		}
+		if len(missing) == 0 && unjoined == nil {
+			err := recordIndexBootstrap(ctx, tx, chain, state, now)
+			ready = err == nil
 			return err
 		}
 		if chain.lastError == indexInitializationFailed {
@@ -344,7 +408,7 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 				chain.Source.Test, chain.ID, seedReceiptUnjoined)
 			return err
 		}
-		if chain.indexesInitializedAt != nil || chain.lastSequence > 0 {
+		if chain.indexesInitializedAt != nil {
 			return fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", chain.ID, missing)
 		}
 		awaitingReadback, err := historicalInitializerReadbacks(ctx, tx, chain.Chain)
@@ -360,7 +424,7 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 		_, err = enqueueAuxiliary(ctx, tx, chain.request(KindInitializeIndex), "initialize-index:"+chain.ID, now)
 		return err
 	})
-	return state, false, errors.Join(unjoined, err)
+	return ready && err == nil, errors.Join(unjoined, err)
 }
 
 func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
@@ -380,19 +444,18 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			continue
 		}
 		state, readErr := s.ports.ReadState(ctx, snapshot.Chain)
-		if snapshot.lastSequence == 0 {
-			var initialized bool
-			state, initialized, err = s.prepareChainIndexes(ctx, snapshot, state, readErr, now)
+		if snapshot.needsIndexBootstrap {
+			initialized, err := s.prepareChainIndexes(ctx, snapshot, state, readErr, now)
 			errs = append(errs, err)
 			if !initialized {
 				continue
 			}
-		} else {
-			historyErr := s.checkIndexState(ctx, snapshot.Chain, &state, &readErr)
-			if err := errors.Join(historyErr, establishedIndexError(snapshot.ID, state, readErr)); err != nil {
-				errs = append(errs, err)
-				continue
-			}
+			state, readErr = s.ports.ReadState(ctx, snapshot.Chain)
+		}
+		historyErr := s.checkIndexState(ctx, snapshot.Chain, &state, &readErr)
+		if err := errors.Join(historyErr, establishedIndexError(snapshot.ID, state, readErr)); err != nil {
+			errs = append(errs, err)
+			continue
 		}
 		kind, predecessor := KindFull, ""
 		if entry := bestPredecessor(state); entry != nil {
@@ -408,7 +471,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				return nil
 			}
 			if err != nil || !chain.accepts(snapshot.request(kind)) || chain.coveredVersion >= snapshot.dueVersion ||
-				chain.lastError == sequenceHistoryLost || (chain.lastSequence == 0) != (snapshot.lastSequence == 0) {
+				chain.lastError == sequenceHistoryLost || chain.needsIndexBootstrap {
 				return err
 			}
 			eligible, err := tx.Exec(ctx, `update codegraph_chains c set covered_version = $3
@@ -423,17 +486,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
 				return err
 			}
-			lastIssued := chain.lastSequence
-			if lastIssued == 0 {
-				for i, region := range indexRegions {
-					sequence := bucketSequence(state[i])
-					if err := saveIndexWatermark(ctx, tx, chain.Chain, region, state[i].Index, sequence); err != nil {
-						return fmt.Errorf("save %s bootstrap watermark: %w", region, err)
-					}
-					lastIssued = max(lastIssued, sequence)
-				}
-			}
-			sequence, err := nextRunSequence(lastIssued)
+			sequence, err := nextRunSequence(chain.lastSequence)
 			if err != nil {
 				return err
 			}
@@ -464,11 +517,11 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				return err
 			}
 			_, err = tx.Exec(ctx, `update codegraph_chains
-				set covered_version = $3, last_run_sequence = $4, indexes_initialized_at = coalesce(indexes_initialized_at, $5),
-				    state = case when last_error in ($6, $7) then 'ready' else state end,
-				    last_error = case when last_error in ($6, $7) then '' else last_error end
+				set covered_version = $3, last_run_sequence = $4,
+				    state = case when last_error in ($5, $6) then 'ready' else state end,
+				    last_error = case when last_error in ($5, $6) then '' else last_error end
 				where test = $1 and chain_id = $2`,
-				request.Test, request.ChainID, snapshot.dueVersion, request.RunSequence, now, seedReceiptUnjoined, indexInitializationFailed)
+				request.Test, request.ChainID, snapshot.dueVersion, request.RunSequence, seedReceiptUnjoined, indexInitializationFailed)
 			return err
 		})
 		if err != nil {
@@ -496,7 +549,7 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
 	var mismatch *JobSpecMismatch
 	if errors.As(observeErr, &mismatch) {
-		return s.recordJobMismatch(ctx, attempt, mismatch, listed, now, ownsLease)
+		return s.recordJobMismatch(ctx, attempt, mismatch, listed, errors.Is(observeErr, ErrBuildJobReplaced), now, ownsLease)
 	}
 	exists := !errors.Is(observeErr, ErrJobMissing)
 	if listed && !exists {
@@ -533,6 +586,9 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 				return s.settleReceipt(ctx, attempt, now, ownsLease)
 			}
 			return unconfirmedJob(attempt.request)
+		}
+		if buildKind(attempt.request.Kind) {
+			return s.settleReceipt(ctx, attempt, now, ownsLease)
 		}
 		return s.settle(ctx, attempt, nil, "no result", now, ownsLease)
 	}
@@ -740,7 +796,7 @@ func submissionAllowed(ctx context.Context, db queries, request JobRequest) (boo
 		join codegraph_engines e on (e.test, e.hash) = (c.test, c.engine_hash)
 		where c.test = $1 and c.chain_id = $2 and s.default_branch = $3 and e.version = $4 and s.repo = $5
 		and s.repository_id = $6 and e.hash = $7 and s.enabled and not s.authorization_only and e.state in ('preparing','active')
-		and (not $8 or (c.indexes_initialized_at is null and c.last_run_sequence = 0))
+		and (not $8 or (c.indexes_initialized_at is null and not `+hasIssuedBuild+`))
 		and (not $9 or c.last_error <> $10))`,
 		request.Test, request.ChainID, request.Source.DefaultBranch, request.Engine.Version, request.Source.Repo,
 		request.Source.RepositoryID, request.Engine.Hash, request.Kind == KindInitializeIndex, buildKind(request.Kind), sequenceHistoryLost).Scan(&allowed)
@@ -787,7 +843,7 @@ func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, probe Jo
 func (s *Scheduler) submissionError(ctx context.Context, attempt attemptRow, err error, now time.Time, ownsLease func() error) error {
 	var mismatch *JobSpecMismatch
 	if errors.As(err, &mismatch) {
-		return s.recordJobMismatch(ctx, attempt, mismatch, true, now, ownsLease)
+		return s.recordJobMismatch(ctx, attempt, mismatch, true, errors.Is(err, ErrBuildJobReplaced), now, ownsLease)
 	}
 	if errors.Is(err, ErrJobRefused) && !terminalMaintenanceKind(attempt.request.Kind) {
 		return errors.Join(err, s.settle(ctx, attempt, &Result{Reason: err.Error()}, "refused", now, ownsLease))
@@ -913,12 +969,12 @@ func (s *Scheduler) recordJobObservation(ctx context.Context, request JobRequest
 	return marked && err == nil, err
 }
 
-func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, mismatch *JobSpecMismatch, listed bool, now time.Time, ownsLease func() error) error {
+func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, mismatch *JobSpecMismatch, listed, replacement bool, now time.Time, ownsLease func() error) error {
 	request := attempt.request
 	if terminalMaintenanceKind(request.Kind) && len(request.JobManifest) == 0 {
 		return errors.Join(mismatch, unconfirmedJob(request))
 	}
-	if err := verifyJobUID(request, mismatch.UID); err != nil {
+	if err := verifyJobUID(request, mismatch.UID); err != nil && !replacement {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
 	manifest, err := s.jobManifest(request)
@@ -927,6 +983,10 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 	}
 	if err := ownsLease(); err != nil {
 		return errors.Join(mismatch, err)
+	}
+	jobUID := request.JobUID
+	if jobUID == "" {
+		jobUID = mismatch.UID
 	}
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		recorded := *mismatch
@@ -937,8 +997,8 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 			                                  '{JobUID}', to_jsonb($4::text)), '{JobMismatch}', $3::jsonb)
 			from codegraph_runs r
 			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
-			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $4) and not (a.request ? 'JobMismatch')
-			returning a.request`, request.Name, manifest, recorded, recorded.UID).Scan(&request)
+			  and coalesce(a.request->>'JobUID', '') = $5 and not (a.request ? 'JobMismatch')
+			returning a.request`, request.Name, manifest, recorded, jobUID, request.JobUID).Scan(&request)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mismatch
@@ -956,10 +1016,13 @@ func (s *Scheduler) resolveJobMismatch(ctx context.Context, attempt attemptRow, 
 	if !s.cancelBundleStage(request.Name) {
 		return nil
 	}
+	result := &Result{Reason: mismatch.Error()}
+	if buildKind(request.Kind) && request.JobUID != "" && mismatch.UID != "" && request.JobUID != mismatch.UID {
+		return s.settle(ctx, attempt, result, jobSpecMismatchOutcome, now, ownsLease)
+	}
 	if err := verifyJobUID(request, mismatch.UID); err != nil {
 		return err
 	}
-	result := &Result{Reason: mismatch.Error()}
 	if terminalMaintenanceKind(request.Kind) {
 		if request.JobUID == "" || len(request.JobManifest) == 0 {
 			return unconfirmedJob(request)

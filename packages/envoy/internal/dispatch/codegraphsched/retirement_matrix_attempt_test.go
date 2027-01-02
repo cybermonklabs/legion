@@ -540,10 +540,12 @@ func (p *retirementAttemptPorts) ReadState(ctx context.Context, chain Chain) ([2
 			p.cell.t.Fatalf("strict readback preceded the exact terminal stamp or saved result: %+v", persisted)
 		}
 	}
-	return [2]BucketState{
-		{Readable: true, Empty: true},
-		{Readable: p.inventoryErr == nil, Empty: true, IndexMissing: p.missingCentral},
-	}, p.inventoryErr
+	west := BucketState{Readable: true, Empty: true, Index: &IndexObservation{Bucket: "fixture-us-west1"}}
+	central := BucketState{Readable: p.inventoryErr == nil, Empty: true, IndexMissing: p.missingCentral}
+	if central.Readable && !central.IndexMissing {
+		central.Index = &IndexObservation{Bucket: "fixture-us-central1"}
+	}
+	return [2]BucketState{west, central}, p.inventoryErr
 }
 
 func (c *retirementAttemptCell) reconcileOpen(event string) {
@@ -731,6 +733,7 @@ func (c *retirementAttemptCell) reconcileOpen(event string) {
 			}
 			switch event {
 			case "complete-strict-receipts":
+				readbacks = 1
 				want.terminal = true
 				c.expectDone(&want, attemptMatrixStrictReceipt())
 				initialized = true
@@ -1030,6 +1033,7 @@ func (c *retirementAttemptCell) observeBeforeStamp(event string) {
 		db.beforeWrite = func() { p.managerErr = ErrJobRefused }
 	case "complete-strict-receipts":
 		p.receipt, p.receiptErr = attemptMatrixStrictReceipt(), nil
+		readbacks = 1
 		c.expectDone(&want, attemptMatrixStrictReceipt())
 		wantInitialized, cause = true, nil
 	case "provisional-receipts":

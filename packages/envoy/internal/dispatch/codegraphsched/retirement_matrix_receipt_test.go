@@ -222,7 +222,13 @@ func (m *retirementMatrixReceiptFixture) step() error {
 func (m *retirementMatrixReceiptFixture) setInventory(repo string, west, central BucketState) {
 	source := m.job.Source
 	source.Repo = repo
-	m.ports.inventory[retirementMatrixStorage(m.job.ChainID, source, m.job.Engine)] = [2]BucketState{west, central}
+	state := [2]BucketState{west, central}
+	for i, bucket := range state {
+		if bucket.Readable && !bucket.IndexMissing {
+			state[i].Index = &IndexObservation{Bucket: "fixture-" + regions[i]}
+		}
+	}
+	m.ports.inventory[retirementMatrixStorage(m.job.ChainID, source, m.job.Engine)] = state
 }
 
 func retirementMatrixHealthyIndex() BucketState {
@@ -533,8 +539,8 @@ func TestRetirementLifecycleExpiry(t *testing.T) {
 					case disabled:
 						retireRepo = testRepo
 					case strict:
+						reads = []string{testRepo}
 						if row.seed.terminal {
-							reads = []string{testRepo}
 							result = retirementMatrixReadbackResult(t, m.saved)
 							if retired {
 								retireRepo = testRepo
@@ -807,6 +813,8 @@ func (m *retirementMatrixReceiptFixture) checkOpenReceipt(event retirementMatrix
 		if transition != retirementReceiptStalePending {
 			errorText = readbackError
 		}
+	} else if transition == retirementReceiptSuccess {
+		reads = []string{testRepo}
 	}
 	retirementMatrixCheckError(m.t, err, errorText)
 	m.checkPortReads(seed.mismatch, adopts, scans, reads...)

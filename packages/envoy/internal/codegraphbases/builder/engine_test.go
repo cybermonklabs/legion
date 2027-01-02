@@ -333,6 +333,11 @@ func engineFixtureInputs(t *testing.T, archive []byte, published string) EngineI
 
 func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
 	t.Helper()
+	return writeReleaseFixtureWithRuntime(t, maliciousName, fixtureEngine)
+}
+
+func writeReleaseFixtureWithRuntime(t *testing.T, maliciousName, runtime string) []byte {
+	t.Helper()
 	var compressed bytes.Buffer
 	zip := gzip.NewWriter(&compressed)
 	archive := tar.NewWriter(zip)
@@ -341,7 +346,7 @@ func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
 		mode       int64
 	}{
 		{"codegraph-linux-x64/bin/codegraph", "#!/bin/sh\nbase=$(cd \"$(dirname \"$0\")/..\" && pwd)\nexec \"$base/node\" \"$base\" \"$@\"\n", 0755},
-		{"codegraph-linux-x64/node", fixtureEngine, 0755},
+		{"codegraph-linux-x64/node", runtime, 0755},
 		{"codegraph-linux-x64/lib/fixture-data", "used by the fixture runtime", 0644},
 	}
 	if maliciousName != "" {

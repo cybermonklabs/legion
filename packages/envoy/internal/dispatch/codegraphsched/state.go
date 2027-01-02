@@ -18,6 +18,7 @@ type chainState struct {
 	coveredVersion       int64
 	lastSequence         int64
 	indexesInitializedAt *time.Time
+	needsIndexBootstrap  bool
 	lastError            string
 	nextGC               time.Time
 	retiredAt            *time.Time
@@ -25,10 +26,20 @@ type chainState struct {
 	gcStopped            bool
 }
 
+// A seed floor can be positive before the first issued build.
+const hasIssuedBuild = `exists (
+	select 1 from codegraph_runs issued where issued.test = c.test
+	and issued.chain_id = c.chain_id and issued.run_sequence > 0
+)`
+
 const selectChains = `
 	select c.chain_id::text, s.repo, s.repository_id, s.default_branch, s.test, s.enabled, s.authorization_only,
 	       e.hash, e.release, e.archive_sha256, e.engine_json, e.settings, e.state, e.version, e.activated_at, e.retire_at,
 	       c.due_version, c.covered_version, c.last_run_sequence, c.indexes_initialized_at, c.last_error, c.next_gc_at,
+	       case when c.last_run_sequence > 0 and ` + hasIssuedBuild + ` then false else (
+	           select count(distinct w.region) < 2 from codegraph_index_watermarks w
+	           where w.test = c.test and w.chain_id = c.chain_id and w.repo = s.repo
+	       ) end,
 	       c.retired_at, coalesce(c.retirement_run_id::text, ''), c.gc_stopped
 	from codegraph_chains c join codegraph_sources s using (test, repository_id)
 	join codegraph_engines e on (e.test, e.hash) = (c.test, c.engine_hash) `
@@ -41,6 +52,7 @@ func readChain(row pgx.Row) (chainState, error) {
 		&chain.Engine.Hash, &chain.Engine.Release, &chain.Engine.ArchiveSHA256, &raw, &chain.Engine.Settings,
 		&chain.Engine.State, &chain.Engine.Version, &chain.Engine.ActivatedAt, &chain.Engine.RetireAt,
 		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.indexesInitializedAt, &chain.lastError, &chain.nextGC,
+		&chain.needsIndexBootstrap,
 		&chain.retiredAt, &chain.retirementRunID, &chain.gcStopped)
 	chain.Engine.Test = chain.Source.Test
 	chain.Engine.JSON = json.RawMessage(raw)

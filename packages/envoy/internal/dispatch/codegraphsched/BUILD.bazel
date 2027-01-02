@@ -4,10 +4,12 @@ go_test(
     name = "codegraphsched_test",
     srcs = [
         "admin_test.go",
+        "bootstrap_race_test.go",
         "disk_profile_test.go",
         "expiry_restart_test.go",
         "holds_test.go",
         "index_history_test.go",
+        "legacy_retired_history_test.go",
         "maintenance_test.go",
         "probe_test.go",
         "receipt_reconcile_test.go",
