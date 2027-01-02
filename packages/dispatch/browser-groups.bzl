@@ -101,7 +101,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 39,
         "specs": [
             "e2e/agent-name.e2e.ts",
             "e2e/architecture.e2e.ts",
@@ -348,17 +348,17 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 44,
         "specs": [
             "e2e/ask-concurrent-edit.e2e.ts",
             "e2e/textarea-list-controls.e2e.ts",
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 152,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
-            "e2e/panel-first-opening.e2e.ts",
+            "e2e/dialog-first-opening.e2e.ts",
         ],
     },
     {
@@ -392,13 +392,14 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 178,
         "specs": [
             "e2e/board-roots.e2e.ts",
             "e2e/capture-editor-frames.e2e.ts",
             "e2e/check-state-line.e2e.ts",
             "e2e/comment-edit-changed.e2e.ts",
             "e2e/conversation-page-boundary.e2e.ts",
+            "e2e/panel-first-opening.e2e.ts",
             "e2e/spec-suggestion-decoration.e2e.ts",
         ],
     },
@@ -661,8 +662,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 72,
         "specs": [
+            "e2e/list-order.e2e.ts",
             "e2e/list-tab.e2e.ts",
             "e2e/reading-documents.e2e.ts",
         ],

@@ -131,7 +131,7 @@ def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
     if project:
         query["project"] = project
-    return "/api/v1/search/results?" + urllib.parse.urlencode(query)
+    return "/api/v2/search-results?" + urllib.parse.urlencode(query)
 
 
 def where_items(where):
@@ -140,6 +140,13 @@ def where_items(where):
     if not match:
         return []
     return [("issue", match.group(1), match.group(2))]
+
+
+def frozen_answer(answer, project):
+    """A search's answer in the form that LoadGoingFrozenSearch reads: its hits are `results`, and its
+    filters name the one project that was asked."""
+    kept = {name: value for name, value in answer.items() if name not in ("items", "filters")}
+    return {**kept, "results": answer["items"], "filters": {"project": project} if project else {}}
 
 
 def read_corpus(args):
@@ -169,8 +176,8 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": answer})
-                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("results", [])]
+                reads.append({"read_at": read_at, "answer": frozen_answer(answer, question["project"])})
+                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
                 if item[2]:
@@ -224,7 +231,7 @@ def meaning_control(reader, args):
         answer, error = reader.get(search_path(args.meaning_query, args.meaning_project, keywords_only))
         if answer is None:
             return {"passed": False, "why": "its search failed: %s" % error}
-        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("results", [])]
+        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("items", [])]
     control = {"query": args.meaning_query, "project": args.meaning_project, "hit": args.meaning_hit,
                "read_at": now(), "found_with_meaning": found[False], "found_by_keywords": found[True]}
     control["passed"] = found[False] and not found[True]

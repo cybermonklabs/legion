@@ -123,6 +123,10 @@ const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
 
 const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
 
+const arrival = /* @__PURE__ */ lazySchema("arrival", () =>
+  z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+);
+
 const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
   writeObject({
     id: commentFields.id,
@@ -298,6 +302,10 @@ const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
     expected_first_at: z.string().nullable().optional(),
     expected_set_at: z.string().nullable().optional(),
     expected_set_by: InboundActorSchema.nullable().optional(),
+    status: z.string().nullable().optional(),
+    status_note: z.string().nullable().optional(),
+    status_set_at: z.string().nullable().optional(),
+    status_set_by: InboundActorSchema.nullable().optional(),
   })
 );
 
@@ -464,6 +472,10 @@ export const WRITE_ROWS = {
     writeObject({ session_id: z.string(), since: z.string() })
   ),
   unfollowAsk: emptied,
+  followCommentThread: /* @__PURE__ */ lazySchema("WRITE_ROWS.followCommentThread", () =>
+    writeObject({ session_id: z.string(), how: z.string() })
+  ),
+  unfollowCommentThread: emptied,
   deleteArtifact: emptied,
   writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
     writeObject({ id: z.string() })
@@ -487,6 +499,7 @@ export const WRITE_ROWS = {
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
+  deleteComment: commentOwner,
   message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
     writeObject({ id: messageFields.id, advice })
   ),
@@ -499,11 +512,7 @@ export const WRITE_ROWS = {
   agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
     writeObject({
       id: messageFields.id,
-      deliveries: z
-        .array(
-          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
-        )
-        .nullish(),
+      deliveries: z.array(arrival).nullish(),
     })
   ),
   agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
@@ -511,7 +520,7 @@ export const WRITE_ROWS = {
       id: commentFields.id,
       deliveries: z
         .array(
-          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+          z.union([arrival, z.looseObject({ target: z.string(), attempts: z.array(arrival) })])
         )
         .nullish(),
     })
@@ -604,6 +613,14 @@ export const WRITE_ROWS = {
       nodes: z.array(
         z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
       ),
+    })
+  ),
+  checkInReport: /* @__PURE__ */ lazySchema("WRITE_ROWS.checkInReport", () =>
+    writeObject({
+      id: commentFields.id,
+      issue_key: commentFields.issue_key,
+      body: z.string(),
+      advice: z.looseObject({ check_in_report: z.array(z.string()).nullish() }).nullish(),
     })
   ),
   recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>

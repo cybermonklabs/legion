@@ -2,11 +2,13 @@ package conflicts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchsettings"
@@ -68,11 +70,67 @@ func (e *StaleStackError) Error() string {
 	return fmt.Sprintf("%s pull request #%d does not contain its lower layer's head", StackNotUpToDatePrefix, e.Number)
 }
 
-const staleStackCode = "stale_stack"
+const (
+	staleStackCode           = "stale_stack"
+	workflowsRefusedCode     = "workflows_refused"
+	workflowsDetailJSONBytes = 256
+)
+
+var workflowsRefusals = []string{
+	"Unable to determine if workflow can be created or updated due to timeout",
+	"refusing to allow a GitHub App to create or update workflow",
+}
+
+// WorkflowsRefusedError is a staging push that GitHub refused for the workflows permission: the
+// App's token may not create or update a file under .github/workflows, or GitHub could not tell
+// in time whether it may. Detail is GitHub's line that says so.
+type WorkflowsRefusedError struct {
+	Ref, Detail string
+}
+
+func (e *WorkflowsRefusedError) Error() string {
+	return fmt.Sprintf("GitHub refused the push of staging ref %s for the workflows permission: %s", e.Ref, e.Detail)
+}
 
 type stagingRefusal struct {
 	Code   string `json:"code"`
 	Number int    `json:"number"`
+	Ref    string `json:"ref,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func workflowsRefusal(err error) (string, bool) {
+	failed, ok := errors.AsType[*GitError](err)
+	if !ok {
+		return "", false
+	}
+	for line := range strings.Lines(failed.Message) {
+		text := strings.TrimSpace(line)
+		if reason, rejected := strings.CutPrefix(text, "! [remote rejected] "); rejected {
+			_, text, _ = strings.Cut(reason, " (")
+			text = strings.TrimSuffix(text, ")")
+		}
+		text = strings.TrimSpace(strings.TrimPrefix(text, "remote:"))
+		text = strings.TrimSpace(strings.TrimPrefix(text, "-"))
+		for _, refusal := range workflowsRefusals {
+			if strings.HasPrefix(text, refusal) {
+				return clipJSON(text, workflowsDetailJSONBytes), true
+			}
+		}
+	}
+	return "", false
+}
+
+func clipJSON(text string, limit int) string {
+	text = clip(text, limit)
+	for text != "" {
+		if encoded, err := json.Marshal(text); err != nil || len(encoded) <= limit {
+			return text
+		}
+		_, size := utf8.DecodeLastRuneInString(text)
+		text = text[:len(text)-size]
+	}
+	return text
 }
 
 var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
@@ -148,15 +206,23 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		var stale *StaleStackError
 		if errors.As(err, &stale) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
+			refuseStaging(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
+			return
+		}
+		if refused, ok := errors.AsType[*WorkflowsRefusedError](err); ok {
+			refuseStaging(w, stagingRefusal{Code: workflowsRefusedCode, Ref: refused.Ref, Detail: refused.Detail})
 			return
 		}
 		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, answer)
+}
+
+func refuseStaging(w http.ResponseWriter, refusal stagingRefusal) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	respond(w, refusal)
 }
 
 func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
@@ -218,10 +284,13 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
+		if _, err := g.executeWhole(ctx, nil, nil, true, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
-				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
+				if detail, refused := workflowsRefusal(err); refused {
+					return StageAnswer{}, &WorkflowsRefusedError{Ref: req.Ref, Detail: detail}
+				}
+				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, clipGitError(err))
 			}
 		}
 		answer.Pushed = true

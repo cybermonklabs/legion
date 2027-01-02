@@ -34,6 +34,7 @@ import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  isExpiredMute,
   NothingSentError,
   notConfirmedRowAnswer,
   notConfirmedRowNote,
@@ -49,7 +50,7 @@ import { EVERY_WRITE } from "./write-groups";
 import { indicatorRow, refusalNote, retryWords, writeDraft } from "./write-kind";
 import type { Write } from "./write-rows";
 import type { Writes } from "./write-store";
-import { DISCARD_LABEL, notSentRowText } from "./write-words";
+import { DISCARD_LABEL, EXPIRED_MUTE_NOTE, notSentRowText } from "./write-words";
 
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
@@ -236,6 +237,8 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
   const own = indicatorRow(row);
   const draft = own?.draft ?? writeDraft(row);
   const retryLabel = own === undefined ? "Retry" : own.retryLabel;
+  const request = writes.requestOf(row.id);
+  const expiredMute = row.status === "refused" && isExpiredMute(request, row.refusal);
   return (
     <li
       className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
@@ -244,12 +247,15 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
       {row.status === "refused" ? (
         <>
           <span aria-live="polite" className={`min-w-0 flex-1 ${dangerText}`}>
-            {own?.line ?? refusedLine(row, row.refusal, writes.requestOf(row.id))}
+            {expiredMute
+              ? EXPIRED_MUTE_NOTE
+              : (own?.line ?? refusedLine(row, row.refusal, request))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {retryLabel !== undefined &&
           retryCanHelp(row.refusal) &&
-          !acceptsSuggestion(writes.requestOf(row.id)) ? (
+          !expiredMute &&
+          !acceptsSuggestion(request) ? (
             <Button
               onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"

@@ -196,26 +196,27 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 	if err != nil {
 		t.Fatalf("encode the anchor of %s: %v", kind.name, err)
 	}
-	insert := `insert into comments (id, issue_key, author, body, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'About this.', $2)`
+	insert := `insert into comments (id, issue_key, artifact_id, author, body, anchor)
+		values ($1, $3, $4, '{"kind":"user","id":"alice"}', 'About this.', $2)`
 	closing := `update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`
 	if kind.table == "asks" {
-		insert = `insert into asks (id, issue_key, author, question, anchor)
-			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored ask', $2)`
+		insert = `insert into asks (id, issue_key, artifact_id, author, question, anchor)
+			values ($1, $3, $4, '{"kind":"user","id":"alice"}', 'Anchored ask', $2)`
 		closing = `update asks set state = 'answered',
 			answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1`
 	}
+	issueKey, owningDocument := ownerOfDocument(t, d.service, d.artifactID)
 	tx, err := d.service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the insert of %s: %v", kind.name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, insert, id, encoded); err != nil {
+	if _, err := tx.Exec(ctx, insert, id, encoded, issueKey, owningDocument); err != nil {
 		t.Fatalf("insert %s: %v", kind.name, err)
 	}
 	if kind.table == "asks" {
 		if _, err := d.service.events.Append(ctx, tx, model.Event{
-			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: issueKey, ArtifactID: owningDocument, Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append the opening of %s: %v", kind.name, err)

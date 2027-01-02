@@ -70,7 +70,7 @@ func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block range", "A ledger moves.\n\n📒 ledger stays.")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) != 2 || blocks[1].ID == "" {
 		t.Fatalf("expected two named blocks, got %+v", blocks)
 	}

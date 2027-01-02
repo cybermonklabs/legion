@@ -1,6 +1,5 @@
+import type { Anchor, Comment } from "@legion/contracts";
 import { useCallback, useSyncExternalStore } from "react";
-
-import type { Anchor, Comment } from "../../api/types";
 
 export interface MarkedSentence {
   readonly kind: "replace" | "delete" | "insert";

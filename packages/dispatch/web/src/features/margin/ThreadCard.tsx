@@ -1,5 +1,5 @@
 import type { Actor } from "@legion/contracts";
-import { Button, TextButton } from "@legion/design/ui";
+import { Button, ChipText, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -7,8 +7,8 @@ import { api } from "../../api/client";
 import { focusOwnStop, ownStopOf, useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { PagePalette } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -817,7 +817,9 @@ export function ThreadCard({
       >
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <Pill>Suggestion</Pill>
+            <PagePalette>
+              <ChipText label="Suggestion" tone="label" />
+            </PagePalette>
             {offered.includes("reject") ? (
               <span className="flex items-center gap-2" ref={decisions}>
                 {offered.includes("accept") ? (
