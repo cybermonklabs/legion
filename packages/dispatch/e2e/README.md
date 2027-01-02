@@ -101,6 +101,7 @@ Its database lacks versions that this tree requires, so the last release that ho
 Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected case is skipped (`DISPATCH_E2E_REQUIRE_ALL_CASES`).
 `returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
 Only `cross-build-driver.ts` starts a stack that allows this reset; a stack from the ordinary launcher refuses it, also when `DISPATCH_E2E_TERMINAL_CASE=1` is set by hand.
+Playwright tells `cross-build-driver.ts` its exit code in its `exit` event, and the driver ends a process that has not closed 2 s later and keeps that code: `process.exit` of Node 24 can wait forever for V8's worker threads ([nodejs/node#64274](https://github.com/nodejs/node/issues/64274)).
 A stack that does not stop cleanly fails its run: each stop still runs, and each failure is reported.
 When the stop of a Postgres that `pg_ctl` started fails, its data directory stays on disk, because the reaper's `pg_ctl -D <pgdata> -m immediate -w stop` reads it to stop that server after the run ends; the rest of what the stop's clear removes still goes.
 The reaper's plan on disk never removes more than the stop's clear removes in the mode the run ends in, also when the run is killed before its clear or a write of the plan fails.
