@@ -69,7 +69,7 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 // computation. It answers each grant to a limited token that the token's gate cannot enforce, and each
 // policy field that a module's defaults state and may not.
 func StampRoutes(routes []core.Route) []string {
-	stamped := composedRoutes(routes, nil)
+	stamped := composedRoutes(routes)
 	faults := slices.Concat(operationDefaultRefusals(routes), stampRoutes(stamped))
 	for index := range routes {
 		routes[index].Route = stamped[index]
@@ -77,10 +77,7 @@ func StampRoutes(routes []core.Route) []string {
 	return faults
 }
 
-func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRoute {
-	if composed == nil {
-		return table
-	}
+func composedRoutes(composed []core.Route) []core.ApiRoute {
 	routes := make([]core.ApiRoute, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route
@@ -111,7 +108,7 @@ func composedRows(composed []core.Route, table []core.ApiRoute) (rows []core.Api
 // /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the docs site's API
 // reference is generated from that output.
 func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
-	composed := composedRoutes(routes, nil)
+	composed := composedRoutes(routes)
 	switch core.ApiVersion(version) {
 	case core.ApiV1:
 		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
