@@ -3291,11 +3291,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Together with each such reading it starts a comparison, again each second until one has succeeded, and then each minute: it waits for a second at most until it has read as far as the newest list, and compares the sessions whose lists the leader names with the sessions whose lists it got.
   Where a comparison fails, the leader names the newest list and does not return it, or the reader is behind that list at two comparisons in a row, one WARN says why, and the next one comes only after a comparison has succeeded.
   While it cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN in each reading does.
-  The same holds for a list that the leader named as the newest and that the reader passed over, whatever became of the question that asked for it.
-  Once the leader returns the newest list again after it did not, the index reads all lists anew, because its reader can have passed over the earlier one.
+  The same holds for each list that the leader named as the newest and that the reader passed over, whatever became of the question that asked.
+  Once the leader returns the newest list again after it did not, the index reads all lists anew, because its reader can have passed over one; only a comparison or a question that names sessions finds that out.
   So whether a session follows a topic it answers with a yes too many rather than with one too few.
-  Two lists escape this, where the reader was never given a list and another session's list follows before a question or a comparison asks for the newest.
-  The one is a list of a session that the index holds an earlier list of, until the next reading of all lists; the other is the first list of a session, until the next comparison, a minute at most.
+  Two lists escape this, where the reader was never given a list and another session's list follows before anything asks for the newest: a list of a session that the index holds an earlier list of, until the next reading of all lists, and the first list of a session, until the next comparison that succeeds, about a minute.
   A yes it says at once, and it can rest on a list that has changed since.
   What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
   Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced.

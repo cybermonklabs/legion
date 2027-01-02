@@ -42,7 +42,7 @@ var ErrListsBehind = errors.New("the session lists in the log are not all read y
 // a follower too many. While it cannot show that it has read each session's newest list, each topic counts as
 // followed. Two lists escape it, where its reader is not given a list and another session's list follows before a
 // question or a comparison asks for the newest: one of a session that it holds an earlier list of, until the next
-// reading of all lists, and the first list of a session, until the next comparison, a minute at most.
+// reading of all lists, and the first list of a session, until the next comparison that succeeds, about a minute.
 type ListFollowers struct {
 	client *bus.Client
 	clock  clock.Clock
@@ -69,7 +69,7 @@ type listReading struct {
 	end          context.CancelCauseFunc
 	compared     bool
 	unreadNewest bool
-	owed         map[string]uint64
+	owed         map[uint64]string
 	reached      uint64
 	seen         uint64
 }
@@ -208,7 +208,7 @@ func (f *ListFollowers) read(ctx context.Context) (begun bool, err error) {
 		return false, fmt.Errorf("pull the session lists: %w", err)
 	}
 	defer messages.Stop()
-	reading := &listReading{log: log, end: end, owed: map[string]uint64{}}
+	reading := &listReading{log: log, end: end, owed: map[uint64]string{}}
 	f.change(func() { f.reading = reading })
 	go f.watch(ctx, reading)
 	for due := uint64(1); ; due++ {
@@ -255,7 +255,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 			}
 		}
 	}
-	f.learn(reading, func() {
+	f.learn(func() {
 		f.forget(session)
 		if err != nil {
 			f.unread[session] = struct{}{}
@@ -265,27 +265,27 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 		}
 		f.lists[session] = kept
 		reading.reached = place
-		if reading.owed[session] <= place {
-			delete(reading.owed, session)
-		}
 	})
 }
 
-func (f *ListFollowers) learn(reading *listReading, update func()) {
+func (f *ListFollowers) learn(update func()) {
 	passed := map[string]uint64{}
 	f.change(func() {
 		update()
-		if f.reading != reading {
+		if f.reading == nil {
 			return
 		}
-		for session, place := range reading.owed {
-			if place > reading.reached {
+		for place, session := range f.reading.owed {
+			if place > f.reading.reached {
 				continue
 			}
-			delete(reading.owed, session)
+			delete(f.reading.owed, place)
+			if held := f.lists[session]; held.reading == f.reading && held.place >= place {
+				continue
+			}
 			f.forget(session)
 			f.unread[session] = struct{}{}
-			f.lists[session] = keptList{place: place, reading: reading}
+			f.lists[session] = keptList{place: place, reading: f.reading}
 			passed[session] = place
 		}
 	})
@@ -363,12 +363,15 @@ func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (newest
 		return newestList{}, fmt.Errorf("%w: ask for the newest one: %w", ErrListsBehind, err)
 	}
 	var returnsAgain bool
-	f.learn(reading, func() {
+	f.learn(func() {
 		returnsAgain = reading.unreadNewest && !unread
-		reading.unreadNewest = reading.unreadNewest || unread
-		session := strings.TrimPrefix(newest.Subject, native.SessionListPrefix)
-		if list := f.lists[session]; newest.Seq > 0 && (list.reading != reading || list.place < newest.Seq) {
-			reading.owed[session] = max(reading.owed[session], newest.Seq)
+		noted := reading
+		if f.reading != nil && f.reading.log == reading.log {
+			noted = f.reading
+		}
+		noted.unreadNewest = noted.unreadNewest || unread
+		if newest.Seq > 0 {
+			noted.owed[newest.Seq] = strings.TrimPrefix(newest.Subject, native.SessionListPrefix)
 		}
 	})
 	log, state, err := f.readLog(ctx)
