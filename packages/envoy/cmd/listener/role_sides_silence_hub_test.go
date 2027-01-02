@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -460,6 +462,7 @@ func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) 
 	first := testnats.StartUnansweredRelayOn(t, hub, "$JS.API.STREAM.INFO.KV_"+groupStores[0])
 	second := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.INFO.KV_"+groupStores[1])
 	admin := testnats.Connect(t, hub)
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true})
 	testnats.RespondOn(t, admin, "test.no-meta-leader", noMetaLeader)
 	testnats.RespondOn(t, admin, "test.no-such-stream", `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
 	client, err := bus.Connect([]string{second.URL()})
