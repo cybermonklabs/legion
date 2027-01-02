@@ -264,6 +264,22 @@ func (e *taskEnds) boundOpen(c supervise.Claim) bool {
 	return e.boundWhere(c, func(taskEnd) bool { return true })
 }
 
+func (e *taskEnds) importedAttemptOpen(c supervise.Claim, attempt string) bool {
+	if e == nil {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	read, known := e.issues[c.Issue]
+	if !known {
+		return true
+	}
+	return slices.ContainsFunc(read, func(end taskEnd) bool {
+		return end.launch.Attempt == attempt && end.launch.Launch == c.Generation && end.claim == c.Token &&
+			end.generation == c.Generation && end.session == c.Session && !end.ended
+	})
+}
+
 func (e *taskEnds) boundWaiting(c supervise.Claim) bool {
 	return e.boundWhere(c, func(end taskEnd) bool { return end.waiting })
 }

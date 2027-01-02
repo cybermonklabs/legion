@@ -163,7 +163,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string,
 	if waits == 0 {
 		return nil
 	}
-	text := fmt.Sprintf("Update round %s for %s was withdrawn because the cluster has no room. Your pod stays. Continue your work.", round, issue)
+	text := fmt.Sprintf("Update round %s for %s was withdrawn because the cluster has no room. Your pod stays. Continue your work.", wire, issue)
 	writer := ProjectRecords(s.plan.project)
 	noticeKey := issue
 	if !claim.KeyOfProject(s.plan.project, issue) {
@@ -189,7 +189,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string,
 		return fmt.Errorf("%w: record the update round's withdrawal for cluster room: %w", errReplacementNotDue, err)
 	}
 	s.log.Info("supervise: update round withdrawn because "+podUpdateRoomReason,
-		"issue", issue, "pod", pod, "round", round, "since", room.Since,
+		"issue", issue, "pod", pod, "round", wire, "since", room.Since,
 		"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "waits", waits)
 	s.endPodUpdates(issue, wire)
 	return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)

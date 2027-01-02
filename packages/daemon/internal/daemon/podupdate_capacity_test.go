@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -760,7 +761,9 @@ func TestABlockedFirstRoundRetiresItsPacketNameBeforeAnyCapacityHold(t *testing.
 	rig.settleAll()
 	rig.wantNoRound("after the disk block ended the first round")
 	rig.clock.advance(time.Second)
-	route.answered(podUpdateIssue, requestedRound)
+	reopened := requestedRound
+	reopened.Round += "/2"
+	route.answered(podUpdateIssue, reopened)
 	next := wantUnaskedRound(t, rig, worker)
 	room, err := rig.st.ReadPodUpdateRoom(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, rig.clock.Now())
 	if err != nil || !room.Since.IsZero() {
@@ -776,6 +779,11 @@ func TestABlockedFirstRoundRetiresItsPacketNameBeforeAnyCapacityHold(t *testing.
 	room, err = rig.st.ReadPodUpdateRoom(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, rig.clock.Now())
 	if err != nil || !room.Since.Equal(rig.clock.Now()) {
 		t.Fatalf("the first actual capacity wait did not start its own hold at %v: %+v, %v", rig.clock.Now(), room, err)
+	}
+	if !slices.ContainsFunc(rig.drain().publishes(), func(sent outboxPublish) bool {
+		return strings.Contains(sent.message, "Update round "+next.UpdateWireRound()+" for "+podUpdateIssue+" was withdrawn")
+	}) {
+		t.Error("the capacity notice did not name the reopened round")
 	}
 }
 
@@ -801,7 +809,9 @@ func TestAnEarlierBootReadingCannotEraseAReopenedControllerRequest(t *testing.T)
 
 	waiting.Store(0)
 	rig.clock.advance(time.Second)
-	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+	reopened := requestedRound
+	reopened.Round += "/2"
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, reopened)
 	next := wantUnaskedRound(t, rig, worker)
 	if next.UpdateWireRound() != podUpdateRound+"/2" {
 		t.Fatalf("the reopened controller round's packet name is %q, want /2", next.UpdateWireRound())
@@ -895,8 +905,9 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 				t.Fatalf("controller request of %s at its deadline: %+v, %v; want a fresh round", issue, answer, err)
 			}
 			c, _, err := rig.sup.store.ReadClaim(rig.ctx, rig.token(issue, role))
-			if err != nil || c.UpdateRound == "" || c.UpdateRound != answer.Round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(at) {
-				t.Fatalf("%s records round %q opened at %v (%v); want requested round %q at %v", issue, c.UpdateRound, c.UpdateOpenedAt, err, answer.Round, at)
+			if err != nil || c.UpdateRound == "" || c.UpdateWireRound() != answer.Round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(at) {
+				t.Fatalf("%s records wire round %q (stored as %q) opened at %v (%v); want requested round %q at %v",
+					issue, c.UpdateWireRound(), c.UpdateRound, c.UpdateOpenedAt, err, answer.Round, at)
 			}
 			return c
 		}

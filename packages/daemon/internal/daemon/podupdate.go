@@ -480,7 +480,7 @@ func (s *supervision) readRoundHolds(ctx context.Context, group []supervise.Clai
 		if unfinishedTask(c, clock.runs, clock.tasks) {
 			holds.tasks = append(holds.tasks, name)
 		} else if !clock.runs.ordered(c.Token, c.Generation) {
-			legacy, err := s.legacyTaskHoldsPod(ctx, c)
+			legacy, err := s.legacyTaskHoldsPod(ctx, c, clock.tasks)
 			switch {
 			case err != nil:
 				s.log.Warn("supervise: the update round keeps its pod until its legacy task can be read",
@@ -536,9 +536,8 @@ func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
 }
 
-func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Session == "" || c.ProcessGone || !runsInItsPod(c) || s.supervisor.store == nil ||
-		c.ServingGeneration == 0 || c.Pending != nil && c.Pending.TaskLaunch != nil {
+func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim, ends *taskEnds) (bool, error) {
+	if c.Session == "" || c.ProcessGone || !runsInItsPod(c) || s.supervisor.store == nil || c.ServingGeneration == 0 {
 		return false, nil
 	}
 	generation := c.ServingGeneration
@@ -556,9 +555,18 @@ func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim)
 	}
 	records := ProjectRecords(s.supervisor.dispatchProject)
 	return store.ReadOnly(ctx, s.supervisor.store.Pool(), "read the retained task of "+c.Issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		issue, err := records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil || issue.Generation != generation {
+		imported, err := records.ImportedTaskWorkflows(ctx, tx, []string{c.Issue})
+		if err != nil {
 			return false, err
+		}
+		if !imported[c.Issue] {
+			if c.Pending != nil && c.Pending.TaskLaunch != nil {
+				return false, nil
+			}
+			issue, err := records.Issue(ctx, tx, c.Issue)
+			if err != nil || issue == nil || issue.Generation != generation {
+				return false, err
+			}
 		}
 		var plan *record.StoredPlan
 		for role, entry := range entries {
@@ -566,7 +574,19 @@ func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim)
 			if err != nil {
 				return false, err
 			}
-			if !found || run.Mark != record.RunOpen || run.StartedAt.IsZero() ||
+			if !found {
+				continue
+			}
+			if imported[c.Issue] {
+				place := run.Ref.Place()
+				legacy := store.LegacyTaskRun{Generation: int64(generation), Task: place.Task, Kind: place.Kind, Place: place.Place, Starts: run.Ref.Starts()}
+				legacy.Record.ID = run.Kept.ID
+				if ends.importedAttemptOpen(c, legacy.ID(c.Issue)) {
+					return true, nil
+				}
+				continue
+			}
+			if run.Mark != record.RunOpen || run.StartedAt.IsZero() ||
 				run.Kept.Session != nil && *run.Kept.Session != "" && *run.Kept.Session != c.Session {
 				continue
 			}
@@ -1783,7 +1803,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	}
 	if inFlight, again := sweep.reposts(issue, wire); again {
 		s.openPodUpdate(told, round, wire, inFlight.reasons, repository)
-		return podOpeningStep{round: round, reasons: inFlight.reasons}
+		return podOpeningStep{round: wire, reasons: inFlight.reasons}
 	}
 	if limit, reached, held := sweep.holds(issue); held {
 		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
@@ -1799,7 +1819,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.forgetEndedRound(issue, wire)
 		s.recordPodUpdateOpening(sweep, issue, wire, reasons, clock.now)
 	}
-	return podOpeningStep{round: round, reasons: reasons, opened: opened}
+	return podOpeningStep{round: wire, reasons: reasons, opened: opened}
 }
 
 func readError(failed error) string {

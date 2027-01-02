@@ -1133,6 +1133,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The first hold and the round's packet epoch survive a restart.
   Every round for the pod uses `pod:<uid>` in the claim so a rolled-back daemon still recognizes that pod.
   A round that reopens after a withdrawal uses a new name in packets, so a late answer or ask cannot apply to it.
+  The controller's replacement answer, claim views and withdrawal notices use that same name.
 
 - An issue pod is built with sixteen free places, `place-1` and up (`claim.PodPlace`, `freePodPlaces` in `internal/daemon/task_pod_place.go`), beside the slots of the agents that are known then.
   An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.
@@ -1157,6 +1158,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   That is not so while an agent of the pod waits in a begun task, by a wait that it declared for something other than a job of its own (`taskEnds.waitsForOthers`): it can wait for such a task, so the tasks begin in the round's pod until the wait is over.
   A round that ends with no replacement wakes that task at once.
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
+  A legacy worker also keeps its saved served entry after the delivery is retired.
+  Once import completes, the exact Dispatch attempt bound to that process decides the hold for that entry.
   For a role that the launcher runs, it is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
   The daemon keeps the first in its database, so a daemon that starts again knows it too.
   While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
