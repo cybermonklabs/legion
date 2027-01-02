@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -155,8 +157,15 @@ func (s *start) withOMPModels(agent []string) ([]string, error) {
 
 // ompModelHeaders are the request headers of the start's own, which its models.yml sets over each
 // provider's headers and over the headers of each model that names some, replacing a header of the
-// same name in any case: none yet.
-func (s *start) ompModelHeaders() map[string]string { return nil }
+// same name in any case: runtime.SpendTagsHeader with runtime.SpendTags of the role's LEGION_ISSUE,
+// as Claude Code and Codex send it, and none where that is empty, as for the controller.
+func (s *start) ompModelHeaders() map[string]string {
+	tags := runtime.SpendTags(shimwire.EnvValue(s.env, "LEGION_ISSUE"))
+	if tags == "" {
+		return nil
+	}
+	return map[string]string{runtime.SpendTagsHeader: tags}
+}
 
 // ompModelKey is the Oh My Pi config value that runs the model-gateway token command: `!` and the
 // command, each word quoted for the shell Oh My Pi runs it with.
