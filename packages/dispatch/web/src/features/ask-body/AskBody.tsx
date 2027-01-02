@@ -137,6 +137,9 @@ type AnswerRefusalName = "answer" | "anyway" | "approve" | "reply";
 
 export interface ApprovalFootPress {
   readonly held: boolean;
+  /** The card's hold of Approve for SECOND_PRESS_MS after another write of the card settles: it is
+   *  drawn as held, and it is itself the refusal of a second press, so a press when it ends goes. */
+  readonly heldAfterWrite: boolean;
   readonly note: () => string;
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
@@ -827,7 +830,8 @@ export function AskBody({
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
-                held: askReplyOut || uploading || submitGuard.holds("approve"),
+                held: askReplyOut || uploading,
+                heldAfterWrite: submitGuard.holds("approve"),
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,

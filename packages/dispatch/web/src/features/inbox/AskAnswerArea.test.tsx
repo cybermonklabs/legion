@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { outlastTheWriteHold } from "../../__tests__/held-press";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
@@ -192,6 +193,7 @@ test("Reply posts the picked session as a mention, and Answer sends a draft that
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
 
     await pickPlanner(view, field, "Over to ");
+    await outlastTheWriteHold(() => view.getByRole("button", { name: "Answer" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(answered).toEqual([

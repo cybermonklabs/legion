@@ -4,7 +4,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, outlastTheWriteHold } from "../../__tests__/held-press";
 import {
   heldOwnSend,
   holdListReads,
@@ -111,6 +111,7 @@ test("a later refused Retry of an older reply does not inherit an Answer's succe
     expect(alert).toHaveTextContent("Dispatch refused this comment.");
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.clear(card.getByLabelText("Reply or answer"));
+    await outlastTheWriteHold(() => card.getByRole("button", { name: "Answer" }));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {

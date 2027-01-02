@@ -32,7 +32,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, outlastTheWriteHold } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
@@ -4014,13 +4014,13 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
         expect(answerAsk).not.toHaveBeenCalled();
         expect(answer.getAttribute("aria-disabled")).toBe("true");
         answerReread(threadOf(ask));
-        await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
+        await outlastTheWriteHold(() => answer);
         await settleReads();
         await user.click(answer);
         await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       } else {
+        await outlastTheWriteHold(() => answer);
         expect(answer.hasAttribute("disabled")).toBe(false);
-        expect(answer.hasAttribute("aria-disabled")).toBe(false);
         expect(answerBoxOf(scope).hasAttribute("readonly")).toBe(false);
         await user.click(answer);
         await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));

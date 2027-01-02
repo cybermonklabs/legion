@@ -2361,12 +2361,13 @@ function approvalNoteCard(
     <NoteWrites>
       <AskCard
         approvalAwaits={approvalAwaits}
-        approvalFoot={({ held, note }) => (
+        approvalFoot={({ held, heldAfterWrite, note }) => (
           <ApprovalRequestReview
             artifact={noteDocument(ask.id)}
             ask={ask as unknown as InboxRow}
             documents={documents}
             held={held}
+            heldAfterWrite={heldAfterWrite}
             note={note}
             onAnswered={onAnswered}
           />

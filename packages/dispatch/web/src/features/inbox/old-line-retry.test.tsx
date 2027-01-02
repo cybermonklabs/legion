@@ -201,12 +201,13 @@ const cardOf = (ask: InboxRow) => () => (
 
 const requestCard = (ask: InboxRow, version: number) => () => (
   <AskCard
-    approvalFoot={({ held, note }) => (
+    approvalFoot={({ held, heldAfterWrite, note }) => (
       <ApprovalRequestReview
         artifact={artifact}
         ask={ask}
         documents={[{ artifact, document: { ...document4, version }, state: "awaiting" }]}
         held={held}
+        heldAfterWrite={heldAfterWrite}
         note={note}
         onAnswered={() => undefined}
       />

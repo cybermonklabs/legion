@@ -4,10 +4,19 @@ import { act, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { SECOND_PRESS_MS } from "../features/writes/second-press";
 import { afterFrameAndTasks } from "./frames";
 
 export function focusedName(control: Element, name: string): string | undefined {
   return document.activeElement === control ? name : document.activeElement?.tagName;
+}
+
+/** Waits, on the real clock, until control is free again: for SECOND_PRESS_MS after a write of a
+ *  card settles, the card holds the controls of its other actions (AskSubmitGuard.holds). */
+export async function outlastTheWriteHold(control: () => Element): Promise<void> {
+  await waitFor(() => expect(control()).not.toHaveAttribute("aria-disabled"), {
+    timeout: SECOND_PRESS_MS + 1_000,
+  });
 }
 
 export async function pressHeld(

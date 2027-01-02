@@ -286,6 +286,7 @@ export function ApprovalRequestReview({
   ask,
   documents,
   held = false,
+  heldAfterWrite = false,
   note,
   noteRefusal = null,
   onAnswered,
@@ -297,6 +298,7 @@ export function ApprovalRequestReview({
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;
+  heldAfterWrite?: boolean;
   note?: () => string;
   noteRefusal?: string | null;
   onAnswered: (askId: string) => void;
@@ -391,7 +393,7 @@ export function ApprovalRequestReview({
       {requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || reading}
+          held={held || reading || heldAfterWrite}
           look="card"
           onPress={() =>
             submitGuard.guard("approve", () => {

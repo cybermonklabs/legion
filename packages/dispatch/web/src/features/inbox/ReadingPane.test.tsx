@@ -14,6 +14,7 @@ import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { outlastTheWriteHold } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -68,6 +69,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
+import { SECOND_PRESS_MS } from "../writes/second-press";
 import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { setAnswerDraft } from "./answer-drafts";
@@ -2400,20 +2402,23 @@ async function approvalFootOnTheClock({
   };
 }
 
-test("a click on Approve like the click on Reply that sent a reply does not approve the request as its document lands within the second", async () => {
+test("a click on Approve like the click on Reply that sent a reply does not approve the request as its document lands within the second, and approves once the hold ends", async () => {
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
-  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  const reply = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(reply.promise);
   const { close, lands } = await approvalFootOnTheClock({ read: "held" });
   try {
     expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
     await pressAt(footButton("Reply"), 300);
     expect(posted).toHaveBeenCalledTimes(1);
+    await act(async () => reply.resolve({} as Comment));
     await lands();
-    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
     await pressAt(footButton("Approve"), 312);
     expect(answerAsk).not.toHaveBeenCalled();
 
-    await tick(1_000);
+    await tick(SECOND_PRESS_MS);
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
     await pressAt(footButton("Approve"), 312);
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
@@ -2427,7 +2432,7 @@ test.each([
   ["click", "[MouseLeft]", 312],
   ["tap", "[TouchA]", 380],
 ] as const)(
-  "a %s on Approve like the one on Reply that sent a reply does not approve the request as the reply lands",
+  "a %s on Approve like the one on Reply that sent a reply does not approve the request as the reply lands, and approves once the hold ends",
   async (_, keys, approveAt) => {
     const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
     const reply = Promise.withResolvers<Comment>();
@@ -2441,11 +2446,12 @@ test.each([
       await tick(300);
       await act(async () => reply.resolve({} as Comment));
       await tick(FRAME_WAIT_MS);
-      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
       await pressAt(footButton("Approve"), approveAt, keys);
       expect(answerAsk).not.toHaveBeenCalled();
 
-      await tick(1_000);
+      await tick(SECOND_PRESS_MS);
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
       await pressAt(footButton("Approve"), approveAt, keys);
       expect(answerAsk).toHaveBeenCalledTimes(1);
     } finally {
@@ -2855,7 +2861,7 @@ for (const { error, leaves, name, why } of [
 
       await user.type(box(), " Ship it.");
       expect(said()).toBeNull();
-      expect(approve()).not.toHaveAttribute("aria-disabled");
+      await outlastTheWriteHold(approve);
       await user.click(approve());
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
@@ -2901,6 +2907,7 @@ test("Cancel after a refused request for changes takes its error and Retry away,
     expect(foot.getByRole("textbox", { name: "Note (optional)" })).toHaveValue(reason);
     expect(answerAsk).toHaveBeenCalledTimes(1);
 
+    await outlastTheWriteHold(() => approve);
     await user.click(approve);
     await waitFor(() => expect(answered).toEqual([ask.id]));
     expect(answerAsk.mock.calls.map(([, input]) => input.selected)).toEqual([
