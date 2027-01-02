@@ -17,7 +17,7 @@ import (
 
 // TestAComparisonOneByOneTakesTheVectorInsideTheRow holds each statement that compares vectors one by one, as a
 // search sends it, to item_vector. For an issue and an ask that is the vector inside the row, so the statement
-// reads no page beside the rows. A document and a comment have none, so theirs reads embedding. Each
+// reads no page beside the rows for it. A document and a comment have none, so theirs reads embedding. Each
 // answers the rows, distances and order that it answers by embedding, which is the control: it reads pages
 // beside the rows for every kind.
 func TestAComparisonOneByOneTakesTheVectorInsideTheRow(t *testing.T) {
@@ -32,10 +32,10 @@ func TestAComparisonOneByOneTakesTheVectorInsideTheRow(t *testing.T) {
 		requireVectorsInsideTheRow(t, w.database, "the read of the "+kind+" items that a filter keeps", true, w.sent(t, walked, walks, kind, keptFilters[0]))
 		walks.take()
 		w.search(t, walked, keptReader, kind, keptHome, keptFilter{name: "no filter"})
-		requireVectorsInsideTheRow(t, w.database, "the second comparison of the "+kind+" rows of a walk", true, walks.read(t, "/* meaning candidates "+kind+" "))
+		requireVectorsInsideTheRow(t, w.database, "the second comparison of the "+kind+" rows of a walk", true, walks.read(t, "/* meaning untested walk "+kind+" "))
 		exactly.take()
 		w.search(t, exact, keptReader, kind, keptHome, keptFilter{name: "no filter"})
-		requireVectorsInsideTheRow(t, w.database, "the exact read of the "+kind+" slice", true, exactly.read(t, "/* meaning exact "+kind+" "))
+		requireVectorsInsideTheRow(t, w.database, "the exact read of the "+kind+" slice", true, exactly.read(t, "/* meaning untested exact "+kind+" "))
 	}
 
 	const project = "VROW"
@@ -67,16 +67,21 @@ func requireVectorsInsideTheRow(t *testing.T, database *store.Store, what string
 		return rows, pagesBesideTheVectorRows(t, tx) - before
 	}
 	byEmbedding := strings.NewReplacer("coalesce(v.item_vector, v.embedding)", "v.embedding", "coalesce(m.item_vector, m.embedding)", "m.embedding").Replace(read.SQL)
+	// A walk also reads the first 1,024 numbers of each row that it hands up, and those stand beside the row.
+	var walk int64
+	if alone := strings.Replace(read.SQL, "coalesce(v.item_vector, v.embedding) <=> $9::vector::halfvec(1536) as meaning_exact", "($9::vector is null)::int::float8 as meaning_exact", 1); alone != read.SQL {
+		_, walk = run(alone)
+	}
 	rows, pages := run(read.SQL)
 	want, beside := run(byEmbedding)
-	if beside == 0 {
+	if beside <= walk {
 		t.Fatalf("control: %s reads no page beside the rows by embedding", what)
 	}
 	if rows != want {
 		t.Errorf("%s answers\n  %s\nwant what it answers by embedding,\n  %s", what, rows, want)
 	}
-	if (pages == 0) != inside {
-		t.Errorf("%s reads %d pages beside the rows, want none: %t", what, pages, inside)
+	if (pages == walk) != inside {
+		t.Errorf("%s reads %d pages beside the rows, want %d: %t", what, pages, walk, inside)
 	}
 }
 

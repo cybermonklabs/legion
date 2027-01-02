@@ -81,7 +81,7 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *Qu
 		return 0, nil, nil, false
 	}
 	q.setVector(ctx, vector)
-	closed := func() bool { return q.ending || q.fatal != nil || (q.readerSet && q.reader == meaningConn0) }
+	closed := func() bool { return q.ending || q.fatal != nil }
 	q.mu.Lock()
 	shut := closed()
 	if !shut {

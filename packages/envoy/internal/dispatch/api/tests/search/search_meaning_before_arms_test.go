@@ -222,6 +222,7 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 		options.MeaningVectorArms = core.MeaningVectorArmsAll
 	}
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
+	testserver.EndSearchStatementsAt(t, mode.served, apitest.PastTheRun)
 	return mode
 }
 
