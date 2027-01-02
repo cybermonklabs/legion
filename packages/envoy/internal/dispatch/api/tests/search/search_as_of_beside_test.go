@@ -248,7 +248,7 @@ func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statemen
 	statements = &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
 	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
 	w.Comment(t, `it's a lantern: $1 and \' "$2" -- E'\\'`)
-	w.Message(t, "The lantern keeper's rota.")
+	apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the lantern keeper hold the rota?")
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut = w.Cut(t)
 	w.Fill(t, cut)
@@ -271,7 +271,7 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 	for name, query := range map[string]url.Values{
 		"words that end a string, escape and name arguments": {"q": {`it's $1 \' "lantern" -- E'\\'`}},
 		"one project":                        {"q": {"lantern"}, "project": {"BESIDE"}},
-		"one kind with a vector":             {"q": {"lantern"}, "kind": {"message"}},
+		"one kind with a vector":             {"q": {"lantern"}, "kind": {"ask"}},
 		"a document, a comment and an issue": {"q": {"lantern"}, "kind": {"document", "comment", "issue"}},
 		"no word of the project":             {"q": {"zeppelin"}},
 		"a word and an issue's key":          {"q": {"lantern BESIDE-1"}},

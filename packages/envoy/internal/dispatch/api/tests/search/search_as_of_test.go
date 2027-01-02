@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -40,7 +42,7 @@ const searchAtCutQuery = "wibbleflorp"
 func fillOfflineTextVersionsPast(t testing.TB, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	apitest.FillTextVersionsPastWith(t, database, cut, func() {
-		if err := filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
 	})
@@ -231,6 +233,33 @@ func TestTheBestHundredCommentsAtACutFillThePages(t *testing.T) {
 	}
 }
 
+// A search at a past time counts no direct post, and no direct post takes the place of a comment in
+// its list. One comment of an issue holds the word once. One direct post holds it once too, and as
+// many as a list can show of one kind hold it twice, so each of these ranks before the comment.
+func TestASearchAtACutCountsNoDirectPost(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "DRCT", "Keep the light", "The keeper's notes.")
+	comment := w.Comment(t, "lagoon")
+	apitest.SeedExec(t, w.database, "the direct posts and their versions", `
+		with posts as (
+			insert into comments (author, body, direct_session_id)
+			select '{"kind":"user","id":"alice"}', case when n = 0 then 'lagoon' else 'lagoon lagoon' end, $1
+			  from generate_series(0, $2::int) n
+			returning id, body, created_at
+		)
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', id::text, null, 'DRCT', 0, 0, created_at, body, 'event', search_vector('', search_text(body)) from posts`,
+		apitest.DirectSession, contracts.SearchKindDepth)
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	for name, query := range map[string]url.Values{"by words alone": apitest.Keywords("lagoon"), "by meaning": meaning("lagoon")} {
+		at := w.searchAt(t, query, cut)
+		if at.Total != 1 || len(at.Results) != 1 || at.hit("comment", comment) == nil {
+			t.Errorf("%s: the search at the cut counts %d and lists %+v, want the comment %s alone", name, at.Total, at.Results, comment)
+		}
+	}
+}
+
 func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASKW", "Chart the lagoon soundings", "The survey's first notes.")
@@ -304,7 +333,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		word, kind, id string
 		holdsItNow     bool
 	}{
-		{"lagoon", "issue", w.issue, false}, {"sextant", "ask", ask, true}, {"windlass", "message", windlass, true},
+		{"lagoon", "issue", w.issue, false}, {"sextant", "ask", ask, true}, {"windlass", "comment", windlass, true},
 	} {
 		for _, filter := range []struct {
 			name, value string
@@ -343,7 +372,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		{"ferry", "comment", changed, []string{"hovercraft", "dusk"}},
 		{"beacon", "comment", kept, nil},
 		{"sextant", "ask", ask, []string{"quadrant"}},
-		{"windlass", "message", windlass, nil},
+		{"windlass", "comment", windlass, nil},
 		{"almanac", "document", notes.ID, []string{"gazetteer"}},
 	}
 	for _, row := range found {
@@ -365,7 +394,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	}
 	for _, query := range []url.Values{apitest.Keywords("soundings"), filtered("soundings", "author", "alice")} {
 		at := w.searchAt(t, query, cut)
-		for _, item := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"message", windlass}} {
+		for _, item := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"comment", windlass}} {
 			var want float64
 			if err := w.database.Pool.QueryRow(t.Context(), `
 				select ts_rank_cd(v.search, plainto_tsquery('english', 'soundings'), 32)::float8 / 61
@@ -393,35 +422,35 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.Vectors["rope"] = apitest.QueryVector()
-	unchanged := w.Message(t, "The keel needs fresh varnish.")
-	changed := w.Message(t, "The mast needs new rope.")
-	w.embedPost(t, "message", unchanged, apitest.AngledVector(0.9, 2))
-	w.embedPost(t, "message", changed, apitest.AngledVector(0.85, 3))
+	unchanged := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the keel need fresh varnish?")
+	changed := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the mast need new rope?")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+unchanged, apitest.AngledVector(0.9, 2))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+changed, apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
-	late := w.Message(t, "The hull needs caulking.")
-	w.embedPost(t, "message", late, apitest.AngledVector(0.8, 4))
+	late := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the hull need caulking?")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+late, apitest.AngledVector(0.8, 4))
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 
-	w.Edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+changed, map[string]any{"question": "Does the mast need new rope and tar?"}, "alice")
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	later := w.Cut(t)
 	w.Fill(t, later)
 
 	after := w.searchAt(t, meaning(searchAtCutQuery), later)
 	for _, id := range []string{unchanged, changed, late} {
-		if after.hit("message", id) == nil {
-			t.Fatalf("the meaning search at the later cut misses the message %s: %+v", id, after.Results)
+		if after.hit("ask", id) == nil {
+			t.Fatalf("the meaning search at the later cut misses the ask %s: %+v", id, after.Results)
 		}
 	}
 	laterRope := w.searchAt(t, meaning("rope"), later)
 	laterKeywords := w.searchAt(t, apitest.Keywords("rope"), later)
-	if laterRope.hit("message", changed) == nil || laterKeywords.hit("message", changed) == nil ||
-		laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
-		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
+	if laterRope.hit("ask", changed) == nil || laterKeywords.hit("ask", changed) == nil ||
+		laterRope.hit("ask", changed).Rank <= laterKeywords.hit("ask", changed).Rank {
+		t.Fatalf("at the later cut the edited ask's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
-	if laterRope.hit("message", changed).BlockID == nil {
-		t.Errorf("at the later cut the edited message, which its words and its window find for \"rope\", names no block")
+	if laterRope.hit("ask", changed).BlockID == nil {
+		t.Errorf("at the later cut the edited ask, which its words and its window find for \"rope\", names no block")
 	}
 
 	for _, query := range []url.Values{meaning(searchAtCutQuery), {"q": {searchAtCutQuery}, "author": {"alice"}}} {
@@ -429,31 +458,31 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 		if at.Degraded != "" {
 			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
 		}
-		if hit, want := at.hit("message", unchanged), 0.4*0.9/61; hit == nil || math.Abs(hit.Rank-want) > 1e-6 {
-			t.Errorf("the meaning search at the cut for %s answers the message the cut left alone as %+v, want it with the rank %v of its window", query.Encode(), hit, want)
+		if hit, want := at.hit("ask", unchanged), 0.4*0.9/61; hit == nil || math.Abs(hit.Rank-want) > 1e-6 {
+			t.Errorf("the meaning search at the cut for %s answers the ask the cut left alone as %+v, want it with the rank %v of its window", query.Encode(), hit, want)
 		}
-		if at.hit("message", changed) != nil {
-			t.Errorf("the meaning search at the cut for %s finds the message edited after the cut by its window", query.Encode())
+		if at.hit("ask", changed) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the ask edited after the cut by its window", query.Encode())
 		}
-		if at.hit("message", late) != nil {
-			t.Errorf("the meaning search at the cut for %s finds the message whose window was embedded after the cut", query.Encode())
+		if at.hit("ask", late) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the ask whose window was embedded after the cut", query.Encode())
 		}
 	}
 
 	atRope := w.searchAt(t, meaning("rope"), cut)
 	atKeywords := w.searchAt(t, apitest.Keywords("rope"), cut)
-	byMeaning, byKeyword := atRope.hit("message", changed), atKeywords.hit("message", changed)
+	byMeaning, byKeyword := atRope.hit("ask", changed), atKeywords.hit("ask", changed)
 	switch {
 	case byMeaning == nil || byKeyword == nil:
-		t.Errorf("the search at the cut for \"rope\" misses the message whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
+		t.Errorf("the search at the cut for \"rope\" misses the ask whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
 	case byMeaning.Rank != byKeyword.Rank:
-		t.Errorf("the edited message ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
+		t.Errorf("the edited ask ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
 	}
-	if atRope.hit("message", unchanged) == nil {
-		t.Errorf("the search at the cut for \"rope\" misses the message the cut left alone, which its window finds")
+	if atRope.hit("ask", unchanged) == nil {
+		t.Errorf("the search at the cut for \"rope\" misses the ask the cut left alone, which its window finds")
 	}
-	if atRope.hit("message", late) != nil {
-		t.Errorf("the search at the cut for \"rope\" finds the message whose window was embedded after the cut")
+	if atRope.hit("ask", late) != nil {
+		t.Errorf("the search at the cut for \"rope\" finds the ask whose window was embedded after the cut")
 	}
 }
 
@@ -467,7 +496,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 	type arm struct{ kind, filler, reserved, target string }
 	arms := []arm{
-		{"message", w.Message(t, "The hold is dry."), w.Message(t, "The anchor chain is rusted."), w.Message(t, "The sails are mended.")},
 		{"ask", apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bilge pumped?"), apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the rudder sound?"),
 			apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")},
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
@@ -527,14 +555,14 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 func TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASFR", "Rig the schooner", "The rigging plan.")
-	worded := w.Message(t, "The "+searchAtCutQuery+" needs fresh varnish.")
-	meant := w.Message(t, "The keel needs caulking.")
-	w.embedPost(t, "message", meant, apitest.AngledVector(0.9, 2))
+	worded := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the "+searchAtCutQuery+" need fresh varnish?")
+	meant := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the keel need caulking?")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+meant, apitest.AngledVector(0.9, 2))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
-	if done := w.searchAt(t, meaning(searchAtCutQuery), cut); done.Degraded != "" || done.hit("message", meant) == nil || done.hit("message", worded) == nil {
-		t.Fatalf("control: once the fill has ended the search at the cut is marked %q and answers %+v, want both messages and no mark", done.Degraded, done.Results)
+	if done := w.searchAt(t, meaning(searchAtCutQuery), cut); done.Degraded != "" || done.hit("ask", meant) == nil || done.hit("ask", worded) == nil {
+		t.Fatalf("control: once the fill has ended the search at the cut is marked %q and answers %+v, want both asks and no mark", done.Degraded, done.Results)
 	}
 	for _, stage := range []struct {
 		name  string
@@ -552,8 +580,8 @@ func TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns(t *testing.T
 		if running.Degraded != contracts.SearchDegradedEmbedderUnavailable {
 			t.Errorf("%s the search at the cut is marked %q, want %q", stage.name, running.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 		}
-		if running.hit("message", worded) == nil || running.hit("message", meant) != nil {
-			t.Errorf("%s the search at the cut answers %+v, want the message with the word and not the one its meaning alone finds", stage.name, running.Results)
+		if running.hit("ask", worded) == nil || running.hit("ask", meant) != nil {
+			t.Errorf("%s the search at the cut answers %+v, want the ask with the word and not the one its meaning alone finds", stage.name, running.Results)
 		}
 	}
 }
@@ -661,18 +689,17 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.Comment(t, "A note on the zebrafinch survey.")
-	message := w.Message(t, "The kingfisher count is due.")
+	message := w.MovedPost(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
-	w.embedPost(t, "message", message, apitest.AngledVector(0.85, 3))
+	w.embedPost(t, "comment", message, apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	then := map[string]searchAnswer{}
-	for _, q := range []url.Values{apitest.Keywords("zebrafinch"), apitest.Keywords("kingfisher"), meaning(searchAtCutQuery)} {
+	for _, q := range []url.Values{apitest.Keywords("zebrafinch"), apitest.Keywords("kingfisher")} {
 		then[q.Encode()] = w.searchAt(t, q, cut)
 	}
-	if then[apitest.Keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[apitest.Keywords("kingfisher").Encode()].hit("message", message) == nil ||
-		then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
+	if then[apitest.Keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[apitest.Keywords("kingfisher").Encode()].hit("comment", message) == nil {
 		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
 	}
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
@@ -691,7 +718,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 
 	for _, q := range []url.Values{apitest.Keywords("zebrafinch"), apitest.Keywords("kingfisher"), meaning(searchAtCutQuery), meaning("zebrafinch kingfisher")} {
 		at := w.searchAt(t, q, cut)
-		if at.hit("comment", comment) != nil || at.hit("message", message) != nil {
+		if at.hit("comment", comment) != nil || at.hit("comment", message) != nil {
 			t.Errorf("the search at the cut for %q finds a post deleted after the cut: %+v", q.Get("q"), at.Results)
 		}
 		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
@@ -753,14 +780,14 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	w.Edit(t, "/api/v1/messages/"+message, "The curlew count is due.")
 	w.Settle(t)
-	if now := (searchAnswer{SearchResponse: w.searchNow(t, apitest.Keywords("curlew"))}); now.hit("message", message) == nil {
+	if now := (searchAnswer{SearchResponse: w.searchNow(t, apitest.Keywords("curlew"))}); now.hit("comment", message) == nil {
 		t.Fatalf("the present search for \"curlew\" misses the message edited after the cut")
 	}
 	w.Fill(t, cut)
 
 	for _, word := range []string{"plover", "avocet"} {
 		at := w.searchAt(t, apitest.Keywords(word), cut)
-		hit := at.hit("message", message)
+		hit := at.hit("comment", message)
 		if hit == nil {
 			t.Errorf("the search at the cut for %q misses the message, whose text at the cut holds it: %+v", word, at.Results)
 			continue
@@ -769,7 +796,7 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 		requireNoWord(t, at, "tern", "the search at the cut for "+word)
 	}
 	for _, word := range []string{"tern", "curlew"} {
-		if at := w.searchAt(t, apitest.Keywords(word), cut); at.hit("message", message) != nil {
+		if at := w.searchAt(t, apitest.Keywords(word), cut); at.hit("comment", message) != nil {
 			t.Errorf("the search at the cut for %q finds the message, whose text at the cut does not hold it", word)
 		}
 	}
@@ -777,7 +804,8 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 
 // TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen: a document whose text
 // and whose issue's status both changed after the cut is found at it by the words it held then, under
-// the status its issue had then, and by neither the words nor the status it has now.
+// the status its issue had then, and by neither the words nor the status it has now. It is shown under
+// the name it had then.
 func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDS", "Splice the halyard", "The splicing notes.")
@@ -794,7 +822,9 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	upload("The belaying pin lies aft.")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+document, map[string]any{"name": "belaying.md"}, "alice")
 	restate("icebox")
+	storetest.MakeVersionWords(t, w.database)
 	w.Fill(t, cut)
 
 	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
@@ -816,52 +846,106 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 			if hit != nil && (!strings.Contains(hit.Snippet, "marlinspike") || hit.Owner.Status != "backlog") {
 				t.Errorf("%s, the search at the cut for %s shows the snippet %q under the status %s, want the text and the status then", mode, search.word, hit.Snippet, hit.Owner.Status)
 			}
+			if hit != nil && (hit.Artifact == nil || hit.Artifact.Name != "rigging.md") {
+				t.Errorf("%s, the search at the cut for %s shows the document as %+v, want the name it had then, rigging.md", mode, search.word, hit.Artifact)
+			}
 		}
 	}
 }
 
-// TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch also holds what the message arm of a search
-// at a cut rests on: editMessageAs in api/conversations writes a message's text and its edited_at in one
-// statement, and the version of a new text starts at that same time. An edit to the text that stands already
-// has no version, and can have begun before the edit that wrote the text, so the arm asks for the time of the
-// newest version too. cutReadsChangeEvery marks its changes as this edit does.
+// TestASearchAtACutFindsTheDocumentsThatStoodThen: which documents that changed since a cut a search at
+// it finds, by their dates. A document's row is dated up to an hour later than its first version, and
+// two versions can be dated against the order of their numbers, so neither date alone tells it. A
+// document without its first version is found while its row stood at the cut. One whose row is dated
+// more than an hour after the cut is not, whatever its versions say, and neither is one whose first
+// version is dated after the cut while its row is.
+func TestASearchAtACutFindsTheDocumentsThatStoodThen(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASFT", "Coil the lines", "The coiling notes.")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	const standing, later = "The marlinspike lies aft.", "The belaying pin lies aft."
+	type version struct {
+		number int
+		dated  time.Duration
+		text   string
+	}
+	documents := []struct {
+		slug     string
+		row      time.Duration
+		versions []version
+		found    bool
+		id       string
+	}{
+		{slug: "row-long-before", row: -time.Minute, versions: []version{{1, -time.Hour, standing}, {2, time.Minute, later}}, found: true},
+		{slug: "row-after-and-first-at-the-cut", row: time.Second, versions: []version{{1, 0, standing}, {2, time.Minute, later}}, found: true},
+		{slug: "row-an-hour-after", row: time.Hour, versions: []version{{1, -time.Microsecond, standing}, {2, 2 * time.Hour, later}}, found: true},
+		{slug: "row-more-than-an-hour-after", row: time.Hour + time.Microsecond, versions: []version{{1, -time.Microsecond, standing}, {2, 2 * time.Hour, later}}},
+		{slug: "changed-twice-since", row: -time.Minute, versions: []version{{1, -time.Hour, standing}, {2, time.Minute, later}, {3, 2 * time.Minute, later}}, found: true},
+		{slug: "never-changed", row: time.Second, versions: []version{{1, 0, standing}}, found: true},
+		{slug: "made-after", row: time.Second, versions: []version{{1, time.Microsecond, standing}}},
+		{slug: "made-after-and-changed", row: time.Second, versions: []version{{1, time.Microsecond, standing}, {2, time.Minute, standing}}},
+		{slug: "first-version-gone", row: -time.Hour, versions: []version{{2, -time.Minute, standing}, {3, time.Minute, later}}, found: true},
+		{slug: "first-version-gone-and-row-after", row: time.Second, versions: []version{{2, -time.Minute, standing}, {3, time.Minute, later}}},
+		{slug: "the-higher-number-dated-earlier", row: -time.Hour, versions: []version{{1, -time.Microsecond, later}, {2, -time.Millisecond, standing}, {3, time.Minute, later}}, found: true},
+		{slug: "the-first-dated-after-the-second", row: time.Second, versions: []version{{1, time.Microsecond, later}, {2, -time.Microsecond, standing}, {3, time.Minute, later}}},
+	}
+	for at := range documents {
+		document := &documents[at]
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+			values ('ASFT', $1, $1, 'doc', '{"kind":"user","id":"alice"}', $2) returning id::text`, document.slug, cut.Time().Add(document.row)).Scan(&document.id); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range document.versions {
+			apitest.SeedExec(t, w.database, "a version of "+document.slug, `insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4)`,
+				document.id, version.number, version.text, cut.Time().Add(version.dated))
+		}
+	}
+	storetest.MakeVersionWords(t, w.database)
+
+	for mode, words := range map[string]func(string) url.Values{"by keywords": apitest.Keywords, "by meaning": meaning} {
+		at := w.searchAt(t, words("marlinspike"), cut)
+		for _, document := range documents {
+			if found := at.hit("document", document.id) != nil; found != document.found {
+				t.Errorf("%s, the search at the cut finds the document %s: %t, want %t", mode, document.slug, found, document.found)
+			}
+		}
+	}
+}
+
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
-	message := w.Message(t, "The keel needs fresh varnish")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the keel need fresh varnish")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 2))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
-	w.Edit(t, "/api/v1/messages/"+message, "the keel needs fresh varnish!")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{"question": "does the keel need fresh varnish!"}, "alice")
 	later := w.Cut(t)
 	w.Fill(t, later)
-	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("message", message) == nil {
-		t.Fatalf("the meaning search at a cut after the edit misses the message by its window: %+v", after.Results)
+	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("ask", ask) == nil {
+		t.Fatalf("the meaning search at a cut after the edit misses the ask by its window: %+v", after.Results)
 	}
 
-	var sameVector, embeddedBefore, startsAtTheEdit bool
+	var sameVector, embeddedBefore bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select (select m.search from messages m where m.id = $1::text::uuid)
-		         = (select v.search from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq limit 1),
-		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text),
-		       coalesce((select m.edited_at from messages m where m.id = $1::text::uuid)
-		         = (select v.started_at from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq desc limit 1), false)`,
-		message, cut.Time()).Scan(&sameVector, &embeddedBefore, &startsAtTheEdit); err != nil {
-		t.Fatalf("read the message's vector, windows and edit: %v", err)
-	}
-	if !startsAtTheEdit {
-		t.Error("the message's edited_at is not the start of its newest version, so a search at a time between them takes one text for the other")
+		select (select k.search from asks k where k.id = $1::text::uuid)
+		         = (select v.search from search_text_versions v where v.kind = 'ask' and v.id = $1::text order by v.event_seq limit 1),
+		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || $1::text)`,
+		ask, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
+		t.Fatalf("read the ask's vector and windows: %v", err)
 	}
 	if !sameVector || !embeddedBefore {
-		t.Fatalf("the edit changed the message's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
+		t.Fatalf("the edit changed the ask's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
 	}
-	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("message", message) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose case and punctuation changed after the cut")
+	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("ask", ask) != nil {
+		t.Errorf("the meaning search at the cut finds the ask whose case and punctuation changed after the cut")
 	}
 	at := w.searchAt(t, apitest.Keywords("varnish"), cut)
-	if hit := at.hit("message", message); hit == nil || strings.Contains(hit.Snippet, "!") {
-		t.Errorf("the keyword search at the cut finds the message as %+v, want it by its words with its text at the cut", hit)
+	if hit := at.hit("ask", ask); hit == nil || strings.Contains(hit.Snippet, "!") {
+		t.Errorf("the keyword search at the cut finds the ask as %+v, want it by its words with its text at the cut", hit)
 	}
 }
 
@@ -870,9 +954,10 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 func TestAPastTimeSearchLeavesOutATextWhoseVectorIsZero(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASZV", "Rig the schooner", "The rigging plan.")
-	near, zero := w.Message(t, "The keel needs fresh varnish"), w.Message(t, "The mast needs a new stay")
-	w.embedPost(t, "message", near, apitest.AngledVector(0.9, 2))
-	w.embedPost(t, "message", zero, make([]float32, embed.Dimension))
+	near, zero := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the keel need fresh varnish?"), apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the mast need a new stay?")
+	for ask, vector := range map[string][]float32{near: apitest.AngledVector(0.9, 2), zero: make([]float32, embed.Dimension)} {
+		apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemAsk.WindowOwnerKey(ask), vector)
+	}
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
@@ -882,8 +967,8 @@ func TestAPastTimeSearchLeavesOutATextWhoseVectorIsZero(t *testing.T) {
 			query.Set("project", project)
 		}
 		at := w.searchAt(t, query, cut)
-		if at.hit("message", near) == nil || at.hit("message", zero) != nil || at.Degraded != "" {
-			t.Errorf("the search at the cut of the project %q answers %+v, degraded %q, want the message near the query and not the one with a zero vector", project, at.Results, at.Degraded)
+		if at.hit("ask", near) == nil || at.hit("ask", zero) != nil || at.Degraded != "" {
+			t.Errorf("the search at the cut of the project %q answers %+v, degraded %q, want the ask near the query and not the one with a zero vector", project, at.Results, at.Degraded)
 		}
 	}
 }

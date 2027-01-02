@@ -143,14 +143,19 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	}
 }
 
+func movedPostBlockSourceReadable(id string, byRefKey bool, viewer func() string) string {
+	return itemBlockSourceReadable(ItemComment)(commentBlockSpelling(id), byRefKey, viewer)
+}
+
 func itemAccess(kind ItemKind, alias string, viewer func() string) string {
 	if viewer == nil {
 		return ""
 	}
-	if kind == ItemMessage {
-		return ` and ` + access.MessageClause(alias, viewer())
+	owned := access.ItemClause(alias, viewer())
+	if kind == ItemComment {
+		owned = access.CommentClause(alias, owned, viewer())
 	}
-	return ` and ` + access.ItemClause(alias, viewer())
+	return ` and ` + owned
 }
 
 func documentAccess(alias string, viewer func() string) string {

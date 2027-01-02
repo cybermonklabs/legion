@@ -551,10 +551,31 @@ func (s *Postgres) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bo
 	return undecided, nil
 }
 
+// HoldOutbox puts a claimed row back, due at nextAt, without counting an attempt. A held claim
+// publishes nothing, so it writes no first attempt (StampFirstAttempt).
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+// StampFirstAttempt writes, once, when the outbox first asked anyone to take the row: at, the time
+// of the commit that keeps the row's first publish before it is sent (internal/daemon's
+// keepFirstPublish). A claim that ends before that publish, as one that a project release holds or
+// one that waits for its architect's launch or for an earlier notice, asks no one and writes
+// nothing. A publish that never settled, as when the daemon stops while it runs, keeps its stamp,
+// since the commit came before the send. A row whose first publish is kept again, as after a
+// refusal the listener counted, keeps its first stamp.
+func StampFirstAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, at time.Time) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_attempt_at = coalesce(first_attempt_at, $3)
+		where id = $1 and `+heldUnder("$2"), id, leaseToken, at)
+	if err != nil {
+		return fmt.Errorf("record the first attempt of outbox row %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("record the first attempt of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	return nil
 }
