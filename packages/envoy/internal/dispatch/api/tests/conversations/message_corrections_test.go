@@ -37,12 +37,12 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	person := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID,
 		map[string]any{"body": "a person's edit"}, "alice")
 	requireNotAuthor(t, "a person edits a session's message", person, "message", "edit",
-		"session session-0123456789abcdef", "person alice")
+		"agent session-0123456789abcdef", "person alice")
 	other := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "another session edits it", other, "message", "edit",
-		"session session-0123456789abcdef", "session session-fedcba9876543210")
+		"agent session-0123456789abcdef", "agent session-fedcba9876543210")
 
 	edited := apitest.EditIssueMessage(t, handler, message.ID, "the session's second body", "")
 	if edited.Body != "the session's second body" || edited.EditedAt == nil {
@@ -90,12 +90,12 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 
 	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID, nil, "alice")
 	requireNotAuthor(t, "a person deletes a session's message", person, "message", "delete",
-		"session session-0123456789abcdef", "person alice")
+		"agent session-0123456789abcdef", "person alice")
 	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "another session deletes it", other, "message", "delete",
-		"session session-0123456789abcdef", "session session-fedcba9876543210")
+		"agent session-0123456789abcdef", "agent session-fedcba9876543210")
 
 	conversation := apitest.SeedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")

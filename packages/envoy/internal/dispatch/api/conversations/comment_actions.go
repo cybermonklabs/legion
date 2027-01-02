@@ -123,7 +123,7 @@ func writerNamed(actor model.Actor) string {
 	case "user":
 		return "person " + model.CanonicalLogin(actor.ID)
 	case "session":
-		return "session " + actor.ID
+		return "agent " + actor.ID
 	}
 	return actor.Kind + " " + actor.ID
 }

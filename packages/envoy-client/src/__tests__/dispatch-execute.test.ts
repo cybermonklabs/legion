@@ -2774,13 +2774,13 @@ describe("executeDispatchTool", () => {
   });
 
   test("a bare --reply-to refused as another session's direct post says whom the command answers for", async () => {
-    const words = "session ses_reader may not answer this direct post";
+    const words = "agent ses_reader may not answer this direct post";
     const dispatch = recordingDispatch((method) =>
       method === "GET"
         ? response(
             {
               code: "THREAD_FORBIDDEN",
-              error: "session ses_reader is not in this direct conversation",
+              error: "agent ses_reader is not in this direct conversation",
             },
             403
           )

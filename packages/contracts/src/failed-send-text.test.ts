@@ -52,6 +52,30 @@ for (const { name, reason, attempt, words, never = false } of [
     words: "no running agent holds this role (`session_stopped`)",
   },
   {
+    name: "a stored cause of a CI finding reads as the agent",
+    reason: "the recorded session no longer holds the active CI fix for this finding",
+    attempt: {},
+    words: "the recorded agent no longer holds the active CI fix for this finding",
+  },
+  {
+    name: "a stored cause that names what the session owns reads as the agent",
+    reason: "could not read the receiving session's audience",
+    attempt: {},
+    words: "could not read the receiving agent's audience",
+  },
+  {
+    name: "a cause that says which send failed names the agent by its id",
+    reason: "envoy listener: the send to session file-sync: nats: timeout",
+    attempt: {},
+    words: "envoy listener: the send to agent file-sync: nats: timeout",
+  },
+  {
+    name: "a cause that refuses an agent's id names the agent",
+    reason: 'no message can go to session "a b": the id holds a space',
+    attempt: {},
+    words: 'no message can go to agent "a b": the id holds a space',
+  },
+  {
     name: "a refused mode names the agent and keeps the title that its owner chose",
     reason: "session s1 (fix the session store) does not advertise steer",
     attempt: {},

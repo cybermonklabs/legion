@@ -793,10 +793,11 @@ function timeTried(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-export const CAUSE_SESSION_PATTERN = "\\b(no|no live|no running|the|This) session\\b";
+export const CAUSE_SESSION_PATTERN =
+  "\\b(no|no live|no running|the|This|the recorded|the receiving|send to|go to) session\\b";
 
 const CAUSE_SESSIONS = new RegExp(
-  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b${NO_LIVE_SESSION})|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
+  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b(?:${NO_LIVE_SESSION}|(?:send|go) to session))|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
   "g"
 );
 

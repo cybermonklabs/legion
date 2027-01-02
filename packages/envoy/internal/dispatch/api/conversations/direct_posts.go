@@ -196,7 +196,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	}
 	if !in {
 		core.WriteError(w, r, apicode.ThreadForbidden,
-			"session "+session+" is not in this direct conversation and did not replace its agent")
+			"agent "+session+" is not in this direct conversation and did not replace its agent")
 		return "", false
 	}
 	if named := core.RequestSession(r); named != "" {
