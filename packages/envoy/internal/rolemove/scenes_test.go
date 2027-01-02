@@ -1,0 +1,660 @@
+package rolemove_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemovetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+// stored has the group's record in each of the two stores.
+func (s *stage) stored() [2]roles.Group {
+	var all [2]roles.Group
+	for i, n := range s.w.Notes.Read(s.t.Context()).Rest {
+		all[i] = n.Answer.Group
+	}
+	return all
+}
+
+func (s *stage) cutoffs(side rolelease.Side) []rolemove.CutoffRead {
+	return s.w.Side(side).Read(s.t.Context(), rolemove.ReadRequest{}).Cutoffs
+}
+
+func atStep(step rolemove.Step) func(rolemove.Decision) bool {
+	return func(d rolemove.Decision) bool { return d.State.Step == step && first(d).Kind != rolemove.ActionNote }
+}
+
+func looksOnceMore(d rolemove.Decision) bool {
+	return d.State.Step == rolemove.StepLook && len(d.Actions) == 0
+}
+
+func TestAStepCountsOnceBothStoresHaveIt(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, what := range []string{"arrives", "has no answer", "is lost", "comes after another one"} {
+			t.Run("from the "+string(from)+", the second write "+what, func(t *testing.T) {
+				t.Parallel()
+				s := served(t, from, 2)
+				r, tries := s.start(other(from)), map[uint64]int{}
+				for !s.step(r) {
+					s.w.Fate = nil
+					if !r.waits {
+						continue
+					}
+					a, now := first(r.last), s.stored()
+					switch {
+					case a.Kind != rolemove.ActionNote:
+						if !now[0].Equal(now[1]) {
+							s.fail("%s comes before both stores agree: %+v", short(a), now)
+						}
+					case a.Note.Store == 1:
+						if !now[0].Equal(a.Note.Record) {
+							s.fail("the second store gets %+v before the first one", a.Note.Record)
+						}
+						if tries[a.Note.Record.Number]++; tries[a.Note.Record.Number] > 3 {
+							continue
+						}
+						if fate, ok := fates[what]; ok {
+							s.fate(fate)
+						} else {
+							s.w.Notes.Put(1, bus.RoleGroupRest, now[1])
+						}
+					}
+				}
+				s.check()
+				if r.last.End != rolemove.EndDone || s.opens != 1 || len(tries) != 4 {
+					s.fail("%q after %d moves and %d records: %s", r.last.End, s.opens, len(tries), r.last.Cause)
+				}
+			})
+		}
+	}
+}
+
+func TestTheNewerOfTwoRecordsCountsInWhicheverStoreItLies(t *testing.T) {
+	t.Parallel()
+	for _, goal := range sides {
+		for store := range 2 {
+			s := served(t, rolelease.SideListener, 2)
+			r := s.start(rolelease.SideService)
+			s.stops(r)
+			stopped := s.group()
+			s.until(r, atStep(rolemove.StepClean))
+			s.w.Notes.Put(store, bus.RoleGroupRest, stopped)
+			s.ends(s.start(goal), rolemove.EndDone)
+			if got := s.waiting(goal); !slices.Equal(got, []string{"m2", "m3"}) {
+				s.fail("with the store %d set back, %v wait at the %s", store, got, goal)
+			}
+		}
+	}
+}
+
+func TestInTheStopNobodyDecidesWithoutTheFirstStore(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, state := range []rolemove.ReadState{rolemove.ReadUnknown, rolemove.ReadMissing} {
+			s := served(t, from, 2)
+			r := s.start(other(from))
+			s.until(r, record(roles.GroupSide(other(from))))
+			stopped, names := s.stored(), false
+			s.w.Notes.Answer(0, state)
+			for range 600 {
+				s.step(r)
+				names = names || strings.Contains(r.last.Cause, "store 1 of the groups' records")
+			}
+			s.w.Notes.Answer(0, rolemove.ReadFound)
+			if now := s.stored(); !now[0].Equal(stopped[0]) || !now[1].Equal(stopped[1]) || !names {
+				s.fail("the records say %+v, and the mover names what it waits for: %v", now, names)
+			}
+			s.ends(r, rolemove.EndDone)
+			s.settle(other(from), nil)
+		}
+	}
+}
+
+func TestAStoreThatAnswersIsNotGone(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	s.stops(s.start(rolelease.SideService))
+	before := s.stored()
+	r := s.start(rolelease.SideListener)
+	r.State.FirstGone = true
+	s.ends(r, rolemove.EndBlocked, "not gone")
+	if now := s.stored(); r.sent > 0 || !now[1].Equal(before[1]) {
+		s.fail("the start wrote %d times: %+v", r.sent, now)
+	}
+}
+
+func TestOfTwoPlacesTheLowerOneCountsAndEachVoidCopy(t *testing.T) {
+	t.Parallel()
+	for _, goal := range sides {
+		for lower := range 2 {
+			s := newStage(t)
+			for _, id := range []string{"read", "unread", "void", "last"} {
+				s.put(rolelease.SideListener, builder, id)
+			}
+			mail := s.w.Listener.Mail()
+			place := func(i int) rolelease.Place { return rolelease.Place{Number: mail[i].Sequence, At: mail[i].At} }
+			with, without := roles.Group{Side: roles.GroupListener, Number: 9, Place: place(0)}, roles.Group{Side: roles.GroupListener, Number: 9, Place: place(1)}
+			with.StartedAt, with.Goal = start, roles.GroupService
+			without.Place.Void = []string{mail[2].StoredID}
+			s.w.Notes.Put(lower, bus.RoleGroupRest, with)
+			s.w.Notes.Put(1-lower, bus.RoleGroupRest, without)
+			if d := s.runs(s.start(goal)); d.End != rolemove.EndDone {
+				s.fail("%q: %s", d.End, d.Cause)
+			}
+			if got := s.waiting(goal); !slices.Equal(got, []string{"unread", "last"}) {
+				s.fail("with the lower place in the store %d, %v wait at the %s", lower, got, goal)
+			}
+		}
+	}
+}
+
+func TestARecordKeepsWhatItsStepDoesNotName(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		t.Run("from the "+string(from), func(t *testing.T) {
+			t.Parallel()
+			s := served(t, from, 2)
+			was := s.group()
+			was.Number++
+			was.LeasesLostAt, was.RestoredAt = start.Add(-2*time.Hour), start.Add(-time.Hour)
+			for store := range 2 {
+				s.w.Notes.Put(store, bus.RoleGroupRest, was)
+			}
+			r, stops := s.start(other(from)), 0
+			for !s.step(r) {
+				s.w.Fate = nil
+				a := first(r.last)
+				if r.State.Own.Side == roles.GroupMoving && stops == 1 && a.Kind != rolemove.ActionNote {
+					s.fate(rolemovetest.Lost)
+				}
+				if !r.waits || a.Kind != rolemove.ActionNote || a.Note.Store > 0 {
+					continue
+				}
+				now := a.Note.Record
+				if now.Side == roles.GroupMoving {
+					stops++
+				}
+				isOpen := now.Side == roles.GroupSide(other(from))
+				if !now.LeasesLostAt.Equal(was.LeasesLostAt) || !now.RestoredAt.Equal(was.RestoredAt) || !isOpen && !now.Place.Equal(was.Place) {
+					s.fail("%+v became %+v", was, now)
+				}
+				if isMoving := now.Goal != ""; isMoving == now.StartedAt.IsZero() || isMoving && !was.StartedAt.IsZero() && !now.StartedAt.Equal(was.StartedAt) {
+					s.fail("the start time of %+v became that of %+v", was, now)
+				}
+				was = now
+			}
+			if r.last.End != rolemove.EndDone || stops != 2 {
+				s.fail("%q after %d stops: %s", r.last.End, stops, r.last.Cause)
+			}
+		})
+	}
+}
+
+func TestALaterReleaseEndsTheMoveAtAnyStep(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, step := range []rolemove.Step{rolemove.StepCutReceiving, rolemove.StepAhead, rolemove.StepRest, rolemove.StepClean, rolemove.StepLook} {
+			for store := range 2 {
+				s := served(t, from, 1)
+				r := s.start(other(from))
+				s.until(r, func(d rolemove.Decision) bool { return d.State.Step == step })
+				s.w.Notes.PutText(store, bus.RoleGroupRest, []byte(`{"v":99}`))
+				if d := s.runs(r); d.End != rolemove.EndLaterRelease {
+					s.fail("at step %d: %q, %s", step, d.End, d.Cause)
+				}
+				if said := s.w.Notes.Read(t.Context()).Rest[store].Answer.Said; said != roles.GroupNewer {
+					s.fail("at step %d the later record is written over", step)
+				}
+			}
+		}
+	}
+}
+
+// guarded says whether each cutoff of a side has this number, in each value that the store keeps.
+func (s *stage) guarded(side rolelease.Side, number uint64) {
+	s.t.Helper()
+	all := s.cutoffs(side)
+	for _, c := range all {
+		if len(c.Values) != c.Keeps || slices.ContainsFunc(c.Values, func(v rolemove.CutoffValue) bool { return v.Number != number }) {
+			s.fail("the cutoff of %s has the values %+v, and not %d times %d", c.Store, c.Values, c.Keeps, number)
+		}
+	}
+	if len(all) != 5 {
+		s.fail("the %s has %d cutoffs", side, len(all))
+	}
+}
+
+func TestEachCutoffStandsBeforeAStepRestsOnIt(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for name, fate := range fates {
+			t.Run("from the "+string(from)+", each first write "+name, func(t *testing.T) {
+				t.Parallel()
+				s := served(t, from, 0)
+				before := map[rolemove.Store]uint64{}
+				for _, side := range sides {
+					for _, c := range s.cutoffs(side) {
+						before[c.Store] = s.w.Side(side).Cutoff(c.Store).Revision
+					}
+				}
+				isRefused := func(side rolelease.Side) {
+					for _, role := range fourRoles() {
+						to := s.w.Side(side)
+						if to.Send(rolemovetest.NewMessage(role, sender, "late", s.now), before[to.MailStore(role)]).State != rolemove.WriteRefused {
+							s.fail("the %s takes a late message for %s", side, role.Key())
+						}
+					}
+				}
+				r, writes, ahead, rest := s.start(other(from)), 0, false, false
+				for !s.step(r) {
+					s.w.Fate = nil
+					for _, c := range s.cutoffs(rolelease.SideService)[:4] {
+						if before[c.Store] > 0 && len(c.Values) == 0 {
+							s.fail("for a moment no cutoff stands in %s", c.Store)
+						}
+					}
+					if first(r.last).Kind == rolemove.ActionCutoff {
+						if writes++; writes%2 > 0 {
+							s.fate(fate)
+						}
+						continue
+					}
+					switch {
+					case r.State.Step == rolemove.StepAhead && !ahead:
+						ahead = true
+						s.guarded(other(from), r.State.Number)
+						isRefused(other(from))
+					case r.State.Step == rolemove.StepRest && !rest:
+						rest = true
+						s.guarded(from, r.State.Number+1)
+						isRefused(from)
+					}
+				}
+				if r.last.End != rolemove.EndDone || !ahead || !rest {
+					s.fail("%q: %s", r.last.End, r.last.Cause)
+				}
+			})
+		}
+	}
+}
+
+func TestACutoffAboveTheMoversNumberEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, goal := range sides {
+		for _, side := range sides {
+			for _, c := range newStage(t).cutoffs(side) {
+				s := served(t, other(goal), 1)
+				high := uint64(s.now.Unix()) + 5000
+				s.w.Side(side).WriteCutoff(t.Context(), rolemove.CutoffWrite{Store: c.Store, Number: high, Over: s.w.Side(side).Cutoff(c.Store).Revision})
+				r := s.start(goal)
+				s.ends(r, rolemove.EndSuperseded, c.Store.String(), "1798863")
+				if got := s.w.Side(side).Cutoff(c.Store).Number; got != high || r.sent > 0 {
+					s.fail("the cutoff of %s has the number %d, after %d writes", c.Store, got, r.sent)
+				}
+			}
+		}
+	}
+}
+
+func TestALateHolderNeverLandsAfterTheMove(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, inTheStop := range []bool{false, true} {
+			s := served(t, from, 1)
+			r, next := s.start(other(from)), sessionB
+			if inTheStop {
+				s.until(r, record(roles.GroupMoving))
+				s.claim(sessionB, from)
+				s.act(r)
+				next = sessionA
+			}
+			s.until(r, writes(rolemove.ActionHolder))
+			s.fate(rolemovetest.Late)
+			s.act(r)
+			s.w.Fate = nil
+			s.ends(r, rolemove.EndDone)
+			s.claim(next, other(from))
+			if r := s.w.Land(0); r.State != rolemove.WriteRefused {
+				s.fail("the late holder: %+v", r)
+			}
+			s.check()
+		}
+	}
+}
+
+func TestALateDeleteTakesNoCopyOfALaterMover(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 2)
+	s.until(s.start(rolelease.SideService), writes(rolemove.ActionHolder))
+	r := s.start(rolelease.SideService)
+	s.until(r, func(d rolemove.Decision) bool {
+		return first(d).Kind == rolemove.ActionDelete && d.State.Step == rolemove.StepAhead
+	})
+	s.fate(rolemovetest.Late)
+	s.act(r)
+	s.w.Fate = nil
+	s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+	s.w.Land(0)
+	s.check()
+	if got := s.waiting(rolelease.SideService); !slices.Equal(got, []string{"m2", "m3"}) {
+		s.fail("there wait %v", got)
+	}
+}
+
+func TestStepNineTakesNoMoreThanTheMoveHasRead(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		lane := func(subject string, through uint64) {
+			s.w.Listener.SetLane(rolemove.Lane{Role: builder, Subject: subject, Through: through, Open: true})
+		}
+		lane("a lane", 1)
+		lane("a lane that goes on", 1)
+		r := s.start(other(from))
+		s.until(r, atStep(rolemove.StepClean))
+		s.put(from, builder, "late")
+		read := s.group().Read[0]
+		if from == rolelease.SideListener {
+			lane("a lane with an end that has begun", read)
+			s.until(r, writes(rolemove.ActionLane))
+			lane("a lane", 2)
+			lane("a lane that goes on", read+1000)
+		}
+		s.until(r, looksOnceMore)
+		if got := s.w.Side(from).Mail(); got[len(got)-1].ID != "late" {
+			s.fail("at the %s lie %v", from, got)
+		}
+		for subject, want := range map[string]uint64{"a lane": read, "a lane with an end that has begun": read, "a lane that goes on": read + 1000} {
+			if lane := s.w.Listener.Lane(subject); from == rolelease.SideListener && (lane.Through != want || lane.Open != (want > read)) {
+				s.fail("%s says %+v, and the move has read up to %d", subject, lane, read)
+			}
+		}
+		s.ends(r, rolemove.EndDone)
+		if got := s.waiting(other(from)); !slices.Equal(got, []string{"m2", "late"}) {
+			s.fail("there wait %v", got)
+		}
+	}
+}
+
+func TestTheSecondLookTakesUnreadMessagesAlone(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r, here := s.start(other(from)), s.w.Side(from)
+		s.until(r, looksOnceMore)
+		h, revision := here.Holder(builder)
+		h.Lease.Epoch, h.Lease.Holder, h.Lease.ReleasedAt = h.Lease.Epoch+9, &rolelease.Holder{Session: sessionB, ClaimedAt: s.now}, time.Time{}
+		here.SetHolder(h, revision)
+		if from == rolelease.SideService {
+			s.put(from, builder, "m2")
+			s.put(from, builder, "ended")
+			here.Change(isID("ended"), func(e *rolemove.Message, _ uint64) {
+				e.Outcome = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: e.Mailbox, Ended: rolelease.EndExpired}
+			})
+		}
+		s.ends(r, rolemove.EndDone)
+		if got := s.waiting(other(from)); !slices.Equal(got, []string{"m2"}) {
+			s.fail("at the %s wait %v", other(from), got)
+		}
+		if h, _ := s.w.Side(other(from)).Holder(builder); holderOf(h) != sessionA {
+			s.fail("%s holds the role at the %s", holderOf(h), other(from))
+		}
+		if left := here.Mail(); from == rolelease.SideService && (len(left) != 1 || left[0].ID != "ended") {
+			s.fail("at the service lie %v", left)
+		}
+	}
+}
+
+func TestTheNextStartFinishesTheSecondLook(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for name, fate := range fates {
+			t.Run("from the "+string(from)+", the write "+name, func(t *testing.T) {
+				t.Parallel()
+				for i := 0; ; i++ {
+					s := served(t, from, 1)
+					r := s.start(other(from))
+					s.until(r, looksOnceMore)
+					s.put(from, builder, "late")
+					writes := r.sent
+					for !(r.waits && r.sent == writes+i) && !s.step(r) {
+					}
+					if !r.waits {
+						if i < 3 {
+							s.fail("the second look has %d writes", i)
+						}
+						return
+					}
+					s.fate(fate)
+					s.act(r)
+					s.w.Fate = nil
+					s.ends(s.start(other(from)), rolemove.EndDone)
+					for s.w.Late() > 0 {
+						s.w.Land(0)
+					}
+					if got := s.waiting(other(from)); !slices.Equal(got, []string{"m2", "late"}) {
+						s.fail("killed at write %d, %v wait at the %s", i, got, other(from))
+					}
+					if s.failed {
+						return
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheLastPlaceCoversOnlyWhatWasFound(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	r := s.start(rolelease.SideService)
+	s.until(r, looksOnceMore)
+	s.put(rolelease.SideListener, builder, "late")
+	s.until(r, writes(rolemove.ActionNote))
+	s.put(rolelease.SideListener, builder, "later")
+	s.ends(r, rolemove.EndDone)
+	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"later"}) {
+		s.fail("the place leaves %v open", got)
+	}
+}
+
+func TestTheSecondLookEndsOnceAnotherMoveHasBegun(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r := s.start(other(from))
+		s.until(r, looksOnceMore)
+		s.ends(s.start(from), rolemove.EndDone)
+		now, sent := s.stored(), r.sent
+		s.ends(r, rolemove.EndSuperseded)
+		if after := s.stored(); r.sent != sent || !after[0].Equal(now[0]) || !after[1].Equal(now[1]) {
+			s.fail("after %d writes the records say %+v", r.sent-sent, after)
+		}
+	}
+}
+
+func TestEachReadingComesAfterTheMoversOwnCutoffs(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r, looked := s.start(other(from)), 0
+		for !s.step(r) {
+			for i, side := range sides {
+				asks := r.last.Sides[i]
+				if asks == nil || side == from && r.State.Step != rolemove.StepRest || r.State.Step != rolemove.StepRest && r.State.Step != rolemove.StepAhead {
+					continue
+				}
+				looked++
+				for _, c := range s.cutoffs(side) {
+					own := rolemove.OwnCutoff{Store: c.Store, Number: c.Values[0].Number, Revision: s.w.Side(side).Cutoff(c.Store).Revision}
+					if !slices.Contains(asks.After, own) {
+						s.fail("the reading of the %s at step %d does not ask for %+v: %+v", side, r.State.Step, own, asks.After)
+					}
+				}
+			}
+		}
+		if looked < 4 {
+			s.fail("only %d readings", looked)
+		}
+	}
+}
+
+func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for name, change := range map[string]func(h *rolemove.Holder, to *rolelease.Holder){
+			"epoch":       func(h *rolemove.Holder, _ *rolelease.Holder) { h.Lease.Epoch++ },
+			"process":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Process = "another" },
+			"claim":       func(_ *rolemove.Holder, to *rolelease.Holder) { to.ClaimedAt = start.Add(time.Minute) },
+			"session":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Session = sessionB },
+			"handed back": func(_ *rolemove.Holder, to *rolelease.Holder) { to.HandedBackAt = start.Add(time.Minute) },
+		} {
+			s := served(t, from, 1)
+			r := s.start(other(from))
+			s.until(r, record(roles.GroupMoving))
+			h, revision := s.w.Side(from).Holder(builder)
+			holder := *h.Lease.Holder
+			change(&h, &holder)
+			h.Lease.Holder = &holder
+			s.w.Side(from).SetHolder(h, revision)
+			s.heard[from] = false
+			s.ends(r, rolemove.EndDone)
+			got, _ := s.w.Side(other(from)).Holder(builder)
+			x, y := got.Lease.Holder, h.Lease.Holder
+			if x == nil || x.Session != y.Session || x.Process != y.Process || !x.ClaimedAt.Equal(y.ClaimedAt) || !x.HandedBackAt.Equal(y.HandedBackAt) || got.Lease.Epoch != h.Lease.Epoch {
+				s.fail("from the %s, %s: there stands %+v, %+v", from, name, got.Lease, x)
+			}
+		}
+	}
+}
+
+func TestASenderHearsOfAnEndInOneMoveAlone(t *testing.T) {
+	t.Parallel()
+	for name, fate := range fates {
+		t.Run("the first notice "+name, func(t *testing.T) {
+			t.Parallel()
+			s := served(t, rolelease.SideListener, 2)
+			s.mark("m2")
+			for i, to := range []rolelease.Side{rolelease.SideService, rolelease.SideListener, rolelease.SideService} {
+				r, notices := s.start(to), 0
+				for !s.step(r) {
+					s.w.Fate = nil
+					if first(r.last).Kind != rolemove.ActionNotice {
+						continue
+					}
+					if notices++; notices == 1 {
+						s.fate(fate)
+					}
+				}
+				s.check()
+				if r.last.End != rolemove.EndDone || len(s.w.Listener.Told()) != 1 || (notices > 0) != (i == 0) {
+					s.fail("move %d ends with %q after %d notices, and the senders heard %v", i+1, r.last.End, notices, s.w.Listener.Told())
+				}
+			}
+			if got := s.waiting(rolelease.SideService); !slices.Equal(got, []string{"m3"}) {
+				s.fail("at the service wait %v", got)
+			}
+		})
+	}
+}
+
+// shortOnce is a side whose next reading lists one message more than it has.
+type shortOnce struct {
+	rolemove.Side
+	isShort bool
+}
+
+func (s *shortOnce) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
+	read := s.Side.Read(ctx, request)
+	if s.isShort {
+		s.isShort = false
+		read.Positions[0].Listed++
+	}
+	return read
+}
+
+func TestAReadingThatIsShortIsTakenOnceMore(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		for _, step := range []rolemove.Step{rolemove.StepAhead, rolemove.StepRest} {
+			s := served(t, from, 0)
+			r, stops := s.start(other(from)), 0
+			short := &shortOnce{Side: r.Listener}
+			if from == rolelease.SideService {
+				short.Side = r.Service
+				r.Service = short
+			} else {
+				r.Listener = short
+			}
+			s.until(r, func(d rolemove.Decision) bool {
+				if record(roles.GroupMoving)(d) && first(d).Note.Store == 0 {
+					stops++
+				}
+				return d.State.Step == step && len(d.Actions) == 0
+			})
+			s.now = s.now.Add(map[rolemove.Step]time.Duration{rolemove.StepAhead: time.Hour}[step])
+			short.isShort = true
+			for !s.step(r) {
+				if r.waits && record(roles.GroupMoving)(r.last) && first(r.last).Note.Store == 0 {
+					stops++
+				}
+			}
+			if r.last.End != rolemove.EndDone || short.isShort || stops != 1 {
+				s.fail("short at step %d: %q after %d stops, %s", step, r.last.End, stops, r.last.Cause)
+			}
+		}
+	}
+}
+
+func TestTheTimesOfAMove(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r := s.start(other(from))
+		lasts := func(what string, since time.Time, want time.Duration) {
+			if took := s.now.Sub(since); took < want || took > want+100*time.Millisecond {
+				s.fail("%s comes after %s, and not after %s", what, took, want)
+			}
+		}
+		s.until(r, writes(rolemove.ActionNote))
+		s.act(r)
+		lost := s.now
+		s.w.Fate = func(a rolemove.Action) rolemovetest.Fate {
+			if a.Kind == rolemove.ActionNote && s.now.Sub(lost) < 3*time.Second {
+				return rolemovetest.Lost
+			}
+			return rolemovetest.Arrives
+		}
+		s.until(r, writes(rolemove.ActionCutoff))
+		began := s.now
+		for !writes(rolemove.ActionCopy)(r.last) {
+			if s.step(r); first(r.last).Kind == rolemove.ActionCutoff {
+				lost = s.now
+			}
+		}
+		if from == rolelease.SideService {
+			lasts("the first copy", lost, 2*time.Minute)
+		}
+		s.until(r, record(roles.GroupMoving))
+		if from == rolelease.SideListener {
+			lasts("the stop", began, 10*time.Second)
+		}
+		s.until(r, atStep(rolemove.StepClean))
+		for !looksOnceMore(r.last) {
+			s.step(r)
+		}
+		again := s.start(other(from))
+		s.until(again, looksOnceMore)
+		cleaned := s.now
+		s.until(again, writes(rolemove.ActionNote))
+		lasts("the second look", cleaned, 10*time.Minute)
+	}
+}
