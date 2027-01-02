@@ -1,5 +1,5 @@
 Fault: Every producer is treated as separately merging, so a plan with no merge task gains a merger.
-Expect: workflow_merged_through_default_branch_test\.go:220: the plan without a delivery task gained a merge task
+Expect: the plan without a delivery task gained a merge task
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
 index 9fd0e1343be4..a80a557df679 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
