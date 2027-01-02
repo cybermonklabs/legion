@@ -243,14 +243,14 @@ export async function legionRunsPostedIssue(
 }
 
 async function legionLabelOnChain(client: DispatchClient, key: string): Promise<boolean> {
-  let issue = await client.getIssue(key);
+  let issue = await client.getIssue(key, []);
   const project = issue.project;
   const read = new Set<string>();
   while (!(issue.labels ?? []).some((label) => /^legion$/i.test(label))) {
     read.add(issue.key);
     const parent = issue.parent ?? null;
     if (parent === null || read.has(parent)) return false;
-    issue = await client.getIssue(parent);
+    issue = await client.getIssue(parent, []);
     if (issue.project !== project) return false;
   }
   return true;

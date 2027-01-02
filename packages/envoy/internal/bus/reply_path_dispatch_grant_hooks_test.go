@@ -46,7 +46,7 @@ func TestARefusedInboxIsConfirmedOnceTheBrokerGrantsItAtTheNextSignIn(t *testing
 		})
 	fake := clocktest.New(time.Now())
 	probes := make(chan struct{}, 64)
-	rp, err := bus.DialReplyPath([]string{hub.URL()}, natsgrant.DispatchOutboxInbox(machine), nil,
+	rp, err := bus.DialReplyPath([]string{hub.URL()}, natsgrant.DispatchOutboxInbox(machine),
 		bus.WithEnvironment(lookupOf(map[string]string{bus.ServiceTokenFileEnvVar: tokenFile})), bus.WithName(t.Name()),
 		bus.WithConnectInBackground(), bus.WithClock(fake),
 		bus.WithReplyPathHooks(bus.ReplyPathHooks{ConfirmationStarts: func() { probes <- struct{}{} }}))

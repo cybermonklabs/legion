@@ -62,8 +62,8 @@ func TestASearchWhoseTimeIsUpSendsTheRerankerNothing(t *testing.T) {
 		t.Error("the reranker was called after the search's time was up")
 		return []int{0}, nil
 	})}
-	if err := searchkit.SearchRerankingFinishPageForTest(ranker, ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "heron", Limit: 1}), page); err != nil || page.RerankFallback != core.SearchOutcomeTimedOutForTest {
-		t.Errorf("the page ends with %v and fallback %q, want the fused order and %q", err, page.RerankFallback, core.SearchOutcomeTimedOutForTest)
+	if err := searchkit.SearchRerankingFinishPageForTest(ranker, ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "heron", Limit: 1}), page); err != nil || page.RerankFallback != core.SearchOutcomeTimedOut {
+		t.Errorf("the page ends with %v and fallback %q, want the fused order and %q", err, page.RerankFallback, core.SearchOutcomeTimedOut)
 	}
 }
 

@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,7 +62,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			} else {
 				rig.PatchDone(t, rig.Issue)
 			}
-			late := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
+			late := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
 				testserver.RecordResult(t, rig.Handler, recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 			if late.ID == "" || rig.Status(t) != "done" {
 				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)
@@ -86,6 +88,17 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				map[string]any{"observed": "The approved check now passes."})), http.StatusCreated)
 			rig.PassStands(t, "d1", model.PassStandsYes)
 
+			system, requests := rig.Handler, testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues/{key}/close", "PUT /api/v2/issues/{key}/plans/{id}")
+			daemonState := func() issues.IssueCloseStateForTest {
+				t.Helper()
+				state := rig.CloseState(t, rig.Daemon)
+				rig.Handler = requests
+				if of := rig.CloseState(t, rig.Daemon); !reflect.DeepEqual(of, state) {
+					t.Fatalf("on a request pool the daemon reads the close state %+v, want the system pool's %+v", of, state)
+				}
+				rig.Handler = system
+				return state
+			}
 			keys, says := []string{late.ID}, late.ID
 			if tc.private != "" {
 				apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, tc.private)
@@ -96,7 +109,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 					t.Fatalf("a person who sees the child reads the blockers %+v, want the late result %s", state.Blockers, late.ID)
 				}
 			}
-			state := rig.CloseState(t, rig.Daemon)
+			state := daemonState()
 			open := slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 				return blocker.Rule == apicode.CloseDefectOpen.Name() && blocker.Count == len(keys) && slices.Equal(blocker.Keys, keys)
 			})
@@ -113,7 +126,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				}
 				listed := rig.Issue + " stays open: its defects " + late.ID + " still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason."
 				apitest.SeedExec(t, rig.Database, "keep the refusal as an older build stored it", `update issue_close_requests set children = '[]', reason = $2 where request_id::text = $1`, request, listed)
-				again, state := rig.Close(t, rig.Daemon, request, revision), rig.CloseState(t, rig.Daemon)
+				again, state := rig.Close(t, rig.Daemon, request, revision), daemonState()
 				testserver.WantCloseRefused(t, again, apicode.CloseDefectOpen, says)
 				if again.Body.String() != refused.Body.String() || state.Request == nil || state.Request.Reason != apitest.DecodeBody[struct{ Reason string }](t, refused).Reason {
 					t.Errorf("the refusal of an older build repeats as %s and reads as %+v, want the refusal %s", again.Body, state.Request, refused.Body)
@@ -122,6 +135,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 					t.Errorf("a person who sees the late result reads the older refusal %+v, want %q", state.Request, listed)
 				}
 			}
+			rig.Handler = requests
 			plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": late.ID})}})
 			if tc.verified {
 				selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select work for the exact result receipt", plan, http.StatusOK))
@@ -139,7 +153,7 @@ func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) 
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCRU")
 	verification := rig.Verification(t, apitest.CloseDocumentCheck)
-	failed := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
+	failed := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
 		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
 	if !ok {

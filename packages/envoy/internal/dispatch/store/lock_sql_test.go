@@ -9,6 +9,7 @@ import (
 )
 
 var sessionOwnersLock, _ = advisorystore.LockSessionOwners(nil).Fragment()
+var pullRequestHeadsLock, _ = turnStatement([]turnLock{{advisory: PullRequestHeadLockOf("example/wait", 7)}, {advisory: PullRequestHeadLockOf("example/wait", 8)}}, turnExclusive)
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 	t.Parallel()
@@ -64,7 +65,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, sessionOwnersLock,
+		ownerLock, pullRequestHeadsLock, sessionOwnersLock,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,

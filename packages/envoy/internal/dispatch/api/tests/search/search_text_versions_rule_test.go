@@ -365,6 +365,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
+	storetest.MakeVersionWords(t, w.database)
 	apitest.FillTextVersions(t, w.database)
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
@@ -374,6 +375,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
+	storetest.MakeVersionWords(t, w.database)
 	last := r3LastCut(t, w.database)
 	apitest.FillTextVersionsPast(t, w.database, last.cut)
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
@@ -586,8 +588,8 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	ctx := t.Context()
 	var queries []r3Query
 	for _, text := range r3Queries {
-		reading := searchkit.ReadSearchQueryForTest(text)
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
+		reading := searchkit.ReadSearchQuery(text)
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimit, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
 		keys, err := searchkit.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, searchkit.SearchParametersNumberScopeForTest(parameters), (*searchkit.SearchParametersViewerForTest(&parameters)))
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
@@ -648,7 +650,7 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest), searchGenericPlanSetting) {
+	for _, setting := range append(searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForAPI), searchGenericPlanSetting) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}

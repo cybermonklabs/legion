@@ -309,11 +309,16 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.legion = buildProofLegion(t, root, work)
 	}
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	if homeRoot == "" {
-		r.home = filepath.Join(work, "omp-home")
-		installProofPlugins(t, root, work, r.home, r.profile, omp)
-	} else {
+	r.home = filepath.Join(work, "omp-home")
+	if homeRoot != "" {
 		r.home = filepath.Join(homeRoot, r.profile)
+	} else {
+		t.Cleanup(func() { takeDownOmpHome(t, r.home) })
+	}
+	if inputs != nil && r.initialTwoTreeServer().Commit != inputs.Client.Commit {
+		// Each release gets a profile with its own plugins, and nothing starts Oh My Pi in this one.
+		makeProofHome(t, r.home, omp)
+	} else {
 		packProofPlugins(t, root, work, r.home, r.profile, omp)
 	}
 	if backend == runtime.BackendClaude {
@@ -347,7 +352,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
 	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
-	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.overlays = func(token claim.Token) []string {
 		token = r.drivenToken(token)

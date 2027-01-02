@@ -26,10 +26,10 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 				statement := searchkit.SearchStatementsMeaningJoinedForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 				arguments := testserver.PresentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
-				settings := searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForTest)
+				settings := searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForAPI)
 				var plan json.RawMessage
 				if mode == "generic" {
 					connection, err := fixture.database.Pool.Acquire(ctx)

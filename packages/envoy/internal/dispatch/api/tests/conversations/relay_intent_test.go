@@ -77,7 +77,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		{
 			name:   "its attempt cannot be read past its bound and it ends with no receipt",
 			target: "s2",
-			spoil:  `update message_deliveries set requested_by = '5' where message_id = $1`,
+			spoil:  `update comment_deliveries set requested_by = '5' where comment_id = $1`,
 			relay: func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
 				intent.PastBound = true
 				return relayed(relay, intent)
@@ -157,12 +157,11 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 	t.Parallel()
 	const session = "dropping"
 	for _, row := range []struct {
-		name, remove string
-		post         func(t *testing.T, handler http.Handler) string
+		name string
+		post func(t *testing.T, handler http.Handler) string
 	}{
 		{
-			name:   "a message",
-			remove: `delete from message_deliveries where message_id = $1`,
+			name: "a direct post",
 			post: func(t *testing.T, handler http.Handler) string {
 				return requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, session, map[string]any{
 					"body": "Can you pick up the deploy?", "delivery": "steer",
@@ -170,8 +169,7 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 			},
 		},
 		{
-			name:   "a comment",
-			remove: `delete from comment_deliveries where comment_id = $1`,
+			name: "a comment",
 			post: func(t *testing.T, handler http.Handler) string {
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention whose attempt is gone", "before")
 				return apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -192,7 +190,7 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 			if err := testserver.RelayOnce(t, served, database, post); err != nil {
 				t.Fatalf("the relay's first try: %v", err)
 			}
-			if removed, err := database.Pool.Exec(t.Context(), row.remove, post); err != nil || removed.RowsAffected() != 1 {
+			if removed, err := database.Pool.Exec(t.Context(), `delete from comment_deliveries where comment_id = $1`, post); err != nil || removed.RowsAffected() != 1 {
 				t.Fatalf("remove the attempt's row: %v, %v; want one row removed", removed, err)
 			}
 			intent := testserver.IntentOfPost(t, database, post)

@@ -66,7 +66,7 @@ func TestTheChangedBlocksReadAsTheWholeDocumentDoes(t *testing.T) {
 				break
 			}
 			edits++
-			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree), nil), after.Layout.reading
+			got, want := before.ReadChanges(after, before.RunsTo(after.Tree), nil), after.Layout.reading
 			if want.Known() {
 				whole++
 			}
@@ -93,6 +93,32 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			fmt.Fprintf(&text, "Paragraph %d stands in the document, and no edit of these rows changes it.\n\n", index)
 		}
 		return text.String()
+	}
+	table := func(rows int) string {
+		var text strings.Builder
+		text.WriteString("| Entry | Notes |\n| --- | --- |\n")
+		for number := range rows {
+			fmt.Fprintf(&text, "| Entry %d | This row stands in the table. |\n", number)
+		}
+		return text.String()
+	}
+	rowOf := func(at, row int) func(*Node) {
+		return func(doc *Node) {
+			doc.Children[at].Children[row].Children[1].Children[0].Children[0].Text = "This row is another one now."
+		}
+	}
+	container := func(children int) string {
+		return ":::plan_task{#t1}\n" + strings.TrimSuffix(paragraphs(children), "\n\n") + "\n:::\n"
+	}
+	childOf := func(at, child int) func(*Node) {
+		return func(doc *Node) { doc.Children[at].Children[child].Children[0].Text = "This child is another one now." }
+	}
+	everyRowOf := func(at, rows int) []func(*Node) {
+		var edits []func(*Node)
+		for row := range rows {
+			edits = append(edits, rowOf(at, row+1))
+		}
+		return edits
 	}
 	word := func(at int) func(*Node) {
 		return func(doc *Node) {
@@ -152,14 +178,33 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 		{"a list deleted and another added in its place before two lists of their kind", paragraphs(1) + lists + paragraphs(20), nil, all(remove(1), add(1, "- z\n")), []blockSpan{{0, 3}}},
 		{"a paragraph added between two lists of one kind", "- a\n\n* b\n\n" + paragraphs(20), nil, add(1, "Added.\n"), nil},
 		{"a paragraph deleted between two lists of one kind", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, remove(1), nil},
+		{"a paragraph moved behind the list after it, whose marker it turns", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, func(doc *Node) {
+			doc.Children[1], doc.Children[2] = doc.Children[2], doc.Children[1]
+		}, nil},
 		{"a numbered list added between lists of both kinds", lists + "1. d\n\n- e\n\n" + paragraphs(20), nil, add(3, "1. z\n"), nil},
 		{"a rule first", "***\n\n" + paragraphs(20), nil, word(8), nil},
-		{"a footnote definition", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(7), nil},
+		{"a paragraph of a document with a footnote", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(7), []blockSpan{{6, 9}}},
+		{"the last paragraph before a reference", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(19), []blockSpan{{18, 21}}},
+		{"a reference that goes", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(20), []blockSpan{{19, 22}}},
+		{"a definition that goes", paragraphs(20) + "See.\n\n[^1]: There.\n", nil, remove(21), nil},
+		{"two labels that read as one", paragraphs(20) + "See[^a].\n\n[^a]: There.\n\n[^A]: Here.\n", nil, word(7), nil},
 		{"most of the document", paragraphs(5), nil, word(2), nil},
+		{"a paragraph beside a table that is most of the document", "Before.\n\n" + table(400) + "\nAfter.\n", nil, word(2), []blockSpan{{1, 3}}},
+		{"a row of a table that is most of the document", "Before.\n\n" + table(400) + "\nAfter.\n", nil, rowOf(1, 7), []blockSpan{{0, 3}}},
+		{"a child of a container that is most of the document", "Before.\n\n" + container(400) + "\nAfter.\n", nil, childOf(1, 7), []blockSpan{{0, 3}}},
+		{"a paragraph beside that container", "Before.\n\n" + container(400) + "\nAfter.\n", nil, word(2), []blockSpan{{1, 3}}},
+		{"two far children of that container", "Before.\n\n" + container(400) + "\nAfter.\n", nil, all(childOf(1, 7), childOf(1, 390)), []blockSpan{{0, 3}}},
+		{"every third child of that container", "Before.\n\n" + container(400) + "\nAfter.\n", nil, func(doc *Node) {
+			for child := 1; child < 400; child += 3 {
+				childOf(1, child)(doc)
+			}
+		}, nil},
+		{"every row of a table that is most of the document", "Before.\n\n" + table(20) + "\nAfter.\n", nil, all(everyRowOf(1, 20)...), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			doc := parsedDoc(t, test.before)
+			EnsureBlockIDs(doc)
 			for index, block := range doc.Children {
 				block.Attrs.BlockID = Some(fmt.Sprintf("block-%d", index))
 			}
@@ -179,7 +224,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			runs := before.RunsTo(edited)
 			operated := sharingUnchangedBlocks(doc, edited)
 
-			reading := before.ReadChanges(edited, after.Markdown, after.Layout, runs, nil)
+			reading := before.ReadChanges(after, runs, nil)
 			byOperation := ReadBacksOf(doc, before).proven.prove(operated)
 
 			if reading.Known() != (test.want != nil) || byOperation != (test.want != nil) {
@@ -207,5 +252,34 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 				t.Errorf("the changed blocks count %+v, the whole document %+v", reading.counts, after.Layout.reading.counts)
 			}
 		})
+	}
+}
+
+func TestARowThatIsNotReadHasTheLineItHadBefore(t *testing.T) {
+	t.Parallel()
+	doc := parsedDoc(t, "Before.\n\n| Entry | Notes |\n| --- | --- |\n| one | kept |\n| two | kept |\n| three | kept |\n| four | kept |\n\nAfter.\n\n"+strings.Repeat("A paragraph that no edit changes.\n\n", 10))
+	before, ok := readWhole(t, "before the edit", doc)
+	if !ok || !before.Layout.reading.Known() {
+		t.Fatal("the document does not read back as written")
+	}
+	edited := cloneNode(doc)
+	edited.Children[1].Children[4].Children[1].Children[0].Children[0].Text = "changed"
+	after, ok := readWhole(t, "after the edit", edited)
+	if !ok {
+		t.Fatal("the edited document has no rendering")
+	}
+	for name, test := range map[string]struct {
+		markdown string
+		known    bool
+	}{
+		"as written":             {after.Markdown, true},
+		"another word in a row":  {strings.Replace(after.Markdown, "two | kept", "two | lost", 1), false},
+		"another delimiter line": {strings.Replace(after.Markdown, "| --- | --- |", "| --- | :-- |", 1), false},
+	} {
+		as := *after
+		as.Markdown = test.markdown
+		if got := before.ReadChanges(&as, before.RunsTo(edited), nil); got.Known() != test.known {
+			t.Errorf("%s: the changed rows answer for the text: %t, want %t", name, got.Known(), test.known)
+		}
 	}
 }

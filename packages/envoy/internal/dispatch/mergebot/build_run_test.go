@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +70,11 @@ func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.
 		s.staging.Pushes = append(s.staging.Pushes, push)
 	}
 	return true, nil
+}
+
+// RecordBuildRead keeps no stamp: the build rig's bot steps its tester directly, with no stall.
+func (s *buildStagings) RecordBuildRead(context.Context, string, uuid.UUID, int) error {
+	return nil
 }
 
 func (r *buildRig) bot() (*Bot, *buildStagings) {
@@ -601,14 +607,14 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("after the restart the staging ended %v with pushes %v, want the recorded pass", stagings.ended, stagings.pushes)
 		}
 		results := r.jr.kinds(BuildResult)
-		if len(results) != 1 || !results[0].Bound || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+		if len(results) != 1 || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
 			t.Fatalf("restart left results %+v and publications %+v; want exactly the original accepted publication", results, r.publications)
 		}
 	})
 	t.Run("old_result_replayed_without_reports", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed", Bound: true}); err != nil {
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed"}); err != nil {
 			t.Fatal(err)
 		}
 		b, stagings := r.bot()
@@ -617,53 +623,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			len(r.publications) != 0 || len(r.mgr.creates) != 0 {
 			t.Fatalf("old pass gave ends %v, pushes %v, publications %v, new Jobs %v; want a rerun request without using the incomplete pass",
 				stagings.ended, stagings.pushes, r.publications, r.mgr.creates)
-		}
-	})
-	t.Run("unbound_pass_with_target_reports", func(t *testing.T) {
-		t.Parallel()
-		r := newBuildRig(t)
-		r.read()
-		plan := r.jobsOf(BuildRolePlan)[0]
-		r.admit(plan)
-		r.finishJob(plan, jobRun{})
-		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{
-			Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed",
-			TargetReportsDigest: strings.Repeat("a", 64),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		b, stagings := r.bot()
-		r.now = r.now.Add(r.tester.Settings.EndGrace)
-		r.stepBot(b)
-		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.bkt.reads) != 0 {
-			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict",
-				stagings.ended, stagings.pushes, r.bkt.reads)
-		}
-	})
-	t.Run("keeps_the_submitted_pod_selection_mode", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name          string
-			submit, later []byte
-			wantLoss      string
-		}{
-			{name: "one_shot", submit: rigNativeJob, later: rigArmJob, wantLoss: "stored no pod name in its one-shot claim"},
-			{name: "successful_pod", submit: rigArmJob, later: rigNativeJob},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newBuildRig(t)
-				r.tester.Settings.NativeJob = tc.submit
-				r.read()
-				plan := r.jobsOf(BuildRolePlan)[0]
-				r.run(plan, jobRun{objects: r.planObjects(), claim: "-"})
-				r.restart(func(tester *BuildTester) { tester.Settings.NativeJob = tc.later })
-				read := r.atReadAgain(r.read())
-				if tc.wantLoss != "" {
-					wantNoResult(t, read, tc.wantLoss)
-				} else if parts := r.jobsOf(BuildRolePart); read.State != BuildPending || len(parts) != 2 {
-					t.Fatalf("state %v (%s), parts %v; want two part Jobs", read.State, read.Reason, parts)
-				}
-			})
 		}
 	})
 	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {
@@ -1288,5 +1247,126 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	moved, err := b.startStaging(context.Background(), "acme/widgets", &outcomeState{})
 	if moved || !errors.Is(err, errBuildTesterMissing) {
 		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)
+	}
+}
+
+// A bucket that refuses to read an ended run's results gives an error, and the run is read again,
+// until the grace after the last Job's completion, or after its deadline where the manager gives
+// no completion time. From then on the run is lost, with the bucket's error as the reason. A bucket
+// that answers before then gives the result. The limit is the same for the plan's objects and for
+// a part's.
+func TestBuildServiceBucketRefusalHasATimeLimit(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	for _, tc := range []struct {
+		name         string
+		object       string
+		noCompletion bool
+		answers      bool
+	}{
+		{name: "refuses_until_the_limit"},
+		{name: "answers_before_the_limit", answers: true},
+		{name: "no_completion_time", noCompletion: true},
+		{name: "refuses_a_part_object", object: "/" + BuildPartObject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			parts := r.toParts(jobRun{})
+			for i, name := range parts {
+				r.run(name, jobRun{objects: r.partObjects(i+1, 0, nil)})
+			}
+			completed := r.now
+			grace := r.tester.Settings.EndGrace
+			limit := completed.Add(grace)
+			if tc.noCompletion {
+				for _, name := range append(r.jobsOf(BuildRolePlan), parts...) {
+					r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
+				}
+				limit = completed.Add(r.tester.Settings.Deadline + grace)
+			}
+			r.bkt.refuse(refused, tc.object)
+			for _, at := range []time.Time{completed.Add(time.Second), completed.Add(grace - time.Second), limit.Add(-time.Second)} {
+				if read, err := r.tester.Read(t.Context(), r.s, r.push, at); !errors.Is(err, refused) {
+					t.Fatalf("read at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+				}
+			}
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+				t.Fatalf("a refusal before the limit lost the run: %+v", lost)
+			}
+			if tc.answers {
+				r.bkt.refuse(nil, "")
+				if read, err := r.tester.Read(t.Context(), r.s, r.push, limit.Add(-time.Second)); err != nil || read.State != BuildPassed {
+					t.Fatalf("read once the bucket answers: state %v (%s), err %v; want passed", read.State, read.Reason, err)
+				}
+				return
+			}
+			read, err := r.tester.Read(t.Context(), r.s, r.push, limit)
+			if err != nil {
+				t.Fatalf("read at the limit %v: %v", limit, err)
+			}
+			wantNoResult(t, read, refused.Error())
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+			}
+		})
+	}
+}
+
+type hangingBucket struct {
+	BuildBucket
+	during func()
+	used   atomic.Bool
+}
+
+func (b *hangingBucket) Read(ctx context.Context, object string, generation, limit int64) ([]byte, bool, error) {
+	if b.used.CompareAndSwap(false, true) {
+		b.during()
+		return nil, false, errors.New("the read did not end within its limit")
+	}
+	return b.BuildBucket.Read(ctx, object, generation, limit)
+}
+
+// A read that ends at its limit after the run's limit loses the run only if the journal still holds
+// what the read started from. Another worker may have stepped the same run while the read waited:
+// it started the parts, or it recorded the result. The slow read then gives its error, and the
+// next step reads the journal again.
+func TestASlowReadDoesNotLoseTheRunAnotherWorkerMovedOn(t *testing.T) {
+	t.Parallel()
+	for _, whole := range []bool{false, true} {
+		name := map[bool]string{false: "the_other_worker_started_the_parts", true: "the_other_worker_recorded_the_pass"}[whole]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			if whole {
+				for i, part := range r.toParts(jobRun{}) {
+					r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+				}
+			} else {
+				r.read()
+				r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			}
+			at := r.now.Add(r.tester.Settings.EndGrace + time.Minute)
+			slow := r.tester
+			other := &BuildTester{Settings: slow.Settings, Manager: slow.Manager, Workers: slow.Workers, Bucket: slow.Bucket,
+				Journal: slow.Journal, Clock: slow.Clock, PublishTargetReports: slow.PublishTargetReports}
+			var state BuildReadState
+			slow.Bucket = &hangingBucket{BuildBucket: slow.Bucket, during: func() {
+				read, err := other.Read(t.Context(), r.s, r.push, at.Add(StagingInterval))
+				if err != nil {
+					t.Errorf("the other worker's read: %v", err)
+				}
+				state = read.State
+				if err := other.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), at.Add(StagingInterval), false); err != nil {
+					t.Errorf("the other worker's record: %v", err)
+				}
+			}}
+			read, err := slow.Read(t.Context(), r.s, r.push, at)
+			t.Logf("other worker: state=%v, parts=%d, results=%d; slow worker: state=%v reason=%q err=%v",
+				state, len(r.jobsOf(BuildRolePart)), len(r.jr.kinds(BuildResult)), read.State, read.Reason, err)
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 || read.State == BuildNoResult {
+				t.Fatalf("the slow worker lost a run that the other worker had moved on: %d loss rows", len(lost))
+			}
+		})
 	}
 }

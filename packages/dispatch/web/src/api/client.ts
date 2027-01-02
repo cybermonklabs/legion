@@ -7,7 +7,6 @@ import type {
   ArtifactText,
   ArtifactVersionBlob,
   ArtifactVersionContent,
-  ArtifactVersionText,
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
@@ -18,7 +17,7 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
-  MessageRead,
+  KnownSession,
   NewIssueSettings,
   ParentStatusConflictIssue,
   RecordResponse,
@@ -36,7 +35,6 @@ import type {
   GitHubSnippetRead,
   IdempotencyLandedCode,
   InboxThreadKind,
-  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -75,6 +73,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
+  ArtifactReadV2,
   ArtifactV2,
   AskRewriteAnswer,
   CheckInInput,
@@ -113,7 +112,7 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -543,7 +542,12 @@ export function isReadRefusal(error: unknown): boolean {
 }
 
 export function canReadAgain(error: unknown): boolean {
-  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+  return (
+    !isReadRefusal(error) ||
+    isUnauthorized(error) ||
+    isNotOfferedYet(error) ||
+    isAgentHistoryNoAnswer(error)
+  );
 }
 
 export function errorWorthRetry(errors: readonly unknown[]): unknown {
@@ -637,26 +641,52 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
-const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
-
-export function agentMessageRequest(
+export function directPostRequest(
   sessionID: string,
-  input: Body<typeof agentMessagesPath, "post">,
+  input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
-    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    ...writeRequest("post", DISPATCH_TIMING_POST_ROUTES.live, { session_id: sessionID }, input),
     messageSource,
   };
 }
 
+export function agentMessageRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  messageSource?: AgentMessageSource
+) {
+  return {
+    ...writeRequest(
+      "post",
+      "/api/v1/agents/{session_id}/messages",
+      { session_id: sessionID },
+      input
+    ),
+    messageSource,
+  };
+}
+
+export function issueMessageRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/messages", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
+}
+
+export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
+  return (
+    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+  );
+}
 export function interruptRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
+  input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
 ) {
   return writeRequest(
     "post",
-    "/api/v1/agents/{session_id}/interrupts",
+    "/api/v2/agents/{session_id}/interrupts",
     { session_id: sessionID },
     input
   );
@@ -886,6 +916,12 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   };
 }
 
+function versionContent(document: ArtifactReadV2): ArtifactVersionContent {
+  const { markdown, markdown_tree, selected_version: version } = document;
+  if (version === undefined) throw new Error("the document answered no selected version");
+  return markdown === undefined ? version : { ...version, markdown, markdown_tree };
+}
+
 async function versionBytes(response: Response, version: number): Promise<ArtifactVersionBlob> {
   const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
   return { blob: await response.blob(), mime, version };
@@ -961,6 +997,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
 export const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
 
 const REFERENCE_READS_IN_FLIGHT = 6;
+
+const AGENT_CONVERSATION_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1170,6 +1208,53 @@ function everyListRow<Row>(
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
 }
 
+const COUNTED_AHEAD_BYTES = 1024 * 1024;
+
+const UNMEASURED_BYTES_PER_MS = (64 * 1024) / 1_000;
+
+const LAST_PART_WAIT_MAX_MS = 4 * 60_000;
+
+function lastPartWaitMs(bytes: number, handedOverInMs: number): number {
+  const bytesPerMs =
+    bytes < 2 * COUNTED_AHEAD_BYTES
+      ? UNMEASURED_BYTES_PER_MS
+      : (bytes - COUNTED_AHEAD_BYTES) / handedOverInMs;
+  const twice = (2 * Math.min(bytes, COUNTED_AHEAD_BYTES)) / bytesPerMs;
+  return Math.ceil(twice / 1_000) * 1_000;
+}
+
+function uploadSilence(limit: number, waitedBefore: number | undefined) {
+  let sentFrom = performance.now();
+  let lastPartWait: number | undefined;
+  let heardAt: number | undefined;
+  return {
+    moved(part: UploadProgress | undefined): boolean {
+      const now = performance.now();
+      if (part === undefined) sentFrom = now;
+      if (part === undefined || part.loaded < part.total) {
+        lastPartWait = undefined;
+        heardAt = undefined;
+        return true;
+      }
+      if (lastPartWait !== undefined) return false;
+      lastPartWait = Math.min(
+        Math.max(limit, lastPartWaitMs(part.total, now - sentFrom), 2 * (waitedBefore ?? 0)),
+        LAST_PART_WAIT_MAX_MS
+      );
+      return true;
+    },
+    heard() {
+      if (lastPartWait !== undefined) heardAt ??= performance.now();
+    },
+    lastPartWait: () => lastPartWait,
+    endsAt(movedAt: number): number {
+      if (lastPartWait === undefined) return movedAt + limit;
+      if (heardAt === undefined) return movedAt + lastPartWait;
+      return Math.max(movedAt, heardAt) + limit;
+    },
+  };
+}
+
 export interface SubscriberList {
   readonly rows: readonly Subscriber[];
 }
@@ -1208,6 +1293,8 @@ export class DispatchApiClient {
 
   #statesRouteAbsent = false;
 
+  readonly #lastPartWaits = new Map<string, number>();
+
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1239,47 +1326,74 @@ export class DispatchApiClient {
         throw error;
       }
     }
+    const key =
+      uploadFor(init, this.upload) === undefined
+        ? null
+        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
+    const silence = key === null ? undefined : uploadSilence(limit, this.#lastPartWaits.get(key));
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
     let movedAt = performance.now();
-    const moved = (at?: number) => {
-      const now = performance.now();
-      const when = at ?? now;
-      if (when < movedAt) return;
-      movedAt = when;
+    const endsAt = () => silence?.endsAt(movedAt) ?? movedAt + limit;
+    const watch = () => {
       quiet();
       if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), Math.max(0, when + limit - now));
+        timer = setTimeout(() => deadline.abort(), Math.max(0, endsAt() - performance.now()));
       }
+    };
+    const moved = (at = performance.now()) => {
+      if (at < movedAt) return;
+      movedAt = at;
+      watch();
     };
     const signal =
       caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key =
-      uploadFor(init, this.upload) === undefined
-        ? null
-        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
     const asking =
-      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
+      key === null
+        ? undefined
+        : this.askReceived(
+            key,
+            limit,
+            signal,
+            () => movedAt,
+            moved,
+            () => {
+              silence?.heard();
+              watch();
+            }
+          );
     try {
-      return await readAnswer(
+      const result = await readAnswer(
         await this.answered(
           path,
           { ...init, signal },
           context,
-          { moved, quiet },
+          {
+            moved: (part) => {
+              if (silence === undefined || silence.moved(part)) moved();
+            },
+            quiet,
+          },
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
           trees
         )
       );
+      if (key !== null) this.#lastPartWaits.delete(key);
+      return result;
     } catch (error) {
       timing?.failed();
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
         unreachable(routeOf(init.method, path));
-        throw new RequestTimeoutError(path, limit);
+        const lastPartWait = silence?.lastPartWait();
+        if (key !== null && lastPartWait !== undefined) this.#lastPartWaits.set(key, lastPartWait);
+        throw new RequestTimeoutError(
+          path,
+          lastPartWait === undefined ? limit : Math.round((endsAt() - movedAt) / 1_000) * 1_000
+        );
       }
       throw error;
     } finally {
@@ -1293,7 +1407,8 @@ export class DispatchApiClient {
     limit: number,
     request: AbortSignal,
     movedAt: () => number,
-    moved: (at: number) => void
+    moved: (at: number) => void,
+    heard: () => void
   ): AbortController {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
@@ -1301,21 +1416,26 @@ export class DispatchApiClient {
     const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
+      let nextAt = performance.now() + everyMs;
       for (;;) {
         try {
-          await sleep(everyMs, asking);
+          await sleep(Math.max(0, nextAt - performance.now()), asking);
         } catch {
           return;
         }
-        if (performance.now() - movedAt() < everyMs) continue;
+        nextAt = Math.max(nextAt, movedAt() + everyMs);
         const at = performance.now();
+        if (at < nextAt) continue;
+        nextAt = at + everyMs;
         let received: number | undefined;
+        let answered = false;
         try {
           const response = await this.fetchImpl(path, {
             credentials: "same-origin",
             headers: { Accept: "application/json", ...webRequestHeaders("write") },
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
+          answered = true;
           if (response.ok) {
             const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
@@ -1325,6 +1445,7 @@ export class DispatchApiClient {
           received = undefined;
         }
         if (asking.aborted) return;
+        if (answered) heard();
         if (received === undefined) continue;
         if (earlier !== undefined && received > earlier.received) moved(earlier.at);
         earlier = { received, at };
@@ -1337,7 +1458,10 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     context: ReadContext | undefined,
-    deadline?: { readonly moved: () => void; readonly quiet: () => void },
+    deadline?: {
+      readonly moved: (part?: UploadProgress) => void;
+      readonly quiet: () => void;
+    },
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
@@ -1354,7 +1478,7 @@ export class DispatchApiClient {
     } satisfies RequestInit;
     const arrived = deadline?.moved;
     const progress = (part?: UploadProgress) => {
-      arrived?.();
+      arrived?.(part);
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {
@@ -1912,7 +2036,7 @@ export class DispatchApiClient {
   }
 
   getSessionAskCounts() {
-    return this.read("/api/v1/me/asks/by-session", {});
+    return this.read("/api/v2/me/asks/by-session", {});
   }
 
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
@@ -1931,7 +2055,7 @@ export class DispatchApiClient {
     if (!this.#statesRouteAbsent) {
       try {
         const page = await this.read(
-          "/api/v1/agents/states",
+          "/api/v2/agents/states",
           {},
           { id: [...sessions], role: [...roles] }
         );
@@ -1949,14 +2073,15 @@ export class DispatchApiClient {
     const rows: AgentPodRow[] = [];
     for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
       const id = sessions.slice(start, start + KNOWN_SESSIONS_MAX);
-      const page = await same(() => this.read("/api/v1/agents/pods", {}, { id }));
+      const page = await same(() => this.read("/api/v2/agents/pods", {}, { id }));
       rows.push(...(page.items ?? []));
     }
     return rows;
   }
 
-  getKnownSessions(sessions: readonly string[]) {
-    return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
+  async getKnownSessions(sessions: readonly string[]): Promise<KnownSession[]> {
+    const page = await this.read("/api/v2/known-sessions", {}, { id: [...sessions] });
+    return page.items ?? [];
   }
 
   createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
@@ -2174,22 +2299,14 @@ export class DispatchApiClient {
     );
   }
 
-  createMessage(
-    key: string,
-    input: Body<"/api/v1/issues/{key}/messages", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
-  }
-
-  async createAgentMessage(
+  async createDirectPost(
     sessionID: string,
-    input: Body<typeof agentMessagesPath, "post">,
+    input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(
-      agentMessageRequest(sessionID, input, messageSource),
+      directPostRequest(sessionID, input, messageSource),
       bounds,
       DISPATCH_TIMING_POST_ROUTES.live
     );
@@ -2197,14 +2314,15 @@ export class DispatchApiClient {
 
   interruptAgent(
     sessionID: string,
-    input: Body<"/api/v1/agents/{session_id}/interrupts", "post">,
+    input: Body<"/api/v2/agents/{session_id}/interrupts", "post">,
     bounds: WriteBounds
   ) {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
-  listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
+  async listAgentComments(sessionID: string, press?: NamedPress): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const page = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
@@ -2216,6 +2334,28 @@ export class DispatchApiClient {
         },
       }
     );
+    const latest = page.items ?? [];
+    const listed = new Set(latest.map((row) => row.id));
+    const unread =
+      page.total > latest.length ? await same(() => this.#unreadAgentComments(sessionID)) : [];
+    return [...latest, ...unread.filter((row) => !listed.has(row.id))];
+  }
+
+  async #unreadAgentComments(sessionID: string): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const rows: AgentCommentRow[] = [];
+    for (;;) {
+      const page = await same(() =>
+        this.read(
+          "/api/v2/agents/{session_id}/comments",
+          { session_id: sessionID },
+          { limit: AGENT_CONVERSATION_PAGE, offset: rows.length, unread: true }
+        )
+      );
+      const items = page.items ?? [];
+      rows.push(...items);
+      if (items.length === 0 || rows.length >= page.total) return rows;
+    }
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
@@ -2239,49 +2379,32 @@ export class DispatchApiClient {
     return this.read("/api/v2/broadcasts/{id}", { id });
   }
 
-  createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
-    return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
-  }
-
-  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press, {
-      signal,
-    });
-  }
-
-  getMessageThread(id: string) {
-    return this.read("/api/v1/messages/{id}", { id });
-  }
-
-  async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessages,
-      { key },
-      undefined,
-      press
-    );
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
-  }
-
-  async listMessageThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
-  ): Promise<MessageThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/messages",
-      { key },
-      { ...query, order: "activity" }
-    );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
-  }
-
   listHandoffs(key: string) {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
   listSteps(key: string) {
     return this.read("/api/v1/issues/{key}/steps", { key });
+  }
+
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
+  }
+
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
   }
 
   getHandoff(id: string) {
@@ -2434,19 +2557,9 @@ export class DispatchApiClient {
   }
 
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
-    const response = await this.response(
-      routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
-      null
+    return versionContent(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"], version }, {}, null)
     );
-    const mime = response.headers.get("Content-Type") ?? "";
-    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
-
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
-    }
-
-    return versionBytes(response, version);
   }
 
   async getArtifactVersionBytes(
@@ -2613,20 +2726,14 @@ export class DispatchApiClient {
   getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
     return this.read("/api/v2/reference-row-count", {}, query);
   }
-  getGitHubSnippet(
-    owner: string,
-    repo: string,
-    query: QueryParams<Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">>
-  ): Promise<GitHubSnippetRead> {
+  getGitHubSnippet(query: Query<"/api/v2/snippets", "get">): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v2/snippets", {}, query),
       {},
       undefined,
       async (response) => {
-        const answer = (await response.json()) as Json200<
-          Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">
-        >;
+        const answer = (await response.json()) as Json200<Op<"/api/v2/snippets", "get">>;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }
     );

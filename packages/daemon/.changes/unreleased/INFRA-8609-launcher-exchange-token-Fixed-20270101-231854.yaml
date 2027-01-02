@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A pod's launcher now sends a report or a wait that its agent saved but did not send. Before, the
+  launcher traded the pod's enrolment token at the secrets broker, which trades only a token minted
+  for its exchange audience, so the broker refused each try. A report reached Dispatch only if the
+  agent sent it itself; the report of an agent that ended before its own send stayed unsent, and
+  the launcher tried again without end. The launcher now trades the pod's exchange token, and the
+  pod's enrolment token only in a pod that has no exchange token.
+time: 2027-01-01T23:18:54Z
+custom:
+  Issue: INFRA-8609

@@ -11,8 +11,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { whatScrolls, whereTheReaderIs } from "../features/doc/readers-place";
 import { FOOT_TOP_EVENT } from "../hooks/useFootInset";
+import { whatScrolls, whereTheReaderIs } from "../lib/readers-place";
 import { readLayout, type StoredColumns, writeLayout } from "./table-storage";
 
 export interface LayoutPins {
@@ -36,7 +36,6 @@ const FITTED_AT_LEAST = 72;
 
 export interface ColumnFit {
   readonly most?: number;
-  readonly phoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -135,7 +134,11 @@ export function reorder(current: readonly string[], dragged: string, before: str
   return next;
 }
 
-export function useTableLayout(layoutKey: string, columns: LayoutColumns): TableLayoutModel {
+export function useTableLayout(
+  layoutKey: string,
+  columns: LayoutColumns,
+  keptInSight?: RefObject<string | null>
+): TableLayoutModel {
   const saved = useMemo(() => readLayout(layoutKey, columns), [layoutKey, columns]);
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
   const [order, setOrder] = useState<ColumnOrderState>(saved.order);
@@ -185,16 +188,13 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       yields = {},
     } = columns;
     const { fitted, headerFloors } = measured;
-    const fittedWide = Object.fromEntries(
-      Object.entries(fitted).filter(([id]) => fits[id]?.phoneOnly !== true)
-    );
     const heading = (id: string, divided?: string) =>
       (headerFloors[id] ?? 0) + (id === divided ? PINNED_DIVIDER : 0);
     const least = (id: string, divided?: string) =>
       Math.max(minimums[id] ?? 0, heading(id, divided));
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
-        const fit = fittedWide[id]?.width;
+        const fit = fitted[id]?.width;
         const width = sizing[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
@@ -236,20 +236,20 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
-    const divide = (pinned: readonly string[], values: Measured["fitted"]) => {
+    const divide = (pinned: readonly string[]) => {
       const last = pinned.filter((id) => visibility[id] !== false).at(-1);
       const width = last === undefined ? undefined : widths[last];
       if (last !== undefined && width !== undefined)
         widths[last] = Math.max(
           width,
           heading(last, last),
-          (values[last]?.width ?? 0) + PINNED_DIVIDER
+          (fitted[last]?.width ?? 0) + PINNED_DIVIDER
         );
       return last;
     };
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      const divided = divide(phone.columns, fitted);
+      const divided = divide(phone.columns);
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
@@ -270,7 +270,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
-    fill(divide(pinned, fittedWide));
+    fill(divide(pinned));
     return { sizing: widths, pinned, compact: false };
   }, [boxEdge, boxWidth, columns, measured, sizing, visibility]);
 
@@ -300,10 +300,18 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const box = scrollRef.current;
     if (!box) return;
     const height = boxHeightNow(box);
+    const key = keptInSight?.current;
+    const kept =
+      key == null || height >= box.getBoundingClientRect().height
+        ? null
+        : box.querySelector(`[${rowAttribute}="${CSS.escape(key)}"]`)?.getBoundingClientRect();
+    const foot = () => box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+    const inSight = kept != null && kept.top < foot();
     if (box.style.maxHeight !== "") box.style.maxHeight = `${height}px`;
     else if (box.style.height !== "") box.style.height = `${height}px`;
+    if (inSight) box.scrollTop += Math.max(0, kept.bottom - foot());
     setBoxHeight(height);
-  }, [boxHeightNow]);
+  }, [boxHeightNow, keptInSight, rowAttribute]);
   const measure = useCallback(() => {
     const box = scrollRef.current;
     if (!box) return;
