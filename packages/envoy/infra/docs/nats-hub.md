@@ -510,6 +510,8 @@ operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a us
 
 ### The auth service
 
+The auth service runs inside Cipher or as a program of its own
+([Two ways to run the auth service](#two-ways-to-run-the-auth-service)).
 With `authCallout`, the server admits every client that is not one of its users through the auth
 service, which reads the client's token and answers with that connection's
 grant, as NATS authorization renders it: one `auth_callout`
@@ -809,6 +811,35 @@ than the one that removes `privateProjects`, after that apply has restarted ever
 untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is the untagged
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
+
+#### Two ways to run the auth service
+
+- **Inside Cipher, Envoy's secrets broker.**
+  A Cipher with `BROKER_NATS_URLS` and the login's three seed files answers the sign-ins itself.
+- **As a program of its own, `envoy-login`.**
+  [`gcp:EnvoyLogin`](../README.md#deploy-the-login) runs it on GKE.
+  It works with a Cipher or with a sign-in service of your own, so a hub without Cipher takes this way.
+
+Both decide by the same code and keep the same tables.
+A release that its changelog names will take the auth service out of Cipher, and the program is then the only way.
+
+While both run, they share the sign-ins of one hub.
+So a hub changes from Cipher to the program without a pause:
+
+1. Unset `BROKER_NATS_HOLD_READ` at Cipher if it is `true`.
+   The program does not know the writer hold, and does not start beside that setting.
+2. Give Cipher `BROKER_NATS_LOGIN_ACCOUNT` and the entry for the test session in `BROKER_EXCHANGE_JOB_ACCOUNTS`, as [step 4 for a new hub](../README.md#on-a-new-hub-with-cipher) has them.
+   If Cipher cuts connections, add the program's own `connection-cut` entry to `BROKER_NATS_SERVICES`, beside Cipher's.
+   Leave `BROKER_NATS_LOGIN_URL` unset, and roll Cipher out.
+3. Deploy the program with Cipher's keys, Cipher's login database and the id that Cipher's log names for it.
+   Give each setting of the login in `settings` the value that it has at Cipher.
+   Else a session is let in by one of the two and refused by the other.
+   From here on both answer.
+4. Set `BROKER_NATS_LOGIN_URL`, `BROKER_NATS_LOGIN_TOKEN_FILE` and `BROKER_NATS_LOGIN_PUBLIC_URL` at Cipher, and roll it out.
+   Each new copy of Cipher answers no sign-in, and asks the program for the path of a session's mail.
+
+To go back, unset the three settings of step 4, roll Cipher out, and only then remove the program.
+Until then the settings of the login have to stay equal at both.
 
 #### The daemons' shared login
 

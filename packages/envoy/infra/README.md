@@ -16,6 +16,7 @@
 | `gcp:WebhookIntake` | A public webhook receiver on Cloud Run, three Pub/Sub topics with pull subscriptions, and alerts. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="gcpenvoylogin"></a>`gcp:EnvoyLogin` | Envoy's login, `envoy-login`, on GKE, which answers the sign-ins at a NATS hub. See [how to deploy it](#deploy-the-login). |
 | <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
@@ -271,6 +272,114 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Deploy the login
+
+`gcp:EnvoyLogin` runs `envoy-login` in a cluster that the consumer names with `kubeconfig` or `gkeCluster`, as on `gcp:ClusteredNatsHub`.
+The program answers the sign-ins at a hub with an [auth service](docs/nats-hub.md#the-auth-service).
+It asks another service about each session's token: Cipher, which is Envoy's secrets broker, or a sign-in service of your own.
+A Cipher can also answer the sign-ins itself, without this component ([Two ways to run the auth service](docs/nats-hub.md#two-ways-to-run-the-auth-service)).
+
+The component makes a Deployment `<name>-login` with its ServiceAccount, a Service `<name>-login` for the program's routes, and the objects that keep it available, closed to other pods and scraped.
+
+### On a new hub with Cipher
+
+1. Choose the component's namespace and its name.
+   They fix the program's account, `system:serviceaccount:<namespace>:<name>-login`, which the next steps need before the component exists.
+   The component's output `serviceAccount` is the same.
+2. Deploy the hub with `authCallout`, with the login user in `users`, and with the program's namespace in `clientNamespaces`.
+   If the hub's own listener signs in with `natsAudience`, add that listener after step 6, since nothing can let it in before.
+3. Make an empty PostgreSQL database, with a user of its own that may create tables.
+   The program reaches it at a direct address and with a password: the component runs no proxy to a database.
+   [The login's own database](docs/nats-hub.md#the-logins-own-database) says what the address has to look like.
+4. Start Cipher with these settings.
+   It makes the tables in that database, and writes the database's id into its log.
+
+   | Setting of Cipher | Value |
+   | --- | --- |
+   | `BROKER_NATS_LOGIN_DATABASE_URL` | The address of the database |
+   | `BROKER_NATS_LOGIN_ACCOUNT` | The account of step 1. Where `BROKER_K8S_OIDC_ISSUER` names its issuers, the name of the program's issuer follows, as in an entry of `BROKER_API_ACCOUNTS` |
+   | `BROKER_NATS_LOGIN_URL` | `http://<name>-login.<namespace>.svc.cluster.local:13390` |
+   | `BROKER_NATS_LOGIN_TOKEN_FILE` | A file with a token of Cipher's own account, for an audience that `BROKER_K8S_OIDC_AUDIENCE` in the component's `settings` lists |
+   | `BROKER_NATS_LOGIN_PUBLIC_URL` | The https address at which [an operator reaches the program](#reach-the-programs-routes) |
+   | `BROKER_EXCHANGE_JOB_ACCOUNTS` | One more entry, `<account>=public=envoy-login-look`, with `=<issuer name>` behind it where the issuers have names. Each copy signs in once as this test session before it answers anybody |
+
+   If connections are to be cut once their right has ended, Cipher also needs `BROKER_NATS_SERVICES` with the entry `connection-cut/-/*=<account>`, the audiences of the services in that list, and `BROKER_NATS_SERVER_NAMES` ([The cut of a connection](docs/nats-hub.md#the-cut-of-a-connection)).
+5. Make [the Secret](#the-secret-of-the-login).
+6. Deploy the component, with the id of step 4 as `databaseId`.
+   In `settings`, `BROKER_K8S_OIDC_ISSUER` names the issuer of each cluster whose accounts sign in, and `BROKER_K8S_OIDC_AUDIENCE` the audience of Cipher's token from step 4.
+   Where Cipher has `BROKER_NATS_SERVICES` and `BROKER_NATS_SERVER_NAMES`, give both the same values here.
+
+### On a new hub without Cipher
+
+A sign-in service of your own then gives out the sessions' tokens, and answers the program's question about each of them.
+
+1. Take steps 1 to 3 above.
+2. Make [the Secret](#the-secret-of-the-login), and start the sign-in service.
+3. Deploy the component with `signInService` and without `databaseId`.
+   `BROKER_K8S_OIDC_ISSUER` in `settings` names the issuer of each cluster whose accounts sign in.
+   An init container, `envoy-login migrate`, makes the tables before a copy starts.
+4. Read the database's id in the log of a copy, give it as `databaseId`, and deploy once more.
+   **Do not leave this step out.**
+   Without the id, a copy with a wrong address makes new tables there and answers sign-ins.
+   An ended pod would get in at that copy, and a session could get a second path for its mail.
+
+Never give `signInService` the address of a Cipher.
+The program then leaves out two checks, and does not notice that a session cannot get in or that Cipher uses another database.
+
+### The Secret of the login
+
+You make the Secret in the component's namespace, and the component never reads it.
+It has these four entries, with these names:
+
+| Entry | What it holds |
+| --- | --- |
+| `callout.nk` | The seed of the login user, whose public key is `loginUser.nkey` |
+| `account.nk` | The seed of the account key whose public key is `authCallout.issuer` |
+| `xkey.nk` | The seed of the curve key whose public key is `authCallout.xkey` |
+| `database-url` | The address of the login's database, with its user and password |
+
+A copy reads them only when it starts.
+So after a change of the Secret, run `kubectl -n <namespace> rollout restart deployment/<name>-login`.
+
+### The inputs of the login
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `kubeconfig` or `gkeCluster` | One is required | The cluster |
+| `namespace`, `name` | Required | Where the objects stand, and the start of their names |
+| `image` | Required | An Envoy image by digest that holds `envoy-login` |
+| `natsUrls` | Required | The NATS servers of the hub |
+| `nativeNatsUrls` | None | The new servers of a hub with [two sets](docs/nats-hub.md#two-sets-of-servers) |
+| `natsAudience` | Required | The audience of the token by which a service signs in at the hub. The program signs in with one too |
+| `authCallout` | Required | The value that the hub's input `authCallout` has |
+| `loginUser` | Required | The entry of the hub's `users` that `authCallout.serviceUser` names |
+| `cipher` | This or `signInService` | The Cipher that the program asks: `url`, its address from inside the cluster; `publicUrl`, letter for letter its `BROKER_PUBLIC_URL`; `audience`, which its `BROKER_K8S_OIDC_AUDIENCE` lists; `exchangeAudience`, its `BROKER_EXCHANGE_K8S_AUDIENCE`; `accounts`, the accounts under which it runs |
+| `signInService` | This or `cipher` | The sign-in service that the program asks: its `url`, and the `audience` of the program's token for it |
+| `databaseId` | Required with `cipher` | The id of the login's database. A copy that finds another id answers nobody |
+| `secretName` | Required | [The Secret](#the-secret-of-the-login) |
+| `settings` | Required | The login's other settings, each by its name, such as `BROKER_NATS_SERVICES`. `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` have to be there. The component refuses a name that the program does not know, and one that it writes itself |
+| `routesNamespaces` | Required with `cipher` | The namespaces whose pods may reach the program's routes: Cipher's, and that of an https front. Empty, no pod may |
+| `replicas` | 3 | From 1 to 10, since each copy holds connections of its own at the database |
+| `cpu`, `memory` | `700m`, `1Gi` | What a copy asks for, which is also its limit |
+| `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a copy |
+
+Without `BROKER_NATS_SERVER_NAMES` in `settings` the program cuts no connection, and the component tells it so.
+
+The Deployment becomes available only once its copies are ready, and `pulumi up` waits for that.
+A copy is ready once it has found its own answers, its database and its keys to be right.
+Until then `/readyz` names what it waits for.
+
+### Reach the program's routes
+
+Cipher and the operator's commands call the program at port 13390.
+The port has no TLS, and an operator's token goes over https or to the operator's own machine alone.
+So an operator has two ways:
+
+- An https front in one of `routesNamespaces`.
+- `kubectl -n <namespace> port-forward service/<name>-login 13390`, and then the address `http://127.0.0.1:13390`.
+
+Who may forward a port of this pod reaches each port that it listens on, so give that right to operators alone.
 
 ## Deploy fan-out
 
