@@ -139,8 +139,6 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 		routes[route.Method+" "+route.Pattern] = route
 	}
 	requests := storetest.Request(t, rig.Database)
-	apitest.SeedExec(t, rig.Database, "close the word counts and the items to requests",
-		`revoke all on search_word_counts, search_word_projects, search_items from `+store.RequestRole)
 	unjudged, _ := storetest.WithOwnRequestStatements(store.WithViewer(ctx, store.Viewer{Person: termsOwnerOutsider, Sees: []string{home}, Open: true}))
 	closed := pgx.BeginFunc(unjudged, requests.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(unjudged, `select from search_word_counts limit 1`)

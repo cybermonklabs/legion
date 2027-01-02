@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Migrations `20270102081630` to `20270102081634` close the tables of the search index to requests:
+  `search_items`, `search_items_queue`, `search_items_bm25_terms` and `search_items_unwritten` one
+  file each, since they are seldom free, and `search_item_lengths`, `search_word_counts` and
+  `search_word_projects` together. Each gets the row policy
+  `false`, and `dispatch_app` loses its rights on them. The triggers that queue a saved item for the
+  index run as the tables' owner, and only the server's workers and the searches, which run as the
+  owner, read the tables, so a save and a search work as before. A statement that a request sends
+  to one of them now fails.
+time: 2027-01-02T08:20:00Z
+custom:
+  Issue: INFRA-8556

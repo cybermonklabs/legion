@@ -1933,10 +1933,10 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 	}
 }
 
-// TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
-// table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
-// which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
-// person's move of a comment changes the access keys of its row in the same write. The row that finds no room on its page
+// TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a role that owns nothing and has its
+// rights on every table but the notes, as the worker of a server of an earlier release can have. The statements with which
+// the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A request's
+// move of a comment changes the access keys of its row in the same write. The row that finds no room on its page
 // gives each index an entry, and is noted; the one that stays on its page gives none, and is not.
 //
 // Negative control: with the rights of its caller the function ends the worker's save.
@@ -1980,7 +1980,18 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 		_, err := login().Exec(ctx, `update comments set issue_key = $2 where id = $1`, moved, issue)
 		return err
 	}
-	worker := login()
+	earlier := "dispatch_earlier_worker_" + randomDatabaseSuffix(t)
+	seedSearchItemsExec(t, s, "a role that owns nothing", "create role "+earlier+" nologin")
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, s, earlier) })
+	seedSearchItemsExec(t, s, "the rights of the worker of an earlier release, on every table but the notes", `grant usage on schema public to `+earlier+`;
+		grant select, insert, update, delete on all tables in schema public to `+earlier+`;
+		grant usage, select on all sequences in schema public to `+earlier+`;
+		grant execute on all functions in schema public to `+earlier+`;
+		revoke all on search_items_unwritten from `+earlier)
+	worker := connectForTest(t, ctx, s)
+	if _, err := worker.Exec(ctx, "set role "+earlier); err != nil {
+		t.Fatal(err)
+	}
 	requireStep("the first save", save(worker, moved, "lantern"), "SEEDA", moved)
 	seedSearchItemsExec(t, s, "as many rows as fill the page", `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'issue', 'KEYCASE-' || n, 'SEEDA', 'KEYCASE-1', now(), 'issue', 'KEYCASE-1', 'filler', '' from generate_series(3, 400) n`)
