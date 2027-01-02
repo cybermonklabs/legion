@@ -337,10 +337,6 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 	return "", "", false
 }
 
-const CountedChangeLimit = 100
-
-var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
-
 func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
 	return readAsOwner(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) (model.ReferenceChanges, error) { return countedChanges(ctx, q, changed) })
 }
@@ -393,7 +389,7 @@ func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	resolved := map[string]map[string]resolvedTarget{
 		"issue": issues, "ask": asks, "artifact": artifacts, "comment": comments, "message": messages,
 	}
-	references := make([]model.ChangedReference, 0, len(ordered))
+	var references []model.ChangedReference
 	owners := make([]string, 0, len(ordered))
 	for _, change := range ordered {
 		entry, found := resolved[change.lookup.Kind][change.lookup.ID]
@@ -423,22 +419,7 @@ func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
 	}
-	named := make(map[string]int, len(countedKinds))
-	for _, reference := range references {
-		named[reference.Kind]++
-	}
-	changes := model.ReferenceChanges{}
-	for _, kind := range countedKinds {
-		if named[kind] > CountedChangeLimit {
-			changes.TruncatedKinds = append(changes.TruncatedKinds, kind)
-		}
-	}
-	for _, reference := range references {
-		if named[reference.Kind] <= CountedChangeLimit {
-			changes.Targets = append(changes.Targets, reference)
-		}
-	}
-	return changes, nil
+	return model.ReferenceChanges{Targets: references}, nil
 }
 
 type resolvedTarget struct {
@@ -461,32 +442,15 @@ func blockTarget(document resolvedTarget, nodeID string) resolvedTarget {
 }
 
 func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
-	truncated := make(map[string]bool, len(countedKinds))
-	for _, kind := range slices.Concat(first.TruncatedKinds, second.TruncatedKinds) {
-		truncated[kind] = true
-	}
-	references := make([]model.ChangedReference, 0, len(first.Targets)+len(second.Targets))
+	var merged model.ReferenceChanges
 	seen := make(map[[2]string]struct{}, len(first.Targets)+len(second.Targets))
-	named := make(map[string]int, len(countedKinds))
 	for _, reference := range slices.Concat(first.Targets, second.Targets) {
 		key := [2]string{reference.Kind, reference.ID}
-		if _, duplicate := seen[key]; duplicate || truncated[reference.Kind] {
+		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
 		seen[key] = struct{}{}
-		references = append(references, reference)
-		named[reference.Kind]++
-	}
-	merged := model.ReferenceChanges{}
-	for _, kind := range countedKinds {
-		if truncated[kind] || named[kind] > CountedChangeLimit {
-			merged.TruncatedKinds = append(merged.TruncatedKinds, kind)
-		}
-	}
-	for _, reference := range references {
-		if named[reference.Kind] <= CountedChangeLimit {
-			merged.Targets = append(merged.Targets, reference)
-		}
+		merged.Targets = append(merged.Targets, reference)
 	}
 	return merged
 }

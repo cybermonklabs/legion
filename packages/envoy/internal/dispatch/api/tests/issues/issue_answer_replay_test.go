@@ -729,6 +729,56 @@ func TestARepeatedRefusalOfAParentKeepsItsReason(t *testing.T) {
 	}
 }
 
+func TestARepeatedRefusalOfAnAssigneeIsTheSameForEachNameOfAProjectThatItsCallerDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Public issue", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
+	rig.MakePrivate(t)
+	repeats := map[string]string{}
+	for _, row := range []struct {
+		name, key string
+		kept      bool
+	}{
+		{"an issue of the private project", hidden, false},
+		{"no issue of the private project", apitest.PrivateTestProject + "-999999", false},
+		{"no project", "ZZZ-999999", false},
+		{"no issue of the public project", apitest.BrokerTestProject + "-999999", true},
+		{"no key", "nobody", true},
+	} {
+		t.Run("a name that spells "+row.name, func(t *testing.T) {
+			login, key := row.key+"@example.com", uuid.NewString()
+			send := func() *httptest.ResponseRecorder {
+				request := rig.Caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, apitest.ScopedToken, map[string]any{"assignee": login})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			first, repeat := send(), send()
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first); refusal.Code != "ASSIGNEE_NOT_ALLOWED" || !strings.Contains(refusal.Error, login) {
+				t.Fatalf("the first refusal = %d %s, want ASSIGNEE_NOT_ALLOWED for %s", first.Code, first.Body, login)
+			}
+			if !apitest.Replayed(repeat) || repeat.Code != first.Code {
+				t.Fatalf("the repeat = %d %s, want the kept refusal", repeat.Code, repeat.Body)
+			}
+			if row.kept {
+				if repeat.Body.String() != first.Body.String() {
+					t.Errorf("the repeat = %s, want the first refusal, %s", repeat.Body, first.Body)
+				}
+				return
+			}
+			repeats[row.key] = repeat.Body.String()
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, repeat); refusal.Error != core.KeptRefusalTextForTest {
+				t.Errorf("the repeat = %s, want it without its reason", repeat.Body)
+			}
+		})
+	}
+	for key, repeat := range repeats {
+		if repeat != repeats[hidden] {
+			t.Errorf("the repeat for %s = %s, want what the one for an issue of the private project gives, %s", key, repeat, repeats[hidden])
+		}
+	}
+}
+
 func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

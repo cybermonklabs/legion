@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"os"
 	"reflect"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -647,7 +647,7 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	}
 }
 
-func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
+func TestCountedChangesNamesEachCitedDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -694,37 +694,19 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		t.Fatalf("changed targets = %#v, want %#v", changes, want)
 	}
 
-	documents := make([]Target, 0, CountedChangeLimit+1)
-	for index := range CountedChangeLimit + 1 {
+	const many = contracts.CountedReferenceLimit + 1
+	targets := make([]Target, 0, many+2)
+	for index := range many {
 		_, key := createReferenceArtifact(t, tx, "", "CORE", "doc-"+strconv.Itoa(index))
-		documents = append(documents, Target{Kind: "artifact", ID: key})
+		targets = append(targets, Target{Kind: "artifact", ID: key})
 	}
-	for _, count := range []int{25, CountedChangeLimit} {
-		named, err := CountedChanges(ctx, tx, documents[:count])
-		if err != nil {
-			t.Fatalf("resolve %d documents: %v", count, err)
-		}
-		if named.Truncated() || len(named.Targets) != count {
-			t.Fatalf("%d documents named %d (truncated kinds %v), want every one", count, len(named.Targets), named.TruncatedKinds)
-		}
-	}
-	pastCap, err := CountedChanges(ctx, tx, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
-		Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "block", ID: specKey + "#ship_it"}))
+	targets = append(targets, Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "block", ID: specKey + "#ship_it"})
+	named, err := CountedChanges(ctx, tx, targets)
 	if err != nil {
-		t.Fatalf("resolve targets past the cap: %v", err)
+		t.Fatalf("resolve %d targets: %v", len(targets), err)
 	}
-	wantPastCap := model.ReferenceChanges{
-		Targets: []model.ChangedReference{
-			{Kind: "issue", ID: "CORE-1"},
-			{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit"},
-		},
-		TruncatedKinds: []string{"artifact"},
-	}
-	if !reflect.DeepEqual(pastCap, wantPastCap) {
-		t.Fatalf("%d documents, an issue and a block = %#v, want %#v", CountedChangeLimit+1, pastCap, wantPastCap)
-	}
-	if payload := model.NewReferenceChangesPayload(pastCap); !payload.ReferencesChangedTruncated {
-		t.Fatalf("payload past the cap = %#v, want the truncated flag set", payload)
+	if len(named.Targets) != len(targets) {
+		t.Fatalf("%d documents, an issue and a block name %d targets, want each of them", many, len(named.Targets))
 	}
 }
 
@@ -786,29 +768,30 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 			if err != nil {
 				t.Fatalf("name what a change of %s %s moved: %v", test.target.Kind, test.target.ID, err)
 			}
-			if !reflect.DeepEqual(changes.Targets, test.want) || len(changes.TruncatedKinds) > 0 {
-				t.Errorf("a change of %s %s names %q (truncated kinds %v); want %q",
-					test.target.Kind, test.target.ID, changedLines(changes.Targets), changes.TruncatedKinds, changedLines(test.want))
+			if !reflect.DeepEqual(changes.Targets, test.want) {
+				t.Errorf("a change of %s %s names %q; want %q",
+					test.target.Kind, test.target.ID, changedLines(changes.Targets), changedLines(test.want))
 			}
 		})
 	}
 
-	t.Run("the content of more issues than CountedChangeLimit", func(t *testing.T) {
+	t.Run("the content of many issues", func(t *testing.T) {
+		const many = contracts.CountedReferenceLimit + 1
 		if _, err := tx.Exec(ctx, `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
-			from generate_series(2, $1::int + 2) n
-		`, CountedChangeLimit); err != nil {
-			t.Fatalf("create %d issues: %v", CountedChangeLimit+1, err)
+			from generate_series(2, $1::int + 1) n
+		`, many); err != nil {
+			t.Fatalf("create %d issues: %v", many, err)
 		}
 		rows, err := tx.Query(ctx, `
 			insert into comments (issue_key, author, body)
 			select 'CORE-' || n, '{"kind":"user","id":"alice"}', 'reference'
-			from generate_series(2, $1::int + 2) n
+			from generate_series(2, $1::int + 1) n
 			returning id::text
-		`, CountedChangeLimit)
+		`, many)
 		if err != nil {
-			t.Fatalf("comment on %d issues: %v", CountedChangeLimit+1, err)
+			t.Fatalf("comment on %d issues: %v", many, err)
 		}
 		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
@@ -818,16 +801,15 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		for index, id := range ids {
 			targets[index] = Target{Kind: "comment", ID: id}
 		}
-		if len(targets) != CountedChangeLimit+1 {
-			t.Fatalf("wrote %d comments; want one on each of %d issues", len(targets), CountedChangeLimit+1)
+		if len(targets) != many {
+			t.Fatalf("wrote %d comments; want one on each of %d issues", len(targets), many)
 		}
 		changes, err := CountedChanges(ctx, tx, targets)
 		if err != nil {
 			t.Fatalf("name what a change of %d comments moved: %v", len(targets), err)
 		}
-		if len(changes.Targets) > 0 || !slices.Equal(changes.TruncatedKinds, []string{"issue"}) {
-			t.Errorf("a change of a comment of each of %d issues names %q (truncated kinds %v); want no target, and the kind issue truncated",
-				len(targets), changedLines(changes.Targets), changes.TruncatedKinds)
+		if len(changes.Targets) != many {
+			t.Errorf("a change of a comment of each of %d issues names %q; want each issue", many, changedLines(changes.Targets))
 		}
 	})
 }
@@ -853,38 +835,21 @@ func changedLines(references []model.ChangedReference) []string {
 	return lines
 }
 
-func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
+func TestMergeChangesNamesEachTargetOnce(t *testing.T) {
 	t.Parallel()
 	issue := func(key string) model.ChangedReference { return model.ChangedReference{Kind: "issue", ID: key} }
 	ask := model.ChangedReference{Kind: "ask", ID: "ask-1"}
 	merged := MergeChanges(
-		model.ReferenceChanges{Targets: []model.ChangedReference{issue("CORE-1"), ask}, TruncatedKinds: []string{"artifact"}},
+		model.ReferenceChanges{Targets: []model.ChangedReference{issue("CORE-1"), ask}},
 		model.ReferenceChanges{Targets: []model.ChangedReference{
 			issue("CORE-2"), issue("CORE-1"), {Kind: "artifact", ID: "doc"},
 		}},
 	)
-	want := model.ReferenceChanges{
-		Targets:        []model.ChangedReference{issue("CORE-1"), ask, issue("CORE-2")},
-		TruncatedKinds: []string{"artifact"},
-	}
+	want := model.ReferenceChanges{Targets: []model.ChangedReference{issue("CORE-1"), ask, issue("CORE-2"), {Kind: "artifact", ID: "doc"}}}
 	if !reflect.DeepEqual(merged, want) {
 		t.Fatalf("merged = %#v, want %#v", merged, want)
 	}
 	if empty := MergeChanges(model.ReferenceChanges{}, model.ReferenceChanges{}); !reflect.DeepEqual(empty, model.ReferenceChanges{}) {
 		t.Fatalf("two empty parts merged = %#v, want nothing named", empty)
-	}
-
-	first, second := model.ReferenceChanges{}, model.ReferenceChanges{Targets: []model.ChangedReference{ask}}
-	for index := range CountedChangeLimit + 1 {
-		part := &first
-		if index%2 == 1 {
-			part = &second
-		}
-		part.Targets = append(part.Targets, issue("CORE-"+strconv.Itoa(index+10)))
-	}
-	if pastCap := MergeChanges(first, second); !reflect.DeepEqual(pastCap, model.ReferenceChanges{
-		Targets: []model.ChangedReference{ask}, TruncatedKinds: []string{"issue"},
-	}) {
-		t.Fatalf("%d issues over two parts merged = %#v, want the issue kind truncated and the ask named", CountedChangeLimit+1, pastCap)
 	}
 }

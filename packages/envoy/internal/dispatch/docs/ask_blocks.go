@@ -113,7 +113,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 		return fmt.Errorf("count the targets the ties of the ask blocks settlement opened moved: %w", err)
 	}
 	for block, targets := range moved {
-		own := model.ReferenceChanges{TruncatedKinds: counted.TruncatedKinds}
+		var own model.ReferenceChanges
 		for _, changed := range counted.Targets {
 			if slices.Contains(targets, refs.Target{Kind: changed.Kind, ID: changed.ID}) {
 				own.Targets = append(own.Targets, changed)
@@ -124,7 +124,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 		if err != nil {
 			return err
 		}
-		named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
+		named := model.ReferenceChanges{Targets: payload.ReferencesChanged}
 		payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
 		opening.Event.Payload = payload
 	}

@@ -4375,6 +4375,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
   An entry of `references_changed` can tell no project: an agent's file, or a question on a project's document in an event that an older server wrote.
   Dispatch looks its item up and keeps it for a reader who sees it, where the listener, which cannot, leaves it out.
+  The list is counted against its limit for each reader, after everything that the reader may not see is out of it (`contracts.WithoutReferenceProjects`).
+  An event is therefore stored with enough entries for each reader to be counted (`model.NewReferenceChangesPayload`), and no write cuts a kind.
   The `attempt` of a `step.recorded` is stored as the run's place among all runs of its step.
   While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.AttemptSeen`), because a count stored for one audience is wrong for another and once a project turns private.
   A reader of every project gets the stored number.

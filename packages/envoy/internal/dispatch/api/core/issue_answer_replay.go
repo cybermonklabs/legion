@@ -111,6 +111,10 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
+// ProjectKeptIssueKeys takes out of a kept answer of a route that changes an issue each issue that its reader may not see. A refusal
+// can quote what the request sent, so there a key of a project that the reader doesn't see counts as hidden whether that project
+// exists or not: a rule that told the two apart would tell the sender which of the names exist. To a reader who sees every project
+// no key is hidden.
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
@@ -136,6 +140,9 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 		return body, nil
 	}
 	hidden, err := HiddenIssueKeys(ctx, q, keys)
+	if err == nil && refused {
+		err = addKeysOfUnseenProjects(ctx, q, keys, hidden)
+	}
 	var below map[string]bool
 	if err == nil && looksBelow {
 		below, err = BelowHiddenIssues(ctx, q, named)
@@ -149,6 +156,20 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
 	}, kept: kept}.project(body, refused)
+}
+
+func addKeysOfUnseenProjects(ctx context.Context, q store.Queryer, keys []string, hidden map[string]bool) error {
+	misses, err := CallerMissesProject(ctx, q)
+	if err != nil || !misses {
+		return err
+	}
+	sees := ReferenceSeen(ctx)
+	for _, key := range keys {
+		if project, _ := contracts.IssueProject(key); key != "" && !sees(project) {
+			hidden[key] = true
+		}
+	}
+	return nil
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +

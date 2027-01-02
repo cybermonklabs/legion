@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +138,36 @@ func TestEdgeReferenceFramesUseRecordedProjectAndHideUnknownItems(t *testing.T) 
 	if verdict.action != framePass || !bytes.Contains(verdict.data(data), []byte("visible-document-ask")) ||
 		bytes.Contains(verdict.data(data), []byte("private-file")) || bytes.Contains(verdict.data(data), []byte("hidden-session")) {
 		t.Fatalf("edge reference projection: %+v %s", verdict, verdict.data(data))
+	}
+}
+
+func TestAFramesReferencesAreCountedByWhatItsSessionSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	for _, visible := range []int{contracts.CountedReferenceLimit, contracts.CountedReferenceLimit + 1} {
+		references := make([]contracts.DispatchReference, visible)
+		for index := range references {
+			references[index] = contracts.DispatchReference{Kind: "issue", ID: "ALPHA-" + strconv.Itoa(index+2)}
+		}
+		shown := func(references []contracts.DispatchReference, projects ...string) []byte {
+			data := dispatchEventFrame(t, "ALPHA", "comment.created", map[string]any{"id": commentID, "body": "Many names", "references_changed": references}, subject, "")
+			verdict := lastFrameStep(edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data)), data, true, payloadSession, rig.harness.config.logger)
+			if verdict.action != framePass {
+				t.Fatalf("the event of %d visible issues is withheld: %+v", visible, verdict)
+			}
+			return verdict.data(data)
+		}
+		beside := slices.Concat([]contracts.DispatchReference{{Kind: "issue", ID: "PRIV-1"}}, references)
+		alone, besidePrivate := shown(references, "ALPHA"), shown(beside, "ALPHA")
+		if !bytes.Equal(besidePrivate, alone) {
+			t.Errorf("the frame that lists PRIV-1 too = %.600s, want the one that doesn't, %.600s", besidePrivate, alone)
+		}
+		if cut := bytes.Contains(alone, []byte("references_changed_truncated_kinds")); cut != (visible > contracts.CountedReferenceLimit) {
+			t.Errorf("a frame of %d visible issues is cut: %t", visible, cut)
+		}
+		if both := shown(beside, "ALPHA", "PRIV"); !bytes.Contains(both, []byte("references_changed_truncated_kinds")) {
+			t.Errorf("the frame of %d issues of both projects is whole for a session of both: %.600s", len(beside), both)
+		}
 	}
 }

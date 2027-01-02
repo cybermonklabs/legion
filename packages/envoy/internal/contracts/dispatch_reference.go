@@ -70,7 +70,24 @@ func addressProject(address string) string {
 	return ""
 }
 
-// CountedReferenceLimit is how many items of one kind an event names in its references_changed.
+// Audience is the same for two entries only where whoever may see the one may see the other: it holds their kind and the projects
+// that they name, and, where an entry names no project, the item that tells who may see it.
+func (reference DispatchReference) Audience() string {
+	projects := reference.NamedProjects()
+	if slices.Contains(projects, "") {
+		item := reference.ID
+		if reference.Kind == "block" && reference.ArtifactID != nil {
+			item = *reference.ArtifactID
+		}
+		projects = append(projects, item)
+	}
+	slices.Sort(projects)
+	return strings.Join(append([]string{reference.Kind}, slices.Compact(projects)...), "\x00")
+}
+
+// CountedReferenceLimit is how many items of one kind a reader's copy of an event names in its references_changed. A copy with more
+// names none of the kind, and says that the kind was cut. An event is stored with one more than that for each Audience, so that
+// WithoutReferenceProjects can count, for each reader, what that reader may see.
 const CountedReferenceLimit = 100
 
 const (
@@ -102,7 +119,9 @@ func MayHoldReferenceProjects(text []byte) bool {
 
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
 // decide who reads it: the project of each references_changed entry, the ListenerFields and the
-// StoredOnlyFields. The members keep their order, and a payload with none of it comes back as it is.
+// StoredOnlyFields. It also cuts each kind past the CountedReferenceLimit, so it comes after everything
+// that its reader may not see is out (DispatchEventProjection.Apply). The members keep their order, and
+// a payload with none of it comes back as it is.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
 	if !MayHoldReferenceProjects(payload) || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
@@ -111,7 +130,9 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, fmt.Errorf("read a payload that holds fields for the servers: %w", err)
 	}
+	named := map[string]int{}
 	changed, err := rewriteObjects(fields, referencesChanged, func(entry map[string]json.RawMessage) (bool, error) {
+		named[string(entry["kind"])]++
 		_, held := entry["project"]
 		delete(entry, "project")
 		return held, nil
@@ -119,6 +140,11 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", referencesChanged, err)
 	}
+	cut, err := cutReferences(fields, named)
+	if err != nil {
+		return nil, fmt.Errorf("cut %s: %w", referencesChanged, err)
+	}
+	changed = changed || cut
 	for _, name := range serverFields {
 		if _, held := fields[name]; held {
 			delete(fields, name)
@@ -129,4 +155,43 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 		return payload, nil
 	}
 	return EncodeInStoredOrder(payload, fields)
+}
+
+func cutReferences(fields map[string]json.RawMessage, named map[string]int) (bool, error) {
+	var past []string
+	for _, kind := range []string{"issue", "ask", "artifact", "block"} {
+		if named[`"`+kind+`"`] > CountedReferenceLimit {
+			past = append(past, kind)
+		}
+	}
+	if len(past) == 0 {
+		return false, nil
+	}
+	var entries, kept []json.RawMessage
+	if err := json.Unmarshal(fields[referencesChanged], &entries); err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		var reference DispatchReference
+		if err := json.Unmarshal(entry, &reference); err != nil {
+			return false, err
+		}
+		if !slices.Contains(past, reference.Kind) {
+			kept = append(kept, entry)
+		}
+	}
+	delete(fields, referencesChanged)
+	if len(kept) > 0 {
+		list, err := json.Marshal(kept)
+		if err != nil {
+			return false, err
+		}
+		fields[referencesChanged] = list
+	}
+	kinds, err := json.Marshal(past)
+	if err != nil {
+		return false, err
+	}
+	fields[referencesChangedTruncated], fields[referencesChangedTruncatedKinds] = json.RawMessage("true"), kinds
+	return true, nil
 }
