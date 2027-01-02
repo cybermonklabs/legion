@@ -455,7 +455,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		if err != nil {
 			return err
 		}
-		next, _ = pmdoc.KeepMarksWithin(next, map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
+		next, _ = pmdoc.KeepMarksWithin(pmdoc.KeepPlaces(tree, next), map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
