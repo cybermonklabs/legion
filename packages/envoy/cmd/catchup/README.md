@@ -256,14 +256,20 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
 
 | Calls of `list` | Carried out at one time | Held, those that wait among them | How long one waits |
 | --- | --- | --- | --- |
-| Sign-ins | 1,792 | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
+| Sign-ins | 256, the newest first | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
 | Changes and ends | 256 | 8,192 calls and 16 MiB | 1 second |
 
 - A call that finds no place in that time is `unavailable`, and one that comes while as many are held as may be is `unavailable` at once.
 
+- Of the sign-ins that wait for a place, the one that came last gets the next one.
+  In the order of arrival, each would get its place shortly before its 7 seconds are over and then lack the time for its work, so while more come than a replica can carry out, nobody would get in.
+  One that waited for its group goes to the front of the line. One that is refused asks again after 2 to 10 seconds and is then among the newest.
+
 - A sign-in of a session with a list first waits until the server has the numbers of the log around that list in memory.
   These come in groups of 1,000, one reading serves all who wait for the same group, and a sign-in gives its place back meanwhile.
   A replica reads at most four groups at one time: three for sign-ins, and one for all other calls, which need it only after a loss in the log.
+  Groups that wait are read in the order of the log, and behind the highest again from the lowest, so that the server loads each block of the log once for all its groups.
+  A group stays in the line when its sign-in is refused, so that a later try finds it read.
 
 - Sign-ins read and write the stores on shares of their own too, and no other call waits for their question after the state of a store,
   so many sessions that come back at one time keep no change and no end from the stores.
@@ -400,6 +406,9 @@ Four duties have one holder at a time among the replicas. Its word stands in the
   From then on a session without a copy counts as a new one.
   One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it.
   A `receipt` or a `refuse` that comes before one of these is `unavailable`, but the losses that such a receipt names are ended all the same.
+  Session records from a backup also lack the name of each session that was replaced since.
+  So for new records the duty then goes over all sessions once more, and gives each replaced name back to the session at the end of its handovers.
+  Only after that does the key say for which stores the comparison is done.
 - **`backlog`** reads the [old mail](#old-mail) of all sessions.
 
 ## Old mail
@@ -464,12 +473,12 @@ Three servers on the same machine had 900,000 copies of 900 sessions, with a tex
 
 All four steps come before the first real agent moves to this service, and in this order:
 
-1. The auth service, at a release that gives `catchup-store` the consumer `catchup-old-mail` and `catchup-answer` the subject of the questions that are handed on. Then the hub's [`loginLevel`](../../infra/docs/nats-hub.md#the-login-level) at 8, since below it an auth service of an earlier release can still answer the topology step and refuse it the consumer.
+1. Each auth service of the hub, at a release that lets the topology step make the consumer `catchup-old-mail` and `catchup-store` read with it, and that gives `catchup-answer` the subject of the questions that are handed on. These rights come from the release and not from the hub's [`loginLevel`](../../infra/docs/nats-hub.md#the-login-level). One of an earlier release that still answers refuses the topology step the consumer. Level 8 makes sure that none can answer, and a hub at a lower level needs no raise for this.
 2. The topology step, with the row of `ENVOY_MAILBOXES` that declares `catchup-old-mail`.
 3. The memory limit of the pod, and `GOMEMLIMIT`, as the [measurement](#memory-for-old-mail) says.
 4. `ENVOY_CATCHUP_OLD_MAIL_GIB`, in each replica.
 
-With [two sets of NATS servers](#two-sets-of-nats-servers), the level and the consumer of steps 1 and 2 are those of the mail's servers.
+With [two sets of NATS servers](#two-sets-of-nats-servers), the auth services of step 1 and the consumer of step 2 are those of the mail's servers.
 
 Until the last step no replica asks for the consumer, so its absence raises no alert.
 Only a session that needs old mail counts as `reader_silent` then, and it hears when to ask again.

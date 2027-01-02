@@ -57,7 +57,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
+		task, changed, ended, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil, legionkit.ErrReportMissing
@@ -82,8 +82,9 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		}
 		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
 		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
-		if input.EndedAt != nil || input.ScopeEnd != nil {
-			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
+		if ended {
+			end := report.LaunchEnd{Attempt: write.Run, Number: number}
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, actor)
 			if err != nil {
 				return nil, err
 			}

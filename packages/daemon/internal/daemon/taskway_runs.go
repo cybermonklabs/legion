@@ -70,7 +70,8 @@ type taskwayRuns struct {
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
 	unsaved       map[claim.Token]unsavedOfRun
-	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellUnsaved   func(claim.Token, taskway.Run, shimwire.LauncherUnsaved)
+	clearUnsaved  func(claim.Token, taskway.Run, *shimwire.LauncherUnsaved)
 	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
 	limits        shimwire.LauncherCallLimits
 	refusals      *taskCustodyRefusals
@@ -326,7 +327,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.Generation == 0 {
 		return
 	}
-	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
+	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, connection, child.Agent)
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -556,6 +557,7 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 		}
 	}
 	t.mu.Lock()
+	delete(t.unsaved, token)
 	if pod != "" {
 		if t.endsAtExit == nil {
 			t.endsAtExit = map[claim.Token]string{}
@@ -564,10 +566,10 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	} else if !goesOn {
 		delete(t.endsAtExit, token)
 	}
-	t.mu.Unlock()
 	if runs != nil {
 		runs.Forget(token)
 	}
+	t.mu.Unlock()
 	if agents != nil {
 		agents.Forget(token)
 	}
@@ -747,21 +749,34 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 
 type agentWay struct{ program, oldPod string }
 
-func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
-	if moves == nil || !moves(role) {
+func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
+	return func(role claim.Role) string {
+		if role == claim.RoleController || moves == nil || !moves(role) {
+			return ""
+		}
+		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
+	}
+}
+
+func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+	if programOf == nil {
+		return agentWay{}
+	}
+	program := programOf(role)
+	if program == "" {
 		return agentWay{}
 	}
 	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
-		if pod, lacks := pods.PodLacksProgram(token, shimwire.AgentProgramClaudeCode); lacks {
+		if pod, lacks := pods.PodLacksProgram(token, program); lacks {
 			return agentWay{oldPod: pod}
 		}
 	}
-	return agentWay{program: shimwire.AgentProgramClaudeCode}
+	return agentWay{program: program}
 }
 
-func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+func taskByCommand(programOf func(claim.Role) string, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		way := nextAgentWay(moves, rt, c.Token, c.Role)
+		way := nextAgentWay(programOf, rt, c.Token, c.ServedRole())
 		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
 	}
 }
@@ -781,7 +796,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
+	w.agentRuns, w.agentProgramOf = p.agentRuns, p.agentProgramOf
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.tellLate = lateNoticeKeeper(st)
@@ -817,7 +832,8 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
-	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	unsaved := w.unsavedConversations(st)
+	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {

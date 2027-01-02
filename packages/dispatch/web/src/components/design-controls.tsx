@@ -90,6 +90,23 @@ export function DeclineIcon({ className }: { className?: string }) {
   );
 }
 
+export function PeopleIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx={6} cy={5.5} r={2.25} />
+      <path d="M2 13c.5-2.1 2-3.25 4-3.25S9.5 10.9 10 13M10.5 3.5a2.25 2.25 0 0 1 0 4M12 9.9c1 .5 1.7 1.5 2 3.1" />
+    </StrokeIcon>
+  );
+}
+
+export function ReplyIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M6.5 4 3 7.5 6.5 11M3 7.5h6.5a3.5 3.5 0 0 1 3.5 3.5v1" />
+    </StrokeIcon>
+  );
+}
+
 export function CloseIssueIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
