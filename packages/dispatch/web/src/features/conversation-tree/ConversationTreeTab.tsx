@@ -100,7 +100,7 @@ import {
   unsaved,
   wordsOf,
 } from "./tree-lines";
-import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { TreeTitlesProvider, useTreeNames } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
@@ -165,7 +165,7 @@ function ReadersTree({
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
   const first = useReaderFirst(read.first !== undefined, scrollerOf);
-  const titles = useTreeTitles(issueKey, read.nodes);
+  const titles = useTreeNames(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
   const client = useQueryClient();
