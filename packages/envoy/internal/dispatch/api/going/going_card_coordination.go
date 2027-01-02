@@ -36,7 +36,7 @@ var shortCardStopQuery = `select coalesce(
      where last.name in (` + graphstore.TerminalFrameNamesSQL + `)),
   case when exists (select 1 from going_request_facts newer where newer.card_person = r.card_person
     and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid)) then $3 else '' end)
-from going_request_facts r where r.id = $1::uuid::text`
+from ` + graphstore.RunFactsSQL("$1::uuid") + ` r`
 
 func (s *Server) shortCardStop(ctx context.Context, id string) (string, error) {
 	var reason string
