@@ -518,7 +518,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
 	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
+		return checkkit.OrdinaryResult(result) && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
 
