@@ -38,7 +38,11 @@ type keptProcess struct {
 
 // newKeptProcess is a client of dispatch keeping its answers in st, as cmd/cipherd builds one.
 func newKeptProcess(dispatch *projectaccesstest.Server, st projectaccess.Keeper) keptProcess {
-	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: metrics.New()}
+	return newKeptProcessOver(nil, dispatch, st)
+}
+
+func newKeptProcessOver(way *http.Client, dispatch *projectaccesstest.Server, st projectaccess.Keeper) keptProcess {
+	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, way), logs: &logtest.Recorder{}, registry: metrics.New()}
 	now := time.Now()
 	p.client.UseClock(func() time.Time { return now })
 	p.client.Keep(st, slog.New(p.logs), p.registry)

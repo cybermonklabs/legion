@@ -1,4 +1,4 @@
-import type { IssuePriority } from "../../api/types";
+import type { IssuePriority } from "@legion/contracts";
 import { pickLook } from "./issue-field-looks";
 import { issuePriority, type PriorityView } from "./issue-priority";
 import { type IssueFieldWrite, useIssueFieldWrite } from "./useIssueFieldWrite";

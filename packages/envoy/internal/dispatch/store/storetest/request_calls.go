@@ -219,6 +219,14 @@ var (
 
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
+// viewerProjectsUnread takes the place of dispatch_viewer_projects while another function is proved, or a statement runs that
+// calls one. The real one reads every project to say whether the viewer sees them all, and a counter does not tell that read
+// from one of the function that asks for the list. It gives the mark for readers of every project to each viewer, a limited
+// one too, so it says how a function reads and not what it answers.
+const viewerProjectsUnread = `create or replace function public.dispatch_viewer_projects() returns text[]
+	language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
+	as $$ select string_to_array(current_setting('dispatch.viewer_sees', true), ',') || '*'::text $$`
+
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
@@ -613,6 +621,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
 		),
+		Unread: map[string]string{"projects": "projects is the name of a column there, which holds the viewer's list"},
 	},
 	"dispatch_issue_parent_event_keys": {
 		Rows:  []string{catalogueEvents},
@@ -906,7 +915,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, catalogueUnseenProject, catalogueSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
-			`insert into public.session_owners (session_id, login) values ('cat-older', 'a')`,
+			`insert into public.session_owners (session_id, login) values ('cat-older', 'a'), ('cat-shared', 'a'), ('cat-shared', 'b'), ('cat-listed', 'a')`,
+			`insert into public.agent_sessions (id, person, target_project_keys) values
+				('cat-older', 'a', '{CAT}'), ('cat-shared', 'a', '{CAT}'), ('cat-listed', 'a', '{CATUNSEEN}') on conflict do nothing`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites,
 		},
@@ -915,6 +926,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select public.session_content_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-session', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-older', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-shared', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-listed', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
 	"session_title_readable": {
@@ -1103,6 +1116,11 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if len(proof.Rows) > 0 {
 		if err := fnTx.QueryRow(ctx, "select array(select key from projects)").Scan(&projects); err != nil {
 			return nil, fmt.Errorf("read projects for %s: %w", name, err)
+		}
+	}
+	if !slices.Contains(viewerFunctions, name) {
+		if _, err := fnTx.Exec(ctx, viewerProjectsUnread); err != nil {
+			return nil, fmt.Errorf("give %s the viewer's projects without a read: %w", name, err)
 		}
 	}
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
