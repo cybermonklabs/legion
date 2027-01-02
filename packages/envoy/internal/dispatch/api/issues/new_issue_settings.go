@@ -42,7 +42,7 @@ func (s *Server) SeenNewIssue(ctx context.Context) (core.NewIssueSettings, error
 		return core.NewIssueSettings{}, err
 	}
 	var seen core.NewIssueSettings
-	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.StoreOf(ctx).Pool, func(tx pgx.Tx) error {
 		set, err := s.configuredNewIssue(ctx, tx)
 		if err != nil || set.Session == "" {
 			seen = set
@@ -79,10 +79,10 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, v
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+	err := func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
 			set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
-	})
+	}(q)
 	stop()
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
@@ -202,7 +202,7 @@ func (s *Server) StoreNewIssue(ctx context.Context, tx pgx.Tx, set core.NewIssue
 	if err != nil {
 		return err
 	}
-	kept := keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")
+	kept := "$2::text"
 	return store.AsOwner(ctx, tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			insert into new_issue_settings (singleton, label, session, updated_by)
