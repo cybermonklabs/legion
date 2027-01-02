@@ -234,7 +234,8 @@ export async function takeOverClaudeRecords(options: {
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
         ({ identity }) =>
-          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
+          (decideDelivery(view, identity, undefined, now).kind !== "handled" ||
+            isPostUnnamed(view, identity)) &&
           !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }
