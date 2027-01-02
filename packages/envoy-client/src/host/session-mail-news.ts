@@ -313,8 +313,8 @@ export function stepOfNews(
   writer: NewsWriter
 ): {
   readonly step: NativeStep | undefined;
-  readonly open: readonly TopicChange[];
-  readonly made: readonly TopicChange[];
+  readonly asks: readonly TopicChange[];
+  readonly isStillWanted: ((now: RecordView) => boolean) | undefined;
 } {
   const { native } = view;
   const { sessionId } = view.binding;
@@ -447,7 +447,18 @@ export function stepOfNews(
   };
   const follows = next === undefined ? undefined : followStep(sessionId, savedBefore, next);
   const isNothing = follows === undefined && Object.keys(payload).length === 0;
-  return { step: isNothing ? undefined : step(payload, follows), open: openAsks, made };
+  const isStillWanted = (now: RecordView): boolean => {
+    const savedNow = savedFollows(now);
+    return (
+      newAsks.every(({ topic }) => savedNow.state?.topics.includes(topic) === true) &&
+      leaves.every(({ topic }) => isLeftSinceAsked(now, savedNow, topic))
+    );
+  };
+  return {
+    step: isNothing ? undefined : step(payload, follows),
+    asks: [...openAsks, ...made],
+    isStillWanted: made.length === 0 ? undefined : isStillWanted,
+  };
 }
 
 export function stepOfWishes(
