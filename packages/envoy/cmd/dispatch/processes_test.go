@@ -337,6 +337,7 @@ const unpublishedEventPredicate = `published_at is null and (payload ->> 'pendin
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
+	waitForEveryOrderPublished(t, database)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
