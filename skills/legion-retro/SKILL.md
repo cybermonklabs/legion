@@ -43,8 +43,8 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
 
    - If the plan assigns no reviewer for this work, read its unresolved review threads.
      Include the URL of each thread that needs a fix in the defect report in step 6.
-     After you have a recorded defect ID, reply `Reported as defect <id>: <one line>` in the thread and resolve it.
-     Keep the thread open if you have no defect ID.
+     After that report was accepted or sent, reply `Reported as a defect: <one line>` in the thread and resolve it.
+     Keep the thread open if it was not.
      For each other unresolved bot thread, reply `Declined: <reason>`, resolve it and record its node ID and reason for step 7.
      Resolve threads with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), using the pull request repository's owner to select the credential.
 
@@ -59,14 +59,13 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
    Use the route below for those reports.
 
    - After close, publish the finding to the tree's root architect role topic named in the retro brief.
-     Use the same route if `report_defect` returns `DEFECT_ISSUE_CLOSED` during the retro, and continue.
+     Use the same route if the issue closes during the retro.
      The root architect puts an unmet requirement to the person as one decision.
 
-   - For a merge into another issue's branch or a join branch, or without authority to record a defect, send the finding to the tree's root architect role topic.
-     A `Task report identity:` alone grants no authority to record a defect.
+   - For a merge into another issue's branch or a join branch, send the finding to the tree's root architect role topic.
 
-   - For other open issues, use `report_defect` with your retained retro or phase authority, including after a merge.
-     A new defect notifies the architect responsible for the issue.
+   - For other open issues, including after a merge, report the finding as your task's text says.
+     If the text gives no way, send it to the architect's topic on your `Legion addressing` line.
 
    | What you found | What to do |
    | --- | --- |
@@ -77,8 +76,6 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
    | A defect you see or a review found that remains unfixed | Report it. Put smaller findings in the step 7 comment instead. |
 
    Give the issue, affected task, full assigned revision, evidence and the check block ID if one applies.
-   For `report_defect`, put the full commit ID in `head`, the problem and evidence in `defect` and the block ID in `check`.
-   Only `recorded`, `same` or `joined` confirm a defect record.
 7. **Post one comment with the lessons and other findings.** Use `dispatch comment --help` for the write. If the deployment names another destination for lessons, send them there too. If there is nothing to record, skip the comment. Use the form below for each lesson. Add only the headings with entries: `## Declined threads`, `## Runs still going` and `## Smaller findings`.
 
    ```md
@@ -94,12 +91,11 @@ jj -R "<copy>" log -r @ --no-graph -T 'change_id ++ "\n" ++ commit_id ++ "\n"'
    ```
 
 8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
-9. **Complete the retro.** Confirm that each defect was recorded or sent to the architect at the affected revision. Confirm that you posted the comment, or say in the summary why there was none. Follow `skill://legion-retro/references/before-you-complete.md`. Report your result as your task's text says. Give a two-sentence summary for the architect. Rate how well the plan's tasks and assigned roles fit the work: a number from 1 (the plan hindered the work) to 5 (the plan fit the work), and one nonblank sentence of at most 2,000 characters as the reason, which cites the tasks or reports behind it. Send both together. Correct a refused rating and try again.
+9. **Complete the retro.** Confirm that each defect was reported with the affected revision. Confirm that you posted the comment, or say in the summary why there was none. Follow `skill://legion-retro/references/before-you-complete.md`. Report your result as your task's text says. Give a two-sentence summary for the architect. Rate how well the plan's tasks and assigned roles fit the work: a number from 1 (the plan hindered the work) to 5 (the plan fit the work), and one nonblank sentence of at most 2,000 characters as the reason, which cites the tasks or reports behind it. Send both together. Correct a refused rating and try again.
 
 ## When the retro stops
 
 If a read fails or Dispatch or GitHub refuses a write, stop before completion.
-For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
 
 Before you send anything, ask `envoy_role_get` who holds the architect's role.
 `<role>` is the part of the architect's topic on your `Legion addressing` line after `notifications.role.`.

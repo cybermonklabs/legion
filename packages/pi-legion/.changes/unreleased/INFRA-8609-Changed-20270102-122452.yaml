@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The skills `legion-goal-check`, `legion-stalled-work` and `legion-retro` name only what an agent
+  without the `legion` tool can also do. An architect reads the plan Legion runs from the issue's
+  workflow in Dispatch and registers a plan version with `dispatch plan register`. A retro
+  reports a defect as its task's text says, else to the architect's role topic. An architect asks the
+  controller's role topic for a new conversation for an agent whose step keeps failing.
+time: 2027-01-02T12:24:52Z
+custom:
+  Issue: INFRA-8609

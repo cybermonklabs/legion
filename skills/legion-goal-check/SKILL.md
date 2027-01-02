@@ -26,11 +26,10 @@ The council studies the plan Legion runs, not a draft.
    If no approved version is readable, record `Spec version: unavailable` and why.
    Base plan changes on an approved version you have read.
    Recurse from the root with `dispatch read --ref dispatch://<ISSUE>/children`.
-   Use `read_record` with `plan_in_force: true` on each issue to find the plan Legion runs in `record.plan.document` and `record.plan.version`.
+   Run `dispatch api --path '/api/v2/issues/<ISSUE>/workflow'` for each issue to find the plan Legion runs: `plan.artifact_id` is its document and `plan.version` its version.
    Read that version with `dispatch doc-read --issue <ISSUE> --artifact <DOCUMENT> --version <VERSION>`.
-   Use `record.tasks` for task states and a confirmed default task.
-   Without `plan_in_force` the read answers the daemon's own record, which does not learn a natively registered version, so it can name a plan Legion is not running.
-   If that read fails, record the plan as unavailable and say why; do not read again without `plan_in_force` and treat that answer as the plan in force.
+   Use `tasks` and `attempts` of the same answer for task states and a confirmed default task.
+   If that read fails, record the plan as unavailable and say why; do not take the newest saved version of `plan.md` for the plan Legion runs.
    If you cannot verify either a plan or a default task, record the plan as unavailable.
    Run `dispatch steps --issue <ISSUE>` for each issue's step states and runs.
 
@@ -99,10 +98,10 @@ The council studies the plan Legion runs, not a draft.
    If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
    If the token is stale, reread the plan before saving.
    Compare the exact saved version with the running plan, including tasks and plan-defined roles.
-   After the council's last reply, and before `register_plan`, read the spec's `Approval:` line and `read_record` with `plan_in_force: true` on each issue under the root, and the plan version each record names: a version approved while the council ran changes what you register.
+   After the council's last reply, and before you register, read the spec's `Approval:` line, the workflow of each issue under the root as in step 1, and the plan version each workflow names: a version approved while the council ran changes what you register.
    If they still support the change and the saved version contains only the intended changes, give it to Legion.
-   Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
-   Confirm the result with `read_record` with `plan_in_force: true`.
+   Run `dispatch plan register --issue <ISSUE> --document <DOCUMENT> --version <VERSION>` with the saved version.
+   Confirm the result with the workflow of the issue, as in step 1.
 
 6. **Read the current state.**
    Use the running plan and current records after any registration attempt.
