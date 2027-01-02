@@ -104,7 +104,23 @@ func TestDispatchTokenFilesSettings(t *testing.T) {
 			refusals[tc.group] = err.Error()
 		})
 	}
-	for _, setting := range []string{"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF", "DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY"} {
+	read := map[string]bool{}
+	if _, _, err := DispatchTokenFiles(func(name string) string { read[name] = true; return files[name] }); err != nil {
+		t.Fatalf("DispatchTokenFiles with the file pair and DISPATCH_URL alone: %v", err)
+	}
+	var others []string
+	for name := range read {
+		if _, ok := files[name]; !ok && name != public {
+			others = append(others, name)
+		}
+	}
+	slices.Sort(others)
+	for _, source := range []string{BrokerURLVar, IdentityVar, "DISPATCH_TOKEN", "DISPATCH_TOKEN_BROKER"} {
+		if !slices.Contains(others, source) {
+			t.Errorf("DispatchTokenFiles reads %q beside the file pair; want it to read %s, which chooses another credential", others, source)
+		}
+	}
+	for _, setting := range others {
 		t.Run(setting, func(t *testing.T) {
 			_, selected, err := DispatchTokenFiles(func(name string) string { return with(map[string]string{setting: " "})[name] })
 			if !selected || err == nil {

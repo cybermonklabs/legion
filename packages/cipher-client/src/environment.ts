@@ -2,7 +2,7 @@ import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
-import { fileReadReason, readBoundedFile } from "./bounded-file";
+import { fileReadCause, fileReadReason, readBoundedFile } from "./bounded-file";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
@@ -341,7 +341,8 @@ async function readEnrollmentFile(dir: string): Promise<string | undefined> {
   } catch (error) {
     if (readErrorCode(error) === "ENOENT") return undefined;
     throw new SettingError(
-      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${fileReadReason(error)}`
+      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${fileReadReason(error)}`,
+      fileReadCause(error)
     );
   }
 }
@@ -359,7 +360,10 @@ async function readKeyFile(dir: string): Promise<string | undefined> {
     return (await readBoundedFile(join(dir, ROLE_KEY_FILE))).toString("utf8");
   } catch (error) {
     if (readErrorCode(error) === "ENOENT") return undefined;
-    throw new SettingError(`read ${ROLE_KEY_NAMED}: ${fileReadReason(error)}`);
+    throw new SettingError(
+      `read ${ROLE_KEY_NAMED}: ${fileReadReason(error)}`,
+      fileReadCause(error)
+    );
   }
 }
 

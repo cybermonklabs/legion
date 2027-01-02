@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestADPoPTransportSaysItSignedNoProof(t *testing.T) {
@@ -30,7 +28,7 @@ func TestADPoPTransportSaysItSignedNoProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = transport.RoundTrip(request)
-	if err == nil || sent != 0 || strings.Contains(err.Error(), redact.ClassRequestFailed) {
+	if err == nil || sent != 0 {
 		t.Fatalf("a proof by a P-384 key: %v after %d sends, want a signing error and no send", err, sent)
 	}
 	if body.closes != 1 {

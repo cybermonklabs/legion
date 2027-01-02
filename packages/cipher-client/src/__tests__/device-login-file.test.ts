@@ -22,7 +22,9 @@ import {
 } from "../device-login";
 import {
   type DeviceLogin,
+  DeviceLoginLockLostError,
   deviceLoginPlace,
+  KeptCopyError,
   readDeviceLogin,
   saveDeviceLogin,
 } from "../device-login-file";
@@ -1165,23 +1167,25 @@ test("an approved login whose lock was lost during its save keeps a whole copy, 
     }
     expect(lost, `kept copy fails: ${keptCopyFails}`).toBeInstanceOf(Error);
     const message = (lost as Error).message;
+    const cause = (lost as Error).cause;
     expect(message).toContain("cred-lost-1");
-    expect(message).toContain("the new login was not kept in its place");
+    expect(message).toContain(started.verificationUri);
+    expect(message).not.toContain(dirname(path));
     const left = await leftBeside(path);
     expect(left.temporary, left.names.join(", ")).toEqual([]);
     expect(await stat(path).catch(() => null)).toBeNull();
     if (keptCopyFails) {
       expect(left.kept, left.names.join(", ")).toEqual([]);
       expect(message).not.toContain(".kept-");
-      expect(message).toContain(
-        `revoke it in Machine logins on ${stub.url}/credentials/machine, and log in again`
-      );
+      expect(cause).toBeInstanceOf(DeviceLoginLockLostError);
     } else {
       expect(left.kept, left.names.join(", ")).toHaveLength(1);
-      expect((await readDeviceLogin(join(dirname(path), left.kept[0] ?? ""))).credentialId).toBe(
-        "cred-lost-1"
-      );
-      expect(message).toContain("needs no revoke");
+      const kept = left.kept[0] ?? "";
+      expect((await readDeviceLogin(join(dirname(path), kept))).credentialId).toBe("cred-lost-1");
+      expect(cause).toBeInstanceOf(KeptCopyError);
+      expect((cause as KeptCopyError).suffix).toBe(kept.slice(basename(path).length));
+      expect(message).toContain((cause as KeptCopyError).suffix);
+      expect((cause as KeptCopyError).failure).toBeInstanceOf(DeviceLoginLockLostError);
     }
   }
 });

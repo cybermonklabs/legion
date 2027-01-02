@@ -314,9 +314,14 @@ test("a refusal of the identity stops at once, whatever is in hand", async () =>
       (error: unknown) => error
     );
     expect(refusal).toBeInstanceOf(BrokerRefusedError);
-    expect((refusal as Error).message).toBe(
-      `the secrets broker refused a scripted identity: HTTP 400 invalid_request: ${said}`
-    );
+    const { status, code, said: shown, permanent } = refusal as BrokerRefusedError;
+    expect({ status, code, shown, permanent }).toEqual({
+      status: 400,
+      code: "invalid_request",
+      shown: said,
+      permanent: true,
+    });
+    expect((refusal as Error).message).toEndWith(`400 invalid_request: ${said}`);
     await expect(client.token()).rejects.toThrow(refused);
     expect(broker.trades.length).toBe(2);
   } finally {

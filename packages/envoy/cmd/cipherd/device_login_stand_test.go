@@ -216,7 +216,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 
 	home, key := t.TempDir(), ciphertest.NewSigningKey(t)
 	login := ui.DeviceLogin(t, key, person, "device-login-stand")
-	step("the client started a device login at cipherd")
+	step("the test's ciphertest.Client fixture started the device login at cipherd, not the Go client's own login flow")
 	approval := logins.approve(t, login.UserCode, login.UserCode)
 	if approval.status != http.StatusOK || approval.credentialID == "" {
 		t.Fatalf("the person's approval of the shown code answered HTTP %d %q, want 200 with a credential", approval.status, approval.code)

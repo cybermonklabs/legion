@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -83,13 +84,21 @@ func TestSessionCredentialValidatesConfigWithoutReads(t *testing.T) {
 		t.Fatal("the constructor read the environment")
 		return ""
 	}
+	var refused string
 	for _, origin := range []string{"", "file://local", "https:example.test", "https://example.test/", "https://example.test/a", "https://example.test?", "https://example.test#", "https://user@example.test", "https://:443"} {
-		if _, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Getenv: noRead}); err == nil || !strings.Contains(err.Error(), "origin") {
-			t.Errorf("the invalid origin %q was not refused as an origin: %v", origin, err)
+		_, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Getenv: noRead})
+		switch {
+		case err == nil:
+			t.Errorf("the invalid origin %q was not refused", origin)
+		case refused == "":
+			refused = err.Error()
+		case err.Error() != refused:
+			t.Errorf("the invalid origin %q was refused as %q, and the one before as %q; want one refusal for every origin that is not scheme://host[:port]", origin, err, refused)
 		}
 	}
-	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test", AsOf: "1999-12-31T23:59:59Z", Getenv: noRead}); err == nil || !strings.Contains(err.Error(), "AsOf") {
-		t.Errorf("the cut was not refused without a read trade: %v", err)
+	_, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test", AsOf: "1999-12-31T23:59:59Z", Getenv: noRead})
+	if err == nil || !strings.Contains(err.Error(), "AsOf") || err.Error() == refused {
+		t.Errorf("the cut was not refused without a read trade, apart from an origin's refusal %q: %v", refused, err)
 	}
 	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test:8443", Getenv: noRead}); err != nil {
 		t.Fatal("a valid origin was refused")
@@ -115,15 +124,21 @@ func TestAMissingGetenvIsRefusedBeforeAnyRead(t *testing.T) {
 	})
 	t.Run("DispatchTokenFiles", func(t *testing.T) {
 		dir := t.TempDir()
+		for _, setting := range os.Environ() {
+			name, _, _ := strings.Cut(setting, "=")
+			if strings.HasPrefix(name, "DISPATCH_") || strings.HasPrefix(name, "AGENT_SECRETS_") {
+				t.Setenv(name, "")
+			}
+		}
 		t.Setenv("DISPATCH_BROKER_TOKEN_FILE", filepath.Join(dir, "token"))
 		t.Setenv("DISPATCH_BROKER_DPOP_KEY_FILE", filepath.Join(dir, "key.pem"))
 		t.Setenv("DISPATCH_URL", "https://dispatch.example")
-		for _, name := range []string{"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF", "DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar} {
-			t.Setenv(name, "")
+		if _, set, err := DispatchTokenFiles(os.Getenv); !set || err != nil {
+			t.Fatalf("control: DispatchTokenFiles(os.Getenv) = %t, %v; want the process's file pair chosen", set, err)
 		}
 		files, set, err := DispatchTokenFiles(nil)
-		if files != (TokenFiles{}) || set || err == nil || !strings.Contains(err.Error(), "getenv") || strings.ContainsAny(err.Error(), "\r\n") {
-			t.Fatalf("DispatchTokenFiles(nil) = (%+v, %t, %v); want no files, false and a one-line refusal that names getenv", files, set, err)
+		if files != (TokenFiles{}) || set || err == nil || !strings.Contains(err.Error(), "os.Getenv") || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("DispatchTokenFiles(nil) = (%+v, %t, %v); want no files, false and a one-line refusal that names os.Getenv", files, set, err)
 		}
 	})
 }

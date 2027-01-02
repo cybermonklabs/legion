@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { closeSync, constants, openSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -7,7 +8,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { writeDeviceLoginFile } from "../../test/device-logins";
 import { writeRoleKey } from "../../test/role-key";
 import { signedIn, writeSignIn } from "../../test/sign-ins";
-import { readSystemFile } from "../bounded-file";
+import { FileTooLargeError, readSystemFile } from "../bounded-file";
 import { readDeviceLogin } from "../device-login-file";
 import { newDpopKey } from "../dpop";
 import { brokerTokenClient, tokenFileClient } from "../environment";
@@ -33,7 +34,6 @@ interface Row {
   readonly name: string;
   readonly setting: string;
   readonly most: number;
-  readonly over: string;
   readonly place: (dir: string) => Promise<Place>;
   readonly directory?: (path: string) => Promise<void>;
   readonly refusesWithNull?: boolean;
@@ -59,7 +59,6 @@ const ROWS: readonly Row[] = [
     name: "the token file, read at a request",
     setting: "CIPHER_TOKEN_FILE",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const path = join(dir, "token");
       const client = new TokenFileClient(path, await newDpopKey(), "session-one");
@@ -70,7 +69,6 @@ const ROWS: readonly Row[] = [
     name: "the token file, read at once",
     setting: "CIPHER_TOKEN_FILE",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const path = join(dir, "token");
       const client = new TokenFileClient(path, await newDpopKey(), "session-one");
@@ -85,7 +83,6 @@ const ROWS: readonly Row[] = [
     name: "the projected service-account token",
     setting: "AGENT_SECRETS_MACHINE_TOKEN_FILE",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const path = join(dir, "projected-token");
       return {
@@ -99,7 +96,6 @@ const ROWS: readonly Row[] = [
     name: "the role key",
     setting: "AGENT_SECRETS_KEY_DIR",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       await writeRoleKey(dir);
       const path = join(dir, "key.pem");
@@ -116,7 +112,6 @@ const ROWS: readonly Row[] = [
     name: "the box's enrollment",
     setting: "AGENT_SECRETS_KEY_DIR",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       await writeRoleKey(dir);
       const path = join(dir, "enrollment");
@@ -142,7 +137,6 @@ const ROWS: readonly Row[] = [
     name: "the settings file",
     setting: "~/.config/agent-secrets/config",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const path = join(dir, ".config", "agent-secrets", "config");
       return {
@@ -156,7 +150,6 @@ const ROWS: readonly Row[] = [
     name: "a sign-in record",
     setting: "AGENT_SECRETS_SIGNIN_DIR",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const store = join(dir, "signins");
       const path = await writeSignIn(store, await signedIn("ada@example.com"));
@@ -172,7 +165,6 @@ const ROWS: readonly Row[] = [
     name: "the sign-in client's secret",
     setting: "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE",
     most: FILE_MOST_BYTES,
-    over: `over ${FILE_MOST_BYTES} bytes`,
     place: async (dir) => {
       const path = join(dir, "client-secret");
       const env = {
@@ -190,7 +182,6 @@ const ROWS: readonly Row[] = [
     name: "the device login",
     setting: "AGENT_SECRETS_DEVICE_LOGIN_FILE",
     most: FILE_MOST_BYTES,
-    over: "over 64 KiB",
     place: async (dir) => {
       const path = join(dir, "legion", "device-login.json");
       await writeDeviceLoginFile(path, "https://broker.example");
@@ -201,7 +192,6 @@ const ROWS: readonly Row[] = [
     name: "a system record",
     setting: "",
     most: SYSTEM_FILE_MOST_BYTES,
-    over: "",
     refusesWithNull: true,
     place: async (dir) => {
       const path = join(dir, "passwd");
@@ -235,6 +225,21 @@ async function settle(call: () => Promise<unknown>): Promise<Outcome> {
   clearTimeout(timer);
   const ms = performance.now() - started;
   return result === "watchdog" ? { ms, settled: false } : { ...result, ms, settled: true };
+}
+
+function kindsOf(error: unknown): string[] {
+  const kinds: string[] = [];
+  for (let at = error; at instanceof Error; at = at.cause) {
+    if ("kind" in at && typeof at.kind === "string") kinds.push(at.kind);
+  }
+  return kinds;
+}
+
+function boundOf(error: unknown): number | undefined {
+  for (let at = error; at instanceof Error; at = at.cause) {
+    if (at instanceof FileTooLargeError) return at.most;
+  }
+  return undefined;
 }
 
 function releaseThePipe(pipe: string): void {
@@ -284,7 +289,7 @@ describe("every file a setting names is read bounded, without waiting on a pipe"
         const outcome = await settle(place.call);
         releaseThePipe(place.path);
         expectRefused(row, outcome, dir, place.content, "a named pipe");
-        if (!row.refusesWithNull) expect(outcome.error?.message).toContain("not a regular file");
+        if (!row.refusesWithNull) expect(kindsOf(outcome.error)).toContain("not-a-regular-file");
       } finally {
         releaseThePipe(place.path);
         releaser.kill();
@@ -298,7 +303,10 @@ describe("every file a setting names is read bounded, without waiting on a pipe"
       await writeFile(place.path, padded, { mode: 0o600 });
       const outcome = await settle(place.call);
       expectRefused(row, outcome, dir, place.content, "a file one byte over its bound");
-      if (!row.refusesWithNull) expect(outcome.error?.message).toContain(row.over);
+      if (!row.refusesWithNull) {
+        expect(kindsOf(outcome.error)).toContain("too-large");
+        expect(boundOf(outcome.error)).toBe(row.most);
+      }
     });
 
     test(`${row.name}: a directory is refused`, async () => {
@@ -308,6 +316,56 @@ describe("every file a setting names is read bounded, without waiting on a pipe"
       await (row.directory ?? ((path: string) => mkdir(path)))(place.path);
       const outcome = await settle(place.call);
       expectRefused(row, outcome, dir, place.content, "a directory");
+    });
+  }
+});
+
+describe("a read its caller cancels while the file is read gives no token", () => {
+  const cancelled: readonly (readonly [
+    string,
+    (dir: string) => Promise<{ path: string; read: (signal: AbortSignal) => Promise<unknown> }>,
+  ])[] = [
+    [
+      "the token file",
+      async (dir) => {
+        const path = join(dir, "token");
+        await written(path, tokenFileJson());
+        const client = new TokenFileClient(path, await newDpopKey(), "session-one");
+        return { path, read: (signal) => client.token(signal) };
+      },
+    ],
+    [
+      "the projected service-account token",
+      async (dir) => {
+        const path = join(dir, "projected-token");
+        await written(path, `${fixtureSecret("pod")}\n`);
+        const source = projectedToken(path, "AGENT_SECRETS_MACHINE_TOKEN_FILE");
+        return { path, read: (signal) => source.read(signal) };
+      },
+    ],
+  ];
+  for (const [name, make] of cancelled) {
+    test(name, async () => {
+      const { path, read } = await make(makeDirectory());
+      const controller = new AbortController();
+      const reason = new Error("the caller stopped waiting");
+      const realOpen = fs.open;
+      const opens = spyOn(fs, "open").mockImplementation((async (
+        ...args: Parameters<typeof fs.open>
+      ) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]) === path) controller.abort(reason);
+        return handle;
+      }) as typeof fs.open);
+      try {
+        const outcome = await read(controller.signal).then(
+          () => "a token",
+          (error: unknown) => error
+        );
+        expect(outcome).toBe(reason);
+      } finally {
+        opens.mockRestore();
+      }
     });
   }
 });

@@ -15,7 +15,12 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
-import { FileTooLargeError, readOpenedFile, readSystemFile } from "./bounded-file";
+import {
+  FileTooLargeError,
+  NotARegularFileError,
+  readOpenedFile,
+  readSystemFile,
+} from "./bounded-file";
 import {
   DEVICE_LOGIN_MOST_BYTES,
   DEVICE_LOGIN_STALE_LOCK_MS,
@@ -326,7 +331,8 @@ function notARegularFile(there: Stats | string): Error {
               ? "a device"
               : "something";
   return new SettingError(
-    `${DEVICE_LOGIN_FILE_NAMED} is ${what}, not a regular file, so no login can be kept in its place; remove it, or set ${DEVICE_LOGIN_FILE_VAR} to a file's path`
+    `${DEVICE_LOGIN_FILE_NAMED} is ${what}, not a regular file, so no login can be kept in its place; remove it, or set ${DEVICE_LOGIN_FILE_VAR} to a file's path`,
+    { cause: new NotARegularFileError() }
   );
 }
 
@@ -417,9 +423,10 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     );
   const failed = (error: unknown) =>
     new SettingError(`read ${DEVICE_LOGIN_FILE_NAMED}: ${readErrorCode(error)}`);
-  const tooLarge = () =>
+  const tooLarge = (cause = new FileTooLargeError(DEVICE_LOGIN_MOST_BYTES)) =>
     new SettingError(
-      `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`
+      `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`,
+      { cause }
     );
   await checkLoginDirectory(dirname(path), absent);
   await checkLinkDirectories(path, absent);
@@ -448,7 +455,7 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     data = await readOpenedFile(handle, DEVICE_LOGIN_MOST_BYTES).then(
       (read) => read.toString("utf8"),
       (error: unknown) => {
-        throw error instanceof FileTooLargeError ? tooLarge() : failed(error);
+        throw error instanceof FileTooLargeError ? tooLarge(error) : failed(error);
       }
     );
   } catch (error) {
@@ -513,22 +520,31 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   };
 }
 
+export class DeviceLoginLockLostError extends Error {
+  constructor(then: string) {
+    super(
+      `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
+    );
+    this.name = "DeviceLoginLockLostError";
+  }
+}
+
 export function lockLost(
   then = "this trade refreshes and keeps nothing, and the next one reads the login again"
 ): Error {
-  return new Error(
-    `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
-  );
+  return new DeviceLoginLockLostError(then);
 }
 
 export class KeptCopyError extends Error {
   readonly suffix: string;
+  readonly failure: unknown;
 
   constructor(suffix: string, failed: unknown) {
     super(
       `${messageOf(failed)}; a copy of the new login is kept beside ${DEVICE_LOGIN_FILE_NAMED}, under that file's name with ${suffix} added: move the copy over the file to use the login`
     );
     this.suffix = suffix;
+    this.failure = failed;
   }
 }
 

@@ -172,14 +172,38 @@ func TestDeviceLoginSaveChecksTheLockBeforeRename(t *testing.T) {
 		}
 		return false, nil
 	})
-	const lost = "the lock beside the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json) is no longer this process's"
-	if err == nil || strings.ContainsAny(err.Error(), "\r\n") || !strings.HasPrefix(err.Error(), lost) || !strings.Contains(err.Error(), "another process took it") {
-		t.Errorf("save with a lost lock = %v; want a one-line refusal that starts %q and says another process took the lock", err, lost)
+	if !errors.Is(err, errDeviceLoginLockLost) || strings.ContainsAny(err.Error(), "\r\n") || !strings.Contains(err.Error(), DeviceLoginFileVar) {
+		t.Errorf("save with a lost lock = %v; want a one-line refusal that is errDeviceLoginLockLost and names %s", err, DeviceLoginFileVar)
 	}
 	if text, err := os.ReadFile(path); err != nil || string(text) != old {
 		t.Errorf("save replaced the existing login without holding its lock: %v", err)
 	}
 	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 || files[0].Name() != filepath.Base(path) {
 		t.Errorf("the directory holds %d entries after a lost lock, want the login file alone: %v", len(files), err)
+	}
+}
+
+func TestDeviceLoginLockTimesAgreeWithTheTypeScriptClient(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("../../../cipher-client/src/device-login-lock.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := map[string]time.Duration{}
+	for _, m := range regexp.MustCompile(`(?m)^(?:export )?const ([A-Z_]+) = ([0-9_]+);$`).FindAllStringSubmatch(string(source), -1) {
+		ms, err := strconv.Atoi(strings.ReplaceAll(m[2], "_", ""))
+		if err != nil {
+			t.Fatalf("device-login-lock.ts declares %s = %s: %v", m[1], m[2], err)
+		}
+		declared[m[1]] = time.Duration(ms) * time.Millisecond
+	}
+	for name, want := range map[string]time.Duration{
+		"DEVICE_LOGIN_STALE_LOCK_MS": deviceLoginLockStale,
+		"LOCK_HEARTBEAT_MS":          deviceLoginLockHeartbeat(deviceLoginLockStale),
+		"STEAL_STALE_MS":             deviceLoginStealStale,
+	} {
+		if got, ok := declared[name]; !ok || got != want {
+			t.Errorf("device-login-lock.ts declares %s as %v (declared: %t); the Go client uses %v", name, got, ok, want)
+		}
 	}
 }
