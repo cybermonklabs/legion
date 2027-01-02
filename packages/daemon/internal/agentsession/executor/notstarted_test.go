@@ -468,11 +468,11 @@ func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 // A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
 // missing, holds the call's one result, and a pending stop waits for the call's right. Here the
 // Run's abort could not hand that right off: the log refused the handoff once, so the right is
-// still consumed and its close is kept. EndProcesses tries the kept close again before it reads
-// the stop, and settles the kept proof: the right is handed off, the driver's result stays the
-// call's one result, nothing more is written, and the kept attempt is forgotten. This rig has no
-// delegated cgroup, so EndProcesses then refuses for the evidence, as in
-// TestAStopDoesNotCompleteWithoutTheEvidence.
+// still consumed and its close is kept. EndProcesses tries the kept close again once it knows the
+// request names the pending stop, and settles the kept proof: the right is handed off, the
+// driver's result stays the call's one result, nothing more is written, and the kept attempt is
+// forgotten. This rig has no delegated cgroup, so EndProcesses then refuses for the evidence, as
+// in TestAStopDoesNotCompleteWithoutTheEvidence.
 //
 // Control, in the same test: before EndProcesses the right reads consumed and its close is kept.
 // Remove retryCloses from endProcesses and the right stays consumed, failing in settledOnce.
@@ -481,6 +481,64 @@ func TestEndProcessesClosesAKeptHandoffUnderADriverResult(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	const call = "stopped-under-result"
+	keptHandoffUnderDriverResult(t, r, call)
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
+		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
+	}
+	settledOnce(t, r, call, event.StatusMayHaveRun, "closed/handoff")
+}
+
+// A request that is not a pending stop tries no kept close. EndProcesses refuses it before it
+// tries any close it keeps, so the right stays consumed and its close stays kept. Both shapes of a
+// stale request are refused: one while no stop is pending, and one naming another request while a
+// stop is pending.
+//
+// Control, in the same test: the pending request that follows does hand the right off, so the
+// checks before it could see a close. Move retryCloses before pendingStop and the stale request
+// hands the right off, failing in unchanged.
+func TestEndProcessesTriesNoKeptCloseForARequestThatIsNotPending(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "kept-close-under-a-stale-request"
+	log := keptHandoffUnderDriverResult(t, r, call)
+	unchanged := func(when string) {
+		t.Helper()
+		if n := log.handoffs.Load(); n != 1 {
+			t.Fatalf("%s, %d handoffs of the call's right were asked; want the Run's one, refused", when, n)
+		}
+		if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+			t.Fatalf("%s, the call's rights are %v; want its one right still consumed", when, rights)
+		}
+		if !r.e.closes.owes(r.sid) {
+			t.Fatalf("%s, the executor keeps no close for the session; want the refused handoff still kept", when)
+		}
+	}
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: 9999}); !errors.Is(err, ErrStaleStop) {
+		t.Fatalf("EndProcesses with no stop pending answered %v; want ErrStaleStop", err)
+	}
+	unchanged("after a request with no stop pending")
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request + 1000}); !errors.Is(err, ErrStaleStop) {
+		t.Fatalf("EndProcesses for another request than the pending %d answered %v; want ErrStaleStop", request, err)
+	}
+	unchanged("after a request other than the pending one")
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
+		t.Fatalf("EndProcesses for the pending request answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
+	}
+	if n := log.handoffs.Load(); n < 2 {
+		t.Fatalf("%d handoffs of the call's right were asked; want the Run's refused one and then the pending request's", n)
+	}
+	settledOnce(t, r, call, event.StatusMayHaveRun, "closed/handoff")
+}
+
+// keptHandoffUnderDriverResult runs call with a not_started and a handoff that the log each
+// refuses once, so the call's right stays consumed with its close kept, and then writes the
+// driver's may_have_run for the call. It answers the log that counts the handoffs.
+func keptHandoffUnderDriverResult(t *testing.T, r *rig, call string) *failingHandoff {
+	t.Helper()
+	ctx := testwait.Context(t)
 	log := &failingHandoff{failingNotStarted: failingNotStarted{Log: r.log}, call: call}
 	log.fail.Store(1)
 	log.handoffFail.Store(1)
@@ -497,7 +555,6 @@ func TestEndProcessesClosesAKeptHandoffUnderADriverResult(t *testing.T) {
 	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
 		t.Fatalf("the Run kept %+v, %v; want the attempt with the proof that its gate stayed shut", kept, ok)
 	}
-
 	mayHaveRun, err := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: call, Status: event.StatusMayHaveRun})
 	if err != nil {
 		t.Fatal(err)
@@ -505,11 +562,7 @@ func TestEndProcessesClosesAKeptHandoffUnderADriverResult(t *testing.T) {
 	if _, err := r.log.Write(ctx, r.sid, r.epoch, mayHaveRun); err != nil {
 		t.Fatalf("the driver's may_have_run: %v", err)
 	}
-	request := r.requestStop(t)
-	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
-		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
-	}
-	settledOnce(t, r, call, event.StatusMayHaveRun, "closed/handoff")
+	return log
 }
 
 // A toolwrap that ends after the call's tool_started but before it confirms the release leaves a
