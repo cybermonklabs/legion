@@ -283,6 +283,7 @@ fn a_record_without_the_watching_is_never_whole() {
     let (ended, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
     assert_eq!(ended, 0);
     assert!(all(&seen).iter().all(|(ask, _)| !matches!(ask, Ask::File(path) if path == "in.txt")));
+    assert!(seen.missing().is_some(), "{seen:?}");
 }
 
 #[test]

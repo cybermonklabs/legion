@@ -6,7 +6,7 @@ mod refused_threads;
 
 use common::{Scratch, free, settings};
 use observer::{Settings, Watched, Way};
-use refused_threads::{NONE, WERE, refused};
+use refused_threads::{NONE, WERE, refused, refused_but_for};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -46,11 +46,11 @@ fn a_call_that_needs_one_more_thread_goes_on_without_it_and_the_record_says_so()
     let (scratch, one, two) = (Scratch::new("no-tracer"), free(), free());
     let odd = common::program(env!("CARGO_BIN_EXE_odd"));
     let line = format!("read x; trap : USR1; {odd} bind {one}; read x; trap : USR2; {odd} bind {two}; read x");
-    let mut watched = start(&scratch, Way::Notify, &line);
+    let before = WERE.load(SeqCst);
+    // From before the start on: the shell sets the first handlers before it reads a line.
+    let mut watched = refused_but_for(|| start(&scratch, Way::Notify, &line));
     let (mut to, from) = watched.pipes().unwrap();
     let mut from = BufReader::new(from);
-    let before = WERE.load(SeqCst);
-    NONE.store(true, SeqCst);
     to.write_all(b"\n").unwrap();
     let said = hear(&mut from);
     NONE.store(false, SeqCst);
