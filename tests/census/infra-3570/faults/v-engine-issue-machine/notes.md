@@ -1,0 +1,2 @@
+- Struck: none. Historical proofs: none. Added faults: none (the negative control names exactly the eight faults of the list).
+- Shared patches: none. Faults 4 and 5 change the same expression of TodoMoveClearsStop (packages/daemon/internal/workflow/engine_dispatch.go) in two different ways, so they are two patches with two failing assertions.
