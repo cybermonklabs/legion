@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A start of a GitHub link that comes from another site, or that loses to another write, gets the page
+  for a refused link in a browser too. The page for a sign-in that was used already, or that a newer one
+  replaced, says so. An `Accept` header that gives `text/html` the weight 0 gets JSON.
+time: 2027-01-02T07:18:00Z
+custom:
+    Issue: INFRA-7181
