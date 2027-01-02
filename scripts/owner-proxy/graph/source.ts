@@ -1,3 +1,4 @@
+import { omittedMember } from "./as-of-notice.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
 import type { Role } from "./entry.ts";
 import { asObject, field, stringField, stringsField } from "./json.ts";
@@ -22,7 +23,13 @@ type GraphItemsRead =
   | { ok: true; items: GraphOpenItem[]; owner: string[]; waiting_on: string[] }
   | { ok: false; reason: string };
 
-export type DispatchGet = (path: string) => Promise<{ status: number; body: unknown }>;
+export interface DispatchAnswer {
+  status: number;
+  body: unknown;
+  absent?: readonly string[];
+}
+
+export type DispatchGet = (path: string) => Promise<DispatchAnswer>;
 
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
 const KINDS: readonly GraphOpenItem["kind"][] = ["commitment", "question", "decision"];
@@ -196,8 +203,21 @@ export async function readGraphItems(
   }
 }
 
-export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
-  let r: { status: number; body: unknown };
+export function requireHistoricalMembers(
+  r: DispatchAnswer,
+  path: string,
+  required: readonly string[]
+): void {
+  const omitted = omittedMember(r.absent ?? [], required);
+  if (omitted !== undefined) throw new Unreadable(`${path} left out ${omitted} at the cut`);
+}
+
+export async function getOk(
+  get: DispatchGet,
+  path: string,
+  requiredAtCut: readonly string[] = []
+): Promise<unknown> {
+  let r: DispatchAnswer;
   try {
     r = await get(path);
   } catch (error) {
@@ -206,6 +226,7 @@ export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
     );
   }
   if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
+  requireHistoricalMembers(r, path, requiredAtCut);
   return r.body;
 }
 
