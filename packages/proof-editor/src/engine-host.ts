@@ -1,44 +1,42 @@
-import {
-  Fragment,
-  type Mark,
-  type NodeType,
-  type Node as ProseMirrorNode,
-  Slice,
-} from "@milkdown/prose/model";
-import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
-import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import { Fragment, Mark, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
-import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
-import {
-  type Cut,
-  cutsOf,
-  type Piece,
-  pieceOfEdit,
-  pieceOfUpload,
-  type Range,
-  textblocksOf,
-} from "./engine-piece.js";
-import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
+import { createEngineWriting, type EngineWriting } from "./engine-writing.js";
+import type { HeadlessProofEditor } from "./lib-headless.js";
 
-export interface UploadPart {
+export type Seat = "line" | "cell" | "item" | "open task" | "done task";
+
+export interface Inside {
+  readonly starts: boolean;
+  readonly ends: boolean;
+  readonly nested: boolean;
+  readonly seat: Seat;
   readonly markdown: string;
-  readonly opens: boolean;
-  readonly footnotes?: readonly string[];
-  readonly whole?: boolean;
+  readonly block?: DocumentJSON;
 }
 
-export interface Change extends Range {
+interface Place {
+  readonly opens?: boolean;
+  readonly footnotes?: readonly string[];
+  readonly whole?: boolean;
+  readonly inside?: Inside;
+}
+
+export interface UploadPart extends Place {
+  readonly markdown: string;
+}
+
+export interface Change {
+  readonly from: number;
+  readonly to: number;
   readonly with: string;
 }
 
 export interface ChangedBlock {
   readonly block: DocumentJSON;
-  readonly markdown: string;
   readonly changes: readonly Change[];
   readonly footnotes?: readonly string[];
-  readonly uncut?: boolean;
-  readonly pieceOnly?: boolean;
+  readonly inside?: Inside;
 }
 
 export type EngineRequest = { readonly ids?: readonly string[] } & EngineOperation;
@@ -47,8 +45,9 @@ type EngineOperation =
   | { readonly op: "read"; readonly markdown: string }
   | { readonly op: "write"; readonly doc: DocumentJSON }
   | { readonly op: "upload"; readonly parts: readonly UploadPart[] }
-  | { readonly op: "edit blocks"; readonly blocks: readonly ChangedBlock[] }
-  | { readonly op: "upload blocks"; readonly blocks: readonly ChangedBlock[] };
+  | { readonly op: "edit blocks"; readonly blocks: readonly ChangedBlock[] };
+
+type Refusal = "border" | "first word" | "stored" | "written" | "closing sign" | "bare sign";
 
 export interface WrittenPart {
   readonly markdown: string;
@@ -56,64 +55,50 @@ export interface WrittenPart {
   readonly content: readonly unknown[];
   readonly open: boolean;
   readonly same: boolean;
-}
-
-export interface WrittenPiece {
-  readonly start: number;
-  readonly inner: Range;
-  readonly written: Range;
-  readonly markdown: string;
-  readonly content: readonly unknown[];
-}
-
-export interface WrittenBlock extends WrittenPart {
-  readonly pieces?: readonly WrittenPiece[];
+  readonly why?: Refusal;
 }
 
 export type Steps = Record<string, number>;
 
-interface MdastNode {
-  readonly type: string;
-  readonly children?: readonly MdastNode[];
-  readonly align?: readonly (string | null)[];
+type Step = (name: string) => void;
+
+interface Settled {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly markdown: string;
+  readonly lines: readonly number[];
+  readonly same: boolean;
 }
 
-type WriterHandle = (
-  node: MdastNode,
-  parent: MdastNode | undefined,
-  state: State,
-  info: Info
-) => string;
+interface Held {
+  readonly text: string;
+  readonly nodes: readonly ProseMirrorNode[];
+  readonly size: number;
+}
+
+interface Stretch extends Inside {
+  readonly before: Held;
+  readonly after: Held;
+  readonly line: ProseMirrorNode;
+}
+
+interface Read {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly open: boolean;
+}
+
+interface Asked {
+  readonly part: Place;
+  readonly texts: readonly string[];
+}
+
+type Reading<T> = Generator<Asked, T, readonly Read[]>;
 
 export const clock = (): number => {
   const scope = globalThis as { engineClock?: () => number; performance?: { now(): number } };
   return scope.engineClock?.() ?? scope.performance?.now() ?? 0;
 };
 
-const DELIMITERS: Record<string, string> = { left: ":---", center: ":---:", right: "---:" };
-
 const LAST = "z";
-
-function writeTable(node: MdastNode, state: State, info: Info): string {
-  const leaveTable = state.enter("table" as never);
-  const rows = (node.children ?? []).map((row) => {
-    const leaveRow = state.enter("tableRow" as never);
-    const cells = (row.children ?? []).map((cell) =>
-      (state.handle as unknown as WriterHandle)(cell, row, state, info)
-    );
-    leaveRow();
-    return cells;
-  });
-  leaveTable();
-  const width = Math.max(...rows.map((cells) => cells.length));
-  const line = (cells: readonly string[]) =>
-    `| ${Array.from({ length: width }, (_, column) => cells[column] ?? "").join(" | ")} |`;
-  const delimiters = Array.from(
-    { length: width },
-    (_, column) => DELIMITERS[node.align?.[column] ?? ""] ?? "---"
-  );
-  return [line(rows[0] ?? []), line(delimiters), ...rows.slice(1).map(line)].join("\n");
-}
 
 function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
   const children: ProseMirrorNode[] = [];
@@ -163,6 +148,214 @@ export function sameTree(left: ProseMirrorNode, right: ProseMirrorNode): boolean
   return true;
 }
 
+const NOTHING: WrittenPart = { markdown: "", lines: [], content: [], open: false, same: false };
+
+const refused = (why: Refusal): WrittenPart => ({ ...NOTHING, why });
+
+const LEAVES_SPACES = ["strong", "emphasis", "strike_through", "link"];
+
+const isCode = (node: ProseMirrorNode) =>
+  node.isText && node.marks.some((mark) => mark.type.name === "inlineCode");
+
+const isBlank = (node: ProseMirrorNode) =>
+  node.isText && !isCode(node) && !/\S/.test(node.text ?? "");
+
+type KeepsMark = (nodes: readonly ProseMirrorNode[], at: number, mark: Mark) => boolean;
+
+function withSpaces(textblock: ProseMirrorNode, keeps: KeepsMark): ProseMirrorNode {
+  const nodes: ProseMirrorNode[] = [];
+  textblock.forEach((node) => {
+    const text = node.text ?? "";
+    const words = text.trim();
+    const marked = node.marks.some((mark) => LEAVES_SPACES.includes(mark.type.name));
+    if (!marked || isCode(node) || words.length === text.length || words === "") {
+      nodes.push(node);
+      return;
+    }
+    const from = text.length - text.trimStart().length;
+    for (const part of [text.slice(0, from), words, text.slice(from + words.length)]) {
+      if (part !== "") nodes.push(node.type.schema.text(part, node.marks));
+    }
+  });
+  const plain = nodes.map((node, at) =>
+    isBlank(node)
+      ? node.mark(
+          node.marks.filter(
+            (mark) => !LEAVES_SPACES.includes(mark.type.name) || keeps(nodes, at, mark)
+          )
+        )
+      : node
+  );
+  return plain.every((node, at) => node === nodes[at])
+    ? textblock
+    : textblock.copy(Fragment.fromArray(plain));
+}
+
+const marksBothSides: KeepsMark = (nodes, at, mark) =>
+  [-1, 1].every((step) => {
+    for (let beside = at + step; ; beside += step) {
+      const node = nodes[beside];
+      if (node === undefined || !mark.isInSet(node.marks)) return false;
+      if (!isBlank(node)) return true;
+    }
+  });
+
+const plainSpaces = (textblock: ProseMirrorNode) => withSpaces(textblock, marksBothSides);
+
+function withPlainSpaces(node: ProseMirrorNode): ProseMirrorNode {
+  if (node.isLeaf || node.type.spec.code) return node;
+  if (node.isTextblock) return plainSpaces(node);
+  const children = childrenOf(node).map(withPlainSpaces);
+  const same = children.every((child, index) => child === node.child(index));
+  return same ? node : node.copy(Fragment.from(children));
+}
+
+const plainBlocks = (blocks: readonly ProseMirrorNode[]) =>
+  blocks.map((block) => withPlainSpaces(withEvenRows(block)));
+
+const isParagraph = (block: ProseMirrorNode | undefined) => block?.type.name === "paragraph";
+
+function withCodeOnOneLine(textblock: ProseMirrorNode): ProseMirrorNode {
+  const nodes = childrenOf(textblock).map((node) =>
+    isCode(node) && /[\r\n]/.test(node.text ?? "")
+      ? node.type.schema.text((node.text ?? "").replace(/\r\n?|\n/g, " "), node.marks)
+      : node
+  );
+  return textblock.copy(Fragment.fromArray(nodes));
+}
+
+function withoutLastBreaks(textblock: ProseMirrorNode): ProseMirrorNode {
+  const nodes = childrenOf(textblock);
+  for (let last = nodes.at(-1); last !== undefined; last = nodes.at(-1)) {
+    if (last.type.name !== "hardbreak" && !isBlank(last)) break;
+    nodes.pop();
+  }
+  return textblock.copy(Fragment.fromArray(nodes));
+}
+
+function bareSpaces(textblock: ProseMirrorNode): ProseMirrorNode {
+  const bare = withoutLastBreaks(withSpaces(withCodeOnOneLine(textblock), () => false));
+  const { firstChild, lastChild, content } = bare;
+  const first = firstChild !== null && !isCode(firstChild) ? (firstChild.text ?? "") : "";
+  const last = lastChild !== null && !isCode(lastChild) ? (lastChild.text ?? "") : "";
+  const from = first.length - first.trimStart().length;
+  const to = content.size - (last.length - last.trimEnd().length);
+  return bare.copy(content.cut(from, Math.max(from, to)));
+}
+
+function sameButForSpaces(left: ProseMirrorNode, right: ProseMirrorNode): boolean {
+  if (sameTree(left, right)) return true;
+  if (left.type !== right.type || !sameAttributes(left, right) || left.type.spec.code) return false;
+  if (left.isTextblock) return sameTree(bareSpaces(left), bareSpaces(right));
+  if (left.childCount !== right.childCount) return false;
+  return childrenOf(left).every((child, index) => sameButForSpaces(child, right.child(index)));
+}
+
+const ROUNDS = 4;
+const IN_STRETCH = ["every"] as const;
+const IN_WHOLE = ["fewest", "each tried"] as const;
+
+function eachSame(
+  blocks: readonly ProseMirrorNode[],
+  others: readonly ProseMirrorNode[],
+  same: (left: ProseMirrorNode, right: ProseMirrorNode) => boolean
+): boolean {
+  return (
+    blocks.length === others.length &&
+    blocks.every((block, index) => same(block, others[index] as ProseMirrorNode))
+  );
+}
+
+const held = (text: string, { before, after }: Stretch) => before.text + text + after.text;
+
+const SEATS: Record<Seat, readonly [string, string]> = {
+  line: ["", ""],
+  cell: ["| ", " |\n| --- |\n|  |"],
+  item: ["- ", ""],
+  "open task": ["- [ ] ", ""],
+  "done task": ["- [x] ", ""],
+};
+
+const isWhole = ({ starts, ends }: Inside) => starts && ends;
+
+function withLine(seat: ProseMirrorNode, line: ProseMirrorNode): ProseMirrorNode {
+  if (seat.isTextblock) return line;
+  const first = withLine(seat.firstChild as ProseMirrorNode, line);
+  return seat.copy(seat.content.replaceChild(0, first));
+}
+
+function firstLine(block: ProseMirrorNode): ProseMirrorNode {
+  return block.isTextblock || block.firstChild === null ? block : firstLine(block.firstChild);
+}
+
+const blankBesideLetters = (text: string, { starts, ends }: Inside) =>
+  (starts || /^ \S/.test(text)) && (ends || /\S $/.test(text));
+
+const blankAtEnds = (text: string, { starts, ends }: Inside) =>
+  (starts ? /^\S/ : /^ \S/).test(text) && (ends ? /\S$/ : /\S $/).test(text);
+
+const holdsEnds = (line: ProseMirrorNode, { before, after }: Stretch) =>
+  [
+    [line.firstChild, before.nodes[0]],
+    [line.lastChild, after.nodes[0]],
+  ].every(([node, by]) => !by || (node && Mark.sameSet(node.marks, by.marks)));
+
+const CLOSED_BY: Record<string, string> = { strong: "*_", emphasis: "*_", strike_through: "~" };
+
+const sideOf = (char = " ") => {
+  if (/[*_~\s]/.test(char)) return char.trim() || " ";
+  return /[\p{P}\p{S}]/u.test(char) ? "." : "a";
+};
+
+const reaches = (near: string, far: string) =>
+  near !== " " && (near === "a" || near !== "." || far !== "a");
+
+const turningSigns = (text: string) =>
+  [...text.matchAll(/\\[!-/:-@[-`{-~]|([*_~])\1*/g)].flatMap(({ 0: run, 1: sign, index }) => {
+    if (sign === undefined) return [];
+    const [before, after] = [sideOf(text[index - 1]), sideOf(text[index + run.length])];
+    const inWord = sign === "_" && before === "a" && after === "a";
+    return !inWord && reaches(before, after) && reaches(after, before) ? [sign] : [];
+  });
+
+const isAll = (line: ProseMirrorNode, mark: Mark) =>
+  childrenOf(line).every((node) => mark.isInSet(node.marks));
+
+function mayCloseItsRun(
+  line: ProseMirrorNode,
+  texts: readonly string[],
+  { before, after, line: stored }: Stretch
+): boolean {
+  const run = [...before.nodes, ...after.nodes].flatMap(({ marks }) => marks);
+  return run.some(
+    (mark) =>
+      (isAll(stored, mark) && !isAll(line, mark)) ||
+      texts.flatMap(turningSigns).some((sign) => CLOSED_BY[mark.type.name]?.includes(sign))
+  );
+}
+
+const signsIn = (text: string) =>
+  [...text.matchAll(/(\\?)([!-/:-@[-`{-~])/g)].map(([, slash, sign]) => ({
+    sign,
+    escaped: slash !== "",
+  }));
+
+function leftBare(given: string, written: string): boolean {
+  const [from, to] = [signsIn(given), signsIn(written)];
+  return (
+    from.length !== to.length ||
+    from.some((one, at) => one.sign !== to[at]?.sign || (to[at]?.escaped && !one.escaped))
+  );
+}
+
+const firstWord = (text: string) => /^\S*/.exec(text)?.[0];
+
+const beginsAnew = (text: string, inside: Inside) => {
+  if (!inside.starts || inside.seat === "cell") return false;
+  if (isWhole(inside)) return !/^(?!&#xFEFF;)[^\s:<]/.test(text);
+  return firstWord(text) !== firstWord(inside.markdown) && !/^\p{L}/u.test(text);
+};
+
 function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly Mark[] {
   let covering: readonly Mark[] | undefined;
   doc.nodesBetween(from, to, (node) => {
@@ -174,46 +367,21 @@ function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly
 }
 
 export class EngineHost {
-  #engine: HeadlessProofEditor;
+  readonly #engine: HeadlessProofEditor;
+  readonly #writing: EngineWriting;
   #ids: readonly string[] = [];
   #taken = 0;
-  #lines: number[] = [];
+  readonly #seats = new Map<Seat, ProseMirrorNode>();
 
-  private constructor(engine: HeadlessProofEditor) {
-    this.#engine = engine;
+  private constructor(writing: EngineWriting) {
+    this.#engine = writing.editor;
+    this.#writing = writing;
   }
 
   static async create(blockSchema: BlockSchema): Promise<EngineHost> {
     let host: EngineHost | undefined;
-    const root: WriterHandle = (node, parent, state, info) => {
-      const handle = state.handle as unknown as WriterHandle;
-      const lines: number[] = [];
-      const traced: WriterHandle = (child, within, at, where) => {
-        if (within === node) lines.push((where as Info).now.line - 1);
-        return handle(child, within, at, where);
-      };
-      state.handle = Object.assign(traced, handle) as unknown as State["handle"];
-      try {
-        return (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
-      } finally {
-        state.handle = handle as unknown as State["handle"];
-        if (host !== undefined) host.#lines = lines;
-      }
-    };
-    const engine = await createHeadlessProof({
-      blockId: (type) =>
-        BLOCK_ID_NODES.some((name) => name === type.name) ? null : (host as EngineHost).#nextId(),
-      blockSchema,
-      writing: {
-        bullet: "-",
-        handlers: {
-          root: root as unknown as Handle,
-          table: ((node: MdastNode, _: unknown, state: State, info: Info) =>
-            writeTable(node, state, info)) as unknown as Handle,
-        },
-      } as RemarkStringifyOptions,
-    });
-    host = new EngineHost(engine);
+    const writing = await createEngineWriting(blockSchema, () => (host as EngineHost).#nextId());
+    host = new EngineHost(writing);
     return host;
   }
 
@@ -232,19 +400,15 @@ export class EngineHost {
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
     const written = this.#engine.serializeMarkdown(doc);
-    return { markdown: written.replace(/\n$/, ""), lines: this.#lines };
+    return { markdown: written.replace(/\n$/, ""), lines: this.#writing.topLines() };
   }
 
-  #readPart(part: UploadPart): { blocks: ProseMirrorNode[]; open: boolean } {
-    if (part.whole) {
-      return { blocks: childrenOf(withEvenRows(this.read(part.markdown))), open: false };
-    }
+  #readPart(part: Place, markdown: string): Read {
+    if (part.whole) return { blocks: childrenOf(this.read(markdown)), open: false };
     const notes = part.footnotes ?? [];
-    const before = !part.opens && /^(?:---|\ufeff)/.test(part.markdown);
+    const before = !part.opens && /^(?:---|\ufeff)/.test(markdown);
     const after = [...notes.map((label) => `[^${label}]: ${LAST}`), LAST];
-    const all = childrenOf(
-      withEvenRows(this.read([...(before ? [LAST] : []), part.markdown, ...after].join("\n\n")))
-    );
+    const all = childrenOf(this.read([...(before ? [LAST] : []), markdown, ...after].join("\n\n")));
     const own = all.length - after.length;
     const closed =
       own >= (before ? 1 : 0) &&
@@ -255,195 +419,269 @@ export class EngineHost {
     return { blocks: all.slice(before ? 1 : 0, own), open: !closed };
   }
 
+  #readTexts(part: Place, texts: readonly string[]): readonly Read[] {
+    if (texts.length > 1) {
+      const taken = this.#taken;
+      const { blocks, open } = this.#readPart(part, [LAST, ...texts].join("\n\n"));
+      const lines = blocks.slice(1);
+      if (!open && lines.length === texts.length && lines.every(isParagraph)) {
+        return lines.map((line) => ({ blocks: [line], open }));
+      }
+      this.#taken = taken;
+    }
+    return texts.map((text) => this.#readPart(part, text));
+  }
+
+  #readAsked(asked: readonly Asked[]): (readonly Read[])[] {
+    const notes = ({ part }: Asked) => (part.footnotes ?? []).join("\n");
+    const read = new Map<Asked, readonly Read[]>();
+    for (const one of asked) {
+      if (read.has(one)) continue;
+      const same = asked.filter((other) => notes(other) === notes(one));
+      const all = [
+        ...this.#readTexts(
+          one.part,
+          same.flatMap(({ texts }) => texts)
+        ),
+      ];
+      for (const other of same) read.set(other, all.splice(0, other.texts.length));
+    }
+    return asked.map((one) => read.get(one) ?? []);
+  }
+
+  #together<T>(readings: readonly Reading<T>[]): T[] {
+    const steps = readings.map((reading) => reading.next());
+    for (;;) {
+      const asking = steps.flatMap((one, index) => (one.done ? [] : [index]));
+      if (asking.length === 0) return steps.map((one) => one.value as T);
+      const read = this.#readAsked(asking.map((index) => steps[index]?.value as Asked));
+      asking.forEach((index, at) => {
+        steps[index] = (readings[index] as Reading<T>).next(read[at] as readonly Read[]);
+      });
+    }
+  }
+
+  #answers<P extends Place>(
+    parts: readonly P[],
+    answer: (part: P) => Reading<WrittenPart>
+  ): WrittenPart[] {
+    const stretches = this.#together(parts.filter(({ inside }) => inside).map(answer));
+    return parts.map((part) => {
+      const one = part.inside ? stretches.shift() : this.#together([answer(part)])[0];
+      return one as WrittenPart;
+    });
+  }
+
   #docOf(blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
     return this.#engine.schema.topNodeType.create(null, blocks as ProseMirrorNode[]);
   }
 
-  #finish(
-    part: UploadPart,
+  #writeWith(blocks: readonly ProseMirrorNode[], footnotes: readonly string[]) {
+    if (footnotes.length === 0) return this.write(this.#docOf(blocks));
+    const definitions = footnotes.map((label) => this.read(`[^${label}]: ${LAST}`).child(0));
+    const { markdown, lines } = this.write(this.#docOf([...blocks, ...definitions]));
+    const own = markdown.split("\n").slice(0, lines[blocks.length]).join("\n");
+    return { markdown: own.replace(/\n$/, ""), lines: lines.slice(0, blocks.length) };
+  }
+
+  *#settled(
+    part: Place,
     blocks: readonly ProseMirrorNode[],
     given: string | undefined,
-    step: (name: string) => void
-  ): WrittenPart {
-    if (blocks.length === 0) {
-      return { markdown: "", lines: [], content: [], open: false, same: true };
+    step: Step
+  ): Reading<Settled> {
+    const inStretch = part.inside !== undefined && !isWhole(part.inside);
+    let first: Settled | undefined;
+    for (const escapes of inStretch ? IN_STRETCH : IN_WHOLE) {
+      const write = (own: readonly ProseMirrorNode[]) => {
+        const written = this.#writing.withEscapes(escapes, () =>
+          this.#writeWith(own, part.footnotes ?? [])
+        );
+        step("write");
+        const opens = (part.whole || part.opens) && own[0]?.type.name === "hr";
+        const markdown = opens ? written.markdown.replace(/^---/, "***") : written.markdown;
+        return { ...written, markdown, blocks: own, same: true };
+      };
+      let on = write(blocks);
+      if (on.markdown === given) return on;
+      first ??= on;
+      for (let round = 0; round < ROUNDS; round++) {
+        const [back] = (yield { part, texts: [on.markdown] }) as [Read];
+        const read = plainBlocks(back.blocks);
+        step("read back");
+        if (!back.open && eachSame(on.blocks, read, sameTree)) return on;
+        if (back.open || escapes === "fewest" || !eachSame(on.blocks, read, sameButForSpaces)) {
+          break;
+        }
+        const again = write(read);
+        if (again.markdown === on.markdown) return again;
+        on = again;
+      }
     }
-    const written = this.write(this.#docOf(blocks));
-    step("write");
-    let same = written.markdown === given;
-    if (!same) {
-      const back = this.#readPart({ ...part, markdown: written.markdown });
-      same =
-        !back.open &&
-        back.blocks.length === blocks.length &&
-        blocks.every((block, index) => sameTree(block, back.blocks[index] as ProseMirrorNode));
-      step("read back");
-    }
-    return { ...written, content: blocks.map((block) => block.toJSON()), open: false, same };
+    return { ...(first as Settled), same: false };
   }
 
-  upload(part: UploadPart, step: (name: string) => void): WrittenPart {
-    const { blocks, open } = this.#readPart(part);
+  #letterIn(marks: readonly Mark[]): readonly [string, string] {
+    if (marks.length === 0) return [LAST, LAST];
+    const { schema } = this.#engine;
+    const line = schema.nodes.paragraph?.create(null, schema.text(LAST + LAST, marks));
+    const { markdown } = this.write(this.#docOf([line as ProseMirrorNode]));
+    const at = markdown.indexOf(LAST + LAST) + LAST.length;
+    return [markdown.slice(0, at), markdown.slice(at)];
+  }
+
+  #stretch(inside: Inside, block: ProseMirrorNode): Stretch {
+    const { starts, ends, seat } = inside;
+    const hold = (atEnd: boolean, beside: ProseMirrorNode | null, side: 0 | 1): Held => {
+      const edge = SEATS[seat][side];
+      if (atEnd) return { text: edge, nodes: [], size: 0 };
+      const marks = beside?.marks ?? [];
+      const letter = this.#letterIn(marks)[side];
+      const node = this.#engine.schema.text(LAST, marks);
+      return { text: side === 0 ? edge + letter : letter + edge, nodes: [node], size: 1 };
+    };
+    return {
+      ...inside,
+      line: block,
+      before: hold(starts, block.firstChild, 0),
+      after: hold(ends, block.lastChild, 1),
+    };
+  }
+
+  *#refusal(part: Place, inside: Stretch, block: ProseMirrorNode): Reading<Refusal | undefined> {
+    const text = held(inside.markdown, inside);
+    if (
+      !blankAtEnds(inside.markdown, inside) ||
+      (inside.nested && inside.markdown.includes("\n")) ||
+      [inside.before, inside.after].some(({ nodes }) => nodes.some((node) => node.marks.length > 1))
+    ) {
+      return "border";
+    }
+    const own = this.#heldBlock(block, inside);
+    const [{ blocks, open }] = (yield { part, texts: [text] }) as [Read];
+    return !open && eachSame([own], plainBlocks(blocks), sameButForSpaces) ? undefined : "stored";
+  }
+
+  #seated(line: ProseMirrorNode, seat: Seat): ProseMirrorNode {
+    if (seat === "line") return line;
+    let block = this.#seats.get(seat);
+    if (block === undefined) {
+      block = this.read(SEATS[seat].join(LAST)).child(0);
+      this.#seats.set(seat, block);
+    }
+    return withLine(block, line);
+  }
+
+  #heldBlock(line: ProseMirrorNode, { before, after, seat }: Stretch): ProseMirrorNode {
+    const [first, last] = [before, after].map(({ nodes }) => Fragment.from(nodes));
+    const own = line.copy((first as Fragment).append(line.content).append(last as Fragment));
+    return this.#seated(own, seat);
+  }
+
+  #lineOf([block, ...others]: readonly ProseMirrorNode[], { seat }: Inside) {
+    if (block === undefined || others.length > 0) return undefined;
+    const line = firstLine(block);
+    return isParagraph(line) && sameTree(this.#seated(line, seat), block) ? line : undefined;
+  }
+
+  *#finish(
+    part: Place & { readonly inside?: Stretch },
+    blocks: readonly ProseMirrorNode[],
+    given: string | undefined,
+    step: Step
+  ): Reading<WrittenPart> {
+    const { inside } = part;
+    if (blocks.length === 0) return inside ? refused("written") : { ...NOTHING, same: true };
+    const settled = yield* this.#settled(part, blocks, given, step);
+    const { lines, markdown, same } = settled;
+    if (inside === undefined) {
+      const content = settled.blocks.map((block) => block.toJSON());
+      return { markdown, lines, content, open: false, same };
+    }
+    const line = this.#lineOf(settled.blocks, inside);
+    if (!same || line === undefined) return refused("written");
+    const { before, after } = inside;
+    const own = markdown.slice(before.text.length, markdown.length - after.text.length);
+    if (
+      !holdsEnds(line, inside) ||
+      held(own, inside) !== markdown ||
+      (inside.nested && own.includes("\n"))
+    ) {
+      return refused("written");
+    }
+    if (!blankBesideLetters(own, inside)) return refused("border");
+    if (beginsAnew(own, inside)) return refused("first word");
+    if (!isWhole(inside) && given !== undefined && leftBare(given, markdown)) {
+      return refused("bare sign");
+    }
+    if (mayCloseItsRun(line, [markdown, given ?? ""], inside)) return refused("closing sign");
+    const content = [line.cut(before.size, line.content.size - after.size).toJSON()];
+    return { markdown: own, lines, content, open: false, same };
+  }
+
+  *#upload(part: UploadPart, step: Step): Reading<WrittenPart> {
+    let inside: Stretch | undefined;
+    let text = part.markdown;
+    if (part.inside !== undefined) {
+      if (part.inside.block === undefined) return refused("stored");
+      if (beginsAnew(text, part.inside)) return refused("first word");
+      if (part.inside.nested && text.includes("\n")) return refused("written");
+      const block = documentFromJSON(this.#engine.schema, part.inside.block);
+      inside = this.#stretch(part.inside, block);
+      text = held(text, inside);
+      const why = yield* this.#refusal(part, inside, block);
+      if (why !== undefined) return refused(why);
+    }
+    step("read the stored text");
+    const [{ blocks, open }] = (yield { part, texts: [text] }) as [Read];
     step("read");
-    if (open) return { markdown: "", lines: [], content: [], open, same: false };
-    return this.#finish(part, blocks, part.markdown, step);
+    if (open) return { ...NOTHING, open };
+    return yield* this.#finish({ ...part, inside }, plainBlocks(blocks), text, step);
   }
 
-  #paragraphs(
-    texts: readonly string[],
-    notes: readonly string[] = []
-  ): ProseMirrorNode[] | undefined {
-    const definitions = notes.map((label) => `[^${label}]: ${LAST}`);
-    const blocks = childrenOf(this.read([...texts, ...definitions].join("\n\n")));
-    const lines = blocks.slice(0, texts.length);
-    const alone =
-      blocks.length === texts.length + definitions.length &&
-      lines.every((line) => line.type.name === "paragraph");
-    return alone ? lines : undefined;
-  }
-
-  #inserted(doc: ProseMirrorNode, given: ChangedBlock): (Change & { inserted: Fragment })[] {
+  *#inserted(doc: ProseMirrorNode, given: ChangedBlock): Reading<Fragment[]> {
     const texts = given.changes.map((change) => `${LAST} ${change.with} ${LAST}`);
-    const lines = this.#paragraphs(texts, given.footnotes);
-    if (lines === undefined) throw new Error("the text is not one line of words");
+    const read = yield { part: { footnotes: given.footnotes }, texts };
+    const lines = read.flatMap(({ blocks, open }) => (open ? [] : blocks));
+    if (lines.length !== texts.length || !lines.every(isParagraph)) {
+      throw new Error("the text is not one line of words");
+    }
     return lines.map((line, index) => {
-      const change = given.changes[index] as Change;
-      const marks = marksCovering(doc, change.from, change.to);
-      const { content } = line.content.cut(2, line.content.size - 2);
-      const inserted = Fragment.fromArray(
-        content.map((node) =>
-          node.mark(marks.reduce((set, mark) => mark.addToSet(set), node.marks))
-        )
+      const { from, to } = given.changes[index] as Change;
+      const marks = marksCovering(doc, from, to);
+      return Fragment.fromArray(
+        line.content
+          .cut(2, line.content.size - 2)
+          .content.map((node) =>
+            node.isText
+              ? node.mark(marks.reduce((set, mark) => mark.addToSet(set), node.marks))
+              : node
+          )
       );
-      return { ...change, inserted };
     });
   }
 
-  #cut(piece: Piece, content: Fragment): ProseMirrorNode {
-    const { schema } = this.#engine;
-    const edge = (text: string, wanted: boolean) =>
-      wanted ? Fragment.from(schema.text(text)) : Fragment.empty;
-    return (schema.nodes.paragraph as NodeType).create(
-      null,
-      edge(`${LAST} `, !piece.starts)
-        .append(content)
-        .append(edge(` ${LAST}`, !piece.ends))
-    );
-  }
-
-  #own(piece: Piece, written: string): string | undefined {
-    const before = piece.starts ? "" : `${LAST} `;
-    const after = piece.ends ? "" : ` ${LAST}`;
-    if (!written.startsWith(before) || !written.endsWith(after)) return undefined;
-    const own = written.slice(before.length, written.length - after.length);
-    return piece.nested && /[\n|]/.test(own) ? undefined : own;
-  }
-
-  #piecesWritten(
-    cuts: readonly Cut<Change>[],
-    paragraphs: readonly ProseMirrorNode[],
-    texts: readonly string[]
-  ): WrittenBlock | undefined {
-    const pieces: WrittenPiece[] = [];
-    for (const [index, { piece }] of cuts.entries()) {
-      const { content } = paragraphs[index] as ProseMirrorNode;
-      const markdown = this.#own(piece, texts[index] as string);
-      if (markdown === undefined) return undefined;
-      const inner = content.cut(piece.starts ? 0 : 2, content.size - (piece.ends ? 0 : 2));
-      pieces.push({
-        start: piece.start,
-        inner: piece.inner,
-        written: piece.written,
-        markdown,
-        content: inner.content.map((node) => node.toJSON()),
-      });
-    }
-    return { markdown: "", lines: [], content: [], open: false, same: true, pieces };
-  }
-
-  #writtenLines(paragraphs: readonly ProseMirrorNode[]): string[] {
-    return this.write(this.#docOf(paragraphs)).markdown.split("\n\n");
-  }
-
-  editBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
-    const { footnotes, markdown } = given;
-    const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
+  *#editBlock(given: ChangedBlock, step: Step): Reading<WrittenPart> {
+    const { footnotes } = given;
+    const block = documentFromJSON(this.#engine.schema, given.block);
+    const doc = this.#docOf([block]);
     step("take");
-    const changes = this.#inserted(doc, given);
-    step("read");
-    const cuts = given.uncut
-      ? undefined
-      : cutsOf(changes, (change) => pieceOfEdit(markdown, doc, change));
-    step("cut");
-    if (cuts !== undefined) {
-      const paragraphs = cuts.map(({ piece, changes: own }) => {
-        const { content } = piece.textblock;
-        let edited = Fragment.empty;
-        let at = piece.inner.from;
-        for (const change of own) {
-          edited = edited
-            .append(content.cut(at, change.from - piece.start))
-            .append(change.inserted);
-          at = change.to - piece.start;
-        }
-        return this.#cut(piece, edited.append(content.cut(at, piece.inner.to)));
-      });
-      const texts = this.#writtenLines(paragraphs);
-      step("write");
-      const back = texts.length === cuts.length ? this.#paragraphs(texts, footnotes) : undefined;
-      const same = back?.every((line, index) => sameTree(paragraphs[index] as typeof line, line));
-      step("read back");
-      const written = same ? this.#piecesWritten(cuts, paragraphs, texts) : undefined;
-      if (written !== undefined) return written;
+    const inside = given.inside && this.#stretch(given.inside, block);
+    if (inside !== undefined) {
+      const why = yield* this.#refusal({ footnotes, inside }, inside, block);
+      if (why !== undefined) return refused(why);
+      step("read the stored text");
     }
-    const edited = changes.reduceRight(
-      (whole, { from, to, inserted }) => whole.replace(from, to, new Slice(inserted, 0, 0)),
+    const inserted = yield* this.#inserted(doc, given);
+    step("read");
+    const edited = given.changes.reduceRight(
+      (whole, { from, to }, index) =>
+        whole.replace(from, to, new Slice(inserted[index] as Fragment, 0, 0)),
       doc
     );
-    return this.#finish(
-      { markdown: "", opens: false, footnotes },
-      childrenOf(edited),
-      undefined,
-      step
-    );
-  }
-
-  uploadBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
-    const { changes, footnotes, markdown } = given;
-    const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
-    step("take");
-    const textblocks = textblocksOf(doc);
-    const cuts = given.uncut
-      ? undefined
-      : cutsOf(changes, (change) => pieceOfUpload(markdown, doc, textblocks, change));
-    step("cut");
-    const changed = (own: readonly Change[], from: number, to: number) => {
-      let text = "";
-      let at = from;
-      for (const change of own) {
-        text += markdown.slice(at, change.from) + change.with;
-        at = change.to;
-      }
-      return text + markdown.slice(at, to);
-    };
-    if (cuts !== undefined) {
-      const texts = cuts.map(({ piece, changes: own }) => {
-        const text = changed(own, piece.written.from, piece.written.to);
-        return (piece.starts ? "" : `${LAST} `) + text + (piece.ends ? "" : ` ${LAST}`);
-      });
-      const paragraphs = this.#paragraphs(texts, footnotes);
-      step("read");
-      if (paragraphs !== undefined) {
-        const back = this.#writtenLines(paragraphs);
-        step("write");
-        const same = back.length === texts.length && texts.every((text, at) => text === back[at]);
-        const written = same ? this.#piecesWritten(cuts, paragraphs, texts) : undefined;
-        if (written !== undefined) return written;
-      }
-    }
-    if (given.pieceOnly) return { markdown: "", lines: [], content: [], open: false, same: false };
-    const whole = changed(changes, 0, markdown.length);
-    return this.upload({ markdown: whole, opens: false, footnotes }, step);
+    const changed = inside ? this.#docOf([this.#heldBlock(edited.child(0), inside)]) : edited;
+    const blocks = childrenOf(withPlainSpaces(changed));
+    return yield* this.#finish({ footnotes, inside }, blocks, undefined, step);
   }
 
   call(request: EngineRequest, began = clock()): unknown {
@@ -462,11 +700,9 @@ export class EngineHost {
       case "write":
         return { ...this.write(documentFromJSON(this.#engine.schema, request.doc)), steps };
       case "upload":
-        return { parts: request.parts.map((part) => this.upload(part, step)), steps };
+        return { parts: this.#answers(request.parts, (part) => this.#upload(part, step)), steps };
       case "edit blocks":
-        return { parts: request.blocks.map((block) => this.editBlock(block, step)), steps };
-      case "upload blocks":
-        return { parts: request.blocks.map((block) => this.uploadBlock(block, step)), steps };
+        return { parts: this.#answers(request.blocks, (one) => this.#editBlock(one, step)), steps };
     }
   }
 }
