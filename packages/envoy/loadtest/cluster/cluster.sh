@@ -1897,7 +1897,8 @@
 #       the failover that sent under 95% of its offer, makes the run not judged. The
 #       servers and the replay connect through the Cloud SQL Auth Proxy, as in shape. NAME must hold
 #       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
-#       shape first. The layout is --layout split --worker-replicas 2 with --api-replicas 1 to 9. Given
+#       shape first. The layout is --layout split --worker-replicas 2 with --api-replicas 1 to 9. With
+#       --github-fake it refuses a run with neither --webhook-rates nor --webhook-no-record, as shape does. Given
 #       --production-flags, NAME is held to production's flags before the load, as prepare's instance
 #       is, and the run's output names each admitted difference. --flag sets a database flag on NAME before
 #       the clone and the servers, which restarts NAME where the flag needs it; the run reads each flag back
