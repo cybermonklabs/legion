@@ -1,6 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import "@legion/proof-editor/style.css";
+import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import {
   drawReferenceTitle,
   type ReferenceTarget as EditorReferenceTarget,
@@ -19,7 +20,6 @@ import {
   useState,
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
-import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
