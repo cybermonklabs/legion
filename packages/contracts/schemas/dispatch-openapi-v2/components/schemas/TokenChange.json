@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "scopes": {
+      "description": "The whole set that the token is to hold, of scopes that the caller's own credential holds. approve needs person beside it. A token that only reads keeps the scopes that it has, and no other token becomes one. A caller whose own token lists projects gives a token that lists none no scope that it does not hold already.",
+      "items": {
+        "enum": [
+          "person",
+          "approve",
+          "p0",
+          "settings",
+          "issue-create"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "scopes"
+  ],
+  "type": "object"
+}
