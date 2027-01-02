@@ -7,7 +7,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -32,7 +31,6 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 		OwnerRules:    []ownerrule.Rule{ownerrule.ReadsNewIssueSettings},
 		OnRequestPool: true,
 		Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		Refusals:      []apicode.Refusal{inputInvalid},
 	},
 })
 
@@ -51,11 +49,8 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsNewIssueSettings, ownerrule.WritesNewIssueSettings},
 		KeptAnswer: routing.KeptNoProject,
-		Refusals:   []apicode.Refusal{inputInvalid},
 	},
 })
-
-var inputInvalid = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 
 type ReadInput struct{ routing.Chain }
 
