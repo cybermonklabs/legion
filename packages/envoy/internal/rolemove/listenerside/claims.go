@@ -12,12 +12,15 @@ import (
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/rolelease"
 )
+
+const knownSubjects = "$KV." + bus.KnownSessionBucket + "."
 
 type claimsRead struct {
 	from leader
@@ -150,16 +153,47 @@ func registrationOf(record session.KnownSession) registered {
 	return said
 }
 
+type knownRead struct {
+	from leader
+	last uint64
+	said map[string]registered
+}
+
+func (k *knownRead) catchUp(ctx context.Context, again bool) error {
+	if again || k.last == 0 {
+		state, err := k.from.state(ctx)
+		if err != nil {
+			return err
+		}
+		k.last, k.said = state.Last, map[string]registered{}
+		return nil
+	}
+	for {
+		f, err := k.from.next(ctx, k.last+1, knownSubjects+">")
+		if noMessage(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("the registrations are read up to %d: %w", k.last, err)
+		}
+		if f.seq <= k.last {
+			return fmt.Errorf("the leader of %s answered with message %d, which was not asked for", k.from.stream, f.seq)
+		}
+		delete(k.said, strings.TrimPrefix(f.subject, knownSubjects))
+		k.last = f.seq
+	}
+}
+
 func (s *Side) register(ctx context.Context, holders []rolemove.Holder, again bool) error {
-	if again {
-		s.registered = map[string]registered{}
+	if err := s.known.catchUp(ctx, again); err != nil {
+		return err
 	}
 	var names []string
 	for _, h := range holders {
 		if h.Lease.Holder == nil {
 			continue
 		}
-		if _, known := s.registered[h.Lease.Holder.Session]; !known {
+		if _, known := s.known.said[h.Lease.Holder.Session]; !known {
 			names = append(names, h.Lease.Holder.Session)
 		}
 	}
@@ -185,11 +219,11 @@ func (s *Side) register(ctx context.Context, holders []rolemove.Holder, again bo
 		return err
 	}
 	for i, name := range names {
-		s.registered[name] = said[i]
+		s.known.said[name] = said[i]
 	}
 	for _, h := range holders {
 		if h.Lease.Holder != nil {
-			said := s.registered[h.Lease.Holder.Session]
+			said := s.known.said[h.Lease.Holder.Session]
 			h.Lease.Holder.Principal, h.Lease.Holder.Sees = said.principal, said.sees
 		}
 	}
