@@ -87,7 +87,10 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and the triggers are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it. A carried
+// pass of check_results takes the projects of every earlier pass at the commit that it was carried
+// from, whatever their words: the lists of results compare the words and leave out fewer
+// (SeenResults, api/core).
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
@@ -276,7 +279,6 @@ var RowSecurityClasses = RowSecurityList{
 	"check_result_retractions":         {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.result_id`))}, EachTarget: true},
 	"check_result_supersessions":       {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.later_result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.later_result_id`)), requiredRowOf("check_results", `p.id = t.earlier_result_id`, "true"), secondProjectOf(rowOf("check_results", `p.id = t.earlier_result_id`))}, EachTarget: true},
 	"check_results":                    {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: append(from{issueOf("check_issue_key"), documentOf("check_artifact_id")}, copiedRowsOf(from{rowOf("check_results", carriedPass), secondProjectOf(rowOf("check_results", carriedPass))})...), EachTarget: true, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a carry is written after the pass that it copies, so an earlier result is taken before the carries that take its keys", LockOrder: 600},
-	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, Unkeyed: true},
 	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9400, GenericPlanStamp: true, PlainStamp: true},
 	"comment_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(commentOf("comment_id"))}, EachTarget: true, KeyOrder: []string{"comment_id", "target", "attempt"}, LockOrder: 2100},
 	"comments":                         {Class: RowSecurityProject, NarrowInsert: true, Parents: from{issueOf("issue_key"), postDocumentOf("artifact_id")}, KeyOrder: []string{"id"}, LockOrder: 500, GenericPlanStamp: true, GenericPlanPropagation: true},
@@ -428,8 +430,8 @@ var RowSecurityClasses = RowSecurityList{
 	"refs_store_forms_owed":                {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"request_invocation_steps":             {Class: RowSecurityServer, Holds: "the keyed request of each step of a command", Requests: true},
 	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
-	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
-	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
+	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
+	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes"},
 	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects that the listener named for each session: nothing reads them, and the next release drops the table"},
 	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
@@ -441,17 +443,17 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project"},
 	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
 	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text"},
-	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true},
-	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
-	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
-	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document"},
+	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title"},
+	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached"},
+	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector"},
 	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
 	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true},
-	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
+	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from"},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
