@@ -65,7 +65,7 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 	}
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": "The computation answers without recording."})
 	delete(result, "role")
-	return append(operations,
+	operations = append(operations,
 		apitest.DelegationOperation{Name: "markdown round trip", Method: http.MethodPost, Path: prefix + markdown,
 			Kind: "markdown", Body: map[string]any{"markdown": "A **text** answer."}},
 		apitest.DelegationOperation{Name: "file round trip", Method: http.MethodPost, Path: prefix + file,
@@ -74,10 +74,13 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 			Kind: "related", Body: map[string]any{"title": "", "text": "", "keywords_only": true}},
 		apitest.DelegationOperation{Name: "project delivery rank", Method: http.MethodPost, Path: prefix + "/projects/ACME/delivery-rank",
 			Kind: "rank", Body: map[string]any{"returned": []string{}, "starting": []string{scene.Issue}}},
-		apitest.DelegationOperation{Name: "delivery rank order", Method: http.MethodPost, Path: prefix + "/delivery-rank",
-			Kind: "rank-order", Body: map[string]any{"issues": []string{scene.Issue}}},
 		apitest.DelegationOperation{Name: "result dry run", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/results/dry-run",
 			Kind: "dry-run", Body: result})
+	if prefix == "/api/v2" {
+		operations = append(operations, apitest.DelegationOperation{Name: "delivery rank order", Method: http.MethodPost, Path: prefix + "/delivery-rank",
+			Kind: "rank-order", Body: map[string]any{"issues": []string{scene.Issue}}})
+	}
+	return operations
 }
 
 func borrowedOperation(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, prefix string, index int) apitest.DelegationOperation {

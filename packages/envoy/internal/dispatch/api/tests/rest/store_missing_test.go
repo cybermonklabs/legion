@@ -56,7 +56,7 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 				"body": "A comment that names a session.", "actor": map[string]any{"kind": "session", "id": "session-a"},
 				"mentions": []map[string]string{{"target": "session:session-b"}},
 			}},
-		{"coverage", "requireIssueExists", http.MethodGet, "/api/v1/issues/ACME-1/coverage", nil},
+		{"results", "requireIssueExists", http.MethodGet, "/api/v1/issues/ACME-1/results", nil},
 	} {
 		t.Run(row.name+" reaches "+row.helper, func(t *testing.T) {
 			t.Parallel()

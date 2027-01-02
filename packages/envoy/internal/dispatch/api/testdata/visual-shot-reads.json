@@ -17,7 +17,6 @@
     "/api/v1/issues/{key}/artifacts",
     "/api/v1/issues/{key}/asks",
     "/api/v1/issues/{key}/comments",
-    "/api/v1/issues/{key}/coverage",
     "/api/v1/issues/{key}/decisions",
     "/api/v1/issues/{key}/events",
     "/api/v1/issues/{key}/handoffs",
