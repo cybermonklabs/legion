@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 exports_files(
@@ -42,6 +42,7 @@ go_library(
         "task_launch_rules.go",
         "task_launches.go",
         "task_legacy_pulls.go",
+        "task_legacy_tester_heads.go",
         "task_lifecycle.go",
         "task_merge_evidence.go",
         "task_merger_return.go",
@@ -159,4 +160,19 @@ go_control_test(
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":workflowstore",
     patch = "//scripts:e2e/controls/composed-workflows/live-manager.patch",
+)
+
+# keep
+go_control_run_test(
+    name = "control_testing_missing_pull_head_run",
+    size = "small",
+    deadline = 60,
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},
+    filter = "TestBoundTesterWaitsForItsExactPullHead/pass",
+    library = ":workflowstore",
+    message = "bound tester report used the launch revision without a head for its pull",
+    patch = "//tests/faults/infra-3570-testing-missing-state:3.patch",
+    services = ["postgres_dispatch"],
+    tags = ["resources:memory:2500"],
+    test = "//packages/envoy/internal/dispatch/api/tests/workflow:bound_tester_pull_head_test",
 )

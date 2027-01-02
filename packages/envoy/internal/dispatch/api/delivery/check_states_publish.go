@@ -460,15 +460,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
 		}
 	}
-	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0) {
+	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0 || scopeCleared) {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return settled, err
 		}
 		if workflow.Plan.TaskForm() {
+			legacy, legacyNotices, err := settleLegacyTesterHeads(ctx, tx, c.events, issue, workflow)
+			if err != nil {
+				return settled, err
+			}
 			changed, closedTests, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
-			})
+			}, legacy)
 			if err != nil {
 				return settled, err
 			}
@@ -495,6 +499,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					part = append(part, wake)
 				}
 			}
+			part = append(part, legacyNotices...)
 			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return settled, err

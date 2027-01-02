@@ -79,6 +79,7 @@ type taskReportWrite struct {
 	attempt           *workflowstore.TaskAttempt
 	task              workflowstore.PlanTask
 	historical        bool
+	testedPull        workflowstore.ReportPullIdentity
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
@@ -153,7 +154,23 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		}
 	}
 	task, _ := workflowstore.TaskForLaunch(a, roleType)
-	result, err := legionkit.TaskReportDecision(workflow, a, task, launch.Placement, facts, historical, true)
+	var completionHead *string
+	var observed workflowstore.TaskPullHead
+	placement := launch.Placement
+	omittedOnOwnPull := task.Testing() && facts.Commit == "" && placement.PullRequest > 0
+	if !historical {
+		completionHead = new(string)
+		if omittedOnOwnPull && write.completionPull.Known() {
+			observed, err = workflowstore.ReadTaskPullHeadByID(ctx, write.tx, placement.Repository, placement.PullRequest, placement.RepositoryID, placement.PullID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if task.Testing() {
+			*completionHead = workflowstore.CompletionHead(placement, facts.Commit, observed)
+		}
+	}
+	result, err := legionkit.TaskReportDecision(workflow, a, task, placement, facts, historical, completionHead)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +185,13 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			result.Serial = workflow.DecidedCheckSerial(a, launch.Placement, facts.Commit)
 		}
 	}
-	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, task: task, historical: historical}, nil
+	result.Tested.AwaitingPullHead = !historical && omittedOnOwnPull && result.Decision == report.TaskWaiting && result.Tested.Head == ""
+	var testedPull workflowstore.ReportPullIdentity
+	if observed.Identified() && !observed.Ambiguous {
+		testedPull = workflowstore.ReportPullIdentity{RepositoryID: observed.RepositoryID, PullID: observed.PullRequestID,
+			Attributed: observed.AttributionComplete && observed.Issue == write.Issue}
+	}
+	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, task: task, historical: historical, testedPull: testedPull}, nil
 }
 
 // The original worker may report after its native planning grant passes to

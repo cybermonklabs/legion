@@ -2,8 +2,8 @@ package delivery
 
 import (
 	"context"
-
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +18,42 @@ import (
 
 func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer legionkit.IssueWorkflowSnapshot, err error) {
 	return legionkit.Of(s.Server).ReadIssueWorkflowFor(ctx, key, nil)
+}
+
+func settleLegacyTesterHeads(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, workflow *workflowstore.TaskWorkflow) ([]workflowstore.LegacyTesterHead, []model.Event, error) {
+	waits, err := workflow.LegacyTesterHeads(ctx, tx)
+	if err != nil || len(waits) == 0 {
+		return nil, nil, err
+	}
+	keys := make([]string, 0, len(waits))
+	for _, wait := range waits {
+		if wait.NeedsNotice {
+			keys = append(keys, legionkit.LegacyTesterHeadNoticeKey(wait))
+		}
+	}
+	if len(keys) == 0 {
+		return waits, nil, nil
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return nil, nil, err
+	}
+	if len(sent) == len(keys) {
+		return waits, nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return waits, nil, err
+	}
+	var notices []legionkit.TaskNoticeMessage
+	for _, wait := range waits {
+		key := legionkit.LegacyTesterHeadNoticeKey(wait)
+		if wait.NeedsNotice && !slices.Contains(sent, key) {
+			notices = append(notices, legionkit.TaskNoticeMessage{Session: architect, DedupeID: key, Body: legionkit.LegacyTesterHeadNoticeBody(wait)})
+		}
+	}
+	notified, err := legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, notices)
+	return waits, notified, err
 }
 
 // noticeClosedTests tells the architect that Dispatch ended each tester's waiting report whose pull

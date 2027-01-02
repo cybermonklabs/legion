@@ -20,28 +20,69 @@ func TestedHead(placement *report.Placement, commit string) string {
 	return placement.Revision
 }
 
-// CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
-// it names, or else the current head of the launch's own pull request. A pull request that a
-// repository rename or reuse put under the launch's name is not the launch's own.
-func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
+// CompletionHead uses the commit a live testing report names. If the report omits it, Dispatch
+// uses the current head of the launch's own pull request, or the launch revision when no pull
+// is bound. An unavailable pull head leaves the report waiting.
+func CompletionHead(placement *report.Placement, commit string, pull TaskPullHead) string {
 	if commit == "" && placement.PullRequest > 0 {
-		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
-			facts := w.pullFacts(pull)
-			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
-				return pull.Head
-			}
+		if pull.RepositoryID == placement.RepositoryID && pull.PullRequestID == placement.PullID && usableTestingPullHead(pull) {
+			return pull.Head
 		}
+		return ""
 	}
 	return TestedHead(placement, commit)
 }
 
-// testedHead is the commit whose checks decide a's stored report. A report stored before Dispatch
-// recorded that commit falls back to TestedHead.
-func testedHead(a *TaskAttempt, placement *report.Placement) string {
+func (w *TaskWorkflow) testedHead(a *TaskAttempt, placement *report.Placement) string {
 	if a.TestedCommit != "" {
 		return a.TestedCommit
 	}
+	if w.byAttempt[a.ID].awaitingTestedPullHead {
+		return ""
+	}
 	return TestedHead(placement, a.Report.Commit)
+}
+
+func usableTestingPullHead(pull TaskPullHead) bool {
+	return pull.Identified() && !pull.Ambiguous && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head)
+}
+
+// PinWaitingTesterReports records the first usable signed head on live waiting reports whose
+// launch identifies that exact pull. The caller holds the pull identity lock for the head write.
+func PinWaitingTesterReports(ctx context.Context, tx pgx.Tx, repository string, number int, repositoryID, pullID int64, commit string) error {
+	current, err := ReadTaskPullHeadByID(ctx, tx, repository, number, repositoryID, pullID)
+	if err != nil {
+		return err
+	}
+	if !usableTestingPullHead(current) || current.Head != commit {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		with pinned as (
+			update workflow_run_reports r
+			set tested_commit = $4, awaiting_tested_pull_head = false
+			from pull_request_heads h
+			join workflow_run_launches l on l.placement->>'pull_request' = h.number::text
+			  and l.placement->>'repository_id' = h.pull_repository_id::text and l.placement->>'pull_id' = h.pull_request_id::text
+			cross join lateral (values (lower(l.placement->>'repository'), h.number, h.pull_repository_id, h.pull_request_id))
+			  s(repo, number, repository_id, pull_id),
+			workflow_task_slots slot, workflow_task_attempts a, issues i
+			where h.repo = $5 and h.number = $1 and h.pull_repository_id = $2 and h.pull_request_id = $3 and h.head_sha = $4
+			  and h.event_at is not distinct from $6::timestamptz
+			  and coalesce(r.awaiting_tested_pull_head, false) and r.tested_commit is null
+			  and r.state in ('accepted', 'applied') and r.task_decision = 'waiting'
+			  and (l.issue_key, l.run_id, l.launch) = (r.issue_key, r.run_id, r.launch) and not l.retired
+			  and not (`+taskPullSupersededByIncomplete+`)
+			  and (slot.issue_key, slot.attempt) = (r.issue_key, r.run_id) and slot.closed_at is null and not slot.cancelled
+			  and (a.issue_key, a.id) = (r.issue_key, r.run_id) and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
+			  and i.key = r.issue_key and i.closed_at is null
+			  and not exists (select from workflow_run_launches n
+			      where (n.issue_key, n.run_id) = (l.issue_key, l.run_id) and n.launch > l.launch)
+			returning r.issue_key
+		)
+		select check_scope_owe_issue(issue_key) from (select distinct issue_key from pinned order by issue_key) issues`,
+		number, repositoryID, pullID, commit, repository, current.EventAt)
+	return err
 }
 
 // checkedCommit is the commit a checking task's current report stands on: the commit it names, or
@@ -131,7 +172,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 		return protectedTestEvidence{}, nil, nil
 	}
 	placement := launch.Placement
-	head := testedHead(a, placement)
+	head := w.testedHead(a, placement)
 	if head == "" {
 		return protectedTestEvidence{}, nil, nil
 	}
@@ -285,7 +326,7 @@ type ClosedTest struct {
 // SettleTaskChecks decides the reports whose check states changed. It also returns the waiting
 // tester reports it ended because their pull requests closed without a merge, since the checks
 // there are no longer published and can never decide them.
-func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, []ClosedTest, error) {
+func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool, legacy []LegacyTesterHead) ([]string, []ClosedTest, error) {
 	var changed []string
 	var closed []ClosedTest
 	for i := range w.Attempts {
@@ -294,36 +335,45 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if latest == nil || latest.Placement == nil || a.Report == nil || uint64(latest.Number) != a.Report.Launch {
 			continue
 		}
+		legacyHeld := slices.ContainsFunc(legacy, func(wait LegacyTesterHead) bool { return wait.Attempt == a })
 		placement := latest.Placement
 		repository := placement.Repository
-		head := testedHead(a, placement)
+		head := w.testedHead(a, placement)
 		if pull := w.Pull(repository, placement.PullRequest); pull != nil {
 			repository = w.pullCheckRepository(pull)
 		}
-		if w.TaskForAttempt(a).ProducesWork() {
+		task := w.TaskForAttempt(a)
+		if task.ProducesWork() {
 			if pull := w.ReportedPull(a); pull != nil {
 				repository, head = w.pullCheckRepository(pull), a.Report.Commit
 			}
 		}
-		relevant := changedHead(repository, head)
-		if !relevant && w.TaskForAttempt(a).Testing() {
+		saved := w.byAttempt[a.ID].decision
+		closedWait := w.Open && a.Current && !latest.Retired && task.Testing() && saved == report.TaskWaiting &&
+			w.testedPullsClosed(a, placement, head)
+		relevant := legacyHeld && closedWait
+		if task.Testing() {
 			w.visitTestingCheckTargets(a, placement, head, func(repo string, _ *TaskPull, _ int) {
 				relevant = relevant || changedHead(repo, head)
 			})
+		} else {
+			relevant = changedHead(repository, head)
 		}
-		if !relevant {
+		if !relevant || (legacyHeld && !closedWait) {
 			continue
 		}
 		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
 			return nil, nil, err
 		}
-		saved := w.byAttempt[a.ID].decision
-		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) {
+		if !w.Open || !a.Current || latest.Retired || !task.Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial, tested := w.TestingDecision(a, placement, head)
-		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
+		decision, serial, tested := report.TaskWaiting, int64(0), TestingResult{}
+		if !legacyHeld {
+			decision, serial, tested = w.TestingDecision(a, placement, head)
+		}
+		if decision == report.TaskWaiting && closedWait {
 			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
 				return nil, nil, err
 			}
@@ -368,7 +418,7 @@ func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
 		!w.TaskForAttempt(a).Testing() {
 		return false
 	}
-	return w.testedPullsClosed(a, latest.Placement, testedHead(a, latest.Placement))
+	return w.testedPullsClosed(a, latest.Placement, w.testedHead(a, latest.Placement))
 }
 
 //carry:part task_review_checks.go
