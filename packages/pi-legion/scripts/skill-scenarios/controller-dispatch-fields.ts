@@ -132,6 +132,13 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
+    ),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/issues/{key}/steps/{id}"],
       ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],

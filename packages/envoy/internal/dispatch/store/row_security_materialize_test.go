@@ -27,8 +27,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
-		"20270101182100_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -48,6 +48,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
+		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
