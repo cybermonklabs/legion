@@ -1,0 +1,14 @@
+Fault: A plan version writes its changed task definition onto the running attempt instead of leaving it for the next attempt
+Expect: selection changed the running attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..02ea7a40a57b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -666,2 +666,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 			changed = append(changed, task.ID)
++			if _, err := tx.Exec(ctx, `update workflow_task_attempts a set task = a.task || $3::jsonb
++				from workflow_task_slots s where s.issue_key = $1 and s.task_key = $2 and not s.cancelled
++				and a.issue_key = s.issue_key and a.id = s.attempt`, issue, key, string(body)); err != nil {
++				return err
++			}
+ 			before := previous.TaskByKey(key)

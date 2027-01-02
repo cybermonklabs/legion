@@ -1,0 +1,12 @@
+Fault: Refuse the cross-project reference: a need on a task of another issue never becomes ready, so its consumer cannot start on the valid original result
+Expect: take the waiter using the original result: status=409
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..bfa03eeb4ccf 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -441,2 +441,5 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
+ 		}
++		if need.Issue != workflow.Issue {
++			return nil, false, nil
++		}
+ 		result, err := r.taskResult(ctx, need.Issue, need.TaskKey, !task.Checking() && !task.Joins())
