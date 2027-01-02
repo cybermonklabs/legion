@@ -188,7 +188,7 @@ earlier_dispatch() {
 if [[ -n "$readers_case$upgrade_case" ]]; then
   earlier_dispatch covered 9e0815693078eba7e6fe1b0866ff832db26866f0 "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}"
   export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$earlier_build
-  earlier_dispatch graph-copy 675c7b75e01d05903536ece0a3b0ff1798a47974 "${LEGION_E2E_GRAPH_COPY_DISPATCH:-}"
+  earlier_dispatch graph-copy 0ac561cff8aa31918c8ae65d0e8c7f904b31683f "${LEGION_E2E_GRAPH_COPY_DISPATCH:-}"
   export LEGION_E2E_GRAPH_COPY_DISPATCH=$earlier_build
 fi
 

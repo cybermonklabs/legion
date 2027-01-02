@@ -2030,7 +2030,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v103.0.0`.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v106.0.0`.
 Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
 A database that `legion-envoy-v102.0.0` or a later release serves, and on which no query of step 5 shows work, takes steps 7 and 8 alone.
 An empty database needs no older release.
@@ -2223,7 +2223,7 @@ This version does none of the work that they finish, and reads what that work wr
 6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-7. Upgrade every Dispatch process to `legion-envoy-v103.0.0`, and keep it until this query answers `t`.
+7. Upgrade every Dispatch process to `legion-envoy-v106.0.0`, and keep it until this query answers `t`.
    Its job copies the priorities, steps, plans, milestones and attestations into `graph_nodes` and `graph_tuples` ([The copy of the priorities and the work records into the graph](/legion/dispatch/server/backfills/#the-copy-of-the-priorities-and-the-work-records-into-the-graph)).
 
    ```sql
@@ -2236,9 +2236,9 @@ This version does none of the work that they finish, and reads what that work wr
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
-   Where the copy of step 7 has not ended, a migration from `20270102070000_cancellation_answers_of_graph_nodes` to `20270102070500_workflow_tuples_view` fails with `<table> holds rows that the graph is not proved to hold` and leaves that table as it is: take step 7 again.
+   Where the copy of step 7 has not ended, the migration `20270102070000_cancellation_answers_of_graph_nodes` fails with `<table> holds rows that the graph is not proved to hold` and changes nothing: take step 7 again.
 
-This version goes back to `legion-envoy-v103.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to `legion-envoy-v106.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2718,7 +2718,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v103.0.0` (`675c7b75e01d`), the rollback floor: a build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed, and no build before `legion-envoy-v103.0.0` is tested beside this version.
+Do not roll Dispatch back past `legion-envoy-v106.0.0` (`0ac561cff8aa`), the rollback floor: a build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed, and no build before `legion-envoy-v106.0.0` is tested beside this version.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
