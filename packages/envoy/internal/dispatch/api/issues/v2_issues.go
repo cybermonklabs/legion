@@ -74,9 +74,8 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	stepInputInvalidRefusal   = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
-	stepOfAnotherIssueRefusal = apicode.Refusal{Condition: apicode.StepOfAnotherIssue, Code: apicode.StepOtherIssue}
-	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
+	stepInputInvalidRefusal = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
+	stepWriterRefusal       = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
 func attestationWriteRefusals() []apicode.Refusal {
