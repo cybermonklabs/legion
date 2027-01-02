@@ -10,6 +10,8 @@ set local lock_timeout = '1s';
 lock table public.pull_request_heads, public.pull_request_window_facts, public.merge_bot_pull_request_claims in exclusive mode nowait;
 
 select public.copy_pull_request_facts(null);
+-- No release calls this function: 20270102050002 to 20270102050012 alone do.
+-- squawk-ignore ban-drop-function
 drop function public.copy_pull_request_facts(integer);
 alter table public.pull_request_heads validate constraint pull_request_heads_named_issue_key_check;
 

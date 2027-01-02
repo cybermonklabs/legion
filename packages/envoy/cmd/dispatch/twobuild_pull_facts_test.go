@@ -54,9 +54,11 @@ func (p sentPull) onTheHeadRow(closedAt string) string {
 	return fmt.Sprintf("#%d at %s: branch of '%s', text names '%s', seen closed at %s", p.number, p.head[:4], branch, issue, closedAt)
 }
 
-func TestTwoBuildsKeepTheFactsOfAPullRequest(t *testing.T) { //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
+func TestTwoBuildsKeepTheFactsOfAPullRequest(t *testing.T) {
+	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		r := newPullFactsRoll(t, earlier)
+		dispatchSlots.reserve(t, 2)
 		old := r.serve(r.startPrevious(t, r.env))
 		r.seedIssues(t)
 		deadlocks := rollDeadlocks(t, r.database)

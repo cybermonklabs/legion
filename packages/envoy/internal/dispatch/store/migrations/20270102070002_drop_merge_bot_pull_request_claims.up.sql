@@ -28,7 +28,11 @@ drop trigger pull_request_heads_take_window_sight on public.pull_request_heads;
 -- No release at or above the rollback floor reads or writes it.
 -- squawk-ignore ban-drop-table
 drop table public.merge_bot_pull_request_claims;
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_claims_to_head();
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_heads_to_claims();
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_heads_to_window_facts();
+-- squawk-ignore ban-drop-function
 drop function public.pull_request_heads_take_window_sight();
