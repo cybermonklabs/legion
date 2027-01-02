@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ProjectAccessFixture struct {
@@ -61,14 +62,21 @@ func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 
 // SeedProjectAccessOn seeds the fixture on a server with the keyword settings of searching.
 func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestOptions) ProjectAccessFixture {
-	return seedProjectAccess(t, vault, nil, searching)
+	return seedProjectAccess(t, vault, nil, searching, nil)
 }
 
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
-	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{})
+	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{}, nil)
 }
 
-func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions) ProjectAccessFixture {
+// SeedProjectAccessBesideRequests seeds the fixture on a server with the keyword settings of searching and a request pool
+// beside its store, with row security off, as BesideRequests opens it: each transaction that its routes run there reports
+// its database role to the RequestRoles that roles answers when the request comes.
+func SeedProjectAccessBesideRequests(t *testing.T, vault bool, searching apitest.SearchTestOptions, roles func() *storetest.RequestRoles) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching, BesideRequests(t, roles, storetest.RequestAsReleased, api.RegisterForTest))
+}
+
+func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions, register RegisterServer) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
@@ -78,7 +86,7 @@ func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching
 		answering = custom
 	}
 	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching})
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching, Register: register})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
