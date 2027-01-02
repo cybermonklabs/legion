@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The package `legionacp` has the names for a shell command at an agent of Legion's launcher.
+  `acpclient` can change each kind of setting of a session, make a copy of a session and delete it.
+time: 2026-12-31T01:06:06Z
+custom:
+    Issue: INFRA-8609

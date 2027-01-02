@@ -108,7 +108,6 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin broker
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 dispatch_broker_start
 pass
 

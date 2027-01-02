@@ -18,6 +18,25 @@ import {
 
 const { run, decideArgs, recordArgs, allReads } = auditHarness();
 
+const EARLIER_ASK = {
+  ...OWN_ASK,
+  id: "019a0000-0000-7000-8000-00000000a5c1",
+  question: "Renew the contract?\n\nOwner proxy graph item: questions/b.md",
+};
+const OTHER_ASKS = Array.from({ length: 200 }, (_, index) => ({
+  ...OWN_ASK,
+  id: `019a0000-0000-7000-8000-${String(index).padStart(12, "0")}`,
+  question: "An unrelated question.\n\nOwner proxy graph item: questions/other.md",
+}));
+const PRESENT = "2026-12-10T12:00:00Z";
+
+function askQueries(calls: string[]) {
+  const prefix = "GET /api/v2/asks?";
+  return calls
+    .filter((call) => call.startsWith(prefix))
+    .map((call) => Object.fromEntries(new URLSearchParams(call.slice(prefix.length))));
+}
+
 test("check-decide fails on an ask with two marker lines", async () => {
   const twice = entry({
     ...DECIDE_ASK,
@@ -32,18 +51,18 @@ test("check-decide fails on an ask with two marker lines", async () => {
 });
 
 test("check-decide fails on an ask made while another ask on the record was open", async () => {
-  const earlier = {
-    id: "019a0000-0000-7000-8000-00000000a5c1",
-    question: `Renew the contract?\n\nOwner proxy graph item: questions/b.md`,
-    waiting_on_person: "ada@example.org",
-  };
-  const r = await run(decideArgs(allReads()), { asks: [earlier, OWN_ASK], records: DECIDE });
+  const r = await run(decideArgs(allReads()), { asks: [EARLIER_ASK, OWN_ASK], records: DECIDE });
   expect(r.output).toContain(
-    `FAIL: ask entry ${E2} on questions/b.md: ask ${earlier.id} on the same record was open when it was made`
+    `FAIL: ask entry ${E2} on questions/b.md: ask ${EARLIER_ASK.id} on the same record was open when it was made`
   );
-  expect(r.calls).toContain(
-    `GET /api/v1/asks/open?project=REC&as_of=${encodeURIComponent(DECIDE_ASK.at)}`
-  );
+  expect(askQueries(r.calls)).toContainEqual({
+    project: "REC",
+    state: "open",
+    sort: "created_at",
+    limit: "200",
+    offset: "0",
+    as_of: DECIDE_ASK.at,
+  });
   expect(r.code).toBe(1);
 });
 
@@ -56,6 +75,91 @@ test("check-decide is unknown when the asks open as of an ask entry lack its own
   expect(gap).toContain(`its own ask ${ASK2}`);
   expect(r.code).toBe(2);
 });
+
+test("check-decide finds the entry's own ask on the second historical page", async () => {
+  const r = await run(decideArgs(allReads()), {
+    asks: [...OTHER_ASKS, OWN_ASK],
+    records: DECIDE,
+  });
+
+  expect(r.output).toContain("check-decide: PASS");
+  expect(r.code).toBe(0);
+  expect(askQueries(r.calls).map((query) => [query.offset, Date.parse(query.as_of ?? "")])).toEqual(
+    [
+      ["0", Date.parse(DECIDE_ASK.at)],
+      ["200", Date.parse(DECIDE_ASK.at)],
+    ]
+  );
+}, 5_000);
+
+test("check-decide is unknown when HTTP 200 gives the current asks for a past as_of", async () => {
+  const r = await run(decideArgs(allReads()), {
+    asks: [EARLIER_ASK, OWN_ASK],
+    records: DECIDE,
+    askPage: (page) => ({ status: 200, body: { ...page, as_of: PRESENT } }),
+  });
+
+  expect(r.output).toContain("check-decide: UNKNOWN");
+  expect(r.output).not.toContain(EARLIER_ASK.id);
+  expect(r.code).toBe(2);
+  expect(askQueries(r.calls).map((query) => Date.parse(query.as_of ?? ""))).toEqual([
+    Date.parse(DECIDE_ASK.at),
+  ]);
+}, 5_000);
+
+test("check-decide is unknown when v2 refuses the as_of parameter", async () => {
+  const r = await run(decideArgs(allReads()), {
+    asks: [EARLIER_ASK, OWN_ASK],
+    records: DECIDE,
+    askPage: () => ({
+      status: 400,
+      body: {
+        type: "about:blank",
+        title: "Bad Request",
+        status: 400,
+        code: "QUERY_KEY_UNKNOWN",
+        error: "unknown query parameter as_of",
+        detail: "unknown query parameter as_of",
+        key: "as_of",
+        declared: ["project", "state", "sort", "limit", "offset"],
+      },
+    }),
+  });
+
+  expect(r.output).toContain("check-decide: UNKNOWN");
+  expect(r.output).toMatch(/UNKNOWN:.*(?:400|QUERY_KEY_UNKNOWN)/);
+  expect(r.output).not.toContain(EARLIER_ASK.id);
+  expect(r.code).toBe(2);
+  expect(askQueries(r.calls).map((query) => Date.parse(query.as_of ?? ""))).toEqual([
+    Date.parse(DECIDE_ASK.at),
+  ]);
+}, 5_000);
+
+for (const { reason, status } of [
+  { reason: "returns HTTP 503", status: 503 },
+  { reason: "acknowledges a different as_of", status: 200 },
+]) {
+  test(`check-decide discards first-page findings when the second page ${reason}`, async () => {
+    const r = await run(decideArgs(allReads()), {
+      asks: [EARLIER_ASK, OWN_ASK, ...OTHER_ASKS],
+      records: DECIDE,
+      askPage: (page) => {
+        if (page.offset === 0) return { status: 200, body: page };
+        if (status === 503) return { status, body: { code: "REQUEST_TIMEOUT", status } };
+        return { status, body: { ...page, as_of: PRESENT } };
+      },
+    });
+
+    expect(r.output).toContain("check-decide: UNKNOWN");
+    expect(r.output).not.toContain(EARLIER_ASK.id);
+    expect(r.code).toBe(2);
+    const reads = askQueries(r.calls).map((query) => [query.offset, Date.parse(query.as_of ?? "")]);
+    expect(reads).toEqual([
+      ["0", Date.parse(DECIDE_ASK.at)],
+      ["200", Date.parse(DECIDE_ASK.at)],
+    ]);
+  }, 5_000);
+}
 
 test("check-decide fails on a write act with no commit, and passes one that changed nothing", async () => {
   const lost = entry({

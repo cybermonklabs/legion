@@ -29,9 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
 			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
-			"lowercase with one trailing .git trimmed, and null clears it. The default " +
-			"belongs to the deployment, so a credential scoped to one project is refused it (403 " +
-			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
+			"lowercase with one trailing .git trimmed, and null clears it. " +
+			"proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false). Daemon role-holder publications always need session proof. " +
 			"With the setting on, where the child-status rule applies, setting a child to todo as architect requires " +
 			"both the architect's own credential and a holder published with the daemon's proof. The same proof " +
@@ -59,7 +58,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
-			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 	}
 })

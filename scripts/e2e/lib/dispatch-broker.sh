@@ -1,5 +1,5 @@
-# shellcheck shell=bash disable=SC2154,SC2034 # root, work, evidence and bun_bin are the caller's (lib/rig.sh); the arrays are the caller's to read
-# dispatch_broker_program names the fake broker to run: packages/dispatch/e2e/fake-broker.ts, or its bundle under Bazel.
+# shellcheck shell=bash disable=SC2154,SC2034 # root, work and evidence are the caller's (lib/rig.sh), and bun_bin with dispatch_broker_program; the arrays are the caller's to read
+# dispatch_broker_program, where the caller sets it, names a fake broker for dispatch_broker_start to run on bun_bin in place of building cipher-fake: the Bazel verification-results proof sets it to its bundle's fake-broker.js.
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
@@ -16,10 +16,16 @@ done
 unset _dispatch_broker_name
 
 dispatch_broker_start() {
-  local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
-  local program=${dispatch_broker_program:-$root/packages/dispatch/e2e/fake-broker.ts}
+  local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity" broker="$work/bin/cipher-fake"
+  local program=${dispatch_broker_program:-packages/envoy/cmd/cipher-fake}
   : >"$log"
-  FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$program"
+  if [ -n "${dispatch_broker_program:-}" ]; then
+    FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$dispatch_broker_program"
+  else
+    mkdir -p "$work/bin"
+    go -C "$root/packages/envoy" build -o "$broker" ./cmd/cipher-fake || fail "./cmd/cipher-fake did not build"
+    FAKE_BROKER_PORT='' start_process dispatch_broker "$broker"
+  fi
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"

@@ -37,7 +37,13 @@ const Model = "claude-scripted-1"
 // prompt with the reason of its end, a steered message with its outcome. What Claude Code says of them then comes from
 // Agent.Raw, and Agent.Write puts them into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
-// a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
+// a setting, and the question for the list of the conversations, with an error.
+// Settings are the values of the settings at the start, by their IDs. A setting then takes each value,
+// and is said again as Claude Code says it: a change of effort comes in the answer only, and one of the
+// mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
+// of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
+// reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
+// Prompt before the answer to session/fork. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
 // Local are commands that the agent answers itself, as Claude Code 2.1.355 does /context and /usage: with no request to
 // the model, a result with num_turns 0, and the text of the answer once more from the adapter. A message that comes into
@@ -59,6 +65,9 @@ type Agent struct {
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
+	Settings  map[string]string
+	InAnswer  bool
+	Copies    func(*Copy)
 	Empty     bool
 	Local     []string
 
@@ -81,6 +90,20 @@ func (r Request) Text() string {
 	}
 	return textOf(prompt.Prompt)
 }
+
+// Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
+// the values that the answer to session/fork has: those of the conversation, and those that the request
+// sets. Agent.Copies can change them.
+type Copy struct {
+	ID       string
+	Prompt   string
+	Settings map[string]string
+
+	live *live
+}
+
+// Send sends this session/update of the copy.
+func (c *Copy) Send(update map[string]any) { c.live.updateOf(c.ID, update) }
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
@@ -285,6 +308,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	set         map[string]string
 	turn        *Turn
 	idle        chan struct{}
 	busy        bool
@@ -350,6 +374,9 @@ func (l *live) raw(message map[string]any) {
 }
 
 func (l *live) options() []any {
+	if l.agent.Settings != nil {
+		return l.settings()
+	}
 	if l.agent.Model == "" {
 		return nil
 	}
@@ -357,6 +384,68 @@ func (l *live) options() []any {
 		"id": "model", "name": "Model", "type": "select", "currentValue": l.agent.Model,
 		"options": []any{map[string]any{"name": l.agent.Model, "value": l.agent.Model}},
 	}}
+}
+
+func (l *live) settings() []any {
+	return optionsOf(l.values())
+}
+
+func (l *live) values() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.set == nil {
+		l.set = maps.Clone(l.agent.Settings)
+	}
+	return maps.Clone(l.set)
+}
+
+func optionsOf(values map[string]string) []any {
+	options := make([]any, 0, len(values))
+	for _, id := range slices.Sorted(maps.Keys(values)) {
+		options = append(options, map[string]any{
+			"id": id, "name": id, "category": id, "type": "select", "currentValue": values[id],
+			"options": []any{map[string]any{"name": "Now", "value": values[id]}, map[string]any{"name": "Plan", "value": "plan"}},
+		})
+	}
+	return options
+}
+
+func (l *live) change(id json.RawMessage, method string, params json.RawMessage) {
+	var asked struct {
+		Option string `json:"configId"`
+		Value  string `json:"value"`
+		Mode   string `json:"modeId"`
+	}
+	if err := json.Unmarshal(params, &asked); err != nil {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
+		return
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		asked.Option, asked.Value = "mode", asked.Mode
+	}
+	l.values()
+	l.mu.Lock()
+	_, known := l.set[asked.Option]
+	if known {
+		l.set[asked.Option] = asked.Value
+	}
+	l.mu.Unlock()
+	if !known {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: " + asked.Option})
+		return
+	}
+	options, mode := l.settings(), method == acp.AgentMethodSessionSetConfigOption && asked.Option == "mode"
+	if mode {
+		l.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": asked.Value})
+	}
+	if asked.Option != "effort" && !(mode && l.agent.InAnswer) {
+		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		l.reply(id, map[string]any{})
+		return
+	}
+	l.reply(id, map[string]any{"configOptions": options})
 }
 
 func (l *live) offer() {
@@ -372,10 +461,14 @@ func (l *live) offer() {
 
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
-		Session string                     `json:"sessionId"`
-		Prompt  []acp.ContentBlock         `json:"prompt"`
-		Meta    map[string]json.RawMessage `json:"_meta"`
-		Client  struct {
+		Session  string                     `json:"sessionId"`
+		Prompt   []acp.ContentBlock         `json:"prompt"`
+		Meta     map[string]json.RawMessage `json:"_meta"`
+		Settings []struct {
+			Option string `json:"configId"`
+			Value  string `json:"value"`
+		} `json:"configOptions"`
+		Client struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
 			} `json:"session"`
@@ -402,6 +495,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			},
 			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
 			"authMethods": []any{},
+		}
+		if l.agent.Copies != nil {
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
 		}
 		meta := map[string]any{}
 		if !l.agent.Unchanged {
@@ -446,11 +543,39 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.reply(id, map[string]any{"sessions": []any{}})
 			return
 		}
+		if l.agent.Settings != nil {
+			l.change(id, method, params)
+			return
+		}
 		if options := l.options(); options != nil {
 			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
 		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
+	case acp.AgentMethodSessionSetMode:
+		l.change(id, method, params)
+	case acp.AgentMethodSessionFork:
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		for _, first := range asked.Settings {
+			copied.Settings[first.Option] = first.Value
+		}
+		l.agent.Copies(copied)
+		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if mode, set := copied.Settings["mode"]; set {
+			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
+				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
+			}}
+		}
+		l.reply(id, answer)
+	case acp.AgentMethodSessionDelete:
+		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
+		if l.store.conversation != asked.Session {
+			l.turns.Go(func() {
+				l.agent.Copies(&Copy{ID: asked.Session, Prompt: textOf(asked.Prompt), live: l})
+				l.reply(id, map[string]any{"stopReason": acp.StopReasonEndTurn})
+			})
+			return
+		}
 		if refuse := l.agent.Refuse; refuse != nil {
 			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
 				l.refuse(id, refusal)

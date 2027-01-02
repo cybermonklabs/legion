@@ -596,6 +596,7 @@ exports_files(
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/session-read.json",
+        "fixtures/envoy-native/session-send.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",

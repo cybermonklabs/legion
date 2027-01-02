@@ -211,7 +211,6 @@ begin identity
 agent_token=$(openssl rand -hex 24)
 evidence=$work
 mkdir -p "$work/logs"
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 dispatch_broker_start
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 if [ -z "$dispatch_port" ]; then

@@ -489,7 +489,7 @@ function openStopView(
 function mockInterrupt() {
   const interrupt = spyOn(api, "interruptAgent");
   spies.push(interrupt);
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockImplementation(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockImplementation(
     (...args) => api.interruptAgent(...args)
   );
   return interrupt;

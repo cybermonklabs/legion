@@ -162,8 +162,6 @@ pass
 begin broker
 if [ -n "${TEST_SRCDIR:-}" ]; then
   bun_bin=$(command -v bun) || fail "the Bazel proof's tools put no bun on PATH"
-else
-  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 fi
 dispatch_broker_start
 pass

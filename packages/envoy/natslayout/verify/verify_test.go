@@ -387,6 +387,21 @@ var (
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 )
 
+func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
+		for _, grants := range []Grants{in.Grants, in.CutWriters} {
+			for occupant, grant := range grants {
+				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
+					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
+				}
+			}
+		}
+	}
+}
+
 type verifierRow struct {
 	name    string
 	step    natslayout.Step

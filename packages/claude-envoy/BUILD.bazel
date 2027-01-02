@@ -310,10 +310,13 @@ _RECORD_TESTS = [
 ]
 
 _NATIVE_TESTS = [
-    "tests/claude-native-mail.test.ts",
     "tests/claude-native-roles.test.ts",
     "tests/native-channel.test.ts",
 ]
+
+_NATIVE_MAIL_TESTS = ["tests/claude-native-mail.test.ts"]
+
+_NATIVE_MAIL_PERSON_ROWS = "(a person.s|on the) "
 
 _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
@@ -344,6 +347,15 @@ _CODEX_RECORD_DELIVERY_ROWS = {
 
 _CODEX_POD_SESSION_TESTS = [
     "tests/codex-pod-session.test.ts",
+]
+
+_CODEX_DISPATCH_TOOL_TESTS = ["tests/codex-dispatch-tool.test.ts"]
+
+_CODEX_MESSAGE_TESTS = [
+    "tests/codex-prompt-hook.test.ts",
+    "tests/codex-removals.test.ts",
+    "tests/codex-reopen.test.ts",
+    "tests/codex-takes.test.ts",
 ]
 
 _CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
@@ -430,7 +442,7 @@ _PROGRAM_TESTS = [
 
 _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
-_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_MESSAGE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
@@ -597,6 +609,23 @@ bun_test(
             ],
         )
         for part, rows in _STOP_ROWS.items()
+    ] + [
+        (
+            "bun_test_native_mail_person",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^%s'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
+        (
+            "bun_test_native_mail_rest",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
     ]
 ]
 
@@ -688,6 +717,23 @@ bun_test(
     for name, srcs, bun_args in [
         ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
         ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        ("bun_test_codex_messages", _CODEX_MESSAGE_TESTS, []),
+        (
+            "bun_test_codex_dispatch_tool_hook",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^the hook '",
+            ],
+        ),
+        (
+            "bun_test_codex_dispatch_tool_rest",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^(?!the hook )'",
+            ],
+        ),
         (
             "bun_test_codex_hook_take_rest",
             _CODEX_HOOK_TAKE_TESTS,

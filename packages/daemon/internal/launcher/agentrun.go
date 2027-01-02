@@ -241,15 +241,35 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 }
 
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
-// so it leaves the program's home as it is. Its error carries what the command wrote.
+// so it leaves the program's home as it is. Its error carries what the command wrote
+// beside Output, with the words that role-init itself writes to the error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
-	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: said, Stderr: said,
-	}); err != nil {
-		return fmt.Errorf("%w: %s", err, said.text())
+	var output io.Writer = said
+	if cmd.Output != nil {
+		output = cmd.Output
 	}
-	return nil
+	err := h.m.Run(ctx, roleCommand{
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said,
+	})
+	if err == nil {
+		return nil
+	}
+	exit, ended := commandEnded(err)
+	err = fmt.Errorf("%w: %s", err, said.text())
+	if ended {
+		return &agentrun.ExitError{Code: shellCode(exit), Err: err}
+	}
+	return err
+}
+
+func shellCode(exit shimwire.LauncherExit) int {
+	for signal := syscall.Signal(1); exit.Signal != "" && signal <= lastSignal; signal++ {
+		if signal.String() == exit.Signal {
+			return 128 + int(signal)
+		}
+	}
+	return exit.Code
 }
 
 func roleCommandStartDir(cmd agentrun.Command) string {
@@ -303,13 +323,15 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 	}
 }
 
-// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
-// its settings lies in dir, the private directory of the generation, which the next start clears.
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The files of
+// its settings lie in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(
 		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
-	if route.File != "" {
-		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+	for _, file := range []*string{&route.File, &route.QuietFile} {
+		if *file != "" {
+			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
+		}
 	}
 	return route, env, err
 }
@@ -352,7 +374,10 @@ type lastLines struct {
 	said []byte
 }
 
-const lastLinesKept = 4 * 1024
+const (
+	lastLinesKept = 4 * 1024
+	lastSignal    = 64
+)
 
 func (l *lastLines) Write(p []byte) (int, error) {
 	l.mu.Lock()

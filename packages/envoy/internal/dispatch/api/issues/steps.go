@@ -400,8 +400,6 @@ func keptIf(stored []byte, ok bool) ([]byte, bool) {
 	return stored, true
 }
 
-const assigneeQuery = `select assignee from issues where key = $1`
-
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {

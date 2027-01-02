@@ -57,14 +57,14 @@ func checkACPRoles(cfg Config) error {
 			return fmt.Errorf("%s names %s, which needs controller: daemon: a controller that a person starts runs in that person's own Oh My Pi",
 				acpRolesKey, role)
 		case runtime.Backends[cfg.BackendFor(role)].AgentProgram == "":
-			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s or %s (it is %s)",
-				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendOmp, cfg.BackendFor(role))
+			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s, %s or %s (it is %s)",
+				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendCodex, runtime.BackendOmp, cfg.BackendFor(role))
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
-			return fmt.Errorf("%s names %s, and %s gives some issues a %s on Codex, which the launcher does not run so far: take one of the two settings out",
+			return fmt.Errorf("%s names %s, and %s gives some issues a %s on the daemon's own bridge to Codex: take one of the two settings out",
 				acpRolesKey, role, codexIssuesKey, role)
-		case cfg.BackendFor(role) == runtime.BackendOmp && cfg.Runtime.Kubernetes == nil:
-			return fmt.Errorf("%s names %s on Oh My Pi, which needs runtime.kubernetes: under %s the launcher runs Claude Code only. Name claude in worker_backends.%s, or take %s out of %s",
-				acpRolesKey, role, cfg.Runtime.Name, role, role, acpRolesKey)
+		case cfg.BackendFor(role) != runtime.BackendClaude && cfg.Runtime.Kubernetes == nil:
+			return fmt.Errorf("%s names %s on %s, which needs runtime.kubernetes: under %s the launcher runs Claude Code only. Name claude in worker_backends.%s, or take %s out of %s",
+				acpRolesKey, role, runtime.Backends[cfg.BackendFor(role)].Name, cfg.Runtime.Name, role, role, acpRolesKey)
 		case role == claim.RoleArchitect && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets == nil:
 			return fmt.Errorf("%s names %s, which needs %s: an architect registers its plan, takes a task and closes its issue at the daemon with the key that this block gives each process",
 				acpRolesKey, role, agentSecretsKey)
@@ -72,6 +72,11 @@ func checkACPRoles(cfg Config) error {
 			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
 				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
+	}
+	takesTasks := func(role claim.Role) bool { return role != claim.RoleController }
+	if k := cfg.Runtime.Kubernetes; slices.ContainsFunc(cfg.ACPRoles, takesTasks) && k != nil && !k.AgentSecrets.RegistersPodSessions() {
+		return fmt.Errorf("%s needs %s.exchange_audience: the daemon must register each pod worker's key before it can read its task",
+			acpRolesKey, agentSecretsKey)
 	}
 	return nil
 }

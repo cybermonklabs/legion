@@ -133,7 +133,6 @@ FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatc
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy to answer /healthz" curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 dispatch_broker_start
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
