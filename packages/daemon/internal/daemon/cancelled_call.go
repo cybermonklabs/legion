@@ -53,9 +53,9 @@ func (t *taskwayRuns) cancelledCall(ctx context.Context, token claim.Token, end 
 func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error {
 	records := record.NewStore()
 	return func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
-		issue, ofIssue := token.IssueKey()
+		issue, _ := token.IssueKey()
 		slot, _ := token.Slot()
-		if !ofIssue || slot == claim.Agent(claim.RoleArchitect) {
+		if slot == claim.Agent(claim.RoleArchitect) {
 			return nil
 		}
 		call := *end.Overdue
