@@ -334,6 +334,22 @@ func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // t.Setenv changes the process environment.
+func TestARecordWithoutCallerEnvironmentDoesNotInheritIt(t *testing.T) {
+	t.Setenv("HOME", "/process-home")
+	t.Setenv("NO_PROXY", "process-proxy.example")
+	rig := newRecordRig(t, curlTimesOut)
+	rig.r.Record(testport.Refused(t))
+
+	env, err := os.ReadFile(rig.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(env), "HOME=/process-home") || strings.Contains(string(env), "NO_PROXY=process-proxy.example") {
+		t.Errorf("curl inherited HOME or NO_PROXY from the process")
+	}
+}
+
 //nolint:paralleltest // it sets environment variables of the whole process (t.Setenv).
 func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 	secrets := []string{
@@ -351,6 +367,7 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	rig := newRecordRig(t, curlTimesOut)
+	rig.r.Environ = os.Environ
 	host := tlstimeouttest.Silent(t)
 	req, err := http.NewRequest(http.MethodGet, "https://"+host+"/v1/secret-path/"+secrets[3]+"?access_token="+secrets[4], nil)
 	if err != nil {

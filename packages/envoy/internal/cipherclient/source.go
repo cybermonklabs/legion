@@ -3,7 +3,6 @@ package cipherclient
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -70,15 +69,17 @@ type MetadataIdentity struct {
 	getenv     func(string) string
 }
 
-func NewMetadataIdentity(audience string) *MetadataIdentity {
-	return &MetadataIdentity{Audience: audience}
+// NewMetadataIdentity reads this machine's identity token for audience from the metadata server
+// whose host getenv gives for googleidentity.MetadataHostVar.
+func NewMetadataIdentity(audience string, getenv func(string) string) *MetadataIdentity {
+	return &MetadataIdentity{Audience: audience, getenv: getenv}
 }
 
 func (m *MetadataIdentity) environment() func(string) string {
 	if m.getenv != nil {
 		return m.getenv
 	}
-	return os.Getenv
+	return func(string) string { return "" }
 }
 
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {

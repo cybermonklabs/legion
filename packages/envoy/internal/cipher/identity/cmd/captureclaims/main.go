@@ -174,7 +174,7 @@ var modes = map[string]mode{
 	"google-compute": {
 		flags: trustFlags,
 		source: func(in input, _ io.Reader, _ io.Writer) (source, error) {
-			return identitySource(in, metadataAcquisition(), cipherclient.NewMetadataIdentity(in.audience)), nil
+			return identitySource(in, metadataAcquisition(), cipherclient.NewMetadataIdentity(in.audience, os.Getenv)), nil
 		},
 		shape: computeShape,
 	},

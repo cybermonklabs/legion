@@ -67,7 +67,7 @@ func newClient(baseURL cipheraddr.Address) *client {
 
 var clientTimeout = leasetime.RenewClientTimeout
 
-var tlsTimeouts = &tlstimeout.Recorder{Client: "agent-secrets", Stderr: os.Stderr, Start: startTLSTimeoutCurl}
+var tlsTimeouts = &tlstimeout.Recorder{Client: "agent-secrets", Stderr: os.Stderr, Start: startTLSTimeoutCurl, Environ: os.Environ}
 
 func startTLSTimeoutCurl(cmd *exec.Cmd) (func(), error) { return func() {}, cmd.Start() }
 
