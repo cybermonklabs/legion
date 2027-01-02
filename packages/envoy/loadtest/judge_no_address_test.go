@@ -18,9 +18,9 @@ func noAddressLine(at time.Time, path, agent string) string {
 func TestARequestWithoutARouteFailsTheRunUnlessItIsSentOnPurpose(t *testing.T) {
 	t.Parallel()
 	in, before := winStart.Add(time.Minute), winStart.Add(-time.Minute)
-	onPurpose := noAddressLine(in, "/api/loadtest-no-address/7", "curl/8.5.0")
+	onPurpose := noAddressLine(in, "/api/{name}/{name}", "loadtest-no-address/1")
 	old := noAddressLine(in, "/api/v1/dropped/PLANTED-7", mixWindowAgent(testMarkerNonce))
-	other := noAddressLine(in, "/api/loadtest-no-addresses", "curl/8.5.0")
+	other := noAddressLine(in, "/api/{name}/{name}", "loadtest-no-addresses/1")
 	for _, c := range []struct {
 		name                        string
 		lines                       []string
@@ -30,8 +30,8 @@ func TestARequestWithoutARouteFailsTheRunUnlessItIsSentOnPurpose(t *testing.T) {
 		{"those sent on purpose", []string{onPurpose, onPurpose}, 2, 0, 0},
 		{"an old address that the load program sends", []string{old}, 0, 1, 1},
 		{"one of each", []string{onPurpose, old}, 1, 1, 1},
-		{"another client's, whose path only looks like the prefix", []string{other}, 0, 1, 0},
-		{"both before the window", []string{noAddressLine(before, "/api/loadtest-no-address/7", "curl/8.5.0"), noAddressLine(before, "/api/v1/dropped/PLANTED-7", "x")}, 0, 0, 0},
+		{"another client's, whose name only begins the same way", []string{other}, 0, 1, 0},
+		{"both before the window", []string{noAddressLine(before, "/api/{name}/{name}", "loadtest-no-address/1"), noAddressLine(before, "/api/v1/dropped/PLANTED-7", "x")}, 0, 0, 0},
 	} {
 		dir := stepWithPodLines(t, map[string][]string{"final-metrics-pod.log": c.lines})
 		readAssembledInput(t, dir)
