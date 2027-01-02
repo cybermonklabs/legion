@@ -110,10 +110,9 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	b, trouble, js := openTroubled(t)
 	ctx := testnats.Context(t)
-	const own, more = "notifications.agent.a", "notifications.agent.b"
-	lists := []ReplayRecord{{List: &ReplayList{Time: stageDay, Session: "a", Kind: ListKind, Topics: []string{own}}}, {List: &ReplayList{Time: at(1), Session: "a", Kind: ListKind, Topics: []string{own, more}}}}
-	w := readWindow(t, replayOf(t, []string{"a"}, lists...), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
-	body, err := json.Marshal(FixtureListEntry{Session: "a", Kind: ListKind, Topics: []string{own, more}, Context: FixtureContext("a"), Change: 1})
+	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind, issueTopic+"DEMO.>"), listAt(time.Minute, "a", ListKind, issueTopic+"OTHER.>"),
+		messageAt(1, 2*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
+	body, err := json.Marshal(FixtureListEntry{Session: "a", Kind: ListKind, Topics: []string{issueTopic + "OTHER.>"}, Context: FixtureContext("a"), Change: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,16 +133,19 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 func TestAPlayDoesNotBeginWithALoginThatMayNotAskTheLeaders(t *testing.T) {
 	t.Parallel()
 	for _, stream := range []string{bus.Stream, native.MailboxStream} {
-		seed, public := testnats.User(t)
-		url := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
-		makeBoth(t, testnats.Connect(t, url))
-		conn, err := testnats.ConnectSeed(t, url, seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := OpenBeside(testnats.Context(t), conn, conn); err == nil || !strings.Contains(err.Error(), stream+", which needs $JS.API.STREAM.MSG.GET") {
-			t.Errorf("a login that may not ask the leader of %s opens the streams with %v, want an error that names the right", stream, err)
-		}
+		t.Run(stream, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			url := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
+			makeBoth(t, testnats.Connect(t, url))
+			conn, err := testnats.ConnectSeed(t, url, seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenBeside(testnats.Context(t), conn, conn); err == nil || !strings.Contains(err.Error(), stream+", which needs $JS.API.STREAM.MSG.GET") {
+				t.Errorf("a login that may not ask the leader of %s opens the streams with %v, want an error that names the right", stream, err)
+			}
+		})
 	}
 }
 
