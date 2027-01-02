@@ -29,7 +29,7 @@ type part struct {
 
 type request struct {
 	Op       string          `json:"op"`
-	Markdown string          `json:"markdown,omitempty"`
+	Markdown string          `json:"markdown"`
 	Doc      json.RawMessage `json:"doc,omitempty"`
 	IDs      []string        `json:"ids,omitempty"`
 	Parts    []part          `json:"parts,omitempty"`
