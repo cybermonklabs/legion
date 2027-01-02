@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -27,13 +26,9 @@ func TestAStepsCoveringModelReadIsKeptUnderItsIssuesTreeWithNoReadAcrossTheProje
 	testpg.ForProject(st.Pool())
 	const issue = "TEST-41"
 	putIssueRow(t, st.Pool(), testpg.Project, issue, issue, "in_progress")
-	token, err := claim.NewToken(testpg.Project, issue, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var logs bytes.Buffer
 	w := &workflowRuntime{pool: st.Pool(), log: slog.New(slog.NewTextHandler(&logs, nil))}
-	w.keepObservedTotals(ctx, record.LaunchKey{Claim: token, Generation: 2}, record.LaunchRead{Totals: shimwire.Totals{Read: 5}, At: time.Now()},
+	w.keepObservedTotals(ctx, record.LaunchKey{Claim: totalsArchitect, Generation: 2}, record.LaunchRead{Totals: shimwire.Totals{Read: 5}, At: time.Now()},
 		testpg.Project, &factTotalsObserver{issue: issue, boundary: time.Now()}, false)
 	if logs.Len() != 0 {
 		t.Fatalf("the step's covering read was not kept: %s", logs.String())
