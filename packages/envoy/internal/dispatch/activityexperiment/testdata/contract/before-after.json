@@ -905,7 +905,7 @@
       "compared_reason": "Dispatch reads no grader count of the experiment",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (i).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
       "verdict": "not_verifiable",
       "reason": "There is no measured minimum for grader counts."
      },
@@ -917,7 +917,7 @@
       "compared_reason": "Dispatch reads no grader count of the experiment",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (i).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
       "verdict": "not_verifiable",
       "reason": "There is no measured minimum for grader counts."
      },
@@ -929,7 +929,7 @@
       "compared_reason": "Dispatch reads no grader count of the experiment",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (i).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
       "verdict": "not_verifiable",
       "reason": "There is no measured minimum for grader counts."
      },
@@ -941,7 +941,7 @@
       "compared_reason": "Dispatch reads no grader count of the experiment",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (i).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (Dispatch reads no grader count of the experiment).",
       "verdict": "not_verifiable",
       "reason": "There is no measured minimum for grader counts."
      },
@@ -1037,7 +1037,7 @@
       "compared_reason": "no record the reader may read gives this wait",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (o).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
       "verdict": "not_verifiable",
       "reason": "no record the reader may read gives this wait"
      },
@@ -1049,7 +1049,7 @@
       "compared_reason": "no record the reader may read gives this wait",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (o).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
       "verdict": "not_verifiable",
       "reason": "no record the reader may read gives this wait"
      },
@@ -1061,7 +1061,7 @@
       "compared_reason": "no record the reader may read gives this wait",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (o).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (no record the reader may read gives this wait).",
       "verdict": "not_verifiable",
       "reason": "no record the reader may read gives this wait"
      },
@@ -1073,7 +1073,7 @@
       "compared_reason": "the session hours give no tool work by class",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (h).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
       "verdict": "not_verifiable",
       "reason": "the session hours give no tool work by class"
      },
@@ -1085,7 +1085,7 @@
       "compared_reason": "the session hours give no tool work by class",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (h).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
       "verdict": "not_verifiable",
       "reason": "the session hours give no tool work by class"
      },
@@ -1097,7 +1097,7 @@
       "compared_reason": "the session hours give no tool work by class",
       "difference": null,
       "spread": null,
-      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (h).",
+      "spread_reason": "The spread is unknown: the period from 2027-01-01T00:00:00Z to 2027-01-01T00:30:00Z has no value (the session hours give no tool work by class).",
       "verdict": "not_verifiable",
       "reason": "the session hours give no tool work by class"
      },
