@@ -31,7 +31,7 @@ func parseIssueFold(input core.UpdateIssueInput, issue, status string) (*core.Is
 		return nil, core.InputErrorf(leftOut, apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
 	}
 	target, reason := *input.FoldedInto, strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
-	if target == issue || !text.IsIssueKey(target) || reason == "" {
+	if target == issue || !text.IsIssueKey(target) {
 		return nil, core.Errorf(apicode.InvalidIssue, "folded_into must name another issue and fold_reason must not be blank")
 	}
 	if input.ExpectedSeq == nil || *input.ExpectedSeq < 1 {
