@@ -1615,6 +1615,7 @@ const UNKEYED_REQUESTS = {
   DELETE: { method: "DELETE", writes: true },
   deliveryRankAcross: { method: "POST", writes: false },
   deliveryRank: { method: "POST", writes: false },
+  runReport: { method: "POST", writes: true },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
@@ -3474,7 +3475,7 @@ export class DispatchClient {
     | { state: "unverified" }
     | undefined
   > {
-    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const answer = await this.#json("GET", ["api", "internal", "issues", issue, "workflow"]);
     const records = legacyWorkflowMerges.parse(answer);
     if (records.issue !== issue) return { state: "unverified" };
     const [pull, ...duplicates] =
@@ -3507,7 +3508,15 @@ export class DispatchClient {
   }
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
-    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    const path = [
+      "api",
+      "internal",
+      "agents",
+      sessionID,
+      "unsubscribe-requests",
+      eventID,
+      "report",
+    ];
     await this.#write("PUT", path, UNREAD_ANSWER, {
       actor: { kind: "session", id: sessionID },
     });
@@ -3528,8 +3537,10 @@ export class DispatchClient {
       | (WorkflowWaitAcknowledgement & { disposition: "received" }),
     signal?: AbortSignal
   ): Promise<WorkflowWait> {
-    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
-    if ("disposition" in input) path.push("acknowledgement");
+    const path =
+      "disposition" in input
+        ? ["api", "v2", "issues", issue, "workflow", "waits", id, "acknowledgement"]
+        : ["api", "internal", "issues", issue, "waits", id];
     const wait = await this.#write<WorkflowWait>("PUT", path, WRITE_ROWS.writePersonWait, input, {
       signal,
     });
@@ -3559,62 +3570,28 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     requestKey: string
   ): Promise<WorkflowRunReportReceipt> {
-    return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
-  }
-
-  async readWorkflowRunReportReceipt(
-    issue: string,
-    run: string,
-    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & { readonly receiptId: string },
-    signal?: AbortSignal
-  ): Promise<WorkflowRunReportReceipt> {
-    const { receiptId, ...report } = input;
-    return this.#workflowRunReport(issue, run, report, { receiptId }, signal);
-  }
-
-  async #workflowRunReport(
-    issue: string,
-    run: string,
-    input: Pick<WorkflowRunReportInput, "launch" | "binding_id">,
-    request: { readonly requestKey: string } | { readonly receiptId: string },
-    signal: AbortSignal | undefined
-  ): Promise<WorkflowRunReportReceipt> {
     const runId = run.toLowerCase();
-    const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
-    const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
-    const retryWords =
-      receiptId === undefined
-        ? "Send the same handoff_complete call again to get its receipt."
-        : "Read the same report receipt again.";
+    const path = ["api", "internal", "issues", issue, "runs", runId, "reports"];
+    const retryWords = "Send the same handoff_complete call again to get its receipt.";
     const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
     let answer: unknown;
     try {
-      answer =
-        "requestKey" in request
-          ? await this.#json(
-              "PUT",
-              path,
-              input,
-              undefined,
-              signal,
-              {},
-              {
-                [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
-              }
-            )
-          : await this.#json(
-              "GET",
-              [...path, request.receiptId.toLowerCase()],
-              undefined,
-              undefined,
-              signal
-            );
+      answer = await this.#json(
+        "runReport",
+        path,
+        input,
+        undefined,
+        signal,
+        {},
+        { [IDEMPOTENCY_KEY_HEADER]: requestKey }
+      );
     } catch (error) {
-      if (receiptId === undefined && answeredByOlderBuild(error)) {
+      if (answeredByOlderBuild(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
       }
+      if (error instanceof DispatchWriteLandedError) throw error;
       if (
         error instanceof DispatchServiceError &&
         error.fromDispatch &&
@@ -3633,9 +3610,7 @@ export class DispatchClient {
       parsed.data.issue !== issue ||
       parsed.data.run !== runId ||
       parsed.data.launch !== input.launch ||
-      (receiptId === undefined
-        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
-        : parsed.data.id !== receiptId)
+      (parsed.data.status !== "accepted" && parsed.data.status !== "historical")
     ) {
       throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
     }

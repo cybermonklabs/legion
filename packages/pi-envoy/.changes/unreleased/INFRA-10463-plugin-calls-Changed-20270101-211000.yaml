@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The plugin tells Dispatch that it ended a subscription with `PUT /api/internal/agents/{session_id}/unsubscribe-requests/{event_id}/report`.
+  It needs a Dispatch that serves this address: an older one refuses the call, and the request stays open there.
+time: 2027-01-01T21:10:00Z
+custom:
+  Issue: INFRA-10463

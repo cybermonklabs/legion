@@ -2457,7 +2457,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or no command for a write under /api/internal, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2474,7 +2474,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call];
+    const command = target.startsWith("/api/internal/") ? [] : COMMAND_OF[call];
     if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };

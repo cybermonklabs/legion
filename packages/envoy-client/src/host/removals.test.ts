@@ -886,6 +886,12 @@ describe("the report", () => {
     ["an older Dispatch", refusal(404, "NOT_FOUND"), "committed", 1],
     ["a request that is not known", refusal(404, "UNSUBSCRIBE_REQUEST_NOT_FOUND"), "reported", 0],
     ["another session's credential", refusal(403, "SESSION_SCOPE"), "committed", 0],
+    [
+      "another session's credential, in the code of every new address",
+      refusal(403, "ACTOR_SESSION_MISMATCH"),
+      "committed",
+      0,
+    ],
   ] as const)("after %s", async (_, error, state, waits) => {
     const f = removalHost();
     f.answers.report = async () => {

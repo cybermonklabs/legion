@@ -261,8 +261,8 @@ test("a reused session reports local and outside runs to their original issues w
   expect(results).toEqual(receipts.map((value) => ({ status: "fulfilled", value })));
   expect(dispatchCalls).toEqual([
     {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${firstRun}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/LEGION-208/runs/${firstRun}/reports`,
       authorization: "Bearer session-token",
       body: {
         launch: 2,
@@ -274,8 +274,8 @@ test("a reused session reports local and outside runs to their original issues w
       },
     },
     {
-      method: "PUT",
-      path: `/api/v2/issues/CORE-311/runs/${secondRun}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/CORE-311/runs/${secondRun}/reports`,
       authorization: "Bearer session-token",
       body: {
         launch: 5,
@@ -348,8 +348,8 @@ test("a bound producer submits the pull request it opened as a report fact", asy
   ).resolves.toEqual(receipt);
   expect(requests).toEqual([
     {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/LEGION-208/runs/${run}/reports`,
       credential: "Bearer session-token",
       submission: {
         launch: 4,
@@ -505,8 +505,8 @@ test("startup replays the original marked report with the same plural PUT key an
   ).rejects.toThrow("Dispatch did not confirm the task report.");
   expect(fixture.requests).toEqual([
     {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${queuedRun}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/LEGION-208/runs/${queuedRun}/reports`,
       key: expect.any(String),
       body: fixture.row.submission,
     },
@@ -607,7 +607,7 @@ test("replay keeps each offline launch until Dispatch answers for that session a
 
   await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
   const first = {
-    path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+    path: `/api/internal/issues/LEGION-208/runs/${run}/reports`,
     body: {
       launch: 1,
       binding_id: bindings[0],
@@ -1270,9 +1270,9 @@ test("a bound retro retries the same rating after Dispatch loses the reply", asy
   };
   const sent: string[] = [];
   const fetchReport = (async (url, init) => {
-    expect(init?.method).toBe("PUT");
+    expect(init?.method).toBe("POST");
     expect(new URL(url.toString()).pathname).toBe(
-      `/api/v2/issues/${ops.claim.issue}/runs/${run}/reports`
+      `/api/internal/issues/${ops.claim.issue}/runs/${run}/reports`
     );
     sent.push(String(init?.body));
     if (sent.length === 1) throw new Error("lost response");
@@ -1349,9 +1349,9 @@ async function assertProtectedMergerReplay(length: number) {
   const sent: string[] = [];
   const applied: string[] = [];
   const fetchReport = (async (url, init) => {
-    expect(init?.method).toBe("PUT");
+    expect(init?.method).toBe("POST");
     expect(new URL(url.toString()).pathname).toBe(
-      `/api/v2/issues/${ops.claim.issue}/runs/${run}/reports`
+      `/api/internal/issues/${ops.claim.issue}/runs/${run}/reports`
     );
     sent.push(String(init?.body));
     if (applied.length === 0) {
@@ -1926,9 +1926,9 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   );
   expect(reads).toEqual(
     Array.of(
-      `/api/v2/issues/${implementer.issue}/workflow`,
-      `/api/v2/issues/${implementer.issue}/workflow`,
-      `/api/v2/issues/${implementer.issue}/workflow`
+      `/api/internal/issues/${implementer.issue}/workflow`,
+      `/api/internal/issues/${implementer.issue}/workflow`,
+      `/api/internal/issues/${implementer.issue}/workflow`
     )
   );
   expect(routes).not.toContain("/legion/v1/state");
@@ -1961,9 +1961,9 @@ test("handoff_complete posts the merged head from task_report.pull_request after
     status: "accepted",
   };
   const fetchReport = (async (url, init) => {
-    expect(init?.method).toBe("PUT");
+    expect(init?.method).toBe("POST");
     expect(new URL(url.toString()).pathname).toBe(
-      `/api/v2/issues/${implementer.issue}/runs/${run}/reports`
+      `/api/internal/issues/${implementer.issue}/runs/${run}/reports`
     );
     sent.push(JSON.parse(String(init?.body)));
     return Response.json(receipt);
@@ -3949,10 +3949,10 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const wake_at = new Date().toISOString();
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
-  const puts: unknown[] = [];
+  const sent: unknown[] = [];
   const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
-    puts.push([init?.method, path, JSON.parse(String(init?.body))]);
+    sent.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
       id: wait_id,
       ask_id,
@@ -3971,10 +3971,17 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();
   await executePhaseOp(session, input);
   await executePhaseOp(session, { op: "acknowledge_wait", wait_id, answer_event_id: 17 });
-  const path = `/api/v2/issues/${implementer.issue}/workflow/waits/${wait_id}`;
-  expect(puts).toEqual([
-    ["PUT", path, { ask_id, ask_revision: 8, deadline: wake_at }],
-    ["PUT", `${path}/acknowledgement`, { answer_event_id: 17, disposition: "received" }],
+  expect(sent).toEqual([
+    [
+      "PUT",
+      `/api/internal/issues/${implementer.issue}/waits/${wait_id}`,
+      { ask_id, ask_revision: 8, deadline: wake_at },
+    ],
+    [
+      "PUT",
+      `/api/v2/issues/${implementer.issue}/workflow/waits/${wait_id}/acknowledgement`,
+      { answer_event_id: 17, disposition: "received" },
+    ],
   ]);
   expect(routes).toEqual([]);
 });

@@ -57,7 +57,7 @@ test.each([
   expect(sent).toEqual([
     {
       method: "PUT",
-      url: "http://dispatch.test/api/v2/agents/ses_asked/unsubscribe-requests/dispatch-7/report",
+      url: "http://dispatch.test/api/internal/agents/ses_asked/unsubscribe-requests/dispatch-7/report",
       body: { actor: { kind: "session", id: SESSION } },
     },
   ]);

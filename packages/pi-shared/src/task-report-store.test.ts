@@ -74,6 +74,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     DISPATCH_STATE_DIR: stateDirectory(),
   };
   const sent: Array<{ key: string | null; body: string }> = [];
+  const calls: string[] = [];
   const waits: number[] = [];
   const told: string[] = [];
   const warned: string[] = [];
@@ -83,16 +84,19 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
   let holding = Promise.withResolvers<void>();
   const receipt = receiptFor(session);
   const dispatch = async () =>
-    new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async (
-      _input,
-      init
-    ) => {
-      sent.push({
-        key: new Headers(init?.headers).get("Idempotency-Key"),
-        body: String(init?.body),
-      });
-      return answer();
-    }) as typeof fetch);
+    new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      (async (input, init) => {
+        calls.push(`${init?.method} ${new URL(String(input)).pathname}`);
+        sent.push({
+          key: new Headers(init?.headers).get("Idempotency-Key"),
+          body: String(init?.body),
+        });
+        return answer();
+      }) as typeof fetch,
+      { retryNoRoute: false }
+    );
   const sleep = async (ms: number) => {
     waits.push(ms);
     clock += ms;
@@ -133,6 +137,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
   return {
     ops,
     sent,
+    calls,
     waits,
     told,
     warned,
@@ -224,6 +229,141 @@ test("a report Dispatch cannot confirm answers its call within a minute, and one
   expect(session.told).toEqual([]);
   expect(await session.report()).toEqual(session.receipt);
 });
+
+const REPORTS = `/api/internal/issues/LEGION-208/runs/${run}/reports`;
+const heldKey = (code: string) => () =>
+  Response.json({ code, error: "the first request under this key decides" }, { status: 409 });
+
+test("a report whose first send still runs is sent again under its key", async () => {
+  const session = reporting("ses_key_in_flight");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_IN_FLIGHT")() : Response.json(session.receipt)
+  );
+
+  expect(await session.report()).toEqual(session.receipt);
+
+  expect(session.calls).toEqual([`POST ${REPORTS}`, `POST ${REPORTS}`]);
+  expect(session.sent[1]).toEqual(session.sent[0]);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("refused_reports")).toBe(0);
+});
+
+test("a report that Dispatch took without an answer gets its receipt under a new key", async () => {
+  const session = reporting("ses_key_committed");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  expect(await session.report()).toEqual(session.receipt);
+
+  expect(session.calls).toEqual([`POST ${REPORTS}`, `POST ${REPORTS}`]);
+  expect(session.sent[1]?.body).toEqual(session.sent[0]?.body);
+  expect(session.sent[1]?.key).not.toEqual(session.sent[0]?.key);
+  expect(session.rows("settled_reports")).toBe(1);
+});
+
+test("a replay of a report that Dispatch took without an answer settles it and tells the agent nothing", async () => {
+  const session = reporting("ses_key_committed_replay");
+  session.answers(otherUnavailable);
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  session.answers(() =>
+    session.sent.length === 2 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+  await until("the receipt to be kept", () => session.rows("settled_reports") === 1);
+
+  expect(session.sent[1]?.key).toEqual(session.sent[0]?.key);
+  expect(session.sent[2]?.key).not.toEqual(session.sent[0]?.key);
+  expect(session.rows("pending_reports")).toBe(0);
+  expect(session.told).toEqual([]);
+});
+
+test("a report that Dispatch took is never told as refused, also when its receipt comes after a restart", async () => {
+  const session = reporting("ses_key_committed_restart");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_COMMITTED")() : otherUnavailable()
+  );
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  session.answers(() =>
+    session.sent.length === 3 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.sent[2]).toEqual(session.sent[0]);
+  expect(new Set(session.sent.map(({ key }) => key)).size).toBe(3);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told).toEqual([]);
+});
+
+test("a refused report that Dispatch took later without an answer is told to stand", async () => {
+  const session = reporting("ses_refused_then_committed");
+  session.answers(notRecorded);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  session.answers(() =>
+    session.sent.length === 2 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told).toEqual([expect.stringContaining("but now it stands")]);
+});
+
+test("a refused report that the agent sent again gets the receipt whose answer was lost", async () => {
+  const session = reporting("ses_resend_committed");
+  session.answers(otherUnavailable);
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  session.answers(notRecorded);
+  await session.replay();
+  await until("the refusal to be kept", () => session.rows("refused_reports") === 1);
+  session.answers(() => {
+    throw new Error("the answer was lost");
+  });
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const sent = session.sent.length;
+  session.answers(() =>
+    session.sent.length === sent + 1 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.sent).toHaveLength(sent + 2);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told.at(-1)).toContain("but now it stands");
+});
+
+for (const [name, notServed] of [
+  [
+    "a Dispatch that does not know the route yet",
+    () =>
+      Response.json({ code: "NOT_FOUND", error: `no route for POST ${REPORTS}` }, { status: 404 }),
+  ],
+  [
+    "a Dispatch whose route has ended",
+    () => Response.json({ code: "API_ROUTE_ENDED", error: "this route ended" }, { status: 410 }),
+  ],
+] as const) {
+  test(`a report to ${name} is kept and sent again`, async () => {
+    const session = reporting(`ses_not_served_${notServed().status}`);
+    session.answers(notServed);
+
+    await expect(session.report()).rejects.toThrow();
+    expect(session.rows("pending_reports")).toBe(1);
+
+    const replay = session.replay();
+    await session.holding();
+    expect(session.told).toEqual([]);
+    session.answers(() => Response.json(session.receipt));
+    session.wake();
+    await until("the receipt to be kept", () => session.rows("settled_reports") === 1);
+    await replay;
+
+    expect(session.rows("pending_reports")).toBe(0);
+    expect(new Set(session.sent.map((request) => JSON.stringify(request))).size).toBe(1);
+  });
+}
 
 test("an agent call publishes a notice for a pull request inherited from its launch", async () => {
   const notices: Parameters<TaskReportWaitPublisher>[0][] = [];

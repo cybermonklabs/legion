@@ -179,19 +179,17 @@ describe("DispatchClient", () => {
     const answer = await report();
     expect(requests).toHaveLength(6);
     const sent = requests.at(-1);
-    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
-    expect(sent?.init.method).toBe("PUT");
+    expect(sent?.url).toBe(`http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("POST");
     expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
     expect(sent && requestBody(sent)).toEqual(input);
     expect(answer).toEqual(receipt);
   });
 
-  test("only an authenticated exact report read can show a later disposition", async () => {
+  test("a report of an ended launch gets its receipt as history, and its run is sent in lower case", async () => {
     const run = "00000000-0000-4000-8000-000000000abc";
-    const id = "00000000-0000-4000-8000-000000000def";
-    const binding_id = "00000000-0000-4000-8000-000000000002";
     const history = {
-      id,
+      id: "00000000-0000-4000-8000-000000000def",
       issue: "DSP-1",
       run,
       launch: 2,
@@ -200,17 +198,7 @@ describe("DispatchClient", () => {
       body: "",
       status: "historical" as const,
     };
-    const returned = {
-      ...history,
-      status: "returned" as const,
-      reason: "Check the new head.",
-    };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(history),
-      jsonResponse(returned),
-      jsonResponse(history),
-      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(history)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -220,46 +208,27 @@ describe("DispatchClient", () => {
       client.reportWorkflowRun(
         "DSP-1",
         run.toUpperCase(),
-        { launch: 2, binding_id, summary: history.summary },
+        {
+          launch: 2,
+          binding_id: "00000000-0000-4000-8000-000000000002",
+          summary: history.summary,
+        },
         undefined,
         "bound-report-attempt"
       )
     ).resolves.toEqual(history);
-    const read = () =>
-      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
-        launch: 2,
-        binding_id,
-        receiptId: id.toUpperCase(),
-      });
-    await expect(read()).resolves.toEqual(returned);
-    await expect(read()).resolves.toEqual(history);
-    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
-    expect(
-      requests.slice(1).map(({ url, init }) => ({
-        url,
-        method: init.method,
-        authorization: new Headers(init.headers).get("Authorization"),
-        key: new Headers(init.headers).get("Idempotency-Key"),
-        body: init.body,
-      }))
-    ).toEqual(
-      Array.from({ length: 3 }, () => ({
-        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
-        method: "GET",
-        authorization: "Bearer secret",
-        key: null,
-        body: undefined,
-      }))
-    );
+    expect(requests.map(({ url }) => url)).toEqual([
+      `http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports`,
+    ]);
   });
 
   test.each(["NO_ROUTE", "NOT_FOUND"])(
     "a report refuses a %s plural route without falling back",
     async (code) => {
       const run = "00000000-0000-4000-8000-000000000001";
-      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const path = `/api/internal/issues/DSP-1/runs/${run}/reports`;
       const { fetchImpl, requests } = fakeFetch([
-        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+        jsonResponse({ code, error: `no route for POST ${path}` }, 404),
       ]);
       const client = new DispatchClient(
         "http://dispatch.test",
@@ -279,7 +248,7 @@ describe("DispatchClient", () => {
         )
       ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
       expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
-        ["PUT", path],
+        ["POST", path],
       ]);
     }
   );
@@ -2628,7 +2597,7 @@ describe("DispatchClient waits out Retry-After", () => {
     ).resolves.toEqual(receipt);
 
     expect(state.waits).toHaveLength(1);
-    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(requests.map((request) => request.init.method)).toEqual(["POST", "POST"]);
     expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
     expect(requests.map(requestBody)).toEqual([input, input]);
   });

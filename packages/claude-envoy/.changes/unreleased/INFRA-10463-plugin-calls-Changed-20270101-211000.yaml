@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The plugin tells Dispatch that it ended a subscription with `PUT /api/internal/agents/{session_id}/unsubscribe-requests/{event_id}/report`.
+  The `legion` tool sends a task's report with `POST /api/internal/issues/{key}/runs/{run}/reports`, and reads a merged pull request at `GET /api/internal/issues/{key}/workflow`.
+  Both need a Dispatch that serves these addresses: an older one leaves the report saved and the request to unsubscribe open, and both are sent again.
+time: 2027-01-01T21:10:00Z
+custom:
+  Issue: INFRA-10463

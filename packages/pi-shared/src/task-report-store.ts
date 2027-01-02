@@ -12,6 +12,7 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import {
   type DispatchClient,
   DispatchServiceError,
+  DispatchWriteLandedError,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -102,6 +103,13 @@ function reportConflict(
         : `${held} The report that Dispatch holds has verdict ${taken}, and that verdict stands. ${takeBack(issue)}`;
   return { ok: false, conflict: true, error };
 }
+
+const REFUSED_REPORT_CODES: ReadonlySet<string> = new Set([
+  "RUN_REPORT_INPUT",
+  "DECISION_BLOCK_IN_BODY",
+  "CAP_EXCEEDED",
+  "INVALID_INPUT",
+]);
 
 interface Unconfirmed {
   readonly commit: string | undefined;
@@ -492,7 +500,12 @@ export class TaskReportStore {
         }
         sentKey = this.#startSend(report, savedKey, caller === "replay", tries++ > 0);
         if (sentKey === undefined) return REPORT_REPLACED;
-        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, sentKey);
+        const send = (key: string) =>
+          dispatch.reportWorkflowRun(issue, run, submission, signal, key);
+        receipt = await send(sentKey).catch((error: unknown) => {
+          if (error instanceof DispatchWriteLandedError) return send(randomUUID());
+          throw error;
+        });
       } catch (error) {
         const answer =
           error instanceof DispatchServiceError && error.fromDispatch ? error : undefined;
@@ -534,6 +547,7 @@ export class TaskReportStore {
           answer !== undefined &&
           answer.status < 500 &&
           !keyInFlight &&
+          answer.code !== "API_ROUTE_ENDED" &&
           (agentWaits || (answer.status !== 401 && answer.status !== 429))
             ? answer
             : undefined;
@@ -566,9 +580,7 @@ export class TaskReportStore {
           } else if (
             settled === 0 &&
             refusal.status === 400 &&
-            (refusal.code === "RUN_REPORT_INPUT" ||
-              refusal.code === "DECISION_BLOCK_IN_BODY" ||
-              refusal.code === "CAP_EXCEEDED")
+            REFUSED_REPORT_CODES.has(refusal.code)
           ) {
             this.#settle(report, refused);
           }

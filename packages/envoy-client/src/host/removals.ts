@@ -775,6 +775,11 @@ export function unfollowRefusal(error: unknown): UnfollowAnswer {
 const refusalCode = (error: unknown): string | undefined =>
   error instanceof DispatchServiceError ? error.code : undefined;
 
+const isOtherSession = (error: unknown): boolean => {
+  const code = refusalCode(error);
+  return code === "SESSION_SCOPE" || code === "ACTOR_SESSION_MISMATCH";
+};
+
 export function createRemovals(
   host: RemovalHost,
   saved: ReadonlyMap<string, Removal> = new Map()
@@ -854,7 +859,7 @@ export function createRemovals(
     } catch (error) {
       host.signal.throwIfAborted();
       if (refusalCode(error) === "UNSUBSCRIBE_REQUEST_NOT_FOUND") return "settled";
-      if (refusalCode(error) !== "SESSION_SCOPE") return "kept";
+      if (!isOtherSession(error)) return "kept";
       host.log(`Dispatch refused the report of request ${eventId}: ${messageFor(error)}`);
       return "later";
     }
@@ -958,7 +963,7 @@ export function createRemovals(
       }
     } catch (error) {
       host.signal.throwIfAborted();
-      if (refusalCode(error) === "SESSION_SCOPE") {
+      if (isOtherSession(error)) {
         host.log(`Dispatch refused to list the unsubscribe requests: ${messageFor(error)}`);
         return "later";
       }
