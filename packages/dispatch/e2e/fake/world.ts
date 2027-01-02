@@ -62,7 +62,7 @@ export function conversationSession(conversation: Pick<AgentConversation, "messa
   return (conversation.message.target ?? "").replace(/^session:/u, "");
 }
 
-type SessionAskCount = NonNullable<Result<"/api/v1/me/asks/by-session", "get">["sessions"]>[number];
+type SessionAskCount = NonNullable<Result<"/api/v2/me/asks/by-session", "get">["sessions"]>[number];
 type CredentialRequest = NonNullable<
   NonNullable<Result<"/api/v1/credential-requests", "get">>["pending"]
 >[number];
