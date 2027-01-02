@@ -60,6 +60,11 @@ export const lazyPieces = {
   "plan-chart":
     "the Plan view of the new issue page, its Chart and its Tasks (features/plan/PlanPanel.tsx), " +
     "which the Plan tab loads the first time it opens (features/issue/IssuePage.tsx)",
+  "table-controls":
+    "the controls of a document table: Sort, Search and filter, and pages " +
+    "(features/doc/MarkdownTableFrame.tsx), which the document editor loads when a reader first " +
+    "sorts, searches or pages a table, or opens a table of more than 50 rows " +
+    "(features/doc/editor-table-frames.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;
