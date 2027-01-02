@@ -570,6 +570,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
   The agent hears nothing of that.
   A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+  It saves that only while the records still give the same answer, and works it out again otherwise, since another process can follow the topic again in between.
 
 - Two cases stay in which such a topic comes back, and the agent can leave it again.
   A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.
