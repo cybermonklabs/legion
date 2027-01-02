@@ -446,6 +446,7 @@ def plan_sql(args):
 def request(method, url, person, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("X-Dispatch-Test-Call", "1")
     req.add_header("X-Dispatch-User", person)
     if data is not None:
         req.add_header("Content-Type", "application/json")
@@ -555,6 +556,7 @@ def read_stream(args, run, started):
     if args.delay_first_text:
         time.sleep(args.delay_first_text / 1000)
     req = urllib.request.Request(args.base + "/api/v2/going-requests/%s/stream" % run)
+    req.add_header("X-Dispatch-Test-Call", "1")
     req.add_header("X-Dispatch-User", args.person)
     req.add_header("Accept", "text/event-stream")
     seen = {"first_text_ms": None, "end_ms": None, "texts": [], "cited": [], "terminal": None, "code": None}

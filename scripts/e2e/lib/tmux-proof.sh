@@ -376,7 +376,7 @@ runs_of() {
 
 plan_workflow() {
   local answer status
-  answer=$(curl -sS --max-time 20 -w '\n%{http_code}' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/issues/$1/workflow") || return 1
+  answer=$(curl -sS -H 'X-Dispatch-Test-Call: 1' --max-time 20 -w '\n%{http_code}' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/issues/$1/workflow") || return 1
   status=${answer##*$'\n'} answer=${answer%$'\n'*}
   if [ "$status" = 200 ]; then
     printf '%s\n' "$answer"

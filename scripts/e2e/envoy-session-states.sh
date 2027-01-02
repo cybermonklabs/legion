@@ -662,7 +662,7 @@ dispatch_project=ESS$(od -An -N2 -tu2 /dev/urandom | tr -d ' \n')
 dispatch_api() {
   local method=$1 path=$2 body=${3:-}
   answer=$evidence/answers/$check.dispatch.$RANDOM.json
-  local -a args=(-sS --max-time 20 -o "$answer" -w '%{http_code}' -X "$method" -H @-)
+  local -a args=(-sS --max-time 20 -o "$answer" -w '%{http_code}' -X "$method" -H 'X-Dispatch-Test-Call: 1' -H @-)
   [ -z "$body" ] || args+=(-H 'content-type: application/json' --data "$body")
   api_status=$(printf 'Authorization: Bearer %s' "$(cat "$work/dispatch-token")" |
     curl "${args[@]}" "$dispatch_url$path" 2>>"$evidence/logs/curl.log") || api_status=000
@@ -673,7 +673,7 @@ dispatch_person_login=ess-person
 dispatch_person() {
   local method=$1 path=$2 body=${3:-} login=$dispatch_person_login
   answer=$evidence/answers/$check.person.$RANDOM.json
-  local -a args=(-sS --max-time 20 -o "$answer" -w '%{http_code}' -X "$method" -H "X-Dispatch-User: $login")
+  local -a args=(-sS --max-time 20 -o "$answer" -w '%{http_code}' -X "$method" -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: $login")
   [ -z "$body" ] || args+=(-H 'content-type: application/json' --data "$body")
   api_status=$(curl "${args[@]}" "$dispatch_url$path" 2>>"$evidence/logs/curl.log") || api_status=000
   [ "$api_status" = 200 ] || [ "$api_status" = 201 ]

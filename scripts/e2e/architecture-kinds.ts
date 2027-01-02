@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { edgesOf, noKind } from "./lib/architecture-notes.ts";
 
 const [dispatchUrl, githubUrl] = process.argv.slice(2);
@@ -169,7 +170,7 @@ async function signIn(login: string): Promise<string> {
 const personCookie = await signIn(person).catch((error: unknown) => setupFailed("sign-in", error));
 
 async function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
-  const headers: Record<string, string> = { Cookie: personCookie, Origin: origin };
+  const headers: Record<string, string> = { Cookie: personCookie, Origin: origin, ...testCall };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(new URL(path, dispatchUrl), {
     body: body === undefined ? undefined : JSON.stringify(body),

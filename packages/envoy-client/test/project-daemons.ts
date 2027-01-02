@@ -3,6 +3,7 @@ import path from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { testCall } from "@legion/test-fixtures/test-call";
 
 export interface ProjectDaemons {
   readonly env: Readonly<Record<string, string>>;
@@ -66,6 +67,7 @@ export async function projectDaemons(work: string): Promise<ProjectDaemons> {
           "Content-Type": "application/json",
           Authorization: `DPoP ${token}`,
           DPoP: await key.proof({ method, url, accessToken: token }),
+          ...testCall,
         },
         body: JSON.stringify(body),
       });

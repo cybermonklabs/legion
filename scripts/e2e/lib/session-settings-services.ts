@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { connect } from "@nats-io/transport-node";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import type { Envelope } from "../../../packages/contracts/src/envelope";
@@ -45,7 +46,11 @@ export class Services {
   }
 
   async #json(url: string, init: RequestInit): Promise<{ status: number; body: unknown }> {
-    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    const response = await fetch(url, {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init.headers)), ...testCall },
+      signal: AbortSignal.timeout(30_000),
+    });
     const raw = await response.text();
     let body: unknown = raw;
     try {

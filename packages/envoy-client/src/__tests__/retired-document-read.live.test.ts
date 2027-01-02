@@ -6,6 +6,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_VALUE,
 } from "@legion/contracts";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { testCall } from "@legion/test-fixtures/test-call";
 import {
   type CreatedIssue,
   dispatchCliLive,
@@ -111,7 +112,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function headersOf(route: string): Promise<Headers> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
       const response = await fetch(`${stack.url}${route}`, {
-        headers: { "X-Dispatch-User": PERSON },
+        headers: { "X-Dispatch-User": PERSON, ...testCall },
       });
       const body = await response.text();
       if (!response.ok) throw new Error(`GET ${route}: ${response.status} ${body}`);

@@ -1272,12 +1272,12 @@ start_dispatch
 
 readonly dispatch_person=live-delivery
 dispatch_user() {
-  curl -sS --max-time 20 -X "$1" -H 'Content-Type: application/json' -H "X-Dispatch-User: ${dispatch_person}" \
+  curl -sS --max-time 20 -X "$1" -H 'X-Dispatch-Test-Call: 1' -H 'Content-Type: application/json' -H "X-Dispatch-User: ${dispatch_person}" \
     ${3:+-d "$3"} -w '\n%{http_code}' "${dispatch_url}$2"
 }
 dispatch_agent() {
   printf 'Authorization: Bearer %s' "$agent_token" |
-    curl -sS --max-time 20 -X "$1" -H 'Content-Type: application/json' -H @- \
+    curl -sS --max-time 20 -X "$1" -H 'X-Dispatch-Test-Call: 1' -H 'Content-Type: application/json' -H @- \
       -d "$(jq -c '. + {actor: {kind: "session", id: "live-delivery-driver"}}' <<<"$3")" -w '\n%{http_code}' "${dispatch_url}$2"
 }
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
@@ -1289,7 +1289,7 @@ settled_mention() {
     ((SECONDS < deadline)); do
     sleep 1
     next=$(printf 'Authorization: Bearer %s' "$agent_token" |
-      curl -sS --max-time 20 -H @- -w '\n%{http_code}' "${dispatch_url}/api/v1/comments/${id}" 2>&1 || true)
+      curl -sS --max-time 20 -H 'X-Dispatch-Test-Call: 1' -H @- -w '\n%{http_code}' "${dispatch_url}/api/v1/comments/${id}" 2>&1 || true)
     answer_ok "$next" || break
     read=$next
   done

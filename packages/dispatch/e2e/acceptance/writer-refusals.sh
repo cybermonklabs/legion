@@ -206,7 +206,7 @@ request() {
   if [[ $# -ge 4 ]]; then
     data=(-H 'Content-Type: application/json' --data-binary "$4")
   fi
-  status="$(curl -sS -X "$method" -o "$work/body" -D "$work/headers" -w '%{http_code}' "${auth[@]}" \
+  status="$(curl -sS -X "$method" -o "$work/body" -D "$work/headers" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' "${auth[@]}" \
     "${data[@]}" "${base}${path}" 2>"$work/curl")" || status="curl_error"
 }
 

@@ -76,7 +76,7 @@ repair_sql_capture() {
 
 repair_http() {
   local method=$1 path=$2 payload=$3 answer=$4 dir="$4.evidence" code status=0
-  local command=(curl -sS --fail-with-body --max-time 600 -X "$method" -H "X-Dispatch-User: $person")
+  local command=(curl -sS --fail-with-body --max-time 600 -X "$method" -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: $person")
   mkdir -p "$dir"
   if [[ -n "$payload" ]]; then
     command+=(-H 'Content-Type: application/json' --data-binary "@$payload")
@@ -430,7 +430,7 @@ upload_code() {
     return
   fi
   code="$(curl -sS -o "$answer" -w '%{http_code}' --max-time 600 -X POST \
-    -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
+    -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
     --data-binary "@$payload" "$url/api/v1/issues/$key/artifacts")" || code=000
   printf '%s' "$code"
 }
@@ -452,7 +452,7 @@ document_token() {
     jq -r '.token' "$evidence/body"
     return
   fi
-  token="$(curl -fsS --max-time 60 -H "X-Dispatch-User: $person" \
+  token="$(curl -fsS --max-time 60 -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: $person" \
     "$url/api/v1/issues/$issue/artifacts/$document_slug/text" | jq -r '.token // empty')"
   [[ -n "$token" ]] || fail "GET /api/v1/issues/$issue/artifacts/$document_slug/text answered no token"
   printf '%s' "$token"
@@ -701,7 +701,7 @@ day_version() {
   local sequence=$1 base="$day_dir/$1" key slug name where code paragraph
   IFS=$'\t' read -r _ key slug name <<<"$2"
   where="$key/$slug"
-  code="$(curl -sS -o "$base.text" -w '%{http_code}' --max-time 60 -H "X-Dispatch-User: $person" \
+  code="$(curl -sS -o "$base.text" -w '%{http_code}' --max-time 60 -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: $person" \
     "$url/api/v1/issues/$key/artifacts/$slug/text" 2>"$base.err")" || code=000
   if [[ "$code" != 2?? ]]; then
     day_failed "$base" "$where" "GET /api/v1/issues/$key/artifacts/$slug/text failed" "$code" "$base.text"

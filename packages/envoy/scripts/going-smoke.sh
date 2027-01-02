@@ -371,7 +371,7 @@ printf 'going-smoke: the server serves %s\n' "$base"
 
 readonly person="going-smoke@example.test"
 api() {
-  curl -fsS -H "X-Dispatch-User: ${person}" -H 'Content-Type: application/json' "$@"
+  curl -fsS -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: ${person}" -H 'Content-Type: application/json' "$@"
 }
 
 capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
@@ -418,7 +418,7 @@ run="$(api -X POST "${base}/api/v2/going-requests" \
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
-if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
+if ! curl -fsS -N -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
   "${base}/api/v2/going-requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"
 fi

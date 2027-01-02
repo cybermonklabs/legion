@@ -79,7 +79,7 @@ request() {
   mapfile -t auth <"$1"
   shift
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
+  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' "${auth[@]}" "${data[@]}" \
     "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 printf '%s\n' -H "@$work/auth" >"$work/auth.args"
@@ -215,7 +215,7 @@ jq -e --arg s "$agent" 'any(.. | objects | select(has("session_id")); .session_i
 pass "$section" "the listener lists $agent"
 
 printf '\x89PNG\r\n\x1a\nnode-projects %s' "$stamp" >"$work/photo.png"
-status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
+status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' -H "@$work/auth" \
   -F "name=photo-$stamp.png" -F "actor=$(actor)" -F "file=@$work/photo.png;type=image/png" \
   "$base/api/v1/agents/$(q "$agent")/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 want_status 201 "$section" "send a file in $agent's conversation"

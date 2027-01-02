@@ -1,8 +1,10 @@
 /// <reference path="../../../packages/pi-shared/node_modules/@xterm/headless/typings/xterm-headless.d.ts" />
+
 import { appendFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import type { ConversationPage } from "./live-conversation-browser";
 import { userMessageOf } from "./live-conversation-codex";
@@ -718,7 +720,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
           const [listener, agents] = await Promise.all([
             fetch(`${rig.listener}/v1/sessions`, { signal }).then((response) => response.json()),
             fetch(`${rig.url}/api/v1/agents`, {
-              headers: { "X-Dispatch-User": rig.person },
+              headers: { "X-Dispatch-User": rig.person, ...testCall },
               signal,
             }).then((response) => response.json()),
           ]);

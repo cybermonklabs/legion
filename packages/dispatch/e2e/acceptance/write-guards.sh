@@ -112,7 +112,7 @@ request() {
     auth=(-H "@$work/auth")
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
-  status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${headers[@]}" \
+  status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' "${auth[@]}" "${headers[@]}" \
     "${data[@]}" "$server$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 

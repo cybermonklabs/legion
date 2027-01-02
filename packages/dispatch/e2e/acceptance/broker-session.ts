@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-
+import { testCall } from "@legion/test-fixtures/test-call";
 import { fakeBrokerToken } from "../fake-broker-token";
 
 const curve = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -74,6 +74,7 @@ async function send(
   const response = await fetch(url, {
     body,
     headers: {
+      ...testCall,
       Authorization: `DPoP ${token}`,
       DPoP: await proof(key, method, url, token),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),

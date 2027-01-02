@@ -28,6 +28,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools"
 import { dropsWaiting } from "@legion/test-fixtures/postgres"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { testCall } from "@legion/test-fixtures/test-call"
 import { settled, timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { NatsConnection } from "@nats-io/nats-core"
 import { connect } from "@nats-io/transport-node"
@@ -914,7 +915,10 @@ async function jsonRows(
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
   try {
     const response = await fetch(url, {
-      ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
+      headers: {
+        ...testCall,
+        ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      },
       signal,
     })
     if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)

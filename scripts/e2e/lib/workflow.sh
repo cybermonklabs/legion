@@ -3,10 +3,10 @@
 
 dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/${2:-v1}/$1"
+  curl -sS --fail-with-body --max-time 20 -H 'X-Dispatch-Test-Call: 1' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/${2:-v1}/$1"
 }
 dispatch_get_v2() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+  curl -sS --fail-with-body --max-time 20 -H 'X-Dispatch-Test-Call: 1' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
 }
 issue_close_read() { dispatch_get_v2 "issues/$1/close"; }
 dispatch_steps() {
@@ -29,10 +29,10 @@ dispatch_human() {
   [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
+    curl -sS --fail-with-body --max-time 20 -H 'X-Dispatch-Test-Call: 1' -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
       --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
+    curl -sS --fail-with-body --max-time 20 -H 'X-Dispatch-Test-Call: 1' -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
