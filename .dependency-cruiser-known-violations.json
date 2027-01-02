@@ -85,12 +85,6 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/doc/document-quote.ts",
-    "to": "packages/dispatch/web/src/features/threads/selection-markdown.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/document/AgentFilePage.tsx",
     "to": "packages/dispatch/web/src/features/artifacts/VersionComparison.tsx",
     "owner": "INFRA-7732"

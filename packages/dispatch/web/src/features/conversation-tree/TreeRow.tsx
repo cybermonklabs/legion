@@ -35,7 +35,7 @@ import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
 import { type ThreadMark, TreeThreadRead } from "./tree-thread-read";
-import { stateWord, TREE_WORDS } from "./tree-words";
+import { kindWord, stateWord, TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
 
@@ -129,6 +129,7 @@ export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
   check: "rotate-45 rounded-xs",
   constraint: "rounded-xs",
+  node: "rounded-xs",
   post: "rounded-full",
   question: "rounded-full",
   requirement: "rounded-xs",
@@ -151,6 +152,9 @@ function bulletColour(row: Row): { fill: string; ring: string } {
         : { fill: "bg-page-bullet", ring: "border-page-bullet" };
   }
 }
+
+export const TREE_STEPS =
+  "[--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]";
 
 export const SELECTED_FILL = "bg-page-selected";
 
@@ -252,7 +256,7 @@ function CheckLines({
           ))}
         </Field>
       )}
-      {lines.some((line) => line.name === "negative_control") ? null : (
+      {row.sign !== undefined || lines.some((line) => line.name === "negative_control") ? null : (
         <Field name={TREE_WORDS.fields.failsWhen}>
           <span className="text-page-failed" data-tree-no-fails="">
             {TREE_WORDS.noFailsWhen}
@@ -427,7 +431,7 @@ function endingOf(row: Row): Ending | undefined {
 
 function menuWords(row: Row): string {
   const state = stateWord(row.kind, row.state);
-  const kind = TREE_WORDS.kinds[row.kind];
+  const kind = kindWord(row);
   return endingOf(row) !== undefined || state === "" ? kind : `${kind} · ${state}`;
 }
 

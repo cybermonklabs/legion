@@ -1,6 +1,7 @@
 import { Collapsible } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -70,7 +71,14 @@ import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
-import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import {
+  READING_PAPER,
+  type RowAct,
+  type RowHands,
+  rowDomId,
+  TREE_STEPS,
+  TreeRowItem,
+} from "./TreeRow";
 import { withAnswered } from "./tree-answered";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
@@ -1485,7 +1493,7 @@ function ReadersTree({
             data-testid="tree-tab"
             ref={setTab}
           >
-            <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
+            <div className={`flex items-stretch ${TREE_STEPS}`}>
               <aside
                 className={`hidden shrink-0 border-r border-page-line bg-page-pane ${contents.beside}`}
               >
@@ -1520,91 +1528,86 @@ function ReadersTree({
                     onRetry={read.retry}
                     retrying={read.retrying}
                   />
-                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
-                  <div
-                    aria-label={TREE_WORDS.treeLabel}
+                  <TreeList
+                    label={TREE_WORDS.treeLabel}
                     onBlur={onBlur}
                     onClick={onClick}
                     onFocus={onFocus}
                     onPointerDown={onPointerDown}
-                    className="[overflow-anchor:none]"
                     ref={setList}
-                    role="tree"
                   >
-                    <KeptSelection within={`[${ROW_ATTRIBUTE}]`}>
-                      {items.map((item) => {
-                        const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
-                        const position = places.position.get(item.id) ?? 1;
-                        const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
-                        const line = lineOf.get(item.id);
-                        if (line !== undefined) {
-                          return (
-                            <TreeLineItem
-                              depth={item.depth}
-                              hands={lineHands}
-                              here={marks.get(item.id)}
-                              issueKey={issueKey}
-                              key={item.id}
-                              kinds={sameKinds(
-                                item.id,
-                                kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)
-                              )}
-                              line={line}
-                              live={lines.live === item.id}
-                              maySettle={maySettle}
-                              parent={parentNode}
-                              pickRows={pickRows}
-                              position={position}
-                              selected={selected === item.id}
-                              siblings={siblings.length}
-                              tabStop={tabStop === item.id}
-                            />
-                          );
-                        }
-                        const row = tree.rows.get(item.id);
-                        if (row === undefined) return null;
-                        const edit = rowEdits.get(row.id);
-                        const editing = lines.live === rowLineKey(row.id);
-                        const kept =
-                          edit !== undefined &&
-                          (unsaved(edit) || edit.failed !== undefined || edit.edit !== undefined);
+                    {items.map((item) => {
+                      const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
+                      const position = places.position.get(item.id) ?? 1;
+                      const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
+                      const line = lineOf.get(item.id);
+                      if (line !== undefined) {
                         return (
-                          <TreeRowItem
-                            answering={answering === row.id}
-                            asked={askedBy(row, reader)}
+                          <TreeLineItem
                             depth={item.depth}
-                            menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
-                            menuOpen={menuRow === item.id}
-                            draft={editing ? (edit?.text ?? row.text) : ""}
-                            editing={editing}
-                            folded={folded.has(item.id)}
-                            hands={hands}
+                            hands={lineHands}
                             here={marks.get(item.id)}
                             issueKey={issueKey}
                             key={item.id}
+                            kinds={sameKinds(
+                              item.id,
+                              kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)
+                            )}
+                            line={line}
+                            live={lines.live === item.id}
                             maySettle={maySettle}
-                            mayWrite={mayWrite}
-                            near={near}
-                            note={edit?.failed ?? acts.notes.get(item.id)}
-                            parentNode={parentNode}
-                            pending={
-                              acts.pending.has(item.id) ||
-                              (edit !== undefined && lines.sending.has(edit.key))
-                            }
+                            parent={parentNode}
+                            pickRows={pickRows}
                             position={position}
-                            row={kept && !editing ? keptRow(row, edit.text) : row}
                             selected={selected === item.id}
-                            serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
-                            threadRead={threadMarks.get(row.id)}
-                            told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
-                            unsaved={unsavedRows.has(row.id)}
                           />
                         );
-                      })}
-                    </KeptSelection>
-                  </div>
+                      }
+                      const row = tree.rows.get(item.id);
+                      if (row === undefined) return null;
+                      const edit = rowEdits.get(row.id);
+                      const editing = lines.live === rowLineKey(row.id);
+                      const kept =
+                        edit !== undefined &&
+                        (unsaved(edit) || edit.failed !== undefined || edit.edit !== undefined);
+                      return (
+                        <TreeRowItem
+                          answering={answering === row.id}
+                          asked={askedBy(row, reader)}
+                          depth={item.depth}
+                          menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
+                          menuOpen={menuRow === item.id}
+                          draft={editing ? (edit?.text ?? row.text) : ""}
+                          editing={editing}
+                          folded={folded.has(item.id)}
+                          hands={hands}
+                          here={marks.get(item.id)}
+                          issueKey={issueKey}
+                          key={item.id}
+                          maySettle={maySettle}
+                          mayWrite={mayWrite}
+                          near={near}
+                          note={edit?.failed ?? acts.notes.get(item.id)}
+                          parentNode={parentNode}
+                          pending={
+                            acts.pending.has(item.id) ||
+                            (edit !== undefined && lines.sending.has(edit.key))
+                          }
+                          position={position}
+                          row={kept && !editing ? keptRow(row, edit.text) : row}
+                          selected={selected === item.id}
+                          serves={serves.get(row.id) ?? NO_SERVES}
+                          siblings={siblings.length}
+                          tabStop={tabStop === item.id}
+                          threadRead={threadMarks.get(row.id)}
+                          told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
+                          unsaved={unsavedRows.has(row.id)}
+                        />
+                      );
+                    })}
+                  </TreeList>
                   {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
                   <TreeFoot issueKey={issueKey} read={read} ref={room} zoomed={level !== null} />
                 </div>
@@ -1617,6 +1620,35 @@ function ReadersTree({
         </TreeTitlesProvider>
       </TreeRowWordsHeld>
     </NoTooltips>
+  );
+}
+
+export function TreeList({
+  children,
+  label,
+  onBlur,
+  onClick,
+  onFocus,
+  onPointerDown,
+  ref,
+}: Pick<
+  ComponentProps<"div">,
+  "children" | "onBlur" | "onClick" | "onFocus" | "onPointerDown" | "ref"
+> & { readonly label: string }): ReactNode {
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys)
+    <div
+      aria-label={label}
+      className="[overflow-anchor:none]"
+      onBlur={onBlur}
+      onClick={onClick}
+      onFocus={onFocus}
+      onPointerDown={onPointerDown}
+      ref={ref}
+      role="tree"
+    >
+      <KeptSelection within={`[${ROW_ATTRIBUTE}]`}>{children}</KeptSelection>
+    </div>
   );
 }
 

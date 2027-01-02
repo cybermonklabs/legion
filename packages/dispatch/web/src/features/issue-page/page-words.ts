@@ -381,6 +381,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   folded_rows: "rows hidden inside",
   focus_branch: "Focus branch",
   github_checks: "checks",
+  graph: "Graph",
   in_short_what: "What it is:",
   in_short_why: "Why it matters:",
   in_short_done: "Done when:",

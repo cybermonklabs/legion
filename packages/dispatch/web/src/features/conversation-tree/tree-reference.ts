@@ -13,6 +13,10 @@ export function rowReference(
     case "check":
     case "requirement":
       return buildDispatchReference({ id: node.id, kind: node.kind });
+    case "artifact":
+    case "block":
+    case "issue":
+      return `dispatch://${node.id}`;
     default:
       return undefined;
   }

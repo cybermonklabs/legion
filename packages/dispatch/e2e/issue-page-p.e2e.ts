@@ -2507,7 +2507,7 @@ test("by touch Issue actions takes a press over its whole box, and its menu's ac
           return { bottom, cut: action.scrollWidth > action.clientWidth, height, top };
         })
       );
-      expect(actions, `the menu does not hold its three actions ${at}`).toHaveLength(3);
+      expect(actions, `the menu does not hold its four actions ${at}`).toHaveLength(4);
       for (const [index, { cut, height, top }] of actions.entries()) {
         expect(height, `action ${index + 1} is under 44 px ${at}`).toBeGreaterThanOrEqual(43.5);
         expect(cut, `the words of action ${index + 1} are cut ${at}`).toBe(false);
@@ -2536,7 +2536,7 @@ test("with a mouse each action of Issue actions' menu is 28 px high, as in Add's
       const heights = await menu
         .getByRole("menuitem")
         .evaluateAll((all) => all.map((action) => action.getBoundingClientRect().height));
-      expect(heights, `the actions' heights at ${width} px`).toEqual([28, 28, 28]);
+      expect(heights, `the actions' heights at ${width} px`).toEqual([28, 28, 28, 28]);
       await page.keyboard.press("Escape");
       await expect(menu).toHaveCount(0);
     }

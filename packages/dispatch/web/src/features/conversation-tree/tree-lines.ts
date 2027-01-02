@@ -94,7 +94,7 @@ export function revisionOf({ node }: TreeRow): string | undefined {
 
 export function rowLine(row: TreeRow): Line | undefined {
   const { kind, node } = row;
-  if (kind === "answer" || kind === "constraint") return undefined;
+  if (kind === "answer" || kind === "constraint" || kind === "node") return undefined;
   if (
     node.kind !== "comment" &&
     node.kind !== "ask" &&
