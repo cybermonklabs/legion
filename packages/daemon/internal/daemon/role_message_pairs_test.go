@@ -957,6 +957,19 @@ func TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay(t *testi
 		if !flagged.forRoleMessage {
 			p.t.Fatalf("%s: the wake with kept=true resumed the live architect as %+v, want it started for the role message", p.pairing, flagged)
 		}
+		p.driver.do(map[string]any{"op": "hold", "session": session, "role": string(liveRole)}, "held")
+		if !testwaitWithin(idleRigAgentWait, func() bool {
+			var original, outbox bool
+			for _, input := range p.driver.inputsOf(session) {
+				_, _, fromOutbox := pairsOutboxDelivery(input)
+				original, outbox = original || strings.Contains(input.Data, o.text), outbox || fromOutbox
+			}
+			return original && outbox
+		}) {
+			p.t.Fatalf("%s: the resumed session %s took %s within %s, want both the kept message and the daemon's own outbox message, so that nothing the daemon owes the role is left to wake it again",
+				p.pairing, session, pairsSummary(p.driver.inputsOf(session)), idleRigAgentWait)
+		}
+		p.driver.do(map[string]any{"op": "drop", "session": session}, "dropped")
 		p.t.Logf("%s: the wake with kept=true (seq %d) gave %+v", p.pairing, o.wake.message.seq, flagged)
 	})
 	p.step("unflagged_wake", func() {
