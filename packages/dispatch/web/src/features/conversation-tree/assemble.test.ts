@@ -866,6 +866,16 @@ test("you are here and the landing, by R7: the first waiting question in the tre
   expect(landingOf(assembleTree([]), READER.id)).toBe(undefined);
 });
 
+test("a question the reader asked back waits on its asker: the landing and you are here go to the next one that waits on the reader, and with no other one to where they go when none waits", () => {
+  const tree = assembleTree(branches(true));
+  const first = new Set([IDS.q1]);
+  expect(landingOf(tree, READER.id, first)).toBe(rowIdOf("ask", IDS.r1));
+  expect(hereOf(tree, READER.id, first)).toBe(rowIdOf("ask", IDS.r1));
+  const every = new Set([IDS.q1, IDS.q2, IDS.r1]);
+  expect(landingOf(tree, READER.id, every)).toBe(POST);
+  expect(hereOf(tree, READER.id, every)).toBe(rowIdOf("ask", IDS.q2));
+});
+
 test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
   const postText = `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`;
   const answerText = `[See](dispatch://requirement/${IDS.r3}) the map.`;

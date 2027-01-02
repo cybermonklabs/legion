@@ -15,7 +15,6 @@ export interface PlanTask {
   readonly needs: readonly string[];
   readonly child?: string;
   readonly size?: number;
-  readonly words?: string;
 }
 
 export function planTaskKey(task: Pick<PlanTask, "child" | "id">): string {

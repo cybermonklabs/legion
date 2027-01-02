@@ -19,6 +19,7 @@ import {
   sendNodeOperations,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
+import { refusedOutright } from "./tree-line-store";
 import {
   type FrozenEdit,
   type LineKind,
@@ -172,6 +173,7 @@ export function useNodeActs({
   treeNow,
   forget,
   onTakeAway,
+  onTakeAwayRefused,
   onUndone,
   unsavedWords,
   writeBack,
@@ -181,6 +183,7 @@ export function useNodeActs({
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onTakeAway?: (rows: readonly string[]) => void;
+  readonly onTakeAwayRefused?: (rows: readonly string[]) => void;
   readonly onUndone?: (row: string) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
@@ -245,6 +248,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      if (refusedOutright(error)) onTakeAwayRefused?.(press.rows);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -462,14 +466,17 @@ export function useNodeActs({
         .send(request, { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
-          (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
+          (error: unknown) => {
+            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
+            note(rows, refusalWords(error, TREE_WORDS.notes.refused));
+          }
         )
         .finally(() => {
           hold(rows, false);
           void readAgain();
         });
     },
-    [hold, login, note, onTakeAway, readAgain]
+    [hold, login, note, onTakeAway, onTakeAwayRefused, readAgain]
   );
 
   const undo = useCallback(() => {

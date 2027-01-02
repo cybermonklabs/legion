@@ -381,7 +381,7 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Decision record", "# Decision record\n\nPending.\n")
 	events := "/api/v1/artifacts/" + document.ID + "/events"
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "Pending.", "with": "Waiting on dispatch://" + issue.Key + "/ask/" + askIDs[0] + "."},
 		},
@@ -393,7 +393,7 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		{Kind: "issue", ID: issueKey},
 	})
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "insert", "markdown": "Also dispatch://" + issue.Key + "/ask/" + askIDs[1] + ".", "after": "Waiting on"},
 		},
@@ -502,7 +502,7 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	events := "/api/v1/artifacts/" + document.ID + "/events"
 	edit := func(find, with string) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": find, "with": with}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("edit the document: status=%d body=%s", response.Code, response.Body.String())
@@ -692,7 +692,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	events := "/api/v1/artifacts/" + document.ID + "/events"
 	edit := func(find, with string) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": find, "with": with}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("edit the document: status=%d body=%s", response.Code, response.Body.String())

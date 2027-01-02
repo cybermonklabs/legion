@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On the new issue page, an address whose fragment names a block that its own view does not hold
+  opens where the block is: a requirement or check that is a row of the Conversation tree opens at
+  that row, a block of the spec, the Verification document or another document opens in that
+  document at the block, and a task of the plan opens in Plan. Before, `/issues/CORE-1/plan#b-r1`
+  stayed on Plan and showed nothing of `r1`. The page replaces the address, so Back leaves it.
+time: 2027-01-02T08:40:52Z
+custom:
+  Issue: INFRA-1253

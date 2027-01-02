@@ -1658,7 +1658,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
   try {
     await screen.findByRole("link", { name: "CORE-3" });
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(1));
-    const failed = (await blocksRow().findByRole("alert")).querySelector("p");
+    const failed = await blocksRow().findByRole("alert");
     const retry = blocksRow().getByRole("button", { name: TITLES_RETRY });
 
     titles.mockImplementationOnce(() => retried.promise);
@@ -1672,7 +1672,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
       )
     );
 
-    const failedAgain = blocksRow().getByRole("alert").querySelector("p");
+    const failedAgain = blocksRow().getByRole("alert");
     expect(failedAgain).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
       failedAgain,
@@ -5274,7 +5274,7 @@ test.each(TAKEN_AWAY)(
 
 test("each file in Details has the sign and the word of its kind, and the sign is hidden from a screen reader", async () => {
   const { getIssue, restore } = stubIssueApi();
-  const noted = withNotes(3);
+  const noted = withNotes(2);
   getIssue.mockResolvedValue({
     ...noted,
     artifacts: (noted.artifacts ?? []).map((artifact, index) => ({
@@ -5285,14 +5285,14 @@ test("each file in Details has the sign and the word of its kind, and the sign i
   const user = userEvent.setup();
   const { unmount } = renderDetails();
   try {
-    const files = within(await openFiles(user, 3)).getAllByRole("listitem");
+    const files = within(await openFiles(user, 3)).getAllByRole("link");
     expect(
       files.map((file) => {
         const sign = file.querySelector("svg");
         return {
           hidden: sign?.closest("[aria-hidden]")?.getAttribute("aria-hidden"),
           sign: sign?.getAttribute("data-sign"),
-          word: file.querySelector("a")?.lastElementChild?.firstChild?.textContent,
+          word: file.lastElementChild?.firstChild?.textContent,
         };
       })
     ).toEqual([

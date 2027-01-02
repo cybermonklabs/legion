@@ -13,7 +13,7 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
-import type { ConversationChoice } from "./conversation-option";
+import { type ConversationChoice, rowsConversation } from "./conversation-option";
 import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
@@ -39,7 +39,7 @@ export async function phase<T>(
   phasedRows.add(row);
   const seeded = await seed();
   const context = await browser.newContext();
-  await signIn(context, "alice", { conversation: options.conversation ?? "today" });
+  await signIn(context, "alice", { conversation: options.conversation ?? rowsConversation() });
   try {
     await withIssuePage(context, "alice");
     if (options.details === "shut") await withDetailsShut(context, "alice");

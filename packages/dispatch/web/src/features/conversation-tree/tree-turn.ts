@@ -1,6 +1,6 @@
 import type { Comment } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback } from "react";
 
 import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { historyIds } from "../issue-page/agents-only";
@@ -13,11 +13,10 @@ export interface TreeTurn {
   readonly kind: "ask" | "comment" | "message";
 }
 
-export type TurnLanding =
-  | { readonly kind: "waits" }
-  | { readonly kind: "row"; readonly note: boolean; readonly row: string | undefined };
-
-const WAITS: TurnLanding = { kind: "waits" };
+export interface TurnLanding {
+  readonly note: boolean;
+  readonly row: string | undefined;
+}
 
 export function rowAboveTurn(
   tree: AssembledTree,
@@ -42,25 +41,27 @@ export function rowAboveTurn(
 
 export function useTurnLanding(
   issueKey: string,
-  turn: TreeTurn | undefined,
-  tree: AssembledTree
-): TurnLanding | undefined {
+  turn: TreeTurn | undefined
+): {
+  readonly landingIn: (tree: AssembledTree) => TurnLanding | undefined;
+  readonly waits: boolean;
+} {
   const id = turn?.kind === "ask" ? undefined : turn?.id;
-  const own =
-    turn === undefined ? undefined : rowIdOf(turn.kind === "ask" ? "ask" : "comment", turn.id);
-  const reads = id !== undefined;
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reads });
-  const asks = useQuery({ ...issueAsksQuery(issueKey), enabled: reads });
-  const waits = comments.isPending || asks.isPending;
-  return useMemo(() => {
-    if (id === undefined || own === undefined) return undefined;
-    if (waits) return WAITS;
-    if (!historyIds(comments.data, asks.data).has(id)) return undefined;
-    if (tree.rows.has(own)) return { kind: "row", note: false, row: own };
-    return {
-      kind: "row",
-      note: true,
-      row: rowAboveTurn(tree, id, comments.data),
-    };
-  }, [asks.data, comments.data, id, own, tree, waits]);
+  const enabled = id !== undefined;
+  const commentsRead = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled });
+  const asksRead = useQuery({ ...issueAsksQuery(issueKey), enabled });
+  const waits = enabled && (commentsRead.isPending || asksRead.isPending);
+  const comments = commentsRead.data;
+  const asks = asksRead.data;
+  const landingIn = useCallback(
+    (tree: AssembledTree) => {
+      if (id === undefined || waits || !historyIds(comments, asks).has(id)) return undefined;
+      const own = rowIdOf("comment", id);
+      return tree.rows.has(own)
+        ? { note: false, row: own }
+        : { note: true, row: rowAboveTurn(tree, id, comments) };
+    },
+    [asks, comments, id, waits]
+  );
+  return { landingIn, waits };
 }

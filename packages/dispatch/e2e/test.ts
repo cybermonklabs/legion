@@ -2,7 +2,7 @@ import { test as base } from "@playwright/test";
 
 import * as api from "./api";
 import { launchFirefoxInMemory } from "./browser-profiles";
-import type { ConversationChoice } from "./conversation-option";
+import { type ConversationChoice, setRowsConversation } from "./conversation-option";
 import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
 import { signIn } from "./users";
 
@@ -23,6 +23,7 @@ type DispatchOptions = {
 
 type DispatchFixtures = {
   freshDatabase: undefined;
+  rowsConversation: undefined;
 };
 
 type DispatchWorkerFixtures = {
@@ -67,6 +68,17 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
         throw new Error(
           "This row calls blockState. Set test.use({ seededByBlock: true }) in its describe block."
         );
+      }
+    },
+    { auto: true },
+  ],
+  rowsConversation: [
+    async ({ conversation }, use) => {
+      setRowsConversation(conversation);
+      try {
+        await use(undefined);
+      } finally {
+        setRowsConversation("today");
       }
     },
     { auto: true },

@@ -58,7 +58,7 @@ export interface AssembledTree {
   readonly byAddress: ReadonlyMap<string, string>;
 }
 
-const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
+export const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -370,6 +370,14 @@ export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
   return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
 }
 
+export function waitsOnOthers(
+  ask: Pick<Ask, "state" | "waiting_on" | "waiting_on_person">,
+  reader: string
+): boolean {
+  const person = ask.waiting_on_person ?? reader;
+  return isAskedBack(ask) || (ask.state === "open" && person !== reader);
+}
+
 export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
@@ -391,15 +399,23 @@ function asNewAs(at: string | null, other: string | null): boolean {
   return at !== null && compareTimestamps(at, other) >= 0;
 }
 
-function firstWaitingQuestion(tree: AssembledTree, reader: string | undefined): string | undefined {
+function firstWaitingQuestion(
+  tree: AssembledTree,
+  reader: string | undefined,
+  onOthers: ReadonlySet<string>
+): string | undefined {
   return tree.order.find((id) => {
     const row = tree.rows.get(id);
-    return row?.kind === "question" && waitsOnReader(row, false, reader);
+    return row?.kind === "question" && waitsOnReader(row, false, reader, onOthers);
   });
 }
 
-export function hereOf(tree: AssembledTree, reader: string | undefined): string | undefined {
-  const waiting = firstWaitingQuestion(tree, reader);
+export function hereOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
+): string | undefined {
+  const waiting = firstWaitingQuestion(tree, reader, onOthers);
   if (waiting !== undefined) return waiting;
   let newest: string | undefined;
   let newestAt: string | null = null;
@@ -414,6 +430,10 @@ export function hereOf(tree: AssembledTree, reader: string | undefined): string 
   return newest;
 }
 
-export function landingOf(tree: AssembledTree, reader: string | undefined): string | undefined {
-  return firstWaitingQuestion(tree, reader) ?? tree.order[0];
+export function landingOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
+): string | undefined {
+  return firstWaitingQuestion(tree, reader, onOthers) ?? tree.order[0];
 }
