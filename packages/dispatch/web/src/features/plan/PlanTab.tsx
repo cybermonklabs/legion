@@ -274,6 +274,7 @@ function Tasks({
   addressed,
   addressPosition,
   artifact,
+  documentPending = false,
   documentSettled,
   issueKey,
   legacy,
@@ -284,6 +285,7 @@ function Tasks({
   addressed: string | undefined;
   addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
+  documentPending?: boolean;
   documentSettled: boolean;
   issueKey: string;
   legacy: boolean;
@@ -347,7 +349,11 @@ function Tasks({
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
   const placement = (addressed: boolean) =>
-    loadingRuns ? "loading" : addressed && steps.pending ? "before-text" : "ready";
+    loadingRuns
+      ? "loading"
+      : addressed && (documentPending || steps.pending)
+        ? "before-text"
+        : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
@@ -500,6 +506,7 @@ export function PlanTab({
         addressed={addressed}
         addressPosition={addressPosition}
         artifact={artifact}
+        documentPending={documentHasWords === undefined}
         documentSettled={documentSettled}
         issueKey={issueKey}
         legacy={legacy}

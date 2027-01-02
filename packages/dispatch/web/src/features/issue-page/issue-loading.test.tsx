@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 
 import { LOADING_HOLD_MS } from "../../lib/loading-hold";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
-function Frame({ name }: { name: string }) {
-  return <p data-testid="frame">{useLoadingHold() ? name : null}</p>;
+function Frame({ name, said }: { name: string; said?: boolean }) {
+  return <p data-testid="frame">{useLoadingHold(said) ? name : null}</p>;
+}
+
+function Shell({ heard }: { heard: boolean[] }) {
+  const shown = useFrameShown();
+  if (heard.at(-1) !== shown) heard.push(shown);
+  return null;
 }
 
 const drawn = () => screen.getByTestId("frame").textContent;
@@ -42,14 +49,9 @@ test("a frame that comes after the last one has gone waits again", () => {
 
 test("the shell hears once that a frame is shown, also when another takes over", () => {
   const heard: boolean[] = [];
-  function Shell() {
-    const shown = useFrameShown();
-    if (heard.at(-1) !== shown) heard.push(shown);
-    return null;
-  }
   const page = (name: string | undefined) => (
     <>
-      <Shell />
+      <Shell heard={heard} />
       {name === undefined ? null : <Frame key={name} name={name} />}
     </>
   );
@@ -60,4 +62,25 @@ test("the shell hears once that a frame is shown, also when another takes over",
   expect(heard).toEqual([false, true]);
   view.rerender(page(undefined));
   expect(heard).toEqual([false, true, false]);
+});
+
+test("a frame that takes over and says nothing goes on with the hold, and the shell hears the load end", () => {
+  const heard: boolean[] = [];
+  const page = (frame: ReactNode) => (
+    <>
+      <Shell heard={heard} />
+      {frame}
+    </>
+  );
+  const view = render(page(<Frame key="read" name="read" />));
+  pass(LOADING_HOLD_MS);
+  view.rerender(page(<Frame key="tab" name="tab" said={false} />));
+  expect(drawn(), "the frame went away at the hand-over").toBe("tab");
+  expect(heard, "the shell still says the issue loads").toEqual([false, true, false]);
+  view.rerender(page(null));
+  view.rerender(page(<Frame key="later" name="later" said={false} />));
+  expect(drawn(), "a frame long after the load drew at once").toBe("");
+  pass(LOADING_HOLD_MS);
+  expect(drawn()).toBe("later");
+  expect(heard, "the shell heard of a frame that says nothing").toEqual([false, true, false]);
 });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-import type { DraftParties, draftParties, partyMentionSpan } from "./draft-party-markdown";
-import { partyReferenceCandidates } from "./party-references";
+import type { draftParties, partyMentionSpan } from "./draft-party-markdown";
+import { type DraftParties, partyReferenceCandidates } from "./party-references";
 
 export interface DraftPartyReader {
   readonly draftParties: typeof draftParties;
