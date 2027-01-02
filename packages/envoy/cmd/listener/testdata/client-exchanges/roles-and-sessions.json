@@ -73,6 +73,22 @@
     }
   },
   {
+    "request": "GET /v1/roles/reserved-role?include=unresponsive",
+    "status": 404,
+    "answer": {
+      "claim_released": false,
+      "claim_revision": 1,
+      "claimed_at": 1,
+      "client_instance_id": "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
+      "error": "role reserved-role holder ses_reserved lapsed; claim retained (last seen unavailable); reserved for ses_reserved until 1. A successor can claim it by naming that session as its predecessor.",
+      "holder": "ses_reserved",
+      "holder_epoch": 1,
+      "holder_state": "gone",
+      "reason": "holder_lapsed",
+      "reserved_until": 1
+    }
+  },
+  {
     "request": "GET /v1/roles/unheld-role?include=unresponsive",
     "status": 404,
     "answer": {

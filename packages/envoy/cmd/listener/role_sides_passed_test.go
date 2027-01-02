@@ -29,7 +29,12 @@ func onlyService(t *testing.T) *sidesRig {
 
 func (r *sidesRig) takes(t *testing.T, token, session, role string) uint64 {
 	t.Helper()
-	answer := r.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": session, "role": role})
+	return r.takesAs(t, token, session, "epoch-1", role)
+}
+
+func (r *sidesRig) takesAs(t *testing.T, token, session, process, role string) uint64 {
+	t.Helper()
+	answer := r.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": session, "client_instance_id": process, "role": role})
 	requireStatus(t, answer, http.StatusOK, "the claim of "+role+" by "+session)
 	var taken roleSetResponse
 	if err := json.Unmarshal(answer.Body.Bytes(), &taken); err != nil {

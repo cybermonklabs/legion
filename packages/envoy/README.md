@@ -156,7 +156,7 @@ nats kv del envoy_sessions <session-id>
 
 The first deletes the known-session record, and the second the entry of the session's last registration.
 Where no record holds the session's key, the listener judges a caller by that entry, so while the entry stands a new key is answered `503` with `Retry-After: 1`.
-Two hours after the session's last registration or role claim the entry counts for nothing, and the second command then changes nothing.
+Two hours after the session's last registration, liveness renewal or role claim the entry counts for nothing, and the second command then changes nothing.
 
 The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
 Delete the record and the entry; never write one by hand, since nothing verifies that a written copy is the session's last registration.

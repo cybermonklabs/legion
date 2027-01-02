@@ -340,7 +340,7 @@ Filters, table sort, grouping, search and page live in the address, so a reload 
 
 An issue an agent is implementing shows **Claimed by** and the agent's name, which opens its
 [live view](/legion/dispatch/agents/#the-live-view). The claim holds while that agent's session is
-`live`, and while it is `unresponsive` with a last registration less than 20 minutes old: an
+`live`, and while it is `unresponsive` and was last seen less than 20 minutes ago: an
 unresponsive session has missed its registration window but is still working, and its issue stays
 claimed. The chip then reads **unresponsive since** the moment the session was last seen, and
 names the moment the issue becomes takeable, 20 minutes after that one. Another agent's take is

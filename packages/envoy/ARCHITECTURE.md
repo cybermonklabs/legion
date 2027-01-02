@@ -438,9 +438,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
   During `/clear`, a channel can renew the old session before deleting its delivery registration.
-  A legacy role keeps the renewal timestamp with the exact claim across the delete.
-  The handoff DELETE can retain the exact process's presence without changing its timestamp, so a service-owned role stays live through the same interval.
+  A role the listener serves keeps the renewal's stamp on the exact claim across the delete.
+  The handoff DELETE can retain the exact process's presence without changing its timestamp, so a role this service serves stays live through the same interval.
   An ordinary DELETE removes presence as it ends the registration.
+  A renewal never recreates presence: it updates only a record that stands, at its revision.
   After the listener deletes a registration, a renewal reads the exact role holder before refreshing that process's presence.
   A takeover between the read and the presence write can make the former process appear live for one live window.
   The lease and presence are separate keys in separate buckets without a shared transaction, so a conditional presence write cannot detect the lease change.
@@ -3632,7 +3633,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
   This is bounded compensation, not an atomic rollback across the role and interest buckets.
 
-- A session's state comes from its last registration alone, and the reapers and role resolution read nothing else.
+- A session's state comes from the time its registration entry was last written, by a registration or by a liveness renewal while the entry stands, and the reapers and role resolution judge the session by that time alone.
+  A claim's liveness renewal stamp (`liveness_renewed_at`) holds the claim apart from that state: it outlives the entry's DELETE, and for one live window after it the role claim reaper keeps the claim, a soft claim that does not name the holder as its predecessor is refused, and the role lookup reports the lapsed holder with `reserved_until`.
   An `unresponsive` session keeps its claims, and messages wait for it.
   The send route, the registry read, the session list and the durable's decision on a copy stored for a session with no entry within the gone horizon also probe its relay subject, and one rule reads the probe beside the entry (`judgeSession`, `cmd/listener/session_reading.go`): such a session is `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone; `stopped` only while the probe meets no responders or silence, a probe the server accepted that nothing answered (`bus.ErrNoReply`); and neither while the probe fails, a probe never published among them, which the routes answer `503`.
   The session list probes for one second in all, so it also calls a session `unresponsive` that it had no time to probe: nobody knows that it stopped.
@@ -3887,7 +3889,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
-  A liveness renewal checks the recorded session authority and, for a stored broker registration, all the registered projects before touching the session or claim.
+  A liveness renewal changes nothing before it checks the caller against the session's known-session record or entry (`renewalAuthorized`, `cmd/listener/liveness_renewal.go`), and a broker token against every project of the session's stored scope: the entry's while it stands, and the known-session record's once the registration is deleted.
   Three registrations write before that admission, and none of them changes the recorded principal.
   The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
   The other two are first judged as the admission would judge them (`session.KnownSessions.JudgeRegistration`).
@@ -4948,6 +4950,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It takes a refusal only if that names the stream of the write or no stream, and it sends no write whose stream it does not know.
   Any other answer leaves it unknown whether the write was stored, as no answer does.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive and which delivery modes it takes, so a failed write is logged and counted but refuses no registration.
+  A liveness renewal rewrites a process's record only where it stands, at the revision it read, and a rewrite that fails fails the renewal; a DELETE with `retain_presence=1` leaves the record as it stands.
   The read service writes the records of the sessions on Envoy's native path, which no listener knows.
   Dispatch's NATS user may read the records and write none.
   `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.

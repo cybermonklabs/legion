@@ -639,7 +639,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A mark nobody reads leaves the bucket with its 20 minute `MaxAge`.
 
 - **Last seen** (`seen.<session token>` in the KV bucket `envoy_last_seen`, `bus.LastSeenBucket` and `bus.LastSeenKey`, the same session token as in the ledger key above):
-  every session registration write records when the session was last seen, only over an earlier time and at the revision of the record it read (`session.SessionRegistry`'s `recordSeen`), so a registration that stalls while a newer one records never moves the time back, and every pod of every machine that has opened the bucket answers a lapsed session's `last_seen` out of that record alone, so two such pods never answer one session differently - a pod that watched the session keeps no answer of its own.
+  every session registration write, and every renewal of a standing registration (`session.SessionRegistry.RenewWithin`, which `POST /v1/sessions/renew` calls), records when the session was last seen, only over an earlier time and at the revision of the record it read (`session.SessionRegistry`'s `recordSeen`), so a registration that stalls while a newer one records never moves the time back, and every pod of every machine that has opened the bucket answers a lapsed session's `last_seen` out of that record alone, so two such pods never answer one session differently - a pod that watched the session keeps no answer of its own.
   The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) past the last write, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
   The bucket must keep each record for that window and the interest reaper's 15 minutes more (`store.InterestReapAllowance`), 4 h 15 min at the default session settings (`lastSeenMaxAge`), so that window, not the bucket, ends the answer on every pod at once.
   A longer session TTL raises that age: `ENVOY_SESSION_MAX_AGE`, or a session bucket that already keeps its records longer, at 6 h makes it 12 h 15 min (`lastSeenAge`).
@@ -662,6 +662,10 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
   - A role claim's renewal (`renewRoleClaim`, `internal/store/role_renewal.go`) makes one attempt.
     A renewal that a claim landed under is dropped and logged, the registration that sent it still answers `200`, and the next registration renews the claim that stands.
+
+  - A liveness renewal's claim write (`store.Registry.RenewClaimLiveness`, from `POST /v1/sessions/renew`) makes one attempt.
+    One that a claim landed under reads the claim again from the stream leader: the renewal answers `409` with `role_refusals` where the same process now holds the role at another epoch, and `503` (`ErrRoleClaimContended`) otherwise.
+    Its refresh of the process's presence record updates that record at the revision it read and creates none (`presenceWriter.renewed`), so a refresh that an ordinary DELETE beat writes nothing.
 
   - A role claim writes at the revision of the entry the stream leader returned: the claim's own, the delete marker of the release that ended the last claim, or none for a key that never held one (`readRoleRecordFromLeader`, `internal/store/roles.go`).
     An abandoned write that lands late cannot overwrite a change made since that read.

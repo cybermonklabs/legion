@@ -65,7 +65,10 @@ func (r *exchangeRecorder) Do(request *http.Request) (*http.Response, error) {
 	return response, nil
 }
 
-var lastSeenInText = regexp.MustCompile(`last seen \d+`)
+var (
+	lastSeenInText      = regexp.MustCompile(`last seen \d+`)
+	reservedUntilInText = regexp.MustCompile(`until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z`)
+)
 
 // writeRunValuesAsOne writes 1 for each time, epoch and claim revision of an answer, since they differ in every run.
 func writeRunValuesAsOne(value any) {
@@ -78,11 +81,11 @@ func writeRunValuesAsOne(value any) {
 		for key, item := range value {
 			switch item := item.(type) {
 			case float64:
-				if item != 0 && slices.Contains([]string{"claim_revision", "claimed_at", "holder_epoch", "last_seen", "updated_at"}, key) {
+				if item != 0 && slices.Contains([]string{"claim_revision", "claimed_at", "holder_epoch", "last_seen", "reserved_until", "updated_at"}, key) {
 					value[key] = float64(1)
 				}
 			case string:
-				value[key] = lastSeenInText.ReplaceAllString(item, "last seen 1")
+				value[key] = reservedUntilInText.ReplaceAllString(lastSeenInText.ReplaceAllString(item, "last seen 1"), "until 1")
 			default:
 				writeRunValuesAsOne(item)
 			}
@@ -153,6 +156,12 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	now.advance(90 * time.Second)
 	register(t, d, "ses_live", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	claimRoles(t, d.registry, "ses_live", "live-role")
+	reserving := mustGrantEpochRole(t, d.registry, "ses_reserved", clearProcess, "reserved-role")
+	if renewed, err := d.registry.RenewClaimLiveness(t.Context(), "reserved-role", "ses_reserved", clearProcess, reserving.HolderEpoch(), 0); err != nil || !renewed {
+		t.Fatalf("renew the liveness of ses_reserved's claim, which no registration holds: %t, %v", renewed, err)
+	}
+	liveWindow, _ := d.sessions.Windows()
+	reservedUntil := time.UnixMilli(epochLeaderClaim(t, d.registry, "reserved-role").LivenessRenewedAt).Add(liveWindow).UnixMilli()
 
 	for _, row := range []struct {
 		name, role string
@@ -165,6 +174,8 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 			&listenerwire.RoleRefusal{Reason: roles.Lapsed, Holder: "ses_gone", HolderState: session.Gone}, "", ""},
 		{"a lapsed holder that is unresponsive", "stalled-role",
 			&listenerwire.RoleRefusal{Reason: roles.Lapsed, Holder: "ses_stalled", HolderState: session.Unresponsive}, "", ""},
+		{"a lapsed holder whose liveness renewal reserves the role", "reserved-role",
+			&listenerwire.RoleRefusal{Reason: roles.Lapsed, Holder: "ses_reserved", HolderState: session.Gone, ReservedUntil: reservedUntil}, "", ""},
 		{"no claim on the role", "unheld-role", &listenerwire.RoleRefusal{Reason: roles.Unclaimed}, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -182,9 +193,10 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 				if err := json.Unmarshal(refusal.Body, &body); err != nil {
 					t.Fatalf("decode the refusal %s: %v", refusal.Body, err)
 				}
-				if body.Reason != row.refused.Reason || body.Holder != row.refused.Holder || body.HolderState != row.refused.HolderState {
-					t.Errorf("the refusal = %s, want reason %q, holder %q, state %q",
-						refusal.Body, row.refused.Reason, row.refused.Holder, row.refused.HolderState)
+				if body.Reason != row.refused.Reason || body.Holder != row.refused.Holder || body.HolderState != row.refused.HolderState ||
+					body.ReservedUntil != row.refused.ReservedUntil {
+					t.Errorf("the refusal = %s, want reason %q, holder %q, state %q, reserved_until %d",
+						refusal.Body, row.refused.Reason, row.refused.Holder, row.refused.HolderState, row.refused.ReservedUntil)
 				}
 			}
 			if row.refused == nil || row.refused.HolderState != session.Unresponsive {

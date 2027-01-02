@@ -707,7 +707,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The wait and the call have separate bounds: a call waits for at most one whole call and one more try, 15.25 s by default, for all the calls before it together, and has both of its own tries after that.
   A call whose wait ends first is not sent and fails with `EnvoyUnreachedError`, so the host still owes it, and the calls behind it no longer wait for it.
   The stop gate and `fenced` are read when a call leaves, and its body is fixed when the host asks for it.
-  The stop's hand-back, the session's DELETE and a role claim do not wait.
+  The stop's hand-back, the session's DELETE, a liveness renewal and a role claim do not wait.
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.

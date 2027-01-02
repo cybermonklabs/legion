@@ -558,15 +558,65 @@ func (p establishedRolePresence) Read(ctx context.Context, session, process stri
 	return read, err
 }
 
+func establishedPresence(p roleservice.Presence) roleservice.Presence {
+	return establishedRolePresence{p}
+}
+
+type forwardClock struct {
+	mu    sync.Mutex
+	moves []forwardMove
+}
+
+type forwardMove struct {
+	at time.Time
+	by time.Duration
+}
+
+func (c *forwardClock) of(wall time.Time) time.Time {
+	if wall.IsZero() {
+		return wall
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	shown := wall
+	for _, m := range c.moves {
+		if !wall.Before(m.at) {
+			shown = shown.Add(m.by)
+		}
+	}
+	return shown
+}
+
+func (c *forwardClock) pass(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moves = append(c.moves, forwardMove{time.Now(), d})
+}
+
+type forwardRolePresence struct {
+	roleservice.Presence
+	clock *forwardClock
+}
+
+func (p forwardRolePresence) Read(ctx context.Context, session, process string) (rolelease.Presence, error) {
+	read, err := p.Presence.Read(ctx, session, process)
+	read.Seen, read.Since = p.clock.of(read.Seen), p.clock.of(read.Since)
+	return read, err
+}
+
+func (c *forwardClock) presence(p roleservice.Presence) roleservice.Presence {
+	return forwardRolePresence{p, c}
+}
+
 // serviceOnAClock moves the clock of the groups' stores with that of the service, which takes no claim where the two differ.
 func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 	t.Helper()
 	ahead := &atomic.Int64{}
-	r.serviceWithClock(t, func(at time.Time) time.Time { return at.Add(time.Duration(ahead.Load())) }, false)
+	r.serviceWithClock(t, func(at time.Time) time.Time { return at.Add(time.Duration(ahead.Load())) }, nil)
 	return func(d time.Duration) { ahead.Add(int64(d)) }
 }
 
-func (r *sidesRig) serviceWithClock(t *testing.T, at func(time.Time) time.Time, establishedPresence bool) {
+func (r *sidesRig) serviceWithClock(t *testing.T, at func(time.Time) time.Time, presences func(roleservice.Presence) roleservice.Presence) {
 	t.Helper()
 	r.stop()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -585,8 +635,8 @@ func (r *sidesRig) serviceWithClock(t *testing.T, at func(time.Time) time.Time, 
 	shifts.Open = func(ctx context.Context, conn *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 		stores, end, err := rolestore.Open(ctx, conn, seen, signals, logger)
 		stores.Groups = clockedRoleGroups{stores.Groups, at}
-		if establishedPresence {
-			stores.Presence = establishedRolePresence{stores.Presence}
+		if presences != nil {
+			stores.Presence = presences(stores.Presence)
 		}
 		shifts.Options.Now = func() time.Time { return at(time.Now()) }
 		return stores, end, err

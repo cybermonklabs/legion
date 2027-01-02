@@ -17,7 +17,7 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   message no live session can take is kept for one hour for the next session that holds the
   role. Envoy also keeps its own state in JetStream key-value buckets:
   which session is subscribed to what (`envoy_interests`), each session's registration and when it
-  last registered (`envoy_sessions`), when a session whose registration lapsed last registered
+  was last seen (`envoy_sessions`), when a session whose registration lapsed was last seen
   (`envoy_last_seen`), who holds each role (`envoy_roles`), pull request check results
   (`envoy_ci_state`), and, per machine, which listener delivers and what it has delivered
   (`envoy_listener`). Shared listeners keep the stream and their buckets at or above the
@@ -1450,13 +1450,14 @@ Oh My Pi and Claude Code plugins shows them too.
 
 ### Live, unresponsive, gone
 
-A session's `state` is computed from `last_seen` alone, the time of its last registration or accepted liveness renewal.
+A session's `state` is computed from `last_seen`, the time it last registered or renewed its liveness (`POST /v1/sessions/renew`, below), and from nothing else:
+not from its presence in the list, not from a process, a terminal pane or a transcript's modification time.
 
 | State | What it means |
 | --- | --- |
-| `live` | Its latest registration or liveness renewal is within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
-| `unresponsive` | Its latest registration or liveness renewal is older than the live window and within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). It keeps its role and issue claims. Envoy stores its messages and waits for the same session to answer. |
-| `gone` | Its latest registration or liveness renewal is older than the gone horizon, or Envoy has no record of it. |
+| `live` | It registered or renewed its liveness within the live window, `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
+| `unresponsive` | It last registered or renewed its liveness longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
+| `gone` | It last registered or renewed its liveness before the gone horizon, or Envoy holds no record of it. |
 
 The listener keeps a copy of the session records. `GET /v1/sessions` answers from that copy and
 measures each session's age at the current time, with one exception. When the copy stops following
@@ -1473,47 +1474,46 @@ a session measures its age at the current time throughout. So during that time
 `GET /v1/registry/<id>`, a role answer's `holder_state`, `last_seen` in a 404 and a Legion agent's
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
-`POST /v1/sessions/renew` accepts the `session_id`, exact `client_instance_id`, and an optional `holder_epochs` map from role names to epochs.
-It accepts the registration proof and the same presence fields as a registration.
-The request must prove authority over the recorded session.
-For a stored registration, a broker token must still admit every project in the registration.
-If it has lost a project, the listener returns `403` and the session can register again with its current scope.
-An accepted renewal answers `204` and requests no relay, creates or changes no consumer, and writes no interests.
-The listener updates an existing session's last-seen time and renews only claims held by that process at their stated epochs.
-An outdated epoch on a claim of that process is reported in a `409` response with `role_refusals`.
+`POST /v1/sessions/renew` renews a session and the role claims of one of its processes without touching delivery.
+It takes the `session_id`, the process's exact `client_instance_id`, an optional `holder_epochs` map from each role the process holds to the epoch it holds it at, the registration proof, and the presence fields a registration sends.
+The request must prove authority over the recorded session, and a broker token must still admit every project of the session's stored scope: its registration, or after a DELETE the scope Envoy recorded for the session.
+A token that has lost one of those projects gets `403`, and the session can register again with its current scope.
+An accepted renewal answers `204`; it requests no relay, creates or changes no consumer, and writes no interests.
+While the session's registration stands, the renewal moves its `last_seen` to the renewal's time, so the session stays `live`.
+After `DELETE /v1/sessions/<id>` the session stays `gone` and keeps its `last_seen`, and a renewal keeps only the claims and the presence below.
+It renews only the claims of that process at the epochs it states, and leaves a role it names but does not hold alone.
+A claim of that process at another epoch than the stated one is answered `409` with `error` and `role_refusals`, before the renewal writes any presence.
+A claim write that another write beat is answered `503`, and a renewal that finds no registration, claim or presence of that process to renew is answered `404`.
 
-An explicit renewal of a legacy claim remains effective after DELETE removes the session entry.
-It protects the claim from an unnamed contender or the reaper through its live window.
-The process can keep renewing during an outage.
-While the reservation holds and delivery is unavailable, `GET /v1/roles/<role>` returns `404` with reason `holder_reserved`, the current holder and epoch, and `reserved_until` in Unix milliseconds.
-The `envoy_role_get` tool shows the expiry and the holder a successor can name as its predecessor.
-A named successor can take over through the predecessor rule.
+For a role the listener serves, the renewal stamps the claim, and the stamp outlives a DELETE of the session's registration.
+Until one live window after the last renewal, the reaper keeps the claim, and a soft claim under another session id is refused unless it names the holder as its `previous_session_id`.
+A registration of the same process keeps the stamp, and a grant, an adoption, an epoch raise or a hand-back ends it.
+The process can keep renewing while its relay is down.
+While the holder is not `live` and the stamp holds, `GET /v1/roles/<role>` answers `404` with reason `holder_lapsed`, the holder and its epoch, and `reserved_until`, the stamp's expiry in Unix milliseconds.
+Its error says that the role is reserved until then, and that a successor can claim it by naming that session as its predecessor.
 
-A handoff DELETE with `retain_presence=1` and `client_instance_id` leaves that process's presence at its existing timestamp.
-The listener returns `400` if the request omits `client_instance_id` or gives `retain_presence` a value other than `1`.
-During `/clear`, a channel can request this after a successful renewal so the role service continues to see the same holder through the live window.
-An ordinary DELETE removes presence when it ends the registration.
-For a role the role service serves, the listener writes presence after DELETE only if the service reports that the same session, process, and epoch still hold the role.
-If takeover lands between that holder read and the presence write, the write can refresh the former process's presence.
-The former process can then appear live for one live window.
+For a role the role service serves, the service reads the holder as alive while its process's presence record is fresh.
+`DELETE /v1/sessions/<id>?client_instance_id=<instance>&retain_presence=1` ends the registration and leaves that process's presence record as it stands, where an ordinary DELETE removes it.
+The listener answers `400` to `retain_presence` without `client_instance_id`, and to a `retain_presence` other than `1`.
+A channel that hands its session over during `/clear` can send that DELETE after a renewal that landed, so the role service keeps seeing the same holder through the live window.
+A renewal refreshes a presence record only while it stands: it writes at the revision it read and never writes a record that is gone, so a late renewal does not undo an ordinary DELETE.
+After the DELETE it refreshes the record only while the role service names that session, process and epoch as the role's holder, and answers `404` where that process has no presence record.
+A takeover whose lease write lands after the renewal read the holder does not stop that refresh: the former process's presence then reads fresh for up to one more live window, while delivery follows the lease to the new holder.
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
 hold the role can release a role claim.
 A listener that is neither an edge nor a host's own first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
 Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
-The reaper keeps a claim renewed inside the live window whatever its holder's session record says.
-The process that holds the claim renews it by registering or by calling the liveness route with the epoch it holds.
-Past that window the reaper weighs the claim on its holder's session and keeps the claim while that session is not yet `gone`.
-The reaper applies this rule to claims with or without a client instance.
-A marked hand-back can be reaped after its renewal lapses even while the session is live.
-The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default) on its own schedule.
-Lookup, publish, and failed-delivery operations leave the claim in place.
-After the daemon deletes a stopped process's registration, an unnamed contender can take over once any explicit liveness renewal expires.
-A successor that names the former session as its predecessor can take over immediately.
+The reaper keeps a claim renewed inside the live window whatever its holder's session record says: a holder renews its claim by registering or by a liveness renewal that states the claim's epoch, and the process that holds it keeps the role.
+Past that window the reaper weighs the claim on its holder's session: it keeps the claim while that session is not yet `gone` and releases it once it is, for a claim that names a process and one that names none alike, so an `unresponsive` holder keeps its role.
+The one claim the reaper releases while its holder's session still answers is one a hand-back marked, and then only once its own renewal has lapsed, since neither a registration nor a liveness renewal renews a marked claim.
+The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default), a period of its own and not the session reaper's.
+No lookup, publish or failed delivery releases one.
+A Legion role whose agent process exits is `gone` once the daemon deletes its registration, so the soft claim of a successor under another session id takes the role without waiting out the live window, unless that process's last liveness renewal is less than one live window old: until that window ends, only a successor that names the session as its `previous_session_id` takes the role.
+Such a claim replaces the holder, it does not release the claim.
 
-A role claim names its session and the client instance that holds it.
-A soft claim by a second process under the same session id receives `409` while the holder continues renewing the claim.
-A hand-back under the shared session id leaves the live holder's claim in place.
+A role is held by a process, not by a session id alone.
+A claim records the client instance that made it and the moment that process last answered for it, which is every registration and every liveness renewal that process sends, so a second process that resumes a live session's id is refused the role that session holds (`409` naming the session), and its hand-back of the role's topic frees nothing, while the process holding the claim keeps the role through both.
 Such a hand-back does not take
 the lane topic out of the record either, because one interest record serves every process under
 one session id and that topic is the interest half of a claim that still stands, written there
@@ -1934,8 +1934,8 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
 | `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers alone: `fixed`, the default and the value when unset, uses `s-<session id>`; `fresh` gives each creation a new name, `session~<random>`, which a selection record in `envoy_session_consumers` names. Fresh session calls are refused until the bucket, its sentinel and the cutover's marker exist. The listener's own durable always uses `listener-<machine id>` and keeps its cursor, independently of the sessions' marker. With fixed session names, startup waits to read the marker and refuses a converted store. A missing bucket, or a read that the NATS grant refuses, counts as no marker: such a listener starts, and can create a session's fixed consumer in a converted store. So before a conversion, make sure that each fixed listener that creates session consumers can read the bucket. After a reconnect the listener refuses registrations until the marker is read, without blocking its own durable's bind. `/healthz` reports the session mode as `consumer_names`, or `UNKNOWN` with `consumer_names_unknown` when the durable's read fails. Any other value refuses startup. The listener beside Dispatch stays fixed and reads no marker under `ENVOY_NO_SESSION_CONSUMER_GRANT=true`. |
 | `ENVOY_LISTENER_ROLE` | `host` for a host's listener, which connects as the NATS user that host's sessions share; unset otherwise. Such a listener runs fixed names for good and reads no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. That user may not create or change a stream, so such a listener reads `ENVOY_NOTIFICATIONS` at its start and ends naming it when the server holds none; a listener of a user of its own makes it. It also refuses `ENVOY_SESSION_MAX_AGE` and adopts the age the session bucket carries. Any other value refuses startup. |
-| `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
-| `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe and a registration by a session whose token may not hold the role can release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: with a horizon only the listener carries, Dispatch can keep an event for the role's next holder while the listener still calls the holder `unresponsive` and leaves it the role ([Live, unresponsive, gone](#live-unresponsive-gone)). |
+| `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration or liveness renewal a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration or liveness renewal: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
+| `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration or liveness renewal a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe and a registration by a session whose token may not hold the role can release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: with a horizon only the listener carries, Dispatch can keep an event for the role's next holder while the listener still calls the holder `unresponsive` and leaves it the role ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the cache finds the record lapsed, by its deadline or absent from a completed read ([Messages a session missed](#messages-a-session-missed)). In the fixed naming mode a pass lists the stream's consumers only after such a lapse, or after a pass that could not finish; a pass over an untrusted copy arms the next trusted pass even if no cause stood. An unchanged refill arms nothing. In that mode the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live and whose copies stay trusted costs no list after it. In the fresh naming mode every trusted pass makes its own list, after the binding's list has arrived, to end replay mode and delete retired consumer names. A pass makes at most 256 tries, each for one session, and in the fresh mode one try can delete several retired consumers. It checks a gone session against the `envoy_sessions` bucket before that session's consumer goes, and runs only in a shared listener's holder-owned sweep loop, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next holder-owned sweep interval, with no list; an edge listener runs that retry in its ordinary single-pod holder work and no pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not hold the role can release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long a `gone` holder keeps its role past the horizon, or past the live window once it deregistered: keep it well inside the horizon instead. |

@@ -20,7 +20,7 @@ Use that route rather than adding a second subscriber, retrying by hand or forwa
 | Signal | Meaning |
 | --- | --- |
 | `no_holder` | No session holds the claim. When a Legion agent process exits, Envoy sees that session as `gone` at once. Its successor can claim the role without waiting out the live window. |
-| `holder_lapsed` | The holder has not registered within the live window. The publish leaves the claim in place (`claim_released: false`). The daemon keeps its notice and publishes it again. If Envoy keeps your publish, it returns `202` with `kept_reason: holder_lapsed` and `kept_until`. |
+| `holder_lapsed` | The holder has neither registered nor renewed its liveness within the live window. The publish leaves the claim in place (`claim_released: false`). The daemon keeps its notice and publishes it again. If Envoy keeps your publish, it returns `202` with `kept_reason: holder_lapsed` and `kept_until`. |
 | `delivery_failed` | The stream stored no forward for the holder. The claim stays in place. |
 
 - **Released role.** A message to a released Legion role is kept for one hour and wakes the role.

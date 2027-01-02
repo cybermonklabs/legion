@@ -10,11 +10,12 @@
 - **Read the holder state.** A holder past the live window is `unresponsive`. That alone does not release its role or prevent a soft claim under the rules below.
   For claim-release rules, see **Whether a session is live** in `skill://envoy`.
 - **Automatic reclaim.** The listener grants a soft claim only in these cases:
-  - The role is unheld or its holder is not `live`.
+  - The role is unheld, or its holder is not `live` and no liveness renewal reserves its claim.
+    `envoy_role_get` reports a reservation and its expiry.
   - The holder is the session this one continues, such as a fork's parent. Their client instance IDs name the same process, or either session has no client instance ID.
-  - The role is held under this session's own ID, by the same process or by one that has not registered within the live window.
+  - The role is held under this session's own ID, by the same process or by one that has neither registered nor renewed its liveness within the live window.
 
-  Any other `live` holder keeps the role.
+  Any other holder that is `live` or reserved keeps the role.
   The listener refuses the claim and names the holder. The resumed session holds no role.
   If another session holds it, Oh My Pi logs a warning, and Claude Code and Codex tell the agent.
 - **After a soft-claim refusal.** The session keeps running and stays registered without the role.

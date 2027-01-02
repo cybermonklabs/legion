@@ -880,8 +880,11 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 		{name: "a holder that lapsed, its project answering",
 			body:     `{"error":"role legion-planner holder s9 lapsed","reason":"holder_lapsed","holder":"s9","holder_state":"gone","claim_released":false,"answering":true}`,
 			noHolder: true, answering: true},
-		{name: "a reserved holder, its project answering",
-			body:     `{"error":"role legion-planner is reserved for s9","reason":"holder_reserved","holder":"s9","holder_state":"gone","reserved_until":1700000300000,"claim_released":false,"answering":true}`,
+		{name: "a lapsed holder whose liveness renewal reserves the role, its project answering",
+			body: `{"error":"role legion-planner holder s9 lapsed; claim retained (last seen unavailable); reserved for s9 until 2023-11-14T22:18:20Z. ` +
+				`A successor can claim it by naming that session as its predecessor.","reason":"holder_lapsed","holder":"s9","holder_epoch":3,` +
+				`"holder_state":"gone","client_instance_id":"4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a","claim_revision":7,"claimed_at":1700000000000,` +
+				`"reserved_until":1700000300000,"claim_released":false,"answering":true}`,
 			noHolder: true, answering: true},
 		{name: "control: no answering, as an older listener answers", body: `{"error":"no holder for role legion-planner","reason":"unclaimed"}`, noHolder: true},
 		{name: "control: answering false", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":false}`, noHolder: true},

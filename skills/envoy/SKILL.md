@@ -66,12 +66,12 @@ Use those fields rather than absence from a list, a process list, a tmux pane or
 
 | `state` | What the registry says |
 | --- | --- |
-| `live` | The session registered within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
-| `unresponsive` | The session last registered before the live window but within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). Report it as `unresponsive`, not `gone`. A message reaches it when it answers again. Leave the session and its role claim in place; start no replacement. |
-| `gone` | The session last registered before the gone horizon, or the registry has no record of it. |
+| `live` | The session registered or renewed its liveness within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
+| `unresponsive` | The session last registered or renewed its liveness before the live window but within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). Report it as `unresponsive`, not `gone`. A message reaches it when it answers again. Leave the session and its role claim in place; start no replacement. |
+| `gone` | The session last registered or renewed its liveness before the gone horizon, or the registry has no record of it. |
 
 Take an issue claim from a session only if it is `gone` or its `last_seen` is more than 20 minutes old.
-A lookup, publish or delivery failure does not release a role claim. The role-claim reaper releases it once its holder is `gone`.
+A lookup, publish or delivery failure does not release a role claim. The role-claim reaper releases it once its holder is `gone` and nothing renewed the claim within the live window.
 
 ## Subscribe to a topic
 

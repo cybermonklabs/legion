@@ -586,15 +586,17 @@ describe("EnvoyClient", () => {
       fetch: recorded.fetch,
     });
 
-    await expect(
-      client.renewLiveness({
+    const refusal = await client
+      .renewLiveness({
         sessionID: "ses_before_clear",
         clientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
         directory: "/work",
         title: "Active session",
         plugin: PLUGIN,
       })
-    ).rejects.toBeInstanceOf(EnvoyApiError);
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(EnvoyApiError);
+    expect(refusal).toMatchObject({ details: { status: 405 } });
     expect(recorded.requests.map((request) => new URL(request.url).pathname)).toEqual([
       "/v1/sessions/renew",
     ]);
@@ -2339,7 +2341,7 @@ describe("EnvoyClient", () => {
     const unresponsive = stalled as EnvoyApiError;
     expect(unresponsive.message).toBe(
       "role reviewer holder ses_stalled lapsed; claim retained (last seen 1700000000000) (reason: holder_lapsed) Holder ses_stalled is unresponsive, last seen 2023-11-14T22:13:20.000Z. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, " +
-        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration.`
+        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration or liveness renewal.`
     );
     expect(unresponsive.sessionState).toBe("unresponsive");
     expect(unresponsive.holder).toBe("ses_stalled");
@@ -2354,16 +2356,17 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
-  test("a role lookup reports the reservation and its expiry after the holder's DELETE", async () => {
+  test("a lapsed role's lookup reports the reservation and its expiry after the holder's DELETE", async () => {
     const expires = 1_700_000_300_000;
     const message =
-      `role reviewer is reserved for ses_ended until ${new Date(expires).toISOString()}. ` +
+      "role reviewer holder ses_ended lapsed; claim retained (last seen unavailable); " +
+      "reserved for ses_ended until 2023-11-14T22:18:20Z. " +
       "A successor can claim it by naming that session as its predecessor.";
     const recorded = recordFetch([
       Response.json(
         {
           error: message,
-          reason: "holder_reserved",
+          reason: "holder_lapsed",
           holder: "ses_ended",
           holder_state: "gone",
           claim_released: false,
@@ -2378,8 +2381,8 @@ describe("EnvoyClient", () => {
 
     expect(refusal).toBeInstanceOf(EnvoyApiError);
     expect(refusal).toMatchObject({
-      message: `${message} (reason: holder_reserved)`,
-      reason: "holder_reserved",
+      message: `${message} (reason: holder_lapsed)`,
+      reason: "holder_lapsed",
       holder: "ses_ended",
       sessionState: "gone",
       claimReleased: false,

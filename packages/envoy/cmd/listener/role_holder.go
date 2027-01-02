@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleholder"
 )
 
 type roleHolderSessions struct {
@@ -105,10 +104,9 @@ func roleLookupRefusal(ctx context.Context, d *listenerDeps, role string, result
 	if result.State == roles.Lapsed && !result.HolderHandedBack {
 		liveWindow, _ := d.sessions.Windows()
 		if expiry := d.registry.ActiveLivenessRenewalExpiry(result.LivenessRenewedAt, liveWindow); !expiry.IsZero() {
-			refusal.Reason = roleholder.HolderReserved
 			refusal.ReservedUntil = expiry.UnixMilli()
-			refusal.Error = fmt.Sprintf("role %s is reserved for %s until %s. A successor can claim it by naming that session as its predecessor.",
-				role, result.Holder, expiry.UTC().Format(time.RFC3339Nano))
+			refusal.Error += fmt.Sprintf("; reserved for %s until %s. A successor can claim it by naming that session as its predecessor.",
+				result.Holder, expiry.UTC().Format(time.RFC3339Nano))
 		}
 	}
 	return refusal

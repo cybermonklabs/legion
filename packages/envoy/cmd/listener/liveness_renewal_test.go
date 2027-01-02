@@ -187,12 +187,6 @@ func TestLivenessRenewalControl(t *testing.T) {
 			r.register(clearChallenger, clearOtherProcess)
 			competing := r.take(clearChallenger, clearOtherProcess, "")
 			t.Logf("renewal HTTP %d, competing claim HTTP %d, holder %q", renewed.Code, competing.Code, r.held().HolderSessionID)
-			if renewed.Code == http.StatusMethodNotAllowed {
-				requireStatus(t, competing, http.StatusOK, "the control without renewal must allow takeover")
-				if after := r.held(); after.HolderSessionID != clearChallenger {
-					t.Fatalf("the control did not transfer the role: %+v", after)
-				}
-			}
 			requireStatus(t, renewed, http.StatusNoContent, "renew the holder before taking the role")
 			requireStatus(t, competing, http.StatusConflict, "reject a competing claim during renewal")
 			if after := r.held(); after.HolderSessionID != clearHolder {
@@ -317,29 +311,36 @@ func TestLivenessRenewalSurvivesDeliveryDelete(t *testing.T) {
 				return r.rig.call(t, http.MethodPost, token, "/v1/roles/set",
 					`{"session_id":"`+clearChallenger+`","client_instance_id":"`+clearOtherProcess+`","role":"`+clearRole+`","soft":true}`)
 			}
-			lookup := func(reason string, until int64) {
+			lookup := func(until int64) {
 				t.Helper()
 				answer := r.rig.call(t, http.MethodGet, token, "/v1/roles/"+clearRole, "")
 				requireStatus(t, answer, http.StatusNotFound, "look up the old holder")
 				var result struct {
+					Error         string `json:"error"`
 					Reason        string `json:"reason"`
 					Holder        string `json:"holder"`
 					HolderEpoch   uint64 `json:"holder_epoch"`
+					ClaimedAt     int64  `json:"claimed_at"`
+					ClaimReleased *bool  `json:"claim_released"`
 					ReservedUntil int64  `json:"reserved_until"`
 				}
 				err := json.Unmarshal(answer.Body.Bytes(), &result)
-				if err != nil || result.Reason != reason || result.Holder != clearHolder ||
-					result.HolderEpoch != before.HolderEpoch() || result.ReservedUntil != until {
-					t.Errorf("role lookup = %+v (%v), want %s for %s at epoch %d with reserved_until %d",
-						result, err, reason, clearHolder, before.HolderEpoch(), until)
+				if err != nil || result.Reason != "holder_lapsed" || result.Holder != clearHolder ||
+					result.HolderEpoch != before.HolderEpoch() || result.ClaimedAt != before.ClaimedAt ||
+					result.ClaimReleased == nil || *result.ClaimReleased || result.ReservedUntil != until {
+					t.Errorf("role lookup = %s (%v), want holder_lapsed for %s at epoch %d, claimed at %d and retained, with reserved_until %d",
+						answer.Body.String(), err, clearHolder, before.HolderEpoch(), before.ClaimedAt, until)
+				}
+				if names := strings.Contains(result.Error, "naming that session as its predecessor"); names != (until != 0) {
+					t.Errorf("role lookup error %q names the predecessor route: %t, want %t", result.Error, names, until != 0)
 				}
 			}
-			lookup("holder_reserved", expires.UnixMilli())
+			lookup(expires.UnixMilli())
 			clk.Set(expires.Add(-time.Millisecond))
 			requireStatus(t, take(), http.StatusConflict, "refuse an unnamed contender one millisecond before renewal expires")
-			lookup("holder_reserved", expires.UnixMilli())
+			lookup(expires.UnixMilli())
 			clk.Set(expires)
-			lookup("holder_lapsed", 0)
+			lookup(0)
 			requireStatus(t, take(), http.StatusOK, "let an unnamed contender take the role when renewal expires")
 		})
 	}

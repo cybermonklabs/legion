@@ -37,7 +37,7 @@ export const legionRoleStaysText = (role: string): string =>
   `Legion gave this agent the role ${role}, and it stays`;
 
 const SESSION_STATE_GUIDE =
-  `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
+  `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration or liveness renewal. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
   "It is `gone` after more than an hour or if it has no registration. " +
   "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
@@ -335,7 +335,7 @@ export const envoyToolSpecs = [
     description:
       "Find a role's holder. Read `holder_state` and `last_seen` when Envoy returns them. " +
       "A refusal may name a holder that is not live. Envoy can report `unclaimed` if you cannot see the holder. " +
-      "A `holder_reserved` refusal gives the reservation's expiry and the session a successor can name as its predecessor. " +
+      "A `holder_lapsed` refusal can say that the role is reserved. It then gives the reservation's expiry and the session that a successor can name as its predecessor. " +
       "A lookup never releases a claim. " +
       SESSION_STATE_GUIDE,
     arguments: (schema) => ({ role: schema.string() }),

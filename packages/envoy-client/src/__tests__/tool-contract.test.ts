@@ -170,7 +170,7 @@ describe("sendConfirmationText", () => {
       })
     ).toBe(
       "sent evt_1 to ses_peer (unresponsive, so it is stored until that session answers; An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, " +
-        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration.) (recipient unconfirmed by listener)`
+        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration or liveness renewal.) (recipient unconfirmed by listener)`
     );
   });
 

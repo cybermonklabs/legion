@@ -83,6 +83,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 		{"a live holder", "live-role", "ses_live", StateLive},
 		{"a lapsed holder that is gone", "gone-role", "", ""},
 		{"a lapsed holder that is unresponsive", "stalled-role", "ses_stalled", StateUnresponsive},
+		{"a lapsed holder whose liveness renewal reserves the role", "reserved-role", "", ""},
 		{"no claim on the role", "unheld-role", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {

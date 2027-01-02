@@ -724,9 +724,9 @@ shows the same three things:
 - **Whether it is running**: a filled dot when it is running, a ring in amber when it is
   unresponsive, a hollow ring when it is not running, and a dashed ring while Dispatch cannot tell
   (the list of running sessions has not loaded, or failed to load). The mark reads Envoy's three
-  session states, not the agent's process: a session is `live` (it registered within the live
-  window, 5 minutes by default), `unresponsive` (it last registered longer ago than that but
-  inside the gone horizon, 1 hour by default) or `gone` (past the horizon, or Envoy holds no
+  session states, not the agent's process: a session is `live` (it registered or renewed its
+  liveness within the live window, 5 minutes by default), `unresponsive` (it last did so longer ago
+  than that but inside the gone horizon, 1 hour by default) or `gone` (past the horizon, or Envoy holds no
   record of it). Point at a mark to read its state in words, and, for a running or unresponsive
   session, when it was last seen. An **unresponsive** session is not dead: it has a mark of its
   own rather than the hollow ring, it keeps its claims, and a message you send it waits for it and

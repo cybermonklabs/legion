@@ -50,7 +50,7 @@ export const UNRESPONSIVE_RULE =
   "An unresponsive session is not dead: it keeps its role claims and its issue claims, and a " +
   "message sent to it is stored until it answers. Start no replacement for it and take no claim " +
   `from it until it is gone, or until ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes ` +
-  "have passed since its last_seen, the time of its last registration.";
+  "have passed since its last_seen, the time of its last registration or liveness renewal.";
 
 const WireStateSchema = SessionStateSchema.default("live");
 
@@ -598,7 +598,7 @@ export type PublishResult = {
 };
 
 function refusalStateText(parsed: z.infer<typeof ErrorWireSchema>): string {
-  if (parsed.reason === "holder_reserved") return "";
+  if (parsed.reserved_until !== undefined) return "";
   const state = parsed.holder_state ?? parsed.state;
   if (state === undefined) return "";
   const who = parsed.holder === undefined ? "That session" : `Holder ${parsed.holder}`;
@@ -724,7 +724,7 @@ export class EnvoySendUnconfirmedError extends Error {
 
 export type EnvoyClient = {
   readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
-  readonly renewLiveness?: (input: RenewLivenessInput) => Promise<void>;
+  readonly renewLiveness: (input: RenewLivenessInput) => Promise<void>;
   readonly unsubscribe: (input: UnsubscribeInput) => Promise<void>;
   readonly getInterest: (sessionID: string) => Promise<Interest>;
   readonly send: (input: SendInput) => Promise<SendResult | KeyTakenResult>;
@@ -739,8 +739,6 @@ export type EnvoyClient = {
   readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
-
-type EnvoyClientWithLiveness = EnvoyClient & Required<Pick<EnvoyClient, "renewLiveness">>;
 
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
@@ -867,7 +865,7 @@ export function resolveCallTiming(
   };
 }
 
-export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClientWithLiveness {
+export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
   const interestWaitMs = (attempts + 1) * timeoutMs + (attempts - 1) * retryDelayMs;
@@ -1168,7 +1166,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClientWithLiv
     else await postInTurn(call, input.sessionID, body, options);
   };
 
-  const client: EnvoyClientWithLiveness = {
+  const client: EnvoyClient = {
     subscribe: async (input) => {
       const body = answerJson(
         await postInTurn("subscribe", input.sessionID, subscribeBody(input), {

@@ -199,6 +199,7 @@ function createHarness(
       registrations.push(input);
       return control.subscribe(input);
     },
+    renewLiveness: notUsed("renewLiveness"),
     unsubscribe: async (input) => {
       releases.push(input);
       for (const topic of input.topics) handBacks.push(`${topic}@${input.sessionID}`);

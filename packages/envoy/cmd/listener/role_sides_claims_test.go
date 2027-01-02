@@ -545,9 +545,8 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 				if successor.Holder == nil || successor.Holder.Session != sidesOther || successor.HolderEpoch <= before.HolderEpoch {
 					t.Fatalf("the successor did not take the lease: %+v", successor)
 				}
-				answer := renew()
-				if answer.Code != http.StatusConflict && answer.Code != http.StatusNotFound {
-					t.Errorf("renewal of a replaced holder: status %d (%s), want 404 or 409", answer.Code, answer.Body.String())
+				if answer := renew(); answer.Code != http.StatusNotFound {
+					t.Errorf("renewal of a replaced holder: status %d (%s), want 404", answer.Code, answer.Body.String())
 				}
 				if clearPresenceRevision(t, kv, sidesHolder, clearProcess) != 0 {
 					t.Error("the late renewal recreated the replaced process's presence")
@@ -579,9 +578,9 @@ func TestServiceRoleRenewalWithASupersededEpochLeavesPresenceUnchanged(t *testin
 	r := onlyService(t)
 	owner := r.register(t, sidesHolder, clearProcess, "INFRA")
 	other := r.register(t, sidesOther, clearOtherProcess, "INFRA")
-	oldEpoch := r.takes(t, owner, sidesHolder, sidesRole)
-	r.takes(t, other, sidesOther, sidesRole)
-	newEpoch := r.takes(t, owner, sidesHolder, sidesRole)
+	oldEpoch := r.takesAs(t, owner, sidesHolder, clearProcess, sidesRole)
+	r.takesAs(t, other, sidesOther, clearOtherProcess, sidesRole)
+	newEpoch := r.takesAs(t, owner, sidesHolder, clearProcess, sidesRole)
 	held := r.storedHolder(t, sidesRole)
 	if newEpoch <= oldEpoch || held.session != sidesHolder || held.process != clearProcess || held.epoch != newEpoch {
 		t.Fatalf("the service lease is %+v, want the original process at the new epoch %d above %d", held, newEpoch, oldEpoch)
@@ -610,7 +609,7 @@ func TestLivenessRenewalInFlightCannotRecreateStoppedPresence(t *testing.T) {
 	r := onlyService(t)
 	later := r.serviceOnAClock(t)
 	owner := r.register(t, sidesHolder, clearProcess, "INFRA")
-	epoch := r.takes(t, owner, sidesHolder, sidesRole)
+	epoch := r.takesAs(t, owner, sidesHolder, clearProcess, sidesRole)
 	kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
 	if err != nil {
 		t.Fatal(err)
@@ -683,7 +682,7 @@ func TestServiceRolePresenceAcrossHandoffDelete(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := onlyService(t)
 			serviceClock := clocktest.New(time.Now())
-			r.serviceWithClock(t, func(time.Time) time.Time { return serviceClock.Now() }, true)
+			r.serviceWithClock(t, func(time.Time) time.Time { return serviceClock.Now() }, establishedPresence)
 			oldToken := r.register(t, sidesHolder, clearProcess, "INFRA")
 			otherToken := signSidesSession(t, r.broker, r.caller.JKT(), sidesOther, row.person, "", "INFRA")
 			r.heartbeat(t, otherToken, sidesOther, row.process)
@@ -778,4 +777,114 @@ func TestServiceRolePresenceAcrossHandoffDelete(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServiceRoleRenewalAfterARetainingDeleteHoldsTheRoleOnOneForwardClock(t *testing.T) {
+	r := onlyService(t)
+	forward := &forwardClock{}
+	r.serviceWithClock(t, forward.of, forward.presence)
+	listenerClock := r.harness.sessionClock
+	pass := func(d time.Duration) {
+		forward.pass(d)
+		listenerClock.Advance(d)
+	}
+	oldToken := r.register(t, sidesHolder, clearProcess, "INFRA")
+	requireStatus(t, r.claimRole(t, oldToken, "/v1/roles/set", map[string]any{
+		"session_id": sidesHolder, "client_instance_id": clearProcess, "role": sidesRole, "soft": true,
+	}), http.StatusOK, "take the service role")
+	held := r.storedHolder(t, sidesRole)
+	if held.session != sidesHolder || held.process != clearProcess || held.epoch == 0 {
+		t.Fatalf("the initial lease is %+v, want %s's process %s", held, sidesHolder, clearProcess)
+	}
+	kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.PresenceKey(sidesHolder, clearProcess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := func(when string) natsgo.KeyValueEntry {
+		t.Helper()
+		keys, err := kv.Keys()
+		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+			t.Fatalf("list the presence keys %s: %v", when, err)
+		}
+		var ofSession []string
+		for _, each := range keys {
+			if strings.HasPrefix(each, sidesHolder+".") {
+				ofSession = append(ofSession, each)
+			}
+		}
+		if !slices.Equal(ofSession, []string{key}) {
+			t.Fatalf("%s, %s's presence keys are %q, want only its process's own key %q", when, sidesHolder, ofSession, key)
+		}
+		entry, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("read presence %s %s: %v", key, when, err)
+		}
+		record, err := native.DecodePresence(entry.Value())
+		if err != nil || record.SessionID != sidesHolder || record.ClientInstanceID != clearProcess {
+			t.Fatalf("%s, the presence at %s is %+v (%v), want the record of %s's process %s", when, key, record, err, sidesHolder, clearProcess)
+		}
+		return entry
+	}
+	liveHolder := func(when string) {
+		t.Helper()
+		read := r.lease(t, sidesRole)
+		if read.Holder == nil || read.Holder.Session != sidesHolder || read.Holder.ClientInstanceID != clearProcess ||
+			read.Holder.HolderState != native.HolderLive || read.HolderEpoch != held.epoch {
+			t.Errorf("%s, the service role is %+v, want %s's process %s live at epoch %d", when, read, sidesHolder, clearProcess, held.epoch)
+		}
+	}
+	contender := func(status int, when string) {
+		t.Helper()
+		token := r.register(t, sidesOther, clearOtherProcess, "INFRA")
+		requireStatus(t, r.claimRole(t, token, "/v1/roles/set", map[string]any{
+			"session_id": sidesOther, "client_instance_id": clearOtherProcess, "role": sidesRole, "soft": true,
+		}), status, "an unnamed contender's soft claim "+when)
+		got := r.storedHolder(t, sidesRole)
+		if status == http.StatusConflict && got != held {
+			t.Errorf("the lease after the refusal %s = %+v, want %+v", when, got, held)
+		}
+		if status == http.StatusOK && (got.session != sidesOther || got.process != clearOtherProcess || got.epoch <= held.epoch) {
+			t.Errorf("the lease after the claim %s = %+v, want %s's process %s at an epoch above %d", when, got, sidesOther, clearOtherProcess, held.epoch)
+		}
+	}
+	body := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, held.epoch)
+	renew := func(when string) natsgo.KeyValueEntry {
+		t.Helper()
+		before := own("before the renewal " + when)
+		requireStatus(t, r.call(t, http.MethodPost, oldToken, clearRenewPath, body), http.StatusNoContent, "renew "+when)
+		after := own("after the renewal " + when)
+		if after.Revision() <= before.Revision() {
+			t.Fatalf("the renewal %s left the presence at revision %d, want one past %d", when, after.Revision(), before.Revision())
+		}
+		return after
+	}
+
+	registered := own("after the registration")
+	listenerClock.Advance(max(0, registered.Created().Sub(listenerClock.Now())) + time.Millisecond)
+	renewed := renew("before the delivery registration is deleted")
+	requireStatus(t, r.call(t, http.MethodDelete, oldToken, "/v1/sessions/"+sidesHolder+"?client_instance_id="+clearProcess+"&retain_presence=1", ""),
+		http.StatusOK, "DELETE the delivery registration and keep the process's presence")
+	if _, err := r.deps.sessions.RefreshFromLeader(t.Context(), sidesHolder); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the delivery registration after DELETE: %v, want it gone", err)
+	}
+	if kept := own("after DELETE"); kept.Revision() != renewed.Revision() {
+		t.Errorf("DELETE moved the presence from revision %d to %d, want it kept as renewed", renewed.Revision(), kept.Revision())
+	}
+	liveHolder("immediately after DELETE")
+	contender(http.StatusConflict, "immediately after DELETE")
+	for since := contracts.SessionHeartbeat; since <= session.LiveWindow+contracts.SessionHeartbeat; since += contracts.SessionHeartbeat {
+		pass(contracts.SessionHeartbeat)
+		renew(fmt.Sprintf("%s after DELETE", since))
+		liveHolder(fmt.Sprintf("%s after DELETE", since))
+	}
+	contender(http.StatusConflict, "past the first live window after DELETE while the process renews")
+	pass(session.LiveWindow + time.Second)
+	if holder := r.lease(t, sidesRole).Holder; holder == nil || holder.Session != sidesHolder || holder.HolderState == native.HolderLive {
+		t.Errorf("one live window after the last renewal, the holder is %+v, want %s no longer live", holder, sidesHolder)
+	}
+	contender(http.StatusOK, "one live window after the last renewal")
 }
