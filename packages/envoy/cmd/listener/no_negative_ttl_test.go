@@ -475,9 +475,8 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			BodyBudget: bodybudget.DefaultBodyBudget,
 		}, nil, nil, nil)
 		gate := newStartingGate("webhooks", logger)
-		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, func(ctx context.Context, topic string) (bool, error) {
-			return registry.CaughtUpInterest(ctx, topic, renamed.FormerTopic(topic))
-		}, nil, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
+		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, ciFollowed(registry, nil, renamed), nil,
+			webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
 		postHook := func(what string, request *http.Request) {
 			t.Helper()
 			recorder := httptest.NewRecorder()

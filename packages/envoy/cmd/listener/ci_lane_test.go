@@ -131,6 +131,19 @@ func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery s
 	}
 }
 
+func deliverUntilTaken(t *testing.T, listener *listenerProcess, delivery string, body []byte) {
+	t.Helper()
+	var status int
+	var answer string
+	testwait.Until(t, "the listener to take the delivery "+delivery, func() (string, bool) {
+		status, answer = postSignedDelivery(t, listener, "workflow_job", delivery, body)
+		return strconv.Itoa(status) + " " + answer, status != http.StatusServiceUnavailable
+	})
+	if status < 200 || status > 299 {
+		t.Fatalf("the workflow_job delivery %s: status %d %q, want 2xx\n%s", delivery, status, answer, listener.Output.String())
+	}
+}
+
 func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
 	t.Helper()
 	info, err := js.StreamInfo(stream, testnats.MaxWait(t))
@@ -314,6 +327,18 @@ func githubLaneSubjects(t *testing.T, js natsgo.JetStreamContext) []string {
 		}
 	}
 	return subjects
+}
+
+func deliverUntilUnfollowed(t *testing.T, listener *listenerProcess, js natsgo.JetStreamContext) (posted int) {
+	t.Helper()
+	testwait.Until(t, "an event that nobody follows to store no notification", func() (stored []string, unfollowed bool) {
+		before := len(githubLaneSubjects(t, js))
+		deliverUntilTaken(t, listener, uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+		posted++
+		stored = githubLaneSubjects(t, js)[before:]
+		return stored, len(stored) == 0
+	})
+	return posted
 }
 
 func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
@@ -797,19 +822,16 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: copyStream, Subjects: []string{"envoy.ci.copies.>"}})
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}})
 			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
-			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
-			if got := githubLaneSubjects(t, js); len(got) != 0 {
-				t.Fatalf("an unfollowed event stored notifications: %v", got)
-			}
+			posted := deliverUntilUnfollowed(t, listener, js)
 			raw := streamMessages(t, js, copyStream)
 			receipts := streamMessages(t, js, "ENVOY_CI_RECEIPTS")
 			if len(row.env) == 0 {
 				if len(raw) != 0 || len(receipts) != 0 {
 					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
 				}
-			} else if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-				len(receipts) != 1 || receipts[0].Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || receipts[0].Header.Get("Nats-TTL") != "" {
-				t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL", raw, receipts)
+			} else if len(raw) != posted || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
+				len(receipts) != posted || receipts[0].Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || receipts[0].Header.Get("Nats-TTL") != "" {
+				t.Fatalf("copying on stored %v, %v for %d deliveries; want one raw workflow job and one Dispatch receipt for each, with no Nats-TTL", raw, receipts, posted)
 			}
 		})
 	}

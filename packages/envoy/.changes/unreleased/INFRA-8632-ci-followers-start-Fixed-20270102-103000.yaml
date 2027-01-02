@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A webhook listener that starts no longer holds up the writes to the log while it reads the sessions'
+  lists (`store.ListFollowers`). Its reader asked the server for the newest list of every session in one
+  request, and the server loaded the part of the log that holds each of them under the log's lock.
+  The listener now asks for the newest list of each session by itself, eight at a time, and its reader
+  begins a minute before the log's last message. A list that gets no answer is asked for again by itself,
+  and until it is read each topic counts as followed.
+  A list that the log's leader named to a question now also counts in the reading that begins after it.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-8632

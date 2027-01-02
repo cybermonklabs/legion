@@ -708,9 +708,9 @@ So the order is:
 
 A session that follows the CI events of a repository comes to this service only after these steps:
 
-1. Each listener that takes GitHub's webhooks runs the release that counts the followers on the new path too, and its login may read their lists. With `ENVOY_NO_SESSION_CONSUMER_GRANT=true` a listener counts nobody on the new path, whatever its release.
+1. Each listener that takes GitHub's webhooks runs the release that counts the followers on the new path too. With `ENVOY_NO_SESSION_CONSUMER_GRANT=true` a listener counts nobody on the new path, whatever its release.
 2. Each replica of this service runs the release that takes such a topic. Until the last replica is new, no session follows CI events here: an older one takes the topic off again at the session's next heartbeat, and says so.
 3. The [command that moves sessions](../../deploy/session-move.md#before-a-move) is of that release too.
 
-A listener stores the reference to a CI event only where it knows of a follower.
-Without the first step a session here gets only those events that somebody on the old path follows too, and nothing says so. So CI events that arrive do not show that this step is done.
+A listener stores the reference to a CI event only where it knows of a follower, or cannot rule one out.
+Without the first step a session here gets only the events that the listener stores for the old path, and nothing says so. So CI events that arrive do not show that this step is done.
