@@ -570,7 +570,7 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 			mergewindowtest.Repo, now, entries)
 		h.ReadGitHubSweep()
 		if row.unreadDraft {
-			tag := h.Exec(`update pull_request_window_facts set unread=array_append(array_remove(unread,$3),$3)
+			tag := h.Exec(`update pull_request_window_facts set unread=array_append(array_remove(unread,$2::text),$2::text)
 				where repo=$1 and number=2 and draft`, mergewindowtest.Repo, mergewindow.UnreadState)
 			if tag.RowsAffected() != 1 {
 				t.Fatalf("mark the last known draft's state unread: changed %d rows", tag.RowsAffected())
