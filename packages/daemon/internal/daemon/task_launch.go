@@ -1290,13 +1290,22 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return "", roleType, nil
 	}
 	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
-	if model == requestedModel {
+	if sameModel(requestedModel, model) {
 		return "", roleType, nil
 	}
 	if model == "" || model == runtime.OhMyPiDefaultModel {
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func sameModel(a, b string) bool {
+	full, bare := a, b
+	if !strings.Contains(full, "/") {
+		full, bare = b, a
+	}
+	_, id, _ := strings.Cut(full, "/")
+	return a == b || id == bare && !strings.Contains(bare, "/")
 }
 
 func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
@@ -2296,6 +2305,12 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		}
 		if err := w.endReleasedTaskLaunch(ctx, former); err != nil {
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
+		}
+	}
+	left := func(launch store.SavedTaskLaunch) bool { return launch.Task == task && launch.Claim != worker }
+	if slices.ContainsFunc(launches, left) {
+		if err := w.dropTurnsOf(ctx, snapshot, []string{task}, left); err != nil {
+			return false, err
 		}
 	}
 	// Read again: an end can have found the process of a launch that named none.

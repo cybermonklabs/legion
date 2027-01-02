@@ -26,7 +26,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 	query := (search.RelatedRequest{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).CheckText()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: 1,
+		Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn, MeaningVectorExactWindows: 1,
 	})
 	apitest.CreateSuggestionProject(t, handler, project)
 	served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
@@ -56,7 +56,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 			offered.Related, nearest, offered.Search)
 	}
 
-	exactOptions := testserver.TestServerOptions{Store: database, Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: 1 << 30}
+	exactOptions := testserver.TestServerOptions{Store: database, Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn, MeaningVectorExactWindows: 1 << 30}
 	exact, _, _, _ := testserver.NewRegisteredTestServer(t, exactOptions)
 	reference := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, "the exact related-item check of HOME",
 		apitest.DispatchRequest(t, exact, http.MethodPost, "/api/v1/projects/HOME/related",
@@ -67,7 +67,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 }
 
 func relatedQueueOptions(embedder embed.Embedder) testserver.TestServerOptions {
-	return testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true, Clock: clocktest.Held()}
+	return testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn, Clock: clocktest.Held()}
 }
 
 func failTheReachRead(t *testing.T, database *store.Store) {
