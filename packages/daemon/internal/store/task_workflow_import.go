@@ -108,7 +108,9 @@ type LegacyTaskRun struct {
 	FailedWork          bool       `json:"-"`
 	AmbiguousCompletion bool       `json:"-"`
 	PublishedCompletion bool       `json:"-"`
-	PublishedRole       string     `json:"-"`
+	QueuedCompletion    bool       `json:"-"`
+	ReturnedCompletion  bool       `json:"-"`
+	CompletionRole      string     `json:"-"`
 	CompletionRefusal   string     `json:"-"`
 }
 
@@ -485,12 +487,19 @@ func (s LegacyTaskSource) withEndedReports(generation int64, ended map[string]le
 				}
 				run.AmbiguousCompletion = write.hasMatch(matchesWork)
 			}
+			if !earlierWork && run.Record.Result == "" {
+				run.CompletionRefusal = "conflicting-completion"
+			}
 			continue
 		}
 		if result := *write.Result; result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
 			continue
 		}
-		if !write.matchesRun(*run) || !write.matchesRetainedPull(*run, workRename) ||
+		commitlessPlanner := run.Kind == "step" && run.Role == "planner" && write.Role == "planner" &&
+			*write.Result == "passed" && write.EndCommit == nil && run.EndCommit == "" && run.Record.EndCommit == "" &&
+			write.LegacyCompletionPull == nil && write.ReturnedTo == nil && legacyText(write.Session) != "" &&
+			write.matchesRunIdentity(*run)
+		if !commitlessPlanner && !write.matchesRun(*run) || !write.matchesRetainedPull(*run, workRename) ||
 			run.Kind != "step" && (legacyText(write.Session) == "" || write.ReturnedTo != nil) {
 			continue
 		}
@@ -498,6 +507,9 @@ func (s LegacyTaskSource) withEndedReports(generation int64, ended map[string]le
 			run.PRNumber, run.PRRepo = target.Number, target.Repo
 		}
 		write.keepResult(run)
+		run.QueuedCompletion = true
+		run.ReturnedCompletion = s.returnedBeforeCompletion(*run, generation)
+		run.CompletionRole = write.Role
 	}
 	s.Runs = runs
 	s.endedReportsNormalized = true
@@ -517,8 +529,10 @@ func (w legacyStepCompletion) matchesRunIdentity(run LegacyTaskRun) bool {
 	return run.State == "ended" && run.Record.Result == "" &&
 		sameLegacyTime(run.StartedAt, w.StartedAt) && run.StartedAt != nil &&
 		w.EndedAt != nil && !w.EndedAt.Before(*run.StartedAt) && w.Generation == uint64(run.Generation) &&
-		w.Task == run.Task && w.Kind == run.Kind && w.Step == run.Place && w.Role == run.Role &&
-		w.Agent == run.Claim
+		w.Task == run.Task && w.Kind == run.Kind && w.Step == run.Place && w.Role != "" &&
+		(w.Role == run.Role || run.Kind == "step" && run.Role == "architect") && w.Agent == run.Claim &&
+		(run.Record.Report == "" || w.Report == nil || legacyText(w.Report) == run.Record.Report) &&
+		(run.Record.Session == "" || w.Session == nil || legacyText(w.Session) == run.Record.Session)
 }
 
 func (w legacyStepCompletion) matchesRetainedPull(run LegacyTaskRun, confirmedRename func(from, to string) bool) bool {
@@ -545,9 +559,11 @@ func (w legacyStepCompletion) sameCompletionFacts(other legacyStepCompletion) bo
 }
 
 func (w legacyStepCompletion) keepResult(run *LegacyTaskRun) {
-	run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = w.EndedAt, *w.Result, *w.EndCommit
+	run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = w.EndedAt, *w.Result, legacyText(w.EndCommit)
 	run.Record.ReturnTo = w.ReturnedTo
-	run.Record.Session, run.Record.Model, run.Record.Report = legacyText(w.Session), legacyText(w.Model), legacyText(w.Report)
+	run.Record.Session = cmp.Or(legacyText(w.Session), run.Record.Session)
+	run.Record.Model = cmp.Or(legacyText(w.Model), run.Record.Model)
+	run.Record.Report = cmp.Or(legacyText(w.Report), run.Record.Report)
 }
 
 func (r LegacyTaskRun) CountedWorkStep() bool {
@@ -738,11 +754,7 @@ func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected fu
 			continue
 		}
 		// A return can move the cursor back before the next attempt gets an agent.
-		if run.Kind == "step" && run.Generation == generation && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
-			return task.Task == run.Task && task.Generation == generation && (run.BlockID == "" || task.BlockID == run.BlockID) &&
-				(task.State == "running" || task.State == "held") && task.RunningKind == "step" &&
-				!task.CompletedStepPosition(run.Place)
-		}) {
+		if s.returnedBeforeCompletion(run, generation) {
 			continue
 		}
 		earlierHistory := run.Kind == "retro" || run.Kind == "step" && !run.CountedWorkStep()
@@ -751,6 +763,14 @@ func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected fu
 		}
 	}
 	return candidates
+}
+
+func (s LegacyTaskSource) returnedBeforeCompletion(run LegacyTaskRun, generation int64) bool {
+	return run.Kind == "step" && run.Generation == generation && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+		return task.Task == run.Task && task.Generation == generation && (run.BlockID == "" || task.BlockID == run.BlockID) &&
+			(task.State == "running" || task.State == "held") && task.RunningKind == "step" &&
+			!task.CompletedStepPosition(run.Place)
+	})
 }
 
 func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue string, candidates []int, steps []report.StepRecord,
@@ -773,7 +793,7 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 		original := s.Runs[i]
 		id := original.ID(issue)
 		step, found := byID[id]
-		if !found || step != nil && step.EndedAt == nil && step.Result == "" {
+		if !found || step != nil && step.EndedAt == nil && step.Result == "" && step.Report == nil {
 			continue
 		}
 		run := &kept.Runs[i]
@@ -791,6 +811,10 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 			}
 			reason = publishedPassRefusal(issue, *run, proof, bindings, confirmedRename)
 			if reason == "incomplete-completion" {
+				if proof.Result == "" && proof.Report != nil && run.Record.Result == "" && pending[id].Result == nil {
+					run.Record.Report = *proof.Report
+					run.Record.Session = proof.Session
+				}
 				continue
 			}
 			if reason == "" && !publicationAgreesWithCompletion(proof, pending[id], *run) {
@@ -816,7 +840,7 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 			run.StartCommit = legacyText(step.StartCommit)
 		}
 		run.PublishedCompletion = true
-		run.PublishedRole = step.Role
+		run.CompletionRole = step.Role
 	}
 	return kept
 }
@@ -834,6 +858,8 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 	case step.EndedAt != nil && (step.EndedAt.Before(*run.StartedAt) ||
 		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt)):
 		return "end-time"
+	case step.Result == "stopped" && step.ReturnedTo == nil && step.EndedAt != nil && step.Report == nil:
+		return "stopped-step"
 	case step.Result != "" && step.Result != "passed" || step.ReturnedTo != nil:
 		return "result"
 	case step.Session != "" && run.Record.Session != "" && run.Record.Session != step.Session:
