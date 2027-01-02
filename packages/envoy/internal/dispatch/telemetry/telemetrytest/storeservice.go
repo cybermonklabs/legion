@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -268,10 +269,7 @@ func (entries *ddlEntries) await(ctx context.Context, admin *eventstoreaccess.Cl
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%v did not record the entry %s/%s as applied within %s, the schema login's distributed_ddl_task_timeout", left, ddlQueue, entry, wait)
 		}
-		select {
-		case <-bounded.Done():
-		case <-time.After(5 * time.Millisecond):
-		}
+		_ = clock.Real().Sleep(bounded, 5*time.Millisecond)
 	}
 }
 

@@ -345,10 +345,8 @@ type execer interface {
 // come, until ctx ends. A send in flight ends with ctx.
 func (d *LiveDelivery) Run(ctx context.Context, db execer) {
 	for wait := stampSendEvery; ; {
-		select {
-		case <-ctx.Done():
+		if d.clock.Sleep(ctx, wait) != nil {
 			return
-		case <-d.clock.After(wait):
 		}
 		err := d.send(ctx, db)
 		if err != nil && ctx.Err() == nil && wait == stampSendEvery {

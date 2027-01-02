@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -588,11 +589,9 @@ func dropConnections(t testing.TB, name string, server Server) {
 		if err == nil {
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, 50*time.Millisecond) != nil {
 			t.Logf("stop the store's server %s: %s did not drop its connections within %s, so the stop waits for them: %v", name, server.Name, keepAliveTimeout, err)
 			return
-		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }
