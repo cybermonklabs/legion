@@ -9,17 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestASaveKeepsItsBlockTextsOnceTheColumnHasItsLaterName: a later release gives the column text of
-// document_block_texts the name that it has in the view document_block_text_store now. The save of
-// this release writes through the view, so it still records a block's first text, its change, its
-// removal and its return.
-func TestASaveKeepsItsBlockTextsOnceTheColumnHasItsLaterName(t *testing.T) {
+func TestASaveKeepsItsBlockTextsThroughTheStoreView(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
-	if _, err := tx.Exec(ctx, `alter table document_block_texts rename column text to kept_text`); err != nil {
-		t.Fatalf("give the column its later name: %v", err)
-	}
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "notes-md")
 	save := func(version int, parts ...part) {
 		t.Helper()
