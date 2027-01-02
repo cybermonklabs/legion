@@ -57,7 +57,7 @@ var (
 
 func issueWriteOf(body PatchIssueV2Input) issueWrite {
 	switch {
-	case len(body.Claim) != 0:
+	case len(body.Claim) != 0 && string(body.Claim) != "null":
 		return changesIssueClaim
 	case body.State != nil && *body.State == "done" && (body.RequestID != nil || body.ExpectedRevision != nil):
 		return closesIssue

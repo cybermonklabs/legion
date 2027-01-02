@@ -284,7 +284,7 @@ func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input Clai
 		return
 	}
 	key := r.PathValue("key")
-	rule := TakeRule(input.Force)
+	rule := TakeRule(true)
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged issuekit.Judgement) (claimChange, error) {
 		if err := ClaimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
 			return claimChange{}, err
