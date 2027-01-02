@@ -102,20 +102,29 @@ func (l leader) question(s Start, listed []uint64, whole bool) Question {
 	return q
 }
 
-func (w *Walker) ask(ctx context.Context, q Question) Run {
-	waits := Run{Stop: Waits, Why: ForOld}
-	if w.Old == nil || ctx.Err() != nil {
+func (w *Walker) ask(ctx context.Context, q Question, at uint64) Run {
+	waits := Run{Stop: Waits, Why: ForOld, At: at}
+	if w.Old == nil {
 		return waits
 	}
-	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
+	began := w.Clock.Now()
+	if w.cutShort(ctx, began, oldWithin) {
+		waits.Why = ForTime
+		return waits
+	}
+	within, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
-	answer, err := w.Old.Run(ctx, q)
+	answer, err := w.Old.Run(within, q)
 	if w.unanswered(err) {
+		if w.cutShort(ctx, began, oldWithin) {
+			waits.Why = ForTime
+		}
 		return waits
 	}
 	w.took(answer.Entries...)
 	if answer.WrongRow {
-		return Run{Stop: Waits, Why: ForNewest}
+		waits.Why = ForNewest
+		return waits
 	}
 	reached := answer.Gone
 	if n := len(answer.Entries); n != 0 {

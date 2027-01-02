@@ -338,20 +338,22 @@ func (s *stepSight) note(args []any) {
 	s.sent = append(s.sent, fmt.Sprint(args...))
 }
 
-func (s *stepSight) triesBefore(mark string, wanted, held Owner) int {
+func (s *stepSight) triesBefore(starts, waits string, wanted, held Owner) (tries int, sent bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tries := 0
-	for _, args := range s.sent[slices.Index(s.sent, mark):] {
+	waiting := false
+	for _, args := range s.sent[slices.Index(s.sent, starts):] {
 		switch {
+		case args == waits:
+			waiting = true
 		case !strings.Contains(args, wanted.LockKey()):
 		case !strings.Contains(args, held.LockKey()):
-			return tries
-		default:
+			return tries, true
+		case waiting:
 			tries++
 		}
 	}
-	return tries
+	return tries, false
 }
 
 func (s *stepSight) timesAsked(mark string, owners ...Owner) int {
@@ -396,16 +398,19 @@ func TestAStepThatGivesItsLocksBackLetsEachWaitingWriteGoFirst(t *testing.T) {
 			process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
 			for at := range 6 {
 				there := other.start(turnRequestContext(t), "a write of another process", lockEach(queued))
+				starts, waits := fmt.Sprintf("write %d starts", at), fmt.Sprintf("write %d waits", at)
+				sight.note([]any{starts})
 				here := process.start(turnRequestContext(t), "a write of the step's process", lockEach(free))
 				testwait.Eventually(t, "the write to wait behind the step or to have its turn", func() bool {
 					counts := process.counts()
 					return counts.working == 1 || counts.inMemory+counts.inLine == 2
 				})
-				mark := fmt.Sprintf("write %d waits", at)
-				sight.note([]any{mark})
+				sight.note([]any{waits})
 				requireTurnCommit(t, process.granted(here, "a write of the step's process while the held issue is busy"))
 				requireTurnCommit(t, other.granted(there, "a write of another process while the held issue is busy"))
-				if tries := sight.triesBefore(mark, free, held); tries > 1 {
+				if tries, sent := sight.triesBefore(starts, waits, free, held); !sent {
+					t.Errorf("write %d: its own statement is not among those that its process sent", at)
+				} else if tries > 1 {
 					t.Errorf("write %d: the step took its issue %d more times before it, want once at most", at, tries)
 				}
 			}

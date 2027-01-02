@@ -59,6 +59,7 @@ type roomState struct {
 	closedRead        time.Time
 	admitting         int
 	failed            error
+	failedAt          time.Time
 	failedDone        chan struct{}
 	reloading         bool
 	reservedFor       *crdt.Doc

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,18 +40,20 @@ const (
 
 type liveVisibilityWorld struct {
 	*testserver.LiveSocketRig
-	hub *testserver.HubRig
+	hub   *testserver.HubRig
+	roles *storetest.RequestRoles
 }
 
 func newLiveVisibilityWorld(t *testing.T, stream agentstream.Source) *liveVisibilityWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	notices := apitest.NewNoticeHub(database)
+	roles := &storetest.RequestRoles{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, Store: database, Notices: notices.Hub, AgentStream: stream,
+		Register: besideRequests(t, roles, storetest.Request, apptest.RegisterModules), Store: database, Notices: notices.Hub, AgentStream: stream,
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
 	}, nil)
-	world := &liveVisibilityWorld{LiveSocketRig: rig, hub: rig.HubOnClock(clocktest.New(time.Now().UTC()))}
+	world := &liveVisibilityWorld{LiveSocketRig: rig, hub: rig.HubOnClock(clocktest.New(time.Now().UTC())), roles: roles}
 	for _, project := range []string{"ALPHA", "BRAVO"} {
 		testserver.CreatePlainIssue(t, rig.Handler, project)
 	}
@@ -273,6 +276,7 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 			})
 		}
 	}
+	world.roles.Require(t, "with row security on", store.RequestRole)
 
 	for _, view := range liveBravoViews() {
 		t.Run("the Legion view of BRAVO's "+view.sub, func(t *testing.T) {

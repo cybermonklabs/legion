@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -35,6 +36,8 @@ const (
 	minClusteredHubTailnetReplicas     = 2
 	defaultClusteredHubListenerCPU     = "500m"
 	defaultClusteredHubListenerMemory  = "1Gi"
+
+	clusteredHubPulumiVersion = "3.217.0"
 
 	clusteredHubReloaderCPU    = "50m"
 	clusteredHubReloaderMemory = "64Mi"
@@ -252,6 +255,7 @@ type ClusteredNatsHub struct {
 	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
 	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
 	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
+	ChartValuesHash   pulumi.StringPtrOutput `pulumi:"chartValuesHash"`
 }
 
 type clusteredHubSettings struct {
@@ -270,6 +274,7 @@ type clusteredHubSettings struct {
 	metricsNamespaces            []string
 	authConf                     string
 	fileConfigMap                string
+	chartValuesHash              string
 	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
@@ -582,6 +587,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
+	if s.fileConfigMap != "" {
+		s.chartValuesHash = chartValuesDigest(pulumi.Map{"chart": pulumi.String(natschart.Archive), "values": clusteredHubChartValues(s)})
+	}
 	return s, nil
 }
 
@@ -821,6 +829,10 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
 
+	if err := ctx.RequirePulumiVersion(">=" + clusteredHubPulumiVersion); err != nil {
+		return nil, fmt.Errorf("%s %s needs version %s or later of the Pulumi CLI: %w", clusteredHubType, name, clusteredHubPulumiVersion, err)
+	}
+
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
 		return nil, err
@@ -830,6 +842,10 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
 	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
+	comp.ChartValuesHash = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+	if s.chartValuesHash != "" {
+		comp.ChartValuesHash = pulumi.StringPtr(s.chartValuesHash).ToStringPtrOutput()
+	}
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

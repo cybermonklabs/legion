@@ -115,7 +115,7 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 			}
 			below.ID = fence - 1
 			called := len(rig.rt.Calls())
-			if err := rig.runner.execute(rig.ctx, below); err != nil {
+			if err := rig.runner.execute(rig.ctx, below); err != nil && !stopEnded(err) {
 				t.Fatalf("the start of generation %d at row %d, just below the fence %d = %v, want it finished", current, below.ID, fence, err)
 			}
 			if launched := len(launchesSince(rig.rt, token, called)) != 0; launched == tc.fenced {

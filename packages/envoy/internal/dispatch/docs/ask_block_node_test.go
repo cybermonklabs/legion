@@ -116,13 +116,13 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	if err := database.Pool.QueryRow(ctx, `
 		select node_kind, node_address from block_refs
 		where artifact_id = $1 and block_id = 'q-tie' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, refs.TupleShaped, refs.BlockNodeKind, target).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, document, graphstore.TupleShaped, refs.BlockNodeKind, target).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the shaped row of q-tie to %s: %v", target, err)
 	}
 	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
 		t.Errorf("the shaped row of q-tie names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
 	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{refs.TupleShaped})
+	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
 	if err != nil {
 		t.Fatalf("read the shaped ties of ask %s: %v", ask.ID, err)
 	}
@@ -189,18 +189,18 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	if err := database.Pool.QueryRow(ctx, `
 		select node_kind, node_address from block_refs
 		where artifact_id = $1 and block_id = 'q-far' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, refs.TupleShaped, refs.BlockNodeKind, far).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, document, graphstore.TupleShaped, refs.BlockNodeKind, far).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the shaped row of q-far to %s: %v", far, err)
 	}
 	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
 		t.Fatalf("the shaped row of q-far names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
 	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{refs.TupleShaped})
+	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
 	if err != nil || len(ties) != 1 || ties[0].ToID != far {
 		t.Fatalf("ask %s states the shaped ties %+v (%v), want one to %s", ask.ID, ties, err, far)
 	}
 
-	requireNoCensusDifference(t, takeStoreCensus(t, database), refs.TupleShaped, refs.TupleShaped+"_edge")
+	requireNoCensusDifference(t, takeStoreCensus(t, database), graphstore.TupleShaped, graphstore.TupleShaped+"_edge")
 }
 
 func askMarked(t *testing.T, database *store.Store, ask string) bool {

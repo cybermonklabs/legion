@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -315,11 +316,11 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 	}
 	list := document.RefKey + "#" + refstest.SeededList
 	node := func(kind, supertag, id string) graphstore.Node {
-		return graphstore.Node{Kind: kind, ID: id, Supertag: supertag, Visibility: graphstore.VisibilityProject,
+		return graphstore.Node{Type: graphseedtest.Type(kind, supertag), ID: id, Visibility: graphstore.VisibilityProject,
 			State: graphstore.StateLive, Project: refstest.SeededProject, MadeAt: at, MadeBy: textsReader, SourceEvent: graphstore.NoEvent}
 	}
 	partOf := func(kind, id, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: kind, FromID: id, Kind: graphstore.TuplePartOf, ToKind: toKind, ToID: toID,
+		return graphstore.Tuple{FromKind: kind, FromID: id, Kind: graphstore.LinkPartOf, ToKind: toKind, ToID: toID,
 			At: at, Who: textsReader, SourceEvent: graphstore.NoEvent, Asserted: true}
 	}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{

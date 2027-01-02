@@ -335,7 +335,7 @@ function codexTests(group: "exec" | "terminal"): void {
   )
 
   execTest?.(
-    "a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone",
+    "a side question runs in an ephemeral fork with the plugin and the question tool off and leaves the session's transcript alone",
     async () => {
       const files = [...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]
       const recordFiles = [...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]
@@ -343,6 +343,10 @@ function codexTests(group: "exec" | "terminal"): void {
       expect(record).toBeDefined()
       if (record === undefined) return
       const transcript = readFileSync(record.transcript_path ?? "", "utf8")
+      const before = requests.length
+      const offersQuestions = (request: ModelRequest | undefined): boolean =>
+        JSON.stringify(request?.tools).includes('"request_user_input"')
+      expect(offersQuestions(requests[0])).toBe(true)
       const answerText = await askSideQuestion(
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
@@ -350,6 +354,8 @@ function codexTests(group: "exec" | "terminal"): void {
         WAIT_MS,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)
+      expect(requests.length).toBeGreaterThan(before)
+      expect(requests.slice(before).filter(offersQuestions)).toEqual([])
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toBe(transcript)
       expect([...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]).toEqual(files)
       expect([...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]).toEqual(recordFiles)

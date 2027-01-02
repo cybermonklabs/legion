@@ -76,4 +76,5 @@ paths:
   - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_platform.go
 ---

@@ -67,6 +67,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,8 +84,10 @@ import (
 // DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
 // in its part, in deps_<module>.go.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	Store *store.Store
+	// System and Requests are Deps.System and Deps.Requests. Each is Store where the caller names none.
+	System, Requests *store.Store
+	Identity         identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -261,6 +264,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	deps := core.Deps{
 		Store:                    input.Store,
+		System:                   input.System,
+		Requests:                 input.Requests,
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
@@ -405,6 +410,7 @@ func (s *server) background() Background {
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
+		WrapWriteMount:            s.wrapWriteMount,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
@@ -446,8 +452,13 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon  func() *events.Horizon
-	RunRankOrders func(context.Context, <-chan struct{})
+	EventHorizon func() *events.Horizon
+	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
+	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
+	// it, and says with AnswersConflict which error it answers. The WRITE_CONFLICT that ends its attempts
+	// tells the person to do what remedy says: SendAgain where the same request can still work.
+	WrapWriteMount func(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc
+	RunRankOrders  func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (RunCheckStates, api/delivery/check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -603,6 +614,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if splitting := requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), requestkit.RowVisibilityAdmitted); len(splitting) > 0 {
 		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
+	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All
@@ -664,6 +676,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)
 	apiaccess.RegisterAgentsState(s.Server, deps)
+	registerWriteAttempts(s, deps)
 	s.registerInstruments(deps.Metrics)
 	s.DeliveryHub = requestkit.NewDeliveryHub(s.Server, lifetime, requestkit.HubClockOf{Clock: s.Clock()})
 	if deps.Notices != nil && set.Has(roles.API) {
@@ -896,6 +909,15 @@ func routeLayerTable() []routeLayer {
 			return usecases.Of(s.Server).ReadV2Upload(usecases.MustV2Decoder(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeV2Upload(arg0, arg1, arg2, step, body)
+		}},
+		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			var decoder *usecases.V2Decoder
+			if route.Decoded() {
+				decoder = usecases.MustV2Decoder(route)
+			}
+			return s.writeAttempts(route.Method, route.Pattern, SendAgain, decoder, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
 		{applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithWriteCredentialCheck(next)
@@ -1235,7 +1257,7 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	var refused []string
 	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -1281,7 +1303,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
-	answers := route.Read.AsOf == core.AsOfAnswersForAPI
+	answers := route.Read.AsOf == routing.AsOfAnswers
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
 	return func(w http.ResponseWriter, r *http.Request) {

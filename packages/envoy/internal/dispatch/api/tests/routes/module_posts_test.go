@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -100,15 +100,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		made := tour.Issue(t)
-		return callerSend{target: "/api/v2/issues/" + made.Key + "/notice-comments", body: map[string]any{
-			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(made.Key)},
-		}}
-	},
-})
-
 func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Header = request.Header.Clone()
@@ -135,24 +126,6 @@ func refusalCommentSavedSince(t *testing.T, tour *testserver.RouteTour, request 
 		t.Fatalf("the other save: %d %s", saved.Code, saved.Body.String())
 	}
 	return request
-}
-
-var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
-	"POST /api/v1/broadcasts": callerBroadcastPlaced,
-	"POST /api/v2/broadcasts": callerBroadcastPlaced,
-})
-
-func callerBroadcastPlaced(build callerRequest) callerRequest {
-	return func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		made := build(t, w, m)
-		testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
-		return func(t *testing.T) callerBuilt {
-			w.tour.Project(t)
-			built := made(t)
-			w.placeSession(t, apitest.TourRecipient, built.target.project)
-			return built
-		}
-	}
 }
 
 func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {

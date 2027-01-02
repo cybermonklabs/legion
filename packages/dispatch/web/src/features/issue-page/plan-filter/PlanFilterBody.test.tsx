@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
@@ -19,7 +19,6 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";

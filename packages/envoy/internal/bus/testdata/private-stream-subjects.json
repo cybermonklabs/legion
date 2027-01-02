@@ -300,5 +300,31 @@
     "sessionID": "ses_a",
     "topic": "notifications.envoy.list.>",
     "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.deadletter.ses_a.context",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.deadletter.ses_b.context",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.deadletter.r.ACME.reviewer",
+    "want": true,
+    "roles": ["reviewer"]
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.deadletter.>",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.*.ses_a.context",
+    "want": true
   }
 ]

@@ -1550,12 +1550,6 @@
   {
     "rule": "feature-cycle",
     "from": "shell",
-    "to": "threads",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "shell",
     "to": "writes",
     "owner": "INFRA-7732"
   },

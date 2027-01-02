@@ -38,6 +38,15 @@ type writerRecord struct {
 	RulesetHistory []writerRulesetVersion      `json:"ruleset_history"`
 	Permissions    map[string]string           `json:"permissions"`
 	Ruleset        ruleset                     `json:"ruleset"`
+	Session        *writerSession              `json:"session,omitempty"`
+}
+
+// writerSession is what the writer takes from the merge-bot session's record: the times of the
+// train's merges for each UTC day, YYYY-MM-DD, from the train's own log, as the record gives them,
+// and the version read.
+type writerSession struct {
+	TrainMerges map[string]json.RawMessage `json:"train_merges"`
+	Source      *sessionRecordSource       `json:"source,omitempty"`
 }
 
 type writerJournalRow struct {
@@ -113,12 +122,16 @@ const writerWalkLimit = 7 * 24 * time.Hour
 
 func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord) error {
 	r.Repo, r.Day, r.MainRef, r.ReadAt = o.repo, o.day, o.mainRef, time.Now().UTC()
-	r.Target = &o.writer
+	target := o.writer
+	r.Target = &target
 	from, until, err := writerSpan(o)
 	if err != nil {
 		return err
 	}
 	r.From, r.Until = from, until
+	if err := c.writerResolve(ctx, o.repo, &target); err != nil {
+		return err
+	}
 	if r.Journal, err = c.writerJournal(ctx, o.repo, from, until); err != nil {
 		return err
 	}
@@ -131,12 +144,12 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/"+url.PathEscape(o.writer.Branch), &ref); err != nil {
+	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/"+url.PathEscape(target.Branch), &ref); err != nil {
 		return err
 	}
 	r.GitHubMain = ref.Object.SHA
 	if !commitid.Valid(r.GitHubMain) {
-		return fmt.Errorf("GitHub's ref for %s names no commit", o.writer.Branch)
+		return fmt.Errorf("GitHub's ref for %s names no commit", target.Branch)
 	}
 	if len(history) > 0 && history[0].SHA != r.GitHubMain {
 		var compare struct {
@@ -161,12 +174,30 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 	if r.ClosedPulls, err = c.closedSince(ctx, o.repo, until); err != nil {
 		return err
 	}
-	if r.RulesetHistory, err = c.writerRulesetHistory(ctx, o.repo, o.writer.RulesetID, until); err != nil {
+	if r.RulesetHistory, err = c.writerRulesetHistory(ctx, o.repo, target.RulesetID, until); err != nil {
 		return err
 	}
-	phases, err := phasesOf(r.RulesetHistory, o.repo, o.writer, until)
+	if target.AppID == 0 {
+		if target.AppID, err = writerAppOf(r.RulesetHistory, target, until); err != nil {
+			return err
+		}
+	}
+	phases, err := phasesOf(r.RulesetHistory, o.repo, target, until)
 	if err != nil {
 		return err
+	}
+	// The session's record is read where a day of the interval reaches the cutover's write, or
+	// where --session names a file.
+	if o.session != "" || reachesFromWrite(phases, from, until) {
+		session, source, err := c.readSessionRecord(ctx, o)
+		if err != nil {
+			return err
+		}
+		r.Session = &writerSession{TrainMerges: session.TrainMerges}
+		// A --session file, a test override, is not named in the record.
+		if source.Issue != "" {
+			r.Session.Source = &source
+		}
 	}
 	var heads []string
 	numbers := map[int]bool{}
@@ -184,21 +215,21 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		}
 	}
 	heads = append(heads, c.collectWriterPullHeads(ctx, r)...)
-	merged, logins := intervalMerges(r, from, until, phases, o.writer)
+	merged, logins := intervalMerges(r, from, until, phases)
 	heads = append(heads, merged...)
 	r.Checks = map[string][]writerCheckRun{}
 	for _, head := range heads {
 		if _, read := r.Checks[head]; read || head == "" {
 			continue
 		}
-		if r.Checks[head], err = c.writerBotRuns(ctx, o.repo, head, o.writer); err != nil {
+		if r.Checks[head], err = c.writerBotRuns(ctx, o.repo, head, target); err != nil {
 			return err
 		}
 	}
 	if r.Permissions, err = c.writerPermissions(ctx, o.repo, logins); err != nil {
 		return err
 	}
-	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, o.writer.RulesetID), &r.Ruleset)
+	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, target.RulesetID), &r.Ruleset)
 }
 
 func (c *apiClient) writerBotRuns(ctx context.Context, repo, head string, target writerTarget) ([]writerCheckRun, error) {
@@ -516,6 +547,9 @@ func checkWriter(r *writerRecord, _ options) result {
 	if !d.legacy {
 		d.readPhases(&out)
 	}
+	if d.phasesRead {
+		d.checkTrainMerges(&out)
+	}
 	d.checkCommits(&out)
 	d.checkRows(&out)
 	d.checkStanding(&out)
@@ -768,6 +802,10 @@ func (d *writerDay) checkRead(out *result, row writerJournalRow, label string) {
 	}
 }
 
+// checkLayer judges one merged layer of a journal row. A bot merge is the merge its journal row
+// records, at the head its group tested, with a success of the bot's check standing on that head:
+// who GitHub names as the merger is not judged, since agents share the bot's App and a merge
+// found done can be an agent's or an auto-merge within the known limit.
 func (d *writerDay) checkLayer(out *result, row writerJournalRow, prefix string, i int, commit, below string) bool {
 	layer := row.Layers[i]
 	at, found := d.at[commit]
@@ -787,17 +825,23 @@ func (d *writerDay) checkLayer(out *result, row writerJournalRow, prefix string,
 		return false
 	}
 	pull := pulls[k]
-	byOK := checkBotActor(out, fmt.Sprintf("%s#%d's merged_by", prefix, layer.Number), pull.MergedBy, d.target.Bot)
 	headOK := pull.Head.SHA == layer.Head
 	if !headOK {
 		out.fail("%s#%d merged at %s, not at %s, the head its group tested", prefix, layer.Number, pull.Head.SHA, layer.Head)
 	}
 	gate, gateOK := d.checkSuccess(out, row, pull)
-	if row.Action == mergebot.MergeFoundDone && gate != nil {
-		out.summary = append(out.summary, fmt.Sprintf("found done: #%d at %s onto %s, merged %s, %s after its %s success (check run %d)",
-			layer.Number, pull.Head.SHA, parent, pull.MergedAt.UTC().Format(time.RFC3339), pull.MergedAt.Sub(gate.StartedAt), d.target.Check, gate.ID))
+	if gate != nil {
+		kind, stack := "bot merge: ", ""
+		if row.Action == mergebot.MergeFoundDone {
+			kind = prefix
+		}
+		if len(row.Layers) > 1 {
+			stack = fmt.Sprintf(", layer %d of %d of %s", i+1, len(row.Layers), rowLabel(row))
+		}
+		out.summary = append(out.summary, fmt.Sprintf("%s#%d at %s onto %s, merged %s, %s after its %s success (check run %d)%s",
+			kind, layer.Number, pull.Head.SHA, parent, pull.MergedAt.UTC().Format(time.RFC3339), pull.MergedAt.Sub(gate.StartedAt), d.target.Check, gate.ID, stack))
 	}
-	return parentOK && byOK && headOK && gateOK
+	return parentOK && headOK && gateOK
 }
 
 func belowLabel(row writerJournalRow, i int) string {
@@ -861,8 +905,20 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 		return nil, false
 	}
 	gate, ok := runs[i], true
-	if !gate.passed() {
+	merged := pull.MergedAt.UTC().Format(time.RFC3339)
+	switch {
+	case !gate.passed():
 		out.fail("the %s run that let #%d merge (check run %d) is %s, not success", d.target.Check, pull.Number, gate.ID, gate.Conclusion)
+		ok = false
+	case gate.CompletedAt == nil || gate.CompletedAt.IsZero():
+		out.unread("#%d's %s success (check run %d) has no completion time, so whether it completed by its merge at %s is unknown", pull.Number, d.target.Check, gate.ID, merged)
+		ok = false
+	case gate.CompletedAt.Before(gate.StartedAt):
+		out.unread("#%d's %s success (check run %d) completed at %s, before it started at %s, so when it completed cannot be read", pull.Number, d.target.Check, gate.ID,
+			gate.CompletedAt.UTC().Format(time.RFC3339), gate.StartedAt.UTC().Format(time.RFC3339))
+		ok = false
+	case gate.CompletedAt.After(*pull.MergedAt):
+		out.fail("#%d's %s success (check run %d) completed at %s, after its merge at %s", pull.Number, d.target.Check, gate.ID, gate.CompletedAt.UTC().Format(time.RFC3339), merged)
 		ok = false
 	}
 	if gate.StartedAt.Before(second(row.IntendedAt)) {

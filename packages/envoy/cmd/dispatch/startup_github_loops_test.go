@@ -118,10 +118,11 @@ func TestASecondDispatchDoesNotReadRepositoryBranchesWhileTheFirstHoldsTheLease(
 	var secondReads atomic.Int32
 	secondURL := repositoryBranchBootGitHub(t, func() { secondReads.Add(1) })
 	defer end()
-	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: signingKey, Env: githubAppEnv(t, firstURL)})
+	_, natsURL := multiprocessNATS(t)
+	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: signingKey, Env: githubAppEnv(t, firstURL)})
 	first.waitHealthy(t)
 	testwait.Receive(t, "the first replica's GitHub read", entered)
-	second := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: signingKey, Env: githubAppEnv(t, secondURL)})
+	second := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: signingKey, Env: githubAppEnv(t, secondURL)})
 	second.waitHealthy(t)
 	testwait.Until(t, "the second replica's pass to meet the held lease", func() (withOutput[int32], bool) {
 		reads := secondReads.Load()

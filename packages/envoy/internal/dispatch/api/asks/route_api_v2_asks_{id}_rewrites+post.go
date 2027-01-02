@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
 			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
 			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
-			"starts no run. Each request for an ask is recorded rewrite_requested. A " +
+			"starts no run. Each request for an ask is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
 			"404 NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or " +
 			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +

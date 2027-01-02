@@ -78,6 +78,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":stores"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

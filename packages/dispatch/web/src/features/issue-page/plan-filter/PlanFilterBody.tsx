@@ -1,3 +1,4 @@
+import type { ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -13,10 +14,8 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";

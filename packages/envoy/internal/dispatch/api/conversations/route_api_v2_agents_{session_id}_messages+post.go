@@ -28,12 +28,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
 			"message it refuses, the second for an in_reply_to outside this session's conversation or in one the caller may not read among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  (&Server{Server: s}).createAgentMessageV2,
+		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createAgentMessageV2, Replay: (&Server{Server: s}).replayAgentMessage}.On(s),
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
-		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayAgentMessage),
 		Refusals: MessageWriteRefusals(RecoveryUnreadableRefusal),
 	}
 })

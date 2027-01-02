@@ -81,6 +81,7 @@ web_modules/
 
 *.tsbuildinfo
 packages/dispatch/.tsbuild/
+packages/dispatch/**/*.generated.ts
 
 .npm
 

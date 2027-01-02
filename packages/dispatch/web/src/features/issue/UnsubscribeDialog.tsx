@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { armHeldClick } from "../../components/held-press";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions } from "../shell/AppDialog";
 import { UNSUBSCRIBE } from "./unsubscribe-words";
 
 export interface UnsubscribeDialogProps {
@@ -22,7 +22,7 @@ export function UnsubscribeDialog({
   return (
     <AppDialog backdrop={40} className="space-y-4" label={label} onClose={onCancel} width="sm">
       <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
-      <div className="flex justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           onClick={(event) => {
@@ -33,7 +33,7 @@ export function UnsubscribeDialog({
         >
           Confirm
         </Button>
-      </div>
+      </AppDialogActions>
     </AppDialog>
   );
 }

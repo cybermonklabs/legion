@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,7 +19,6 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
-import type { Artifact, Ask, InboxRow } from "../../api/types";
 import {
   requestRefusalKey,
   takeFormRefusalFocus,

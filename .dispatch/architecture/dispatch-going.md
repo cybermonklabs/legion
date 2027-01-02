@@ -40,4 +40,5 @@ paths:
   - packages/envoy/internal/dispatch/api/tests/access/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_going_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_going.go
 ---

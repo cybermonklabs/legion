@@ -54,6 +54,15 @@ func StandInFrame(frame string) string {
 	return string(encodedObject(fields))
 }
 
+// WithoutPreviousAnswer is frame, an event, without the answer that the event's own answer replaced.
+func WithoutPreviousAnswer(frame string) string {
+	event := jsonObject([]byte(frame))
+	payload := jsonObject(event["payload"])
+	delete(payload, "previous_answer")
+	event["payload"] = encodedObject(payload)
+	return string(encodedObject(event))
+}
+
 func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]json.RawMessage {
 	kept := jsonObject(event["payload"])
 	var leftOut []string

@@ -174,8 +174,13 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	reviewPublished := false
+	var last struct {
+		metadataBranch, windowBranch, base, readinessText, queueText string
+		complete, queue, pull, readiness                             bool
+	}
+	var lastErr error
 	for {
-		var metadataBranch, windowBranch, base string
+		var metadataBranch, windowBranch, base, readinessText, queueText string
 		var complete, queue, pull, readiness bool
 		err := database.Pool.QueryRow(ctx, `
 			select b.default_branch, w.default_branch, w.base_sha, w.complete_read_at is not null,
@@ -194,14 +199,22 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
 								'conclusion', 'SUCCESS', 'at', $6::text),
-							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false)
+							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false),
+				coalesce(subject.github_readiness::text, ''), coalesce(q.entries::text, '')
 			from repository_default_branches b join merge_window_repositories w using (repo)
 			left join merge_window_queues q using (repo)
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
 			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
-			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness)
+			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness, &readinessText, &queueText)
+		if err == nil {
+			last.metadataBranch, last.windowBranch, last.base = metadataBranch, windowBranch, base
+			last.readinessText, last.queueText = readinessText, queueText
+			last.complete, last.queue, last.pull, last.readiness = complete, queue, pull, readiness
+		} else if ctx.Err() == nil {
+			lastErr = err
+		}
 		if err == nil && complete && windowBranch == "main" && base == f.base && !readiness && !reviewPublished {
 			g.publishBrokerReview(ctx, publisher)
 			reviewPublished = true
@@ -221,9 +234,9 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		}
 		select {
 		case <-ctx.Done():
-			last := requests[max(0, len(requests)-8):]
-			t.Fatalf("broker window: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q db error=%v",
-				metadataBranch, windowBranch, base, complete, queue, pull, readiness, missing, last, err)
+			recent := requests[max(0, len(requests)-8):]
+			t.Fatalf("broker window, as last read: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q review published=%t; stored queue %s; #7's stored readiness %s; last read error before the deadline: %v",
+				last.metadataBranch, last.windowBranch, last.base, last.complete, last.queue, last.pull, last.readiness, missing, recent, reviewPublished, last.queueText, last.readinessText, lastErr)
 		case <-ticker.C:
 		}
 	}
@@ -300,6 +313,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
+		insert into project_repository_ids (project, repo, repository_id) values ('ACME', 'acme/window', 1);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Window test', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {
@@ -313,8 +327,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		subjectHead = github.broker.head
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer: %v", err)
+			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
+			insert into projects (key, name, default_assignee, default_repo)
+			values ('UNREAD', 'Unread', 'alice', 'acme/window')`); err != nil {
+			t.Fatalf("seed the issue for the queued peer, and a project that has no repository id until Dispatch reads GET %s: %v", windowOffRepoPath, err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
@@ -453,7 +469,7 @@ func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number 
 	if merged {
 		state = "closed"
 	}
-	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)

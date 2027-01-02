@@ -563,7 +563,7 @@ func TestFullPlayFar(t *testing.T) {
 
 func TestFullPlayNear(t *testing.T) {
 	t.Parallel()
-	m := New[fullText](0, fullOldAhead, 100, playWait, func(sid, what string) { t.Errorf("%s: %s", sid, what) })
+	m := New[fullText](0, 1, fullOldAhead, 100, playWait, func(sid, what string) { t.Errorf("%s: %s", sid, what) })
 	m.SetMailbox("first")
 	now := time.Unix(1_000_000, 0)
 	for _, row := range []struct {
