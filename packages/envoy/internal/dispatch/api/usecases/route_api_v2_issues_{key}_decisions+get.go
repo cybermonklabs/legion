@@ -48,7 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the decision's own words changed after the tuple and the node's text has not changed since they did, and " +
 			"changed_since_tie, true when the node's text changed after the tuple), and readings (each reading node, at any " +
 			"state but gone, whose part_of reaches it, in the order the readings were made, each with its state, its " +
-			"created_at, the time its node was made, and its authored_by, null where it holds none). An " +
+			"created_at, the time its node was made, its text, the reading's own words without its fence lines, null " +
+			"where the block index holds no text of it, and its authored_by, null where it holds none). An " +
 			"entry whose stored value does not parse is left out and logged. " +
 			"view=spec-marks narrows items, total and entries to the decisions and the answered asks that shaped a block of " +
 			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it changes neither " +

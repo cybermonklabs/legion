@@ -376,9 +376,13 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		texttrees.RegisterSelectedLabels(reader, entry.Selected, &entry.SelectedTrees)
 		for at := range entry.Readings {
 			reading := &entry.Readings[at]
+			if reading.Text != nil {
+				words := refs.ReadingWords(core.WithoutPrefix(*reading.Text, prefixes[reading.Node]))
+				reading.Text = &words
+			}
 			source := called[reading.Node]
 			source.Piece = true
-			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.WithoutPrefix(core.Deref(reading.Text), prefixes[reading.Node]), source)
+			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.Deref(reading.Text), source)
 		}
 	}
 	texttrees.ShapeBuilt(reader != nil, func(cuts *texttrees.Reader) {
@@ -414,9 +418,6 @@ func linkedNode(link displaymodel.DecisionLink) decisionEntryNode {
 func (s *Server) entryBlockSources(
 	ctx context.Context, entries []decisionEntry, reader *texttrees.Reader,
 ) (map[decisionEntryNode]core.BlockTreeSource, map[decisionEntryNode]string, error) {
-	if reader == nil {
-		return nil, nil, nil
-	}
 	var readings []decisionEntryNode
 	var blocks []refs.DocumentBlock
 	var wholes []string
@@ -430,6 +431,9 @@ func (s *Server) entryBlockSources(
 			wholes = append(wholes, *reading.Text)
 		}
 	}
+	if reader == nil && len(readings) == 0 {
+		return nil, nil, nil
+	}
 	placements, err := graphkit.Of(s.Server).DocumentBlockPlacements(ctx, blocks, wholes)
 	if err != nil {
 		return nil, nil, err
@@ -437,7 +441,8 @@ func (s *Server) entryBlockSources(
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]graphkit.DrawnText
 	hold := func(node decisionEntryNode, text graphkit.DrawnText) {
-		if _, held := texts[node]; held || !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
+		placing := text.Ambiguous || text.Unplaced
+		if _, held := texts[node]; held || !placing && (reader == nil || !strings.Contains(text.Text, "[^")) {
 			return
 		}
 		if texts == nil {

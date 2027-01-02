@@ -4,6 +4,11 @@ body: |-
   decision or an answered ask its `created_at`, the time its node was made, and list the readings in
   the order they were made. Before, a reading carried no time, and the readings came in the order of
   their node ids.
+
+  A reading's `text` and `text_tree` now hold only the reading's own words, the lines inside its
+  `:::reading` fence. Before, `text` held the block's whole stored text with its fence lines, and
+  `text_tree` drew those fence lines as literal text and showed the words without their formatting.
+  A caller that took the fence lines off `text` itself must stop: `text` holds no fence lines now.
 time: 2027-01-02T11:47:59Z
 custom:
     Issue: INFRA-4066
