@@ -200,8 +200,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var producer *supervise.Machine
 	var producerCalls []string
 	if held {
-		life, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-		if err != nil {
+		if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
 		if outside {
@@ -214,7 +213,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				}
 			}
 		}
-		worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "review-branch-worker")
+		worker, machine, _ := readyExecutionWorkerOn(t, rig, teamIssue, "review-branch-worker")
 		token, session, producer = worker, machine.Claim().Session, machine
 		take, err := st.ReserveTaskTake(ctx, teamIssue, "build", 1)
 		if outside && err == nil {
