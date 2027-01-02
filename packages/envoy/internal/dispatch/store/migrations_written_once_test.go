@@ -124,6 +124,7 @@ var writtenAgainBy = map[string]string{
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
+	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
