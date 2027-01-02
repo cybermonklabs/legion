@@ -194,13 +194,15 @@ func resolveCommit(ctx context.Context, repo, flag, commit string) (string, erro
 	return strings.TrimSpace(out), nil
 }
 
-func onMain(ctx context.Context, repo, commit string) error {
+const fetchAgain = "fetch main (" + fetchOfMain + ") and run again, or name a commit of main"
+
+func onMain(ctx context.Context, repo, commit, remedy string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {
-		return fmt.Errorf("read whether main holds %s: %w; fetch main (%s) and run again", commit, err, fetchOfMain)
+		return fmt.Errorf("read whether main holds %s: %w; %s", commit, err, remedy)
 	}
 	if !ancestor {
-		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (%s) and run again, or name a commit of main", commit, mainRef, fetchOfMain)
+		return fmt.Errorf("%s is not a commit of main: %s does not hold it; %s", commit, mainRef, remedy)
 	}
 	return nil
 }

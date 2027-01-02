@@ -29,21 +29,18 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 		{Table: "search_items_bm25_terms_fill", Column: "completed_at"}: &transactionTime,
 		{Table: "meaning_vectors_fill", Column: "progress_at"}:          &clockTime,
 	}
-	columns := slices.Collect(maps.Keys(want))
-	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
-		sources, err := pgmigrate.ColumnSources(migrations, columns)
+	sources, err := pgmigrate.ColumnSources(set, slices.Collect(maps.Keys(want)))
+	if err != nil {
+		t.Fatalf("ColumnSources refuses the shipped set: %v", err)
+	}
+	for c, wantKind := range want {
+		got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
 		if err != nil {
-			t.Fatalf("ColumnSources refuses %s: %v", name, err)
+			t.Errorf("%s.%s: %v", c.Table, c.Column, err)
+			continue
 		}
-		for c, wantKind := range want {
-			got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
-			if err != nil {
-				t.Errorf("%s: %s.%s: %v", name, c.Table, c.Column, err)
-				continue
-			}
-			if got != wantKind {
-				t.Errorf("%s: %s.%s is of the kind %s; want %s", name, c.Table, c.Column, got.name, wantKind.name)
-			}
+		if got != wantKind {
+			t.Errorf("%s.%s is of the kind %s; want %s", c.Table, c.Column, got.name, wantKind.name)
 		}
 	}
 }
@@ -125,9 +122,9 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		kind   varyingKind
 		read   string
 	}{
-		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, varyingKind{&transactionID, written}, "select migration_xid::text from fill_t where id = 1"},
-		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{&transactionTime, written}, "select at::text from stamped_t where id = 1"},
-		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{&clockTime, written}, "select at::text from clocked_t where id = 1"},
+		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, varyingKind{kind: &transactionID, versions: written}, "select migration_xid::text from fill_t where id = 1"},
+		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{kind: &transactionTime, versions: written}, "select at::text from stamped_t where id = 1"},
+		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{kind: &clockTime, versions: written}, "select at::text from clocked_t where id = 1"},
 	}
 	load := func(t *testing.T, text string) testdb.Scratch {
 		t.Helper()
@@ -139,7 +136,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 	loaded := load(t, text)
 	for _, cell := range cells {
-		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", cell.column, cell.kind, keys)
+		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", atTheCheck, cell.column, cell.kind, keys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +159,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		} {
 			t.Run(cell.column.String()+" "+variant.name, func(t *testing.T) {
 				t.Parallel()
-				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", cell.column, cell.kind, keys)
+				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", atTheCheck, cell.column, cell.kind, keys)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -171,6 +168,57 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAClockTimeLiesInTheRunOfAFileThatWroteIt(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	set := crafted{
+		"0001_table.up.sql":  "create table clocked_t (id integer primary key, v integer not null default 0, at timestamptz not null default clock_timestamp());\n",
+		"0002_rows.up.sql":   "do $$ begin insert into public.clocked_t (id) values (1), (2); end $$;\n",
+		"0003_update.up.sql": "update clocked_t set v = 1 where id = 2;\n",
+		"0004_stamp.up.sql": "create function clocked_t_stamp() returns trigger language plpgsql as $$ begin new.at := clock_timestamp(); return new; end $$;\n" +
+			"create trigger clocked_t_stamped before update on clocked_t for each row execute function clocked_t_stamp();\n",
+		"0005_later.up.sql": "update clocked_t set v = 1 where id = 1;\n",
+		"0006_last.up.sql":  "select 1;\n",
+	}
+	replay := migrated(t, server, set)
+	conn, err := testdb.Connect(ctx, urlFlag, replay.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	at := column{Schema: "public", Table: "clocked_t", Column: "at"}
+	rows := []key{keyOf("1"), keyOf("2")}
+	found, _, problems := kindsOf(set.load(t), map[column][]key{at: rows})
+	if k := found[at]; len(problems) > 0 || k.kind != &clockTime || !slices.Equal(k.versions, []int{1, 2}) {
+		t.Fatalf("the column is written by the versions %v, with the problems %v; want the file that gives its default and the one that inserts", k.versions, problems)
+	}
+	check := func(t *testing.T, databaseURL, end string) []finding {
+		t.Helper()
+		findings, err := checkKind(ctx, databaseURL, "the replay", end, at, found[at], rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	if findings := check(t, replay.URL(), atTheCheck); len(findings) > 0 {
+		t.Errorf("the clock of a file whose row a later one changed, or of the trigger of a later file, fails its assertion:%s", findingsOf(findings))
+	}
+	for _, row := range []struct{ name, change, end string }{
+		{"an offset that ends in the run of a file between its own and the last", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at + interval '1 hour' where version > 3; update clocked_t set at = at + interval '30 minutes' where id = 2", atTheCheck},
+		{"an offset that ends after the replay", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at - interval '1 hour'; update clocked_t set at = at - interval '1 hour'; delete from schema_migrations where version > 1; update clocked_t set at = at + interval '30 minutes' where id = 2",
+			"(select applied_at + interval '1 minute' from schema_migrations where version = 1)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := copyOf(t, server, migrated(t, server, set).Name)
+			execOn(t, changed.URL(), row.change)
+			if findings := check(t, changed.URL(), row.end); !hasFinding(findings, "assertion", "clocked_t.at in the replay", string(keyOf("2"))) {
+				t.Errorf("the clock with an offset passes its assertion:%s", findingsOf(findings))
+			}
+		})
 	}
 }
 
