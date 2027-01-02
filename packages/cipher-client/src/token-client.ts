@@ -699,6 +699,7 @@ export class BrokerTokenClient {
     config[customFetch] = (url, options) => this.#send(url, options, signal, raw, progress);
     let answered: TokenEndpointResponse;
     try {
+      // arch: sends id=agent-broker-identity in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="Agent or machine identity proofs and a short-lived session credential" direction="two-way" when="AGENT_SECRETS_URL"
       answered = await genericGrantRequest(config, GRANT_TYPE_TOKEN_EXCHANGE, form);
     } catch (error) {
       const failed = brokerRefusal(

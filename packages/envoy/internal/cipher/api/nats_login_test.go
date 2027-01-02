@@ -2,10 +2,12 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -42,6 +46,15 @@ func (ts *testServer) askAsTheHubsLogin(t *testing.T, account string, form url.V
 	}))
 }
 
+func (ts *testServer) hubsLoginReader(t *testing.T, account string) *ciphertoken.LoginReader {
+	t.Helper()
+	reader, err := ciphertoken.NewLoginReader(ts.URL, bearer(ts.accountToken(t, account, "", time.Hour)), nil, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reader
+}
+
 func TestTheHubsLoginReadsWhatCiphersOwnLoginReads(t *testing.T) {
 	t.Parallel()
 	moment := time.Now()
@@ -50,10 +63,7 @@ func TestTheHubsLoginReadsWhatCiphersOwnLoginReads(t *testing.T) {
 		d.APIAccounts[inCluster(hubsLoginAccount)] = api.NATSLoginAccount()
 		d.NATSLogin = hubsLoginOf(d.OAuth)
 	})
-	reader, err := ciphertoken.NewLoginReader(ts.URL, bearer(ts.accountToken(t, hubsLoginAccount, "", time.Hour)), nil, clock.Real())
-	if err != nil {
-		t.Fatal(err)
-	}
+	reader := ts.hubsLoginReader(t, hubsLoginAccount)
 	const ada = "ada@example.com"
 	for _, row := range []struct {
 		name   string
@@ -93,6 +103,32 @@ func TestTheHubsLoginReadsWhatCiphersOwnLoginReads(t *testing.T) {
 	}
 }
 
+func TestTheHubsLoginReadsWhyItIsRefused(t *testing.T) {
+	t.Parallel()
+	uncheckable := &oauth.HoldUncheckableError{Verdict: hold.Verdict{Kind: hold.Uncheckable, Person: "ada@example.com", Err: errors.New("example cause")}}
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.APIAccounts[inCluster(hubsLoginAccount)] = api.NATSLoginAccount()
+		d.NATSLogin.Introspect = func(context.Context, string) (oauthwire.Introspection, error) {
+			return oauthwire.Introspection{}, uncheckable
+		}
+	})
+	for _, row := range []struct {
+		name, account string
+		cause         error
+		ends          string
+	}{
+		{"a hold that cannot be checked", hubsLoginAccount, oauthwire.ErrHoldUncheckable, ": the broker answered 503 HOLD_UNCHECKABLE: " + uncheckable.Error()},
+		{"an account that no setting names", "system:serviceaccount:example-ns:example-other", ciphertoken.ErrNotTheLoginsAccount, "BROKER_NATS_LOGIN_ACCOUNT: the broker answered 403 ACCOUNT_NOT_LISTED"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, err := ts.hubsLoginReader(t, row.account).Read(testwait.Context(t), "example-token")
+			if !errors.Is(err, row.cause) || !strings.HasSuffix(err.Error(), row.ends) {
+				t.Errorf("the login is refused with %v, want %v that ends in %q", err, row.cause, row.ends)
+			}
+		})
+	}
+}
+
 func TestOnlyTheHubsLoginMayAsk(t *testing.T) {
 	t.Parallel()
 	accountOf := func(caller string) string { return "system:serviceaccount:example-ns:example-" + caller }
@@ -124,10 +160,23 @@ func TestOnlyTheHubsLoginMayAsk(t *testing.T) {
 	}
 }
 
+type timedAccountCheck struct {
+	identity.CallerVerifier
+	ended atomic.Pointer[time.Time]
+}
+
+func (c *timedAccountCheck) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
+	defer func() { c.ended.Store(new(time.Now())) }()
+	return c.CallerVerifier.VerifyCaller(ctx, raw)
+}
+
 func TestTheHubsLoginsTimeBoundsTheQuestion(t *testing.T) {
 	t.Parallel()
 	deadlines := make(chan time.Time, 1)
+	check := &timedAccountCheck{}
 	ts := newTestServerWith(t, func(d *api.Deps) {
+		check.CallerVerifier = d.Callers[0]
+		d.Callers = []identity.CallerVerifier{check}
 		d.APIAccounts[inCluster(hubsLoginAccount)] = api.NATSLoginAccount()
 		d.NATSLogin.Introspect = func(ctx context.Context, _ string) (oauthwire.Introspection, error) {
 			deadline, _ := ctx.Deadline()
@@ -138,12 +187,11 @@ func TestTheHubsLoginsTimeBoundsTheQuestion(t *testing.T) {
 	const left = 700 * time.Millisecond
 	asked := time.Now()
 	got := ts.askAsTheHubsLogin(t, hubsLoginAccount, url.Values{"token": {"example-token"}, "left_ms": {"700"}})
-	took := time.Since(asked)
 	if got.status != http.StatusOK {
 		t.Fatalf("a question with 700 ms left = %d %s, want 200", got.status, got.body)
 	}
-	if deadline := <-deadlines; deadline.Before(asked.Add(left)) || deadline.After(asked.Add(took+left)) {
-		t.Errorf("the question ends at %v, want %s after it began, between %v and %v", deadline, left, asked, asked.Add(took))
+	if deadline, checked := <-deadlines, *check.ended.Load(); deadline.Before(asked.Add(left)) || deadline.After(checked.Add(left)) {
+		t.Errorf("the question ends at %v, want %s after the request came, between %v and %v, where its account was checked", deadline, left, asked, checked)
 	}
 	for _, wrong := range []string{"0", "-1", "30001", "soon", ""} {
 		got := ts.askAsTheHubsLogin(t, hubsLoginAccount, url.Values{"token": {"example-token"}, "left_ms": {wrong}})

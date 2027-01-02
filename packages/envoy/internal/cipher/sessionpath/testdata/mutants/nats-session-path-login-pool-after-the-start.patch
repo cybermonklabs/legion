@@ -1,6 +1,21 @@
 # nats-session-path-login-pool-after-the-start: the pool of the paths opens after the start has waited for the pools, so the first token after a start waits for a connection and names no path.
 # package: ./cmd/cipherd/
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -269,6 +269,12 @@
+ 		defer holdPool.Close()
+ 	}
+ 	fatal(login.Database.Start(ctx))
++	if cfg.NATS.Enabled() {
++		late, err := login.Database.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, natslogin.PrepareSignIn(login.Database.Schema))
++		fatal(err)
++		login.Paths = natslogin.NewPaths(late, login.Database.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, login.Metrics)
++		login.Paths.Store.PoolReadsByKey = true
++	}
+ 	holdFloor := &signedrecord.Floor{}
+ 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
+ 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
 --- a/packages/envoy/internal/cipher/natslogin/login.go
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
 @@ -83,13 +83,7 @@
@@ -18,12 +33,3 @@
  	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
  	login.Paths.Store.PoolReadsByKey, login.Paths.judges, login.Paths.log = pathPool != database.Pool, judges, options.Log
  	if nats.Enabled() && nats.ServerNames != nil {
-@@ -106,6 +100,8 @@
- // Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
- func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
- 	nats := l.options.NATS
-+	l.Paths.Store.Pool, _ = l.Database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(l.Database.Schema))
-+	l.Paths.Store.PoolReadsByKey = true
- 	deps := natscallout.Deps{
- 		Introspect: introspect, ServiceToken: natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}.Verify,
- 		DaemonProjects: identities.Registry.ProjectsForAccount,

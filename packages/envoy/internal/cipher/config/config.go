@@ -78,10 +78,6 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
-	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
-	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
-	// broker operator guide for the file schema and provider permissions.
-	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -1186,7 +1182,8 @@ type Config struct {
 	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
-	// alone. Nothing of this set holds up the start or the health of the broker;
+	// alone, each server by the layout that it names, so the new servers can be the hub. Nothing of this set
+	// holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1376,7 +1373,8 @@ type Config struct {
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
-	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
+	// broker's Postgres at every decision but those for a server with the layout step native, where
+	// the hold counts for nothing: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
@@ -1450,10 +1448,11 @@ type Config struct {
 	//
 	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
 	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
-	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
-	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
-	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
-	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and servers
+	// with the layout step native let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered, this is legacy and
+	// BROKER_NATIVE_NATS_URLS is unset. A broker without BROKER_NATS_URLS lets nobody in, and takes it
+	// only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -2068,7 +2067,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
 		}
-		if secrets.IsServiceAgent(account) {
+		if google.IsServiceAgent(account) {
 			return nil, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own", setting, text)
 		}
 		if bound, twice := bindings[name]; twice {
@@ -2515,7 +2514,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
 		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
-	case secrets.IsServiceAgent(account):
+	case google.IsServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3492,7 +3491,7 @@ func Load(getenv func(string) string) (Config, error) {
 			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
-			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+			if google.IsServiceAgent(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
 		}
@@ -3590,7 +3589,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
 		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
+		if google.IsServiceAgent(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3656,6 +3655,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if err := cfg.loadNATSLoginAccount(getenv(natsLoginAccountSetting)); err != nil {
 		return Config{}, err
+	}
+	if cfg.NATSLoginAccount != (identity.Account{}) {
+		callerKinds[cfg.NATSLoginAccount.Kind] = true
 	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
@@ -3744,7 +3746,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
-		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
+		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
@@ -3789,9 +3791,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
-	}
-	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

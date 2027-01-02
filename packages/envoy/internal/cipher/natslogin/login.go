@@ -46,9 +46,9 @@ type Login struct {
 	judges  bool
 }
 
-// Open opens the login of the broker: it makes the login's tables, and it stores and answers what it decides. It asks
-// the login's own database nothing yet: Database.Start does, and it prepares the statements of the pools that are open
-// by then.
+// Open opens the login of the broker: it makes the login's tables, and it stores and answers what it decides. Where a hub
+// is named, the pools begin to connect to the login's own database, and nothing waits for it yet: Database.Start does,
+// and it prepares the statements of the pools that are open by then.
 func Open(ctx context.Context, options Options) (*Login, error) {
 	return open(ctx, options, true, false)
 }
@@ -102,7 +102,8 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 	return login, nil
 }
 
-// Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
+// Deps is what a sign-in at today's servers is decided by, without the writer hold, which the caller sets in Hold.
+// introspect is how this program asks about a token.
 func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
 	nats := l.options.NATS
 	deps := natscallout.Deps{
@@ -122,10 +123,14 @@ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Conte
 }
 
 func (l *Login) start(ctx context.Context, settings natscallout.Settings, deps natscallout.Deps) (*natscallout.Service, error) {
+	return l.startDeciding(ctx, settings, deps, natscallout.Decide)
+}
+
+func (l *Login) startDeciding(ctx context.Context, settings natscallout.Settings, deps natscallout.Deps, decide natscallout.DecideFunc) (*natscallout.Service, error) {
 	if l.judges {
-		return natscallout.StartJudge(ctx, settings, deps)
+		return natscallout.StartJudge(ctx, settings, deps, decide)
 	}
-	return natscallout.Start(ctx, settings, deps)
+	return natscallout.StartDeciding(ctx, settings, deps, decide)
 }
 
 // Close closes the pools, and the database where it is not the broker's own.

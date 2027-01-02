@@ -46,11 +46,11 @@ type DeviceLoginFunc func(ctx context.Context, form url.Values, userCode string)
 
 type Deps struct {
 	PublicURL string
-	// APIAccounts is BROKER_API_ACCOUNTS: the account of each listed caller of the routes
+	// APIAccounts is BROKER_API_ACCOUNTS and BROKER_NATS_LOGIN_ACCOUNT: the account of each listed caller of the routes
 	// accountAuth authenticates — a ServiceAccount subject, or the Google account address a
 	// caller's Google identity token carries in its email claim, each with its kind — answering
-	// that caller: its name and the powers its name carries (AccountFor, which is the only way to
-	// build one). An account it does not name is refused, so an account taken off it stops calling
+	// that caller: its name and the powers its name carries (AccountFor, or NATSLoginAccount for the
+	// login of the NATS hub). An account it does not name is refused, so an account taken off it stops calling
 	// as soon as the broker reads it again, and a listed caller reaches only the routes whose power
 	// it holds. A Google caller is the Envoy listener on a VM, which holds no Kubernetes token at
 	// all; everything else about such a caller — its name, its powers and every refusal — is the
@@ -251,8 +251,6 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
-	// OrdinaryGrades is the optional broker-owned ordinary grade service.
-	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -422,6 +420,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		// arch: receives id=listener-broker-repositories at="Secrets broker"
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }
@@ -475,8 +474,8 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack or readsForTheHubsLogin spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
+// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
 // past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.

@@ -608,7 +608,7 @@ func TestLoadDefaultsTheIntegerSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.LeaseSeconds != 900 || cfg.ProofSkewSeconds != 60 || cfg.AccessTokenSeconds != 900 ||
+	if cfg.LeaseSeconds != 900 || cfg.ProofSkewSeconds != 60 || cfg.AccessTokenSeconds != 540 ||
 		cfg.LauncherCredentialSeconds != 2592000 || cfg.SweepSeconds != 5 || cfg.DrainSeconds != 5 ||
 		cfg.SessionCarrySeconds != 43200 {
 		t.Fatalf("defaults wrong: LeaseSeconds=%d ProofSkewSeconds=%d AccessTokenSeconds=%d LauncherCredentialSeconds=%d SweepSeconds=%d DrainSeconds=%d SessionCarrySeconds=%d",
@@ -1679,9 +1679,9 @@ func TestVMServicesNeedTheGoogleAudience(t *testing.T) {
 func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller"
 	for _, row := range []struct {
-		name                                string
-		api, kubernetes, audience, services bool
-		wantError                           string
+		name                                       string
+		api, kubernetes, audience, services, login bool
+		wantError                                  string
 	}{
 		{name: "neither caller"},
 		{name: "audience only", audience: true, wantError: noGoogleCaller},
@@ -1692,9 +1692,13 @@ func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 		{name: "API caller only", api: true, audience: true},
 		{name: "VM caller only", audience: true, services: true},
 		{name: "both callers", api: true, audience: true, services: true},
+		{name: "the login of the hub only", login: true, audience: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := validEnv()
+			if row.login {
+				e[natsLoginAccountSetting] = "google:" + exampleListenerAccount
+			}
 			if row.kubernetes {
 				e = withK8sIssuer()
 				e["BROKER_API_ACCOUNTS"] = "dispatch=system:serviceaccount:example-ns:example-dispatch"

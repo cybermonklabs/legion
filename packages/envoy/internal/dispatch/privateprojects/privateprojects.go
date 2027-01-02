@@ -168,6 +168,7 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 	defer cancel()
 	var listed map[string]int64
 	var projects map[string]envoybus.ProjectPrivacy
+	// arch: sends id=dispatch-listener-project-privacy in="Dispatch server" to="Envoy listener" via="NATS (JetStream key-value)" crosses="Which projects are private"
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		read, err := access.ReadPrivacy(ctx, w.DB, named)
 		if err != nil {

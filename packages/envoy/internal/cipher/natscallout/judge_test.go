@@ -58,7 +58,7 @@ func startJudge(t *testing.T, url string, keys testnats.CalloutKeys, sessions []
 	t.Helper()
 	log := &logtest.Buffer{}
 	settings := serviceSettings(t, url, keys).withReplica(replicaLiveness(10*time.Millisecond, 10*time.Second))
-	judge, err := StartJudge(t.Context(), settings, loggingDeps(t, "example-judge", log, sessions))
+	judge, err := StartJudge(t.Context(), settings, loggingDeps(t, "example-judge", log, sessions), Decide)
 	require.NoError(t, err)
 	t.Cleanup(judge.Close)
 	return judge, log

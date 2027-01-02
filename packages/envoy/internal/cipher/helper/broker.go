@@ -950,6 +950,7 @@ func (s *retrySchedule) after(err error, nextRefresh func() time.Duration) time.
 }
 
 func (b *Broker) redeem(ctx context.Context, cred *machineCredential) (next *MachineFile, refusal string, err error) {
+	// arch: sends id=agent-broker-helper in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="The Cipher helper's broker token exchanges" direction="two-way" when="AGENT_SECRETS_URL"
 	tok, err := b.oauthConfig().TokenSource(b.tokenContext(ctx, cred.key),
 		&oauth2.Token{RefreshToken: cred.refreshToken, Expiry: time.Unix(1, 0)}).Token()
 	if err != nil {

@@ -140,7 +140,7 @@ type ProxyBlock struct {
 
 // ProxyBlockKindDPoP is the block kind of a capability the broker mints and holds, which
 // FileRules binds inline with proxyrules.WayDPoP.
-const ProxyBlockKindDPoP = "dpop"
+const ProxyBlockKindDPoP = oauthwire.ProxyBlockKindDPoP
 
 // proxyEntry reads judge and guidance so ParseProfiles can refuse those obsolete fields
 // and DecodeProfiles can still compare against a file written before they became source tags.
