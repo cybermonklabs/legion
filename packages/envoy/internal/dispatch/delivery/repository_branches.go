@@ -227,7 +227,7 @@ const recordRepositoryBranchQuery = `
 	)
 	select coalesce((
 		select prior.first_answer or prior.effective is distinct from ` + store.RepositoryDefaultBranch + `
-		from prior cross join written b left join merge_window_repositories r using (repo)
+		from prior cross join written b
 	), false)`
 
 func recordRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time) error {
@@ -241,19 +241,18 @@ func recordRepositoryBranch(ctx context.Context, pool *store.Pool, broker *event
 }
 
 func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time,
-	writeWindow func(context.Context, pgx.Tx) (bool, error),
+	writeWindow func(context.Context, pgx.Tx) error,
 ) error {
 	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
 	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
 	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx, most int) ([]model.Event, error) {
-		var changed, windowChanged bool
+		var changed bool
 		if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
 			return nil, err
 		}
 		if writeWindow != nil {
-			var err error
-			if windowChanged, err = writeWindow(ctx, tx); err != nil {
+			if err := writeWindow(ctx, tx); err != nil {
 				return nil, err
 			}
 		}
@@ -262,7 +261,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 				return nil, err
 			}
 		}
-		if broker == nil || !changed && !windowChanged {
+		if broker == nil || !changed {
 			return nil, nil
 		}
 		if _, err := tx.Exec(ctx, `update repository_default_branches set corrections_after = 0 where repo = lower($1)`, repo); err != nil {
