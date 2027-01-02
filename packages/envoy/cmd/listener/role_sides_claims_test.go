@@ -394,7 +394,14 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 				}
 				said <- string(output)
 			}()
-			claim := testwait.Receive(t, "the client's first claim on its way to the service", claims)
+			claim := testwait.UntilBeforeAnswer(t, "the client's first claim on its way to the service", "the client run with "+clientTransport+"="+transport, said, func() (*natsgo.Msg, bool) {
+				select {
+				case claim := <-claims:
+					return claim, true
+				default:
+					return nil, false
+				}
+			})
 			written, err := between.RequestMsgWithContext(testwait.Context(t), &natsgo.Msg{Subject: subject, Header: claim.Header, Data: claim.Data})
 			if err != nil {
 				t.Fatal(err)
