@@ -35,10 +35,7 @@ const USED_AT_START: StartDefinitions = {
     "SessionStateSchema",
     "WireStateSchema",
     "InterestWireSchema",
-    "GapKeyWireSchema",
-    "DeliveryAnswerWireSchema",
     "StringListWireSchema",
-    "RoleSetWireSchema",
     "RoleWireSchema",
   ],
   "packages/pi-shared/src/legion-phase-ops.ts": [

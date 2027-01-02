@@ -33,8 +33,6 @@ import {
   LEGION_ROLES,
   type LegionRole,
   type LegionStepRole,
-  LISTENER_CALL_ATTEMPTS,
-  LISTENER_CALL_RETRY_DELAY_MS,
   ROLE_TOPIC_PREFIX,
   roleToken,
   SESSION_HEARTBEAT_MS,
@@ -98,15 +96,16 @@ import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
-import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import { natsState } from "../../pi-envoy/test/listener-stand-in";
 import {
   holdPlainTimers,
   letPlainTimersRun,
   plainIntervals,
 } from "../../pi-envoy/test/plain-timers";
+import { type Refusal, type RoleAsk, RoleStore } from "../../pi-envoy/test/role-store";
+import { StandInEnvoy } from "../../pi-envoy/test/stand-in-envoy";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -138,13 +137,6 @@ import type {
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
-const natsConnections: {
-  readonly name: string;
-  readonly subjects: string[];
-  readonly unsubscribed: string[];
-  closed: boolean;
-  readonly drop: () => void;
-}[] = [];
 const scheduledTimeouts: (() => void | Promise<void>)[] = [];
 async function runScheduledTimeouts(): Promise<void> {
   for (const callback of scheduledTimeouts.splice(0)) await callback();
@@ -153,55 +145,52 @@ const widgetCalls: { readonly key: string; readonly lines: string[] | undefined 
 function recordWidget(key: string, lines: string[] | undefined): void {
   widgetCalls.push({ key, lines });
 }
-const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<NatsConnection> => {
-  const name = options.name ?? "";
-  const endings: (() => void)[] = [];
-  const shut = Promise.withResolvers<void>();
-  const connection = {
-    name,
-    subjects: [] as string[],
-    unsubscribed: [] as string[],
-    closed: false,
-    drop: () => {
-      connection.closed = true;
-      shut.resolve();
-      for (const end of endings.splice(0)) end();
+const ROLE_CLAIM = "envoy role claim";
+const FOLLOW = "envoy follow";
+const UNFOLLOW = "envoy unfollow";
+
+let rowEnvoy = new StandInEnvoy();
+let roles = new RoleStore();
+let envoyLog: DaemonRequest[] = [];
+
+function namedPresence(session: string): { readonly title: string } | undefined {
+  return natsState.libraries
+    .findLast((library) => library.options.session === session)
+    ?.options.presence();
+}
+
+function logClaim({ role, session, soft, previous }: RoleAsk): void {
+  envoyLog.push({
+    path: ROLE_CLAIM,
+    body: {
+      session_id: session,
+      role,
+      ...(soft ? { soft } : {}),
+      ...(previous === undefined ? {} : { previous_session_id: previous }),
     },
+    title: namedPresence(session)?.title,
+  });
+}
+
+function startRowEnvoy(): void {
+  natsState.libraries.length = 0;
+  roles = new RoleStore();
+  roles.before = (ask) => logClaim(ask);
+  rowEnvoy = new StandInEnvoy();
+  rowEnvoy.storesLists = true;
+  rowEnvoy.roles = roles;
+  rowEnvoy.onChange = (session, changes) => {
+    for (const [path, wanted] of [
+      [FOLLOW, "follow"],
+      [UNFOLLOW, "unfollow"],
+    ] as const) {
+      const topics = changes.flatMap(({ kind, topic }) => (kind === wanted ? [topic] : []));
+      if (topics.length > 0) envoyLog.push({ path, body: { session_id: session, topics } });
+    }
   };
-  natsConnections.push(connection);
-  return {
-    close: async () => undefined,
-    drain: async () => undefined,
-    isClosed: () => connection.closed,
-    closed: () => shut.promise,
-    status: () => ({
-      [Symbol.asyncIterator]: () => ({
-        next: async () => {
-          await shut.promise;
-          return { done: true, value: undefined };
-        },
-      }),
-    }),
-    flush: async () => undefined,
-    publish: () => undefined,
-    subscribe: (subject: string) => {
-      connection.subjects.push(subject);
-      const ended = Promise.withResolvers<void>();
-      endings.push(ended.resolve);
-      return {
-        unsubscribe: () => {
-          connection.unsubscribed.push(subject);
-        },
-        [Symbol.asyncIterator]: () => ({
-          next: async () => {
-            await ended.promise;
-            return { done: true, value: undefined };
-          },
-        }),
-      };
-    },
-  } as unknown as NatsConnection;
-};
+}
+
+const listedTopics = (session: string): readonly string[] => [...rowEnvoy.listOf(session)];
 
 mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
@@ -217,6 +206,8 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 
 const environmentKeys = [
   "ENVOY_NATS_URL",
+  "ENVOY_NATIVE_NATS_URL",
+  "ENVOY_TOKEN",
   "ENVOY_URL",
   "NATS_AUTH",
   "LEGION_CONTROLLER",
@@ -253,6 +244,7 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
+  "AGENT_SECRETS_MACHINE_TOKEN_FILE",
   "OTEL_RESOURCE_ATTRIBUTES",
 ] as const;
 
@@ -261,10 +253,10 @@ restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
 const envoyConfigDirectory = temporaryDirectory("legion-envoy-config");
 const envoyConfigFile = path.join(envoyConfigDirectory, "envoy.json");
+const machineTokenFile = path.join(envoyConfigDirectory, "projected-token");
 
 let envoyExtension: typeof envoyEntryDefault;
 let legionExtension: typeof legionEntryDefault;
-let resetNatsConnectForTests: typeof ResetNatsConnectForTests | undefined;
 let setLegionBootstrapExitForTests: typeof SetLegionBootstrapExitForTests;
 let setLegionCapabilityBudgetsForTests: typeof SetLegionCapabilityBudgetsForTests;
 let setLegionCapabilityHostForTests: typeof SetLegionCapabilityHostForTests;
@@ -274,13 +266,12 @@ const COLD_LOAD_GUARD_MS = 60_000;
 
 beforeAll(async () => {
   await writeFile(envoyConfigFile, "{}\n");
+  await writeFile(machineTokenFile, `${fixtureSecret("machine")}\n`);
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
   delete process.env.OMP_PROFILE;
   delete process.env.PI_CODING_AGENT_DIR;
   const envoyEntry = await import("../../pi-envoy/extensions/envoy");
   envoyExtension = envoyEntry.default;
-  resetNatsConnectForTests = envoyEntry.resetNatsConnectForTests;
-  envoyEntry.setNatsConnectForTests(natsStandInConnect);
   const legionEntry = await import("./legion");
   legionExtension = legionEntry.default;
   setLegionBootstrapExitForTests = legionEntry.setLegionBootstrapExitForTests;
@@ -307,6 +298,7 @@ type TestPi = {
   readonly agents?: PiApi["agents"];
   readonly sendMessage: PiApi["sendMessage"];
   readonly sendUserMessage: PiApi["sendUserMessage"];
+  readonly sendUserInput: NonNullable<PiApi["sendUserInput"]>;
   readonly appendEntry: PiApi["appendEntry"];
   readonly setSessionName: PiApi["setSessionName"];
   readonly setModel: (model: HostModel) => Promise<boolean>;
@@ -370,7 +362,6 @@ beforeEach(() => {
 
 afterAll(async () => {
   if (jjTemplate !== "") await rm(jjTemplate, { force: true, recursive: true });
-  resetNatsConnectForTests?.();
 });
 
 beforeEach(async () => {
@@ -380,6 +371,13 @@ beforeEach(async () => {
   temporaryPaths.push(dispatchState);
   process.env.DISPATCH_STATE_DIR = dispatchState;
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
+  process.env.ENVOY_NATIVE_NATS_URL = "nats://native-under-test:4222";
+  process.env.NATS_AUTH = "broker";
+  process.env.AGENT_SECRETS_URL = "http://broker.test";
+  process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+  process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = machineTokenFile;
+  process.env.ENVOY_TOKEN = fixtureSecret("envoy");
+  startRowEnvoy();
 });
 
 afterEach(async () => {
@@ -388,7 +386,6 @@ afterEach(async () => {
   setSystemTime();
   globalThis.fetch = originalFetch;
   resetEnvoyPluginInterfaceForTests();
-  natsConnections.splice(0);
   scheduledTimeouts.splice(0);
   widgetCalls.splice(0);
   setLegionBootstrapExitForTests();
@@ -505,6 +502,7 @@ async function createPi(
       sentUserMessageOptions.push(sendOptions);
       return options.sendUserMessage?.() ?? Promise.resolve();
     },
+    sendUserInput: async () => ({ handled: "prompt" }),
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
     },
@@ -550,7 +548,8 @@ async function createPi(
     registerCommand: (name, command) => commands.push({ name, ...command }),
     registerMessageRenderer: () => undefined,
   };
-  if (options.bindEnvoy !== false) await (options.envoyEntry ?? envoyExtension)(pi as never);
+  if (options.bindEnvoy !== false)
+    await (options.envoyEntry ?? envoyExtension)(pi as never, rowEnvoy.nativePath);
   return {
     commands,
     handlers,
@@ -585,6 +584,7 @@ function controllerPane(ticks: (() => void)[]): {
         getSessionId: () => liveSessionID,
         getSessionFile: () => liveSessionFile,
         ensureOnDisk: async () => undefined,
+        flushSyncThenConfirm: async () => undefined,
         getEntries: () => [],
       },
       setInterval: (callback) => ticks.push(callback),
@@ -611,6 +611,7 @@ function sessionContext(
       getSessionId: () => sessionID,
       getSessionFile: () => sessionFile,
       ensureOnDisk,
+      flushSyncThenConfirm: async () => undefined,
       getEntries: () => [],
       ...(title === undefined ? {} : hostTitleReader(title)),
     },
@@ -618,6 +619,8 @@ function sessionContext(
     setTimeout: (callback) => {
       scheduledTimeouts.push(callback);
     },
+    withdrawsQueuedCards: true,
+    withdrawQueued: () => ({ withdrawn: [], taken: [] }),
     ui: { notify: () => undefined, setWidget: recordWidget },
   };
 }
@@ -683,6 +686,7 @@ async function setJjRepoConfig(directory: string, key: string, value: string): P
 interface DaemonRequest {
   readonly path: string;
   readonly body: unknown;
+  readonly title?: string | undefined;
 }
 
 function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost {
@@ -778,7 +782,6 @@ async function claimPane(options: {
   readonly register?: () => Response | Promise<Response>;
   readonly ready?: (attempt: number) => Response | Promise<Response>;
   readonly readyPosted?: () => void;
-  readonly roleHolder?: () => string | undefined;
   readonly extraRoutes?: (
     url: URL,
     body: unknown,
@@ -825,6 +828,7 @@ async function claimPane(options: {
   process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "3600000";
 
   const requests: DaemonRequest[] = [];
+  envoyLog = requests;
   let readyAttempts = 0;
   let grants = 0;
   globalThis.fetch = (async (input, init) => {
@@ -863,13 +867,8 @@ async function claimPane(options: {
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
-    if (url.pathname === `/v1/roles/${claimToken}`) {
-      const holder = options.roleHolder?.() ?? sessionId;
-      if (holder === "") {
-        return Response.json({ error: `no holder for role ${claimToken}` }, { status: 404 });
-      }
-      return Response.json({ role: claimToken, holder, last_seen: 1 });
-    }
+    const holder = roles.lookup(url);
+    if (holder !== undefined) return holder;
     return Response.json({
       session_id: sessionId,
       machine_id: "machine",
@@ -898,7 +897,7 @@ async function claimPane(options: {
   }
   legionExtension(fixture.pi);
   if (options.order === "legion.ts" && options.bindEnvoy !== false)
-    await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
+    await (options.envoyEntry ?? envoyExtension)(fixture.pi as never, rowEnvoy.nativePath);
   const sessionStart = fixture.handlers.get("session_start");
   if (sessionStart === undefined) throw new Error("the pane's session_start was not registered");
   const base = sessionContext(
@@ -1514,9 +1513,6 @@ describe("live arm launch", () => {
   });
 });
 
-const isRoleSetPath = (path: string): boolean =>
-  path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
-
 async function firstTurn(pane: ClaimPane): Promise<void> {
   const agentStart = pane.handlersFor("agent_start").at(-1);
   if (agentStart === undefined) throw new Error("the entry registered no agent_start handler");
@@ -1524,7 +1520,7 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
-        isRoleSetPath(request.path) &&
+        request.path === ROLE_CLAIM &&
         typeof request.body === "object" &&
         request.body !== null &&
         "role" in request.body &&
@@ -1542,28 +1538,7 @@ const saying = (text: string) => ({
   stopReason: "stop",
 });
 
-function registeredClientInstance(requests: readonly DaemonRequest[], sessionID: string): string {
-  const registration = requests.findLast(
-    (request) =>
-      request.path === "/v1/interests/subscribe" &&
-      typeof request.body === "object" &&
-      request.body !== null &&
-      "session_id" in request.body &&
-      request.body.session_id === sessionID
-  );
-  const body = registration?.body;
-  const clientInstance =
-    typeof body === "object" && body !== null && "client_instance_id" in body
-      ? body.client_instance_id
-      : undefined;
-  if (typeof clientInstance !== "string") {
-    throw new Error(`no registration of ${sessionID} carrying a client instance id`);
-  }
-  return clientInstance;
-}
-
 describe.skipIf(skip)("Legion OMP extension", () => {
-  // If this test fails because it is brittle, delete it.
   test("classifies controllers, root architects, sub-architects, phase workers, and ordinary sessions", () => {
     expect(
       classifySession({
@@ -1612,7 +1587,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
-  // If this test fails because it is brittle, delete it.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
     expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "Explorer" is not an issue role'
@@ -1774,7 +1748,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("/legion-claim-controller without the Envoy plugin answers the sentence, claims nothing, and never exits", async () => {
       process.env.ENVOY_URL = "http://envoy.test";
       process.env.LEGION_DAEMON_URL = "http://daemon.test";
@@ -1871,19 +1844,18 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
-    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
+    expect(pane.requests.some((request) => request.path === ROLE_CLAIM)).toBe(false);
 
     await firstTurn(pane);
 
     const roleClaimBody = {
       session_id: "ses_worker",
       role: pane.claimToken,
-      client_instance_id: registeredClientInstance(pane.requests, "ses_worker"),
     };
     const paths = pane.requests.map((request) => request.path);
     const roleClaim = pane.requests.findIndex(
       (request) =>
-        request.path === "/v1/roles/set" &&
+        request.path === ROLE_CLAIM &&
         JSON.stringify(request.body) === JSON.stringify(roleClaimBody)
     );
     expect(roleClaim).toBeGreaterThan(paths.indexOf("/legion/v1/claims/register"));
@@ -1892,7 +1864,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(calls).toEqual([]);
   });
 
-  test("a claim whose registration replaces a session names it as the role claim's previous_session_id", async () => {
+  test("a claim whose registration replaces a session takes the Envoy role from that session", async () => {
     let answer: Record<string, unknown> = {};
     const pane = await claimPane({
       role: "tester",
@@ -1900,22 +1872,21 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       register: () => Response.json(answer),
     });
     answer = { ...pane.registration, replaces: "ses_worker_before" };
+    roles.holders.set(pane.claimToken, "ses_worker_before");
     await pane.start();
     await firstTurn(pane);
 
-    const roleClaims = pane.requests.filter((request) => request.path === "/v1/roles/set");
+    const roleClaims = pane.requests.filter((request) => request.path === ROLE_CLAIM);
     expect(roleClaims.map((request) => request.body)).toEqual([
       {
         session_id: "ses_worker_after",
         role: pane.claimToken,
-        previous_session_id: "ses_worker_before",
-        client_instance_id: registeredClientInstance(pane.requests, "ses_worker_after"),
       },
     ]);
+    expect(roles.holders.get(pane.claimToken)).toBe("ses_worker_after");
     expect(pane.exits).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("every daemon request of a pane states this build's own daemon API contract", async () => {
     const stated: { readonly path: string; readonly contract: string | null }[] = [];
     const pane = await bootPane({
@@ -1939,7 +1910,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     );
   });
   test("does nothing for a session with no Legion environment markers", async () => {
-    const requests: { readonly path: string }[] = [];
+    const requests: DaemonRequest[] = [];
+    envoyLog = requests;
     process.env.ENVOY_URL = "http://envoy.test";
     delete process.env.LEGION_TREE;
     delete process.env.LEGION_ROLE;
@@ -1947,8 +1919,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     delete process.env.LEGION_DAEMON_URL;
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
-      requests.push({ path: url.pathname });
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
+      requests.push({ path: url.pathname, body });
       return Response.json({
         session_id: "ses_plain",
         machine_id: "machine",
@@ -1964,7 +1936,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await sessionStart({}, sessionContext("ses_plain"));
 
     expect(requests.some((request) => request.path.startsWith("/legion/"))).toBe(false);
-    expect(requests.some((request) => isRoleSetPath(request.path))).toBe(false);
+    expect(requests.some((request) => request.path === ROLE_CLAIM)).toBe(false);
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(fixture.title.set).toEqual([]);
   });
@@ -1984,7 +1956,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await pane.start();
 
       expect(daemonRequests(pane.requests)).toEqual([]);
-      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
+      expect(pane.requests.some((request) => request.path === ROLE_CLAIM)).toBe(false);
       expect(pane.exits).toEqual([]);
       expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
       expect(pane.title.set).toEqual([]);
@@ -2019,9 +1991,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await subagentStart({}, subagentContext);
 
     const afterRoot = root.requests.slice(requestsAfterRoot).map((request) => request.path);
-    expect(afterRoot.filter((requestPath) => requestPath !== "/v1/interests/subscribe")).toEqual(
-      []
-    );
+    expect(afterRoot).toEqual([]);
     expect(root.exits).toEqual([]);
     expect(subagent.tools.find((tool) => tool.name === "legion")).toBeUndefined();
   });
@@ -2139,7 +2109,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.tools.find((tool) => tool.name === "legion")).toBeDefined();
     expect(pane.exits).toEqual([]);
   });
-  // If this test fails because it is brittle, delete it.
   test("throws naming the missing variable when a phase worker boots without LEGION_BOOT_TOKEN", async () => {
     const pane = await claimPane({ role: "tester" });
     delete process.env.LEGION_BOOT_TOKEN_FILE;
@@ -2172,7 +2141,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  // If this test fails because it is brittle, delete it.
   test("a sub-architect's session start activates the legion tool and adds no other tool", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
@@ -2191,7 +2159,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(await jjRepoConfig(workspace, "user.name")).toBe('user.name = "Sentinel Before Boot"');
     expect(await jjRepoConfig(workspace, "user.email")).toBe("");
   });
-  // If this test fails because it is brittle, delete it.
   test("its tool_call hook refuses nothing and mints nothing for a call, in any role", async () => {
     const call = {
       toolName: "bash",
@@ -2231,7 +2198,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  // If this test fails because it is brittle, delete it.
   test("registers no legion tool at extension factory time", async () => {
     const fixture = await createPi();
 
@@ -2738,7 +2704,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("an end the host goes on from, and a subagent's run, send no activity report", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await architect.starts();
@@ -2793,7 +2758,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a phase worker's turn the host closes with no session_stop pass settles at its agent_end, and its report carries the wake that settle armed", async () => {
       const worker = await bootStalling({});
       await worker.starts();
@@ -2896,7 +2860,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // If this test fails because it is brittle, delete it.
     test("the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or declare the wait", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3148,7 +3111,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a turn that ends on a tool call written as text is told the call did not run", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3228,7 +3190,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a reminder for a message holding a tool call written as text leads with that sentence", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3631,7 +3592,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
-    // If this test fails because it is brittle, delete it.
     test(
       "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
       async () => {
@@ -3991,7 +3951,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(joinedStopAnswers([quiet, staleAsks])).toBe(staleAsks);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a successful handoff_complete posts the completion with a fresh grant and the commit found in the pane; once the daemon answers nothing is owed, no inbound message reminds, the daemon's update message included", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -4156,7 +4115,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Read the answer.")).toEqual(followUp("handoff_complete"));
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a phase worker is refused the architect operations", async () => {
       const worker = await bootStalling({});
       await expect(
@@ -4204,7 +4162,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Done.")).toEqual(followUp("handoff_complete"));
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a resumed worker restores its reminder's rhythm from the transcript entries it wrote, and the daemon says what it owes", async () => {
       const waiting = await bootStalling({});
       await waiting.arrives(assignment);
@@ -4357,7 +4314,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("register_plan names the lookup and the reference when Dispatch cannot be reached", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
@@ -4479,10 +4435,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await bootPane({ role: "architect", sessionId: "ses_notice_architect" });
     await bootPane({ role: "implementer", sessionId: "ses_notice_worker" });
 
-    const subjects = natsConnections.flatMap((connection) => connection.subjects);
-    expect(
-      subjects.filter((subject) => subject.startsWith("notifications.legion.omp.REPO-"))
-    ).toEqual([]);
+    expect(natsState.libraries.map(({ options }) => options.session)).toEqual([
+      "ses_notice_architect",
+      "ses_notice_worker",
+    ]);
+    expect(natsState.libraries.flatMap((library) => [...library.followed()])).toEqual([]);
   });
 
   for (const [status, sentence] of [
@@ -4491,7 +4448,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     [404, "no route"],
     [409, "Worker respawn must resume the same agent session"],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
     test(`a ${status} at claims/register exits the process with one line naming the route, status, and sentence`, async () => {
       const pane = await claimPane({
         role: "implementer",
@@ -4507,12 +4463,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
         "/legion/v1/claims/register",
       ]);
-      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
+      expect(pane.requests.some((request) => request.path === ROLE_CLAIM)).toBe(false);
     });
   }
 
   for (const status of [500, 503]) {
-    // If this test fails because it is brittle, delete it.
     test(`a ${status} at claims/register stops the worker without replaying`, async () => {
       const pane = await claimPane({
         role: "implementer",
@@ -4640,13 +4595,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   });
 
   test("a claim that regains its Envoy role reports ready again", async () => {
-    let holder: string | undefined = "ses_regain";
     const secondReady = Promise.withResolvers<void>();
     let readies = 0;
     const pane = await claimPane({
       role: "implementer",
       sessionId: "ses_regain",
-      roleHolder: () => holder,
       readyPosted: () => {
         readies += 1;
         if (readies === 2) secondReady.resolve();
@@ -4655,9 +4608,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     await pane.start();
     await firstTurn(pane);
 
-    holder = "";
-    const [heartbeat = expect.unreachable()] = plainIntervals();
-    heartbeat();
+    roles.lose(pane.claimToken);
     await settled("the regained role's second claims/ready", secondReady.promise);
 
     const readyBodies = daemonRequests(pane.requests).filter(
@@ -4690,13 +4641,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const token = fixtureSecret("dsp");
     const replayed = Promise.withResolvers<void>();
     const sent: Array<{ body: unknown; credential: string | null; key: string | null }> = [];
-    let holder = sessionId;
     let offline = true;
     const pane = await claimPane({
       role: "tester",
       issue,
       sessionId,
-      roleHolder: () => holder,
       extraRoutes: (url, body, init) => {
         if (url.host !== "dispatch.report.test" || url.pathname !== route) return undefined;
         const headers = new Headers(init?.headers);
@@ -4761,11 +4710,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(sent).toEqual([expected]);
 
     offline = false;
-    holder = "";
-    expect(plainIntervals()).toEqual([]);
-    const heartbeat = pane.intervalPeriods.lastIndexOf(SESSION_HEARTBEAT_MS);
-    (pane.intervals[heartbeat] ?? expect.unreachable())();
-    await settled("the re-registered pane to replay its report", replayed.promise);
+    roles.lose(pane.claimToken);
+    await settled("the pane that holds its role again to replay its report", replayed.promise);
     expect(sent).toEqual([expected, expected]);
     if (outcome === "refused") {
       await until("the refusal to reach the agent", () => pane.sentMessages.length > 0);
@@ -4973,7 +4919,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(session.reports[0]?.rows.every((row) => row.ok)).toBe(true);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("the six roles of a pod come due one tick apart: the architect at the sixth tick, the merger at the eleventh", async () => {
       expect(CAPABILITY_FIRST_DUE_TICK).toBe(6);
       expect(CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length - 1).toBe(11);
@@ -5199,7 +5144,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(1);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a report the daemon refuses and one lost in transport each cost one log line, and the session measures again at its next due tick", async () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_refused",
@@ -5256,7 +5200,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(session.pane.exits).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a session whose host exposes no pi.agents measures a subagents row that says so", async () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_no_agents",
@@ -5425,9 +5368,7 @@ interface LaunchedController {
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
   readonly context: (sessionId: string, sessionFile?: string) => SessionContext;
-  readonly listener: { lost: boolean };
-  readonly holder: () => string;
-  readonly nextSoftClaim: () => Promise<void>;
+  readonly holder: () => string | undefined;
 }
 
 interface LaunchedControllerOptions {
@@ -5441,13 +5382,12 @@ interface LaunchedControllerOptions {
   readonly grant?: () => Response;
   readonly startMessage?: string;
   readonly stateFixture?: string;
-  readonly onRequest?: (path: string) => void;
+  readonly onRequest?: (path: string, body?: unknown) => void;
   readonly answer?: (
     path: string,
     body: Record<string, unknown> | undefined
   ) => Response | undefined;
-  readonly roleClaim?: () => Response | undefined | Promise<Response | undefined>;
-  readonly freesRole?: true;
+  readonly roleClaim?: () => Refusal | Promise<Refusal>;
   readonly sendUserMessage?: () => Promise<void>;
   readonly daemonContract?: number;
 }
@@ -5498,10 +5438,18 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     daemon: { ...goldenState.daemon, project: options.daemonProject ?? project.toUpperCase() },
   };
   let grants = 0;
-  let holder = options.sessionId;
-  const listener = { lost: false };
-  let softClaim = Promise.withResolvers<void>();
-  const interests = new Map<string, Set<string>>();
+  envoyLog = requests;
+  roles.before = (ask) => {
+    logClaim(ask);
+    options.onRequest?.(ROLE_CLAIM);
+    return ask.role === token ? options.roleClaim?.() : undefined;
+  };
+  const logChange = rowEnvoy.onChange;
+  rowEnvoy.onChange = (session, changes) => {
+    const before = requests.length;
+    logChange(session, changes);
+    for (const { path, body } of requests.slice(before)) options.onRequest?.(path, body);
+  };
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input.toString());
     const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
@@ -5536,55 +5484,13 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
-    if (isRoleSetPath(url.pathname)) {
-      const refused = body?.role === token ? await options.roleClaim?.() : undefined;
-      if (refused !== undefined) return refused;
-      if (
-        (body?.soft === true || url.pathname === "/v1/roles/set-if-holder") &&
-        body.session_id !== holder &&
-        body.previous_session_id !== holder &&
-        !listener.lost
-      ) {
-        return Response.json(
-          { error: `role ${token} is held by ${holder}`, role: token, holder },
-          { status: 409 }
-        );
-      }
-      holder = body?.session_id ?? holder;
-      listener.lost = false;
-      if (body?.soft === true) {
-        softClaim.resolve();
-        softClaim = Promise.withResolvers<void>();
-      }
-    }
-    if (url.pathname === `/v1/roles/${token}`) {
-      if (listener.lost) {
-        return Response.json({ error: `no holder for role ${token}` }, { status: 404 });
-      }
-      return Response.json({ role: token, holder, last_seen: 1 });
-    }
-    if (url.pathname === "/v1/interests/subscribe") {
-      const topics = interests.get(body.session_id) ?? new Set<string>();
-      for (const topic of body.topics ?? []) topics.add(topic);
-      interests.set(body.session_id, topics);
-    }
-    if (url.pathname === "/v1/interests/unsubscribe") {
-      for (const topic of body.topics ?? []) interests.get(body.session_id)?.delete(topic);
-      if (
-        options.freesRole &&
-        body.session_id === holder &&
-        body.topics?.includes(`${ROLE_TOPIC_PREFIX}${token}`)
-      ) {
-        listener.lost = true;
-      }
-    }
-    const read = /^\/v1\/interests\/(?!subscribe$|unsubscribe$)([^/]+)$/.exec(url.pathname);
-    const session = read?.[1] ?? body?.session_id ?? options.sessionId;
+    const held = roles.lookup(url);
+    if (held !== undefined) return held;
     return Response.json({
-      session_id: session,
+      session_id: body?.session_id ?? options.sessionId,
       machine_id: "machine",
       dir: "/tmp/legion-workspace",
-      topics: read === null ? [token] : [...(interests.get(session) ?? [])],
+      topics: [],
     });
   }) as typeof fetch;
 
@@ -5598,7 +5504,9 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     sendUserMessage: options.sendUserMessage,
   });
   legionExtension(fixture.pi);
-  if (options.order === "legion.ts") await envoyExtension(fixture.pi as never);
+  if (options.order === "legion.ts") {
+    await envoyExtension(fixture.pi as never, rowEnvoy.nativePath);
+  }
   return {
     token,
     registration,
@@ -5617,9 +5525,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     handlers: fixture.handlers,
     context: (sessionId, sessionFile = `/tmp/${sessionId}.jsonl`) =>
       sessionContext(sessionId, sessionFile, undefined, fixture.title),
-    listener,
-    holder: () => holder,
-    nextSoftClaim: () => softClaim.promise,
+    holder: () => roles.holders.get(token),
   };
 }
 
@@ -5700,6 +5606,44 @@ const claimRefusedAfterSend = (error: string): CommandNotice => ({
   level: "warning",
 });
 
+const notGiven = (role: string): string =>
+  `Envoy did not give this session role ${role}, and named no holder`;
+
+const DISK_FULL = "no space left on device";
+
+function failingSaves(entries: readonly AppendedEntry[], topic: string) {
+  let from = Number.POSITIVE_INFINITY;
+  return {
+    of: (context: SessionContext): SessionContext => ({
+      ...context,
+      sessionManager: {
+        ...context.sessionManager,
+        flushSyncThenConfirm: async () => {
+          if (entries.slice(from).some(({ data }) => JSON.stringify(data).includes(topic))) {
+            throw new Error(DISK_FULL);
+          }
+        },
+      },
+    }),
+    fail: (): void => {
+      from = entries.length;
+    },
+    recover: (): void => {
+      from = Number.POSITIVE_INFINITY;
+    },
+  };
+}
+
+async function unfollow(
+  fixture: { readonly tools: readonly RegisteredTool[] },
+  context: SessionContext,
+  topic: string
+): Promise<void> {
+  const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
+  if (unsubscribe === undefined) throw new Error("envoy_unsubscribe was not registered");
+  await unsubscribe.execute("unfollow", { topics: [topic] }, undefined, undefined, context);
+}
+
 const REGISTRATION_REVOKED_WARNING =
   "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's operations that call the daemon have no controller grant to mint and fail.";
 
@@ -5738,7 +5682,8 @@ async function loggedWarnings<T>(
 
 async function onFakeClock<T>(
   what: string,
-  work: () => Promise<T>
+  work: () => Promise<T>,
+  stepMs = 1
 ): Promise<{ readonly value: T; readonly elapsedMs: number }> {
   jest.useFakeTimers();
   try {
@@ -5753,7 +5698,7 @@ async function onFakeClock<T>(
       }
     );
     await turnsUntil(what, () => settled.outcome !== undefined, {
-      each: () => jest.advanceTimersByTime(1),
+      each: () => jest.advanceTimersByTime(stepMs),
     });
     const elapsedMs = Date.now() - started;
     const { outcome } = settled;
@@ -5784,34 +5729,14 @@ async function followedTopics(
   return topics.filter((topic): topic is string => typeof topic === "string");
 }
 
-function interestTopics(
+function unfollowedTopics(
   requests: readonly DaemonRequest[],
-  path: "/v1/interests/subscribe" | "/v1/interests/unsubscribe",
-  sessionId?: string
-): string[][] {
-  const lists: string[][] = [];
-  for (const request of requests) {
-    if (request.path !== path) continue;
-    const body = request.body as { readonly session_id?: unknown; readonly topics?: unknown };
-    if (sessionId !== undefined && body?.session_id !== sessionId) continue;
-    if (!Array.isArray(body?.topics)) continue;
-    lists.push(body.topics.filter((topic): topic is string => typeof topic === "string"));
-  }
-  return lists;
-}
-
-function registeredTopics(
-  requests: readonly DaemonRequest[],
-  sessionId?: string
-): readonly string[] {
-  return interestTopics(requests, "/v1/interests/subscribe", sessionId).at(-1) ?? [];
-}
-
-function unregisteredTopics(
-  requests: readonly DaemonRequest[],
-  sessionId?: string
+  sessionId: string
 ): readonly string[][] {
-  return interestTopics(requests, "/v1/interests/unsubscribe", sessionId);
+  return requests.flatMap(({ path: kind, body }) => {
+    const change = body as { readonly session_id?: unknown; readonly topics?: string[] };
+    return kind === UNFOLLOW && change.session_id === sessionId ? [change.topics ?? []] : [];
+  });
 }
 
 describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
@@ -5828,7 +5753,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await controller.handlers.get("session_start")?.({}, controller.context("ses_controller"));
 
     expect(daemonRequests(controller.requests)).toEqual([]);
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.tools.map((tool) => tool.name)).toContain("legion");
 
@@ -5852,31 +5777,31 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const roleClaimBody = {
       session_id: "ses_controller",
       role: controller.token,
-      client_instance_id: registeredClientInstance(controller.requests, "ses_controller"),
     };
     const roleClaim = controller.requests.findIndex(
       (request) =>
-        request.path === "/v1/roles/set" &&
+        request.path === ROLE_CLAIM &&
         JSON.stringify(request.body) === JSON.stringify(roleClaimBody)
     );
     expect(roleClaim).toBeGreaterThan(paths.indexOf("/legion/v1/claims/register"));
     expect(controller.exits).toEqual([]);
   });
 
-  test("/legion-controller-start whose registration replaces a session names it as the role claim's previous_session_id", async () => {
+  test("/legion-controller-start whose registration replaces a session takes the Envoy role from that session", async () => {
     let answer: Record<string, unknown> | undefined;
     const controller = await launchedController({
       sessionId: "ses_controller_after",
       register: () => (answer === undefined ? undefined : Response.json(answer)),
     });
     answer = { ...controller.registration, replaces: "ses_controller_before" };
+    roles.holders.set(controller.token, "ses_controller_before");
     const context = controller.context("ses_controller_after");
     await controller.handlers.get("session_start")?.({}, context);
     expect(await runStartCommand(controller, context)).toEqual([]);
 
     const roleClaims = controller.requests.filter(
       (request) =>
-        request.path === "/v1/roles/set" &&
+        request.path === ROLE_CLAIM &&
         typeof request.body === "object" &&
         request.body !== null &&
         "role" in request.body &&
@@ -5886,10 +5811,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         session_id: "ses_controller_after",
         role: controller.token,
-        previous_session_id: "ses_controller_before",
-        client_instance_id: registeredClientInstance(controller.requests, "ses_controller_after"),
       },
     ]);
+    expect(controller.holder()).toBe("ses_controller_after");
     expect(controller.exits).toEqual([]);
   });
 
@@ -5902,15 +5826,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const controller = await launchedController({
       sessionId: "ses_controller_start",
       startMessage: message,
-      onRequest: (path) => {
+      onRequest: (path, body) => {
         if (path === "/legion/v1/claims/register") {
           sentAtRegister.push([...controller.sentUserMessages]);
         }
-        if (path === "/v1/roles/set") sentAtRoleClaim.push([...controller.sentUserMessages]);
-        if (
-          path === "/v1/interests/subscribe" &&
-          registeredTopics(controller.requests).includes(topic)
-        ) {
+        if (path === ROLE_CLAIM) sentAtRoleClaim.push([...controller.sentUserMessages]);
+        if (path === FOLLOW && (body as { readonly topics: string[] }).topics.includes(topic)) {
           atTopicRegistration.push({
             sent: [...controller.sentUserMessages],
             mark: envoyPluginInterface().startupTurn,
@@ -5937,7 +5858,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       { sent: [message], mark: { session: "ses_controller_start", sentAt: expect.any(Number) } },
     ]);
     expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_start")).toContain(topic);
+    expect(listedTopics("ses_controller_start")).toContain(topic);
     expect(controller.sentUserMessages).toEqual([message]);
     expect(controller.sentUserMessageOptions).toEqual([undefined]);
     expect(envoyPluginInterface().startupTurn).toEqual({
@@ -6041,7 +5962,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a launched claim with LEGION_CONTROLLER_START_MESSAGE unset warns and makes no /legion/v1/claims/register request", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_no_start_message" });
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
@@ -6060,7 +5980,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a refused registration warns naming the daemon's refusal and /legion-claim-controller, sends nothing, and /legion-claim-controller then claims and sends the start message once", async () => {
     let refuse = true;
     const controller = await launchedController({
@@ -6080,7 +5999,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "[legion] the controller claim failed: POST /legion/v1/claims/register failed with 403: capability revoked"
     );
     expect(controller.sentUserMessages).toEqual([]);
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
 
     refuse = false;
@@ -6102,20 +6021,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
   test("a start command whose controller-topic subscribe throws after the send warns that the start message was sent, and a retried claim registers the topic and sends one start message in total", async () => {
     const topic = "notifications.legion.omp.controller";
-    let refused = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_subscribe_retry",
-      answer: (path) => {
-        if (refused || path !== "/v1/interests/subscribe") return;
-        if (!registeredTopics(controller.requests).includes(topic)) return;
-        refused = true;
-        return Response.json({ error: "this registration was not requested" }, { status: 409 });
-      },
-    });
+    const controller = await launchedController({ sessionId: "ses_controller_subscribe_retry" });
+    const saves = failingSaves(controller.entries, topic);
+    saves.fail();
 
-    const context = controller.context("ses_controller_subscribe_retry");
+    const context = saves.of(controller.context("ses_controller_subscribe_retry"));
     const { notices } = await startRefusedController(controller, context);
-    expect(notices).toEqual([claimRefusedAfterSend("this registration was not requested")]);
+    expect(notices).toEqual([claimRefusedAfterSend(DISK_FULL)]);
     expect(controller.sentUserMessages).toEqual([
       "Legion controller start: read your open records and the live state",
     ]);
@@ -6129,16 +6041,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       (command) => command.name === "legion-claim-controller"
     );
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    const requestsBeforeRetry = controller.requests.length;
+    saves.recover();
     await claimCommand.handler("", commandContext(context));
 
     expect(await followedTopics(controller, context)).toContain(topic);
-    expect(
-      registeredTopics(
-        controller.requests.slice(requestsBeforeRetry),
-        "ses_controller_subscribe_retry"
-      )
-    ).toContain(topic);
+    expect(listedTopics("ses_controller_subscribe_retry")).toContain(topic);
     expect(controller.sentUserMessages).toEqual([
       "Legion controller start: read your open records and the live state",
     ]);
@@ -6154,12 +6061,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         if (!refuseRole) return undefined;
         roleClaimReached.resolve();
         await roleClaimHeld.promise;
-        return Response.json({ error: "role claims are closed" }, { status: 403 });
+        return { kind: "not-allowed" };
       },
     });
     const context = controller.context("ses_controller_role_refused");
     const started = startRefusedController(controller, context);
-    await settled("the controller's role claim to reach the listener", roleClaimReached.promise);
+    await settled("the controller's role claim to reach Envoy", roleClaimReached.promise);
     expect(controller.sentUserMessages).toEqual([
       "Legion controller start: read your open records and the live state",
     ]);
@@ -6198,7 +6105,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     roleClaimHeld.resolve();
     const { notices } = await started;
-    expect(notices).toEqual([claimRefusedAfterSend("role claims are closed")]);
+    expect(notices).toEqual([claimRefusedAfterSend(notGiven(controller.token))]);
     await expect(
       legion.execute("after-refusal-state", { op: "read_state" }, undefined, undefined, context)
     ).resolves.toMatchObject({
@@ -6229,7 +6136,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(await followedTopics(controller, context)).toContain(
       "notifications.legion.omp.controller"
     );
-    expect(registeredTopics(controller.requests, "ses_controller_role_refused")).toContain(
+    expect(listedTopics("ses_controller_role_refused")).toContain(
       "notifications.legion.omp.controller"
     );
     expect(controller.sentUserMessages).toEqual([
@@ -6297,15 +6204,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a re-claim after a session change refused at the role claim warns that the session keeps its registration, and the next navigation claims again", async () => {
     let refuseRole = false;
     const controller = await launchedController({
       sessionId: "ses_controller_reclaim_before",
-      roleClaim: () =>
-        refuseRole
-          ? Response.json({ error: "role claims are closed" }, { status: 403 })
-          : undefined,
+      roleClaim: () => (refuseRole ? { kind: "not-allowed" } : undefined),
     });
     await startOperatorController(controller, controller.context("ses_controller_reclaim_before"));
     const notices: CommandNotice[] = [];
@@ -6323,7 +6226,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         key: "legion-controller-claim",
         lines: [
-          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.",
+          `legion: re-claiming the controller for this session failed (${notGiven(controller.token)}). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.`,
         ],
       },
     ]);
@@ -6366,7 +6269,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ui: { notify: (message, level) => notices.push({ message, level }), setWidget: recordWidget },
     };
     const roleClaims = () =>
-      controller.requests.filter((request) => request.path === "/v1/roles/set").length;
+      controller.requests.filter((request) => request.path === ROLE_CLAIM).length;
     const roleClaimsBefore = roleClaims();
 
     refuseRegister = true;
@@ -6444,7 +6347,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(widgetCalls).toHaveLength(2);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a host with no widget shows the re-claim's refusal from its timer once the handler has returned", async () => {
     let refuseRegister = false;
     const session = "ses_controller_reclaim_no_widget";
@@ -6777,7 +6679,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       sentAt: undefined,
     });
     expect(daemonRequests(controller.requests)).toEqual([]);
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
 
     const sentAt = Date.UTC(2026, 10, 14, 9, 30);
     setSystemTime(new Date(sentAt));
@@ -6833,7 +6735,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       [],
     ],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
     test(`${name} marks its startup turn according to its launch form`, async () => {
       const marksAtRequest: { path: string; mark: EnvoyPluginInterface["startupTurn"] }[] = [];
       const controller = await launchedController({
@@ -6942,7 +6843,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     ]);
     const paths = controller.requests.map((request) => request.path);
-    expect(paths.indexOf("/v1/roles/set")).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
+    expect(paths.indexOf(ROLE_CLAIM)).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
     expect(controller.sentUserMessages).toEqual([]);
     expect(markAtReady).toEqual([{ session: "ses_controller_pod", sentAt: readyAt }]);
     expect(commandNotices).toEqual([NOTHING_TO_DO]);
@@ -6980,21 +6881,17 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const wait = /claiming it again in (\d+) ms/.exec(warning.message)?.[1];
       return wait === undefined ? [] : [Number(wait)];
     });
-  const BUSY_CLAIM_TRANSPORT_WAITS_MS = (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
+  const ROLE_ANSWER_WAIT_MS = 10_000;
+  const CLOCK_STEP_MS = 100;
+  const notAnswered = (token: string): string =>
+    `claim of Envoy role ${token} did not land at attempt 1; claiming it again in 1000 ms: Envoy has not said yet whether this session holds role ${token}`;
 
-  // If this test fails because it is brittle, delete it.
-  test("a daemon-launched controller whose role claim is answered 503 logs each wait and shows it is waiting, then claims and reports ready", async () => {
+  test("a daemon-launched controller whose role claim Envoy has not answered logs each wait and shows it is waiting, then claims and reports ready", async () => {
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_busy",
       stateFixture: "state-controller-claim.json",
-      roleClaim: () =>
-        ++claims <= LISTENER_CALL_ATTEMPTS
-          ? Response.json(
-              { error: "envoy: the takeover record of the claim did not store" },
-              { status: 503 }
-            )
-          : undefined,
+      roleClaim: () => (++claims === 1 ? "unanswered" : undefined),
     });
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
@@ -7008,99 +6905,36 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         value: { elapsedMs },
         warnings,
       } = await loggedWarnings(() =>
-        onFakeClock("the controller's session_start to claim its role", async () => {
-          await controller.handlers.get("session_start")?.(
-            {},
-            controller.context("ses_controller_busy")
-          );
-        })
+        onFakeClock(
+          "the controller's session_start to claim its role",
+          async () => {
+            await controller.handlers.get("session_start")?.(
+              {},
+              controller.context("ses_controller_busy")
+            );
+          },
+          CLOCK_STEP_MS
+        )
       ));
     } finally {
       delete process.env.LEGION_BOOT_TOKEN_FILE;
     }
     expect(claimWaitsLogged(warnings)).toEqual([1_000]);
-    expect(elapsedMs).toBeGreaterThanOrEqual(BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
-    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
-    const waits = warnings.filter((warning) => warning.message.includes("was answered 503"));
-    expect(waits).toHaveLength(1);
-    expect(waits[0]?.message).toContain(
-      `claim of Envoy role ${controller.token} was answered 503 at attempt 1; claiming it again in`
-    );
-    expect(waits[0]?.message).toContain("the takeover record of the claim did not store");
+    expect(elapsedMs).toBeGreaterThanOrEqual(ROLE_ANSWER_WAIT_MS + 1_000);
+    expect(claims).toBe(2);
+    expect(
+      warnings.filter((warning) => warning.message.includes(notAnswered(controller.token)))
+    ).toHaveLength(1);
     const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
     expect(shown.map((call) => call.lines?.length ?? 0)).toEqual([1, 0]);
-    expect(shown[0]?.lines?.[0]).toStartWith(
-      `legion: this controller holds no Envoy role yet: claim of Envoy role ${controller.token} was answered 503 at attempt 1`
-    );
+    expect(shown[0]?.lines).toEqual([
+      `legion: this controller holds no Envoy role yet: ${notAnswered(controller.token)}`,
+    ]);
     expect(shown[1]?.lines).toBeUndefined();
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.exits).toEqual([]);
     expect(controller.requests.map((request) => request.path)).toContain("/legion/v1/claims/ready");
   });
-
-  const handoverText =
-    "the claim landed, but the handover record of the session it replaces did not store, so claim again";
-  const holdsRole =
-    "legion: this controller holds its Envoy role; the handover of the session it replaces is not recorded yet, so it claims again: ";
-  const holdsNone = "legion: this controller holds no Envoy role yet: ";
-  for (const [label, sessionId, body, waiting] of [
-    [
-      "the handover 503",
-      "ses_controller_handover_coded",
-      { error: handoverText, code: "handover_unrecorded" },
-      holdsRole,
-    ],
-    [
-      "a claim 503 that wrote nothing",
-      "ses_controller_wrote_nothing",
-      { error: "envoy: the takeover record of the claim did not store" },
-      holdsNone,
-    ],
-  ] as const) {
-    test(`a daemon-launched controller whose role claim meets ${label} shows what it holds while it claims again`, async () => {
-      let claims = 0;
-      const controller = await launchedController({
-        sessionId,
-        stateFixture: "state-controller-claim.json",
-        roleClaim: () =>
-          ++claims <= LISTENER_CALL_ATTEMPTS
-            ? Response.json(body, { status: 503, headers: { "Retry-After": "1" } })
-            : undefined,
-      });
-      const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-      await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-      delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-      delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-      process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-      let elapsedMs: number;
-      let warnings: LoggedWarning[];
-      try {
-        ({
-          value: { elapsedMs },
-          warnings,
-        } = await loggedWarnings(() =>
-          onFakeClock("the controller's session_start to claim its role", async () => {
-            await controller.handlers.get("session_start")?.({}, controller.context(sessionId));
-          })
-        ));
-      } finally {
-        delete process.env.LEGION_BOOT_TOKEN_FILE;
-      }
-      expect(claimWaitsLogged(warnings)).toEqual([1_000]);
-      expect(elapsedMs).toBeGreaterThanOrEqual(BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
-      expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
-      const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
-      expect(shown.map((call) => call.lines?.length ?? 0)).toEqual([1, 0]);
-      expect(shown[0]?.lines?.[0]).toStartWith(
-        `${waiting}claim of Envoy role ${controller.token} was answered 503 at attempt 1`
-      );
-      expect(shown[0]?.lines?.[0]).toContain(body.error);
-      expect(controller.exits).toEqual([]);
-      expect(controller.requests.map((request) => request.path)).toContain(
-        "/legion/v1/claims/ready"
-      );
-    });
-  }
 
   test("a daemon-launched controller whose session changed is refused at registration (409), exits, and claims no role for the new session", async () => {
     let switched = false;
@@ -7153,21 +6987,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_switched");
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("/legion-claim-controller typed in a daemon-launched controller whose claim the listener keeps answering 503 fails on screen after its counted tries, and the process stays", async () => {
+  test("/legion-claim-controller typed in a daemon-launched controller whose claim Envoy never answers fails on screen after its counted tries, and the process stays", async () => {
     let busy = false;
-    let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_typed_busy",
       stateFixture: "state-controller-claim.json",
-      roleClaim: () => {
-        if (!busy) return undefined;
-        claims += 1;
-        return Response.json(
-          { error: "envoy: the takeover record of the claim did not store" },
-          { status: 503 }
-        );
-      },
+      roleClaim: () => (busy ? "unanswered" : undefined),
     });
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
@@ -7198,6 +7023,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await loggedWarnings(async () => {
         jest.useFakeTimers();
         try {
+          roles.lose(controller.token);
           let ended = false;
           void claimCommand.handler("", commandContext(typed)).then(
             () => {
@@ -7209,8 +7035,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             }
           );
           await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
-            each: () => jest.advanceTimersByTime(1),
-            state: () => `${claims} role claims answered 503, ${notices.length} notices`,
+            each: () => jest.advanceTimersByTime(CLOCK_STEP_MS),
+            state: () => `${notices.length} notices`,
           });
         } finally {
           jest.useRealTimers();
@@ -7220,9 +7046,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       delete process.env.LEGION_BOOT_TOKEN_FILE;
     }
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).name).toBe("EnvoyApiError");
-    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 4);
-    const waits = notices.filter((notice) => notice.message.includes("was answered 503"));
+    expect((failure as Error).name).toBe("RoleUnansweredError");
+    const waits = notices.filter((notice) => notice.message.includes("did not land"));
     expect(waits.map((notice) => notice.message.match(/at attempt (\d+)/)?.[1])).toEqual([
       "1",
       "2",
@@ -7235,90 +7060,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(shown.at(-1)?.lines).toBeUndefined();
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("/legion-claim-controller whose claim stands while its handover is never recorded fails saying it holds the role and only the handover is missing", async () => {
-    const { CONTROLLER_CLAIM_BUSY_ATTEMPTS } = await import("../src/controller-session");
-    let busy = false;
-    let claims = 0;
-    const controller = await launchedController({
-      sessionId: "ses_controller_typed_handover",
-      stateFixture: "state-controller-claim.json",
-      roleClaim: () => {
-        if (!busy) return undefined;
-        claims += 1;
-        return Response.json(
-          { error: handoverText, code: "handover_unrecorded" },
-          { status: 503, headers: { "Retry-After": "1" } }
-        );
-      },
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    let failure: unknown;
-    let elapsedMs = 0;
-    let warnings: LoggedWarning[] = [];
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_handover")
-      );
-      busy = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined) {
-        throw new Error("controller claim command was not registered");
-      }
-      const typed: SessionContext = {
-        ...controller.context("ses_controller_typed_handover"),
-        ui: { notify: () => undefined, setWidget: recordWidget },
-      };
-      ({
-        value: { elapsedMs },
-        warnings,
-      } = await loggedWarnings(() =>
-        onFakeClock("the typed claim to give up after its counted tries", async () => {
-          failure = await claimCommand.handler("", commandContext(typed)).then(
-            () => undefined,
-            (error: unknown) => error
-          );
-        })
-      ));
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(claimWaitsLogged(warnings)).toEqual([1_000, 2_000, 4_000, 8_000]);
-    expect(elapsedMs).toBeGreaterThanOrEqual(
-      1_000 + 2_000 + 4_000 + 8_000 + BUSY_CLAIM_TRANSPORT_WAITS_MS
-    );
-    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + CONTROLLER_CLAIM_BUSY_ATTEMPTS - 1);
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe(
-      `this controller holds its Envoy role ${controller.token}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${handoverText}`
-    );
-    expect(controller.exits).toEqual([]);
-    const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
-    expect(shown.some((call) => call.lines?.[0]?.startsWith(holdsRole) === true)).toBe(true);
-    expect(shown.some((call) => call.lines?.[0]?.startsWith(holdsNone) === true)).toBe(false);
-    expect(shown.at(-1)?.lines).toBeUndefined();
-  });
-
-  test("an operator controller's re-claim that lands after a 503 shows none of its waits once it landed", async () => {
+  test("an operator controller's re-claim that lands at its second try shows none of its waits once it landed", async () => {
     let busy = false;
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_reclaim_lands",
-      freesRole: true,
-      roleClaim: () => {
-        if (!busy || ++claims > LISTENER_CALL_ATTEMPTS) return undefined;
-        return Response.json(
-          { error: "envoy: the takeover record of the claim did not store" },
-          { status: 503 }
-        );
-      },
+      roleClaim: () => (busy && ++claims === 1 ? "unanswered" : undefined),
     });
     await startOperatorController(controller, controller.context("ses_controller_reclaim_lands"));
     busy = true;
@@ -7331,111 +7078,82 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       value: { elapsedMs },
       warnings,
     } = await loggedWarnings(() =>
-      onFakeClock("the session change's re-claim to land", async () => {
-        await controller.handlers.get("session_switch")?.({ reason: "new" }, fresh);
-      })
+      onFakeClock(
+        "the session change's re-claim to land",
+        async () => {
+          await controller.handlers.get("session_switch")?.({ reason: "new" }, fresh);
+        },
+        CLOCK_STEP_MS
+      )
     );
     expect(claimWaitsLogged(warnings)).toEqual([1_000]);
-    expect(elapsedMs).toBeGreaterThanOrEqual(BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
-    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
+    expect(elapsedMs).toBeGreaterThanOrEqual(ROLE_ANSWER_WAIT_MS + 1_000);
+    expect(claims).toBe(2);
     expect(controller.holder()).toBe("ses_controller_reclaim_lands_new");
-    expect(notices.filter((notice) => notice.message.includes("was answered 503"))).toEqual([]);
+    expect(notices.filter((notice) => notice.message.includes("did not land"))).toEqual([]);
     const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
     expect(shown.some((call) => call.lines?.[0]?.includes("at attempt 1") === true)).toBe(true);
-    expect((shown.at(-1)?.lines ?? []).filter((line) => line.includes("was answered 503"))).toEqual(
-      []
-    );
+    expect((shown.at(-1)?.lines ?? []).filter((line) => line.includes("did not land"))).toEqual([]);
   });
 
-  test("/legion-claim-controller typed in a daemon-launched controller whose controller-topic subscription is answered 503 after the role landed exits", async () => {
-    let typed = false;
-    let landed = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_typed_topic",
-      stateFixture: "state-controller-claim.json",
-      roleClaim: () => {
-        if (typed) landed = true;
-        return undefined;
-      },
-      answer: (path) =>
-        landed && path === "/v1/interests/subscribe"
-          ? Response.json({ error: "envoy: session registry unavailable" }, { status: 503 })
-          : undefined,
+  test("/legion-claim-controller typed in a daemon-launched controller that cannot save its controller topic exits, though it holds the role", async () => {
+    const sessionId = "ses_controller_typed_topic";
+    const topic = "notifications.legion.omp.controller";
+    const controller = await daemonController(sessionId);
+    const saves = failingSaves(controller.entries, topic);
+    const context = saves.of(controller.context(sessionId));
+    await controller.handlers.get("session_start")?.({}, context);
+    await unfollow(controller, context, topic);
+    saves.fail();
+    const claimCommand = controller.commands.find(
+      (command) => command.name === "legion-claim-controller"
+    );
+    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
+    await loggedErrors(async () => {
+      await claimCommand.handler("", commandContext(context)).catch(() => undefined);
     });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_topic")
-      );
-      typed = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined)
-        throw new Error("controller claim command was not registered");
-      await loggedErrors(async () => {
-        await claimCommand
-          .handler("", commandContext(controller.context("ses_controller_typed_topic")))
-          .catch(() => undefined);
-      });
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(landed).toBe(true);
+    expect(controller.holder()).toBe(sessionId);
     expect(controller.exits).toEqual([1]);
   });
 
   test("a typed controller claim that waited, landed and then failed at its controller topic leaves no waiting line", async () => {
+    const sessionId = "ses_controller_landed_failed";
+    const topic = "notifications.legion.omp.controller";
     let typed = false;
-    let claims = 0;
-    let landed = false;
     const controller = await launchedController({
-      sessionId: "ses_controller_landed_failed",
-      roleClaim: () => {
-        if (!typed) return undefined;
-        if (++claims <= LISTENER_CALL_ATTEMPTS) {
-          return Response.json(
-            { error: "envoy: the takeover record of the claim did not store" },
-            { status: 503 }
-          );
-        }
-        landed = true;
+      sessionId,
+      roleClaim: async () => {
+        if (typed) await Bun.sleep(ROLE_ANSWER_WAIT_MS + CLOCK_STEP_MS);
         return undefined;
       },
-      answer: (path) =>
-        landed && path === "/v1/interests/subscribe"
-          ? Response.json({ error: "envoy: session registry unavailable" }, { status: 503 })
-          : undefined,
     });
-    await startOperatorController(controller, controller.context("ses_controller_landed_failed"));
+    const saves = failingSaves(controller.entries, topic);
+    const context = saves.of(controller.context(sessionId));
+    await startOperatorController(controller, context);
+    await unfollow(controller, context, topic);
     typed = true;
+    saves.fail();
     const claimCommand = controller.commands.find(
       (command) => command.name === "legion-claim-controller"
     );
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
     let failure: unknown;
-    const {
-      value: { elapsedMs },
-      warnings,
-    } = await loggedWarnings(() =>
-      onFakeClock("the typed claim to fail at its controller topic", async () => {
-        failure = await claimCommand
-          .handler("", commandContext(controller.context("ses_controller_landed_failed")))
-          .then(
+    const { warnings } = await loggedWarnings(() =>
+      onFakeClock(
+        "the typed claim to fail at its controller topic",
+        async () => {
+          roles.lose(controller.token);
+          failure = await claimCommand.handler("", commandContext(context)).then(
             () => undefined,
             (error: unknown) => error
           );
-      })
+        },
+        CLOCK_STEP_MS
+      )
     );
     expect(claimWaitsLogged(warnings)).toEqual([1_000]);
-    expect(elapsedMs).toBeGreaterThanOrEqual(2 * BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
-    expect(landed).toBe(true);
-    expect(failure).toBeInstanceOf(Error);
+    expect(controller.holder()).toBe(sessionId);
+    expect(String(failure)).toContain(DISK_FULL);
     const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
     expect(shown.some((call) => call.lines?.[0]?.includes("at attempt 1") === true)).toBe(true);
     expect(shown.at(-1)?.lines).toBeUndefined();
@@ -7470,7 +7188,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_takeover");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("replace_pod reports the daemon's refusal to mint a controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
@@ -7502,7 +7219,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a tree navigation that changes nothing and a task subagent's switch claim nothing; a tree navigation after the transcript moved under the same id claims again with the moved file", async () => {
     const controller = await launchedController({ sessionId: "ses_pane_first" });
     await startOperatorController(
@@ -7546,10 +7262,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   for (const order of ["envoy.ts", "legion.ts"] as const) {
-    test(`after /new in a pane that ran a task subagent, the heartbeat re-asserts the controller for the pane's new session when ${order} handles the switch first`, async () => {
+    test(`after /new in a pane that ran a task subagent, a controller role that Envoy lost is claimed again for the pane's new session when ${order} handles the switch first`, async () => {
       const controller = await launchedController({ sessionId: "ses_pane_first", order });
-      const paneTicks: (() => void)[] = [];
-      const pane = controllerPane(paneTicks);
+      const pane = controllerPane([]);
       await startOperatorController(controller, pane.context);
       expect(controller.holder()).toBe("ses_pane_first");
 
@@ -7571,25 +7286,22 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       expect(subagentTicks).toHaveLength(0);
 
-      controller.listener.lost = true;
-      const reasserted = controller.nextSoftClaim();
-      tickAll(paneTicks);
-      await settled("the listener to grant the pane's next soft claim", reasserted);
+      roles.lose(controller.token);
+      await turnsUntil(
+        "Envoy to grant the lost role again",
+        () => controller.holder() !== undefined
+      );
       const softClaims = controller.requests.filter(
         (request) =>
-          request.path === "/v1/roles/set" &&
+          request.path === ROLE_CLAIM &&
           typeof request.body === "object" &&
           request.body !== null &&
           "soft" in request.body
       );
-      expect(softClaims.at(-1)).toEqual({
-        path: "/v1/roles/set",
-        body: {
-          session_id: "ses_pane_second",
-          role: controller.token,
-          soft: true,
-          client_instance_id: registeredClientInstance(controller.requests, "ses_pane_second"),
-        },
+      expect(softClaims.at(-1)?.body).toEqual({
+        session_id: "ses_pane_second",
+        role: controller.token,
+        soft: true,
       });
       expect(softClaims.map((request) => JSON.stringify(request.body))).not.toContainEqual(
         expect.stringContaining('"session_id":"ses_subagent"')
@@ -7686,7 +7398,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await startOperatorController(controller, context);
 
     expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_notices")).toContain(topic);
+    expect(listedTopics("ses_controller_notices")).toContain(topic);
   });
 
   test("closes its controller-topic subscription once a later controller takes the role: it unregisters the topic, and the later controller keeps its own", async () => {
@@ -7714,11 +7426,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
 
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
+    expect(unfollowedTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    expect(registeredTopics(first.requests, "ses_controller_second")).toContain(topic);
+    expect(listedTopics("ses_controller_second")).toContain(topic);
     expect(await followedTopics(second, secondContext)).toContain(topic);
-    expect(unregisteredTopics(first.requests, "ses_controller_second")).toEqual([]);
+    expect(unfollowedTopics(first.requests, "ses_controller_second")).toEqual([]);
   });
 
   test("a replaced controller that is resumed takes no controller wakes", async () => {
@@ -7739,7 +7451,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     replaced = true;
 
     envoyPluginInterface().bootstrappedSession.file = undefined;
-    const requestsBeforeResume = first.requests.length;
     const resumed = await createPi();
     legionExtension(resumed.pi);
     const context = first.context("ses_controller_first");
@@ -7759,22 +7470,17 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(
       first.requests.filter(
         (request) =>
-          request.path === "/v1/roles/set" &&
+          request.path === ROLE_CLAIM &&
           JSON.stringify(request.body) ===
             JSON.stringify({
               session_id: "ses_controller_first",
               role: first.token,
               soft: true,
-              client_instance_id: registeredClientInstance(first.requests, "ses_controller_first"),
             })
       )
     ).toHaveLength(1);
-    const resumedRegistration = registeredTopics(
-      first.requests.slice(requestsBeforeResume),
-      "ses_controller_first"
-    );
-    expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-    expect(resumedRegistration).not.toContain(topic);
+    expect(listedTopics("ses_controller_first")).not.toContain(topic);
+    expect(await followedTopics(resumed, context)).not.toContain(topic);
   });
 
   describe("watched workflows", () => {
@@ -7796,31 +7502,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const watchedAmong = (topics: readonly string[]) =>
       topics.filter((topic) => isGithubDefaultBranchWorkflowSubject(topic));
 
-    test("watched workflows: a resumed controller drops legacy watched topics before it claims, even while the edge cannot read their repositories", async () => {
+    test("watched workflows: a resumed controller drops legacy watched topics before it claims", async () => {
       const sessionId = "ses_controller_watched_resume";
-      let resumed = false;
-      let withheldAfterResume = 0;
-      const controller = await daemonController(sessionId, {
-        answer: (route, body) => {
-          if (!resumed || route !== "/v1/interests/subscribe") return undefined;
-          const topics = Array.isArray(body?.topics) ? body.topics : [];
-          if (!topics.includes(scheduled) && !topics.includes(dispatched)) return undefined;
-          withheldAfterResume += 1;
-          return Response.json(
-            {
-              error: "the project's repositories could not be read",
-              reason: "repositories_unknown",
-            },
-            { status: 503 }
-          );
-        },
-      });
-      await fetch("http://envoy.test/v1/interests/subscribe", {
-        method: "POST",
-        body: JSON.stringify({ session_id: sessionId, topics: [scheduled, dispatched] }),
-      });
-      resumed = true;
-      const requestsBefore = controller.requests.length;
+      const controller = await daemonController(sessionId);
+      const listed = rowEnvoy.listOf(sessionId);
+      for (const topic of [scheduled, dispatched]) listed.add(topic);
       const context = controller.context(sessionId);
       const resumedContext: SessionContext = {
         ...context,
@@ -7833,21 +7519,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       };
       await controller.handlers.get("session_start")?.({}, resumedContext);
 
-      const resumedRequests = controller.requests.slice(requestsBefore);
-      const removal = resumedRequests.findIndex(
-        (request) => request.path === "/v1/interests/unsubscribe"
-      );
-      expect(removal).toBeGreaterThanOrEqual(0);
-      expect(
-        resumedRequests.findIndex((request) => request.path === "/v1/roles/set")
-      ).toBeGreaterThan(removal);
-      expect(unregisteredTopics(resumedRequests, sessionId)).toEqual([[scheduled, dispatched]]);
-      expect(withheldAfterResume).toBe(0);
+      const paths = controller.requests.map((request) => request.path);
+      expect(paths).toContain(UNFOLLOW);
+      expect(paths.indexOf(ROLE_CLAIM)).toBeGreaterThan(paths.indexOf(UNFOLLOW));
+      expect(unfollowedTopics(controller.requests, sessionId)).toEqual([[scheduled, dispatched]]);
       expect(controller.exits).toEqual([]);
       expect(controller.holder()).toBe(sessionId);
-      const held = registeredTopics(resumedRequests, sessionId);
-      expect(held).toContain(lane);
-      expect(watchedAmong(held)).toEqual([]);
+      expect(listedTopics(sessionId)).toEqual([lane]);
       const followed = await followedTopics(controller, resumedContext);
       expect(followed).toContain(lane);
       expect(watchedAmong(followed)).toEqual([]);
@@ -7883,9 +7561,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
+    expect(unfollowedTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     envoyPluginInterface().bootstrappedSession.file = undefined;
-    const requestsBeforeResume = first.requests.length;
 
     const resumed = await createPi();
     legionExtension(resumed.pi);
@@ -7902,12 +7579,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(notices).toEqual([
       claimRefused("POST /legion/v1/claims/register failed with 403: Invalid boot token"),
     ]);
-    const resumedRegistration = registeredTopics(
-      first.requests.slice(requestsBeforeResume),
-      "ses_controller_first"
-    );
-    expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-    expect(resumedRegistration).not.toContain(topic);
+    expect(listedTopics("ses_controller_first")).not.toContain(topic);
+    expect(await followedTopics(resumed, context)).not.toContain(topic);
   });
 
   test("a session switch in the controller registers the new session", async () => {
@@ -7939,9 +7612,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await startOperatorController(controller, before);
       const openFor = async (sessionId: string, context: SessionContext) => {
         expect(await followedTopics(controller, context)).toContain(topic);
-        const registered = registeredTopics(controller.requests, sessionId);
-        expect(registered).toContain(`notifications.agent.${sessionId}`);
-        expect(registered).toContain(topic);
+        expect(listedTopics(sessionId)).toContain(topic);
       };
       await openFor("ses_controller_before", before);
 
@@ -7970,10 +7641,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.requests.map((request) => request.path)).not.toContain(
       "/legion/v1/claims/register"
     );
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(natsConnections.flatMap((connection) => connection.subjects)).not.toContain(
-      "notifications.legion.demo.controller"
-    );
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
+    expect(natsState.libraries.flatMap((library) => [...library.followed()])).toEqual([]);
   });
 
   test("refuses before claiming the role when the registration names another controller role", async () => {
@@ -7992,13 +7661,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "LEGION_PROJECT demo names controller role legion-demo-controller, but the daemon registered this controller as legion-omp-controller"
       ),
     ]);
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(natsConnections.flatMap((connection) => connection.subjects)).not.toContain(
-      "notifications.legion.demo.controller"
-    );
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
+    expect(natsState.libraries.flatMap((library) => [...library.followed()])).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a controller without LEGION_PROJECT refuses before it registers", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_no_project" });
     delete process.env.LEGION_PROJECT;
@@ -8030,7 +7696,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(errors).toContain(
       "[legion] claims/register for the controller failed (403): Invalid boot token"
     );
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(controller.requests.map((request) => request.path)).not.toContain(ROLE_CLAIM);
   });
 
   test("a refusal whose detail echoes the capability prints none of it", async () => {
@@ -8052,24 +7718,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 });
 
-function registrationBeforeClaim(
-  requests: readonly { readonly path: string; readonly body: unknown }[],
-  role: string
-): unknown {
-  const claim = requests.findIndex(
-    ({ path, body }) =>
-      path === "/v1/roles/set" &&
-      typeof body === "object" &&
-      body !== null &&
-      "role" in body &&
-      body.role === role
+function titleAtClaim(requests: readonly DaemonRequest[], role: string): string | undefined {
+  const claim = requests.find(
+    ({ path, body }) => path === ROLE_CLAIM && (body as { readonly role: string }).role === role
   );
-  if (claim === -1) throw new Error(`no role claim for ${role}`);
-  const registration = requests
-    .slice(0, claim)
-    .findLast((request) => request.path === "/v1/interests/subscribe");
-  if (registration === undefined) throw new Error(`no registration before the claim of ${role}`);
-  return registration.body;
+  if (claim === undefined) throw new Error(`no role claim for ${role}`);
+  return claim.title;
 }
 
 describe.skipIf(skip)("a Legion session's title", () => {
@@ -8078,9 +7732,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await firstTurn(worker);
 
     expect(worker.title.set).toEqual(["Legion implementer · REPO-43"]);
-    expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({
-      title: "Legion implementer · REPO-43",
-    });
+    expect(titleAtClaim(worker.requests, worker.claimToken)).toBe("Legion implementer · REPO-43");
   });
 
   test("the session's title file holds the Legion title for the pane's first dispatch command", async () => {
@@ -8101,9 +7753,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await firstTurn(pane);
 
     expect(pane.title.set).toEqual(["Legion architect · REPO-42"]);
-    expect(registrationBeforeClaim(pane.requests, pane.claimToken)).toMatchObject({
-      title: "Legion architect · REPO-42",
-    });
+    expect(titleAtClaim(pane.requests, pane.claimToken)).toBe("Legion architect · REPO-42");
   });
 
   test("a controller titles its lowercased project token with the canonical project spelling", async () => {
@@ -8114,9 +7764,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await startOperatorController(controller, controller.context("ses_acme_controller_title"));
 
     expect(controller.title.set).toEqual(["Legion controller · ACME"]);
-    expect(registrationBeforeClaim(controller.requests, controller.token)).toMatchObject({
-      title: "Legion controller · ACME",
-    });
+    expect(titleAtClaim(controller.requests, controller.token)).toBe("Legion controller · ACME");
   });
 
   test("the controller titles the session a /new leaves it on", async () => {
@@ -8124,9 +7772,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await startOperatorController(controller, controller.context("ses_controller_title"));
 
     expect(controller.title.set).toEqual(["Legion controller · OMP"]);
-    expect(registrationBeforeClaim(controller.requests, controller.token)).toMatchObject({
-      title: "Legion controller · OMP",
-    });
+    expect(titleAtClaim(controller.requests, controller.token)).toBe("Legion controller · OMP");
 
     delete controller.title.name;
     delete controller.title.source;
@@ -8137,10 +7783,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     );
 
     expect(controller.title.set).toEqual(["Legion controller · OMP", "Legion controller · OMP"]);
-    expect(registrationBeforeClaim(controller.requests, controller.token)).toMatchObject({
-      session_id: "ses_controller_title_new",
-      title: "Legion controller · OMP",
-    });
+    expect(titleAtClaim(controller.requests, controller.token)).toBe("Legion controller · OMP");
   });
 
   test("a title a person chose is kept, and Envoy lists the session under it", async () => {
@@ -8151,9 +7794,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await firstTurn(worker);
 
     expect(worker.title.set).toEqual([]);
-    expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({
-      title: "Reviewing the flaky e2e",
-    });
+    expect(titleAtClaim(worker.requests, worker.claimToken)).toBe("Reviewing the flaky e2e");
   });
 
   test("a title Oh My Pi generated from the first message gives way to the Legion title", async () => {
@@ -8163,9 +7804,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
     await startOperatorController(controller, controller.context("ses_controller_auto_title"));
 
     expect(controller.title.set).toEqual(["Legion controller · OMP"]);
-    expect(registrationBeforeClaim(controller.requests, controller.token)).toMatchObject({
-      title: "Legion controller · OMP",
-    });
+    expect(titleAtClaim(controller.requests, controller.token)).toBe("Legion controller · OMP");
   });
 });
 
@@ -8176,7 +7815,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
         ? [{ message, options: pane.sentMessageOptions[i] }]
         : []
     );
-  // If this test fails because it is brittle, delete it.
   test("a resume told LEGION_WORKSPACE_RECREATED=true saves one notice ahead of its next turn", async () => {
     process.env.LEGION_WORKSPACE_RECREATED = "true";
     const history = [
@@ -8733,7 +8371,7 @@ describe("the lazy schemas a Legion pane's start uses", () => {
       await until("the session's first turn to claim its Envoy role", () =>
         pane.requests.some(
           (request) =>
-            request.path === "/v1/roles/set" &&
+            request.path === ROLE_CLAIM &&
             typeof request.body === "object" &&
             request.body !== null &&
             "role" in request.body &&
@@ -8843,7 +8481,6 @@ describe("the skills of the session's row", () => {
     return paths[0];
   };
 
-  // If this test fails because it is brittle, delete it.
   test("a tester discovers the tester's row: ce-dogfood, and no brainstorming", async () => {
     delete process.env.LEGION_ROLE_PROFILE;
     process.env.LEGION_ROLE = "tester";
@@ -8855,7 +8492,6 @@ describe("the skills of the session's row", () => {
     expect(found).not.toContain("brainstorming");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a root architect discovers the architect's row, brainstorming among it", async () => {
     process.env.LEGION_ROLE_PROFILE = "legacy";
     process.env.LEGION_ROLE = "architect";
@@ -8877,7 +8513,6 @@ describe("the skills of the session's row", () => {
     expect(found).not.toContain("brainstorming");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a person's own session discovers Legion's own skills and no community skill", async () => {
     expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
   });

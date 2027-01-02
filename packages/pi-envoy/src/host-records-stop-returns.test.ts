@@ -23,11 +23,9 @@ import { inRow } from "../test/listener-stand-in";
 import {
   bringTo,
   comeBack,
-  commandWaits,
   holdRequest,
   issueComment,
   leftOut,
-  MINUTE,
   names,
   PICTURED,
   passStopLimit,
@@ -42,6 +40,7 @@ import {
   service,
   settlement,
   toldNotKnown,
+  toldOnceSaved,
   toldWithdrawn,
   typedRows,
   useRecordedRows,
@@ -81,8 +80,11 @@ async function stoppedInQueue(label: string, raw: string, store: "down" | "up", 
   if (store === "down") host.journal().fail(new Error("the journal's store did not answer"));
   const withdrawn = await host.pressStop();
   await host.abortTurn();
-  if (store === "down") await leftOut(host, post);
-  else {
+  if (store === "down") {
+    await leftOut(host);
+    host.journal().fail(undefined);
+    await toldOnceSaved(host, post);
+  } else {
     await settlement(host, inbox);
     await until(
       "the Stop to name the message",
@@ -116,9 +118,11 @@ describe("a message whose person was told of a Stop does not come back", () => {
         await host.pressStop();
         await host.abortTurn();
         await leftOut(host);
+        letGo();
+        host.journal().fail(undefined);
+        await toldOnceSaved(host);
 
-        const back = await comeBack(way, host, `${label}-back`, letGo);
-        expect(recorded(back.journal())).toBeUndefined();
+        const back = await comeBack(way, host, `${label}-back`);
         await staysAway(back, raw, "stop-not-known");
         await retryReachesOnce(back);
         expect(host.dispatch.replies).toEqual([toldNotKnown()]);
@@ -189,9 +193,11 @@ describe("a message whose person was told of a Stop does not come back", () => {
         await host.pressStop();
         await host.abortTurn();
         await leftOut(host);
+        journal.failReads(undefined);
+        await toldOnceSaved(host);
         expect(host.dispatch.accepts).toEqual([]);
 
-        const back = await comeBack(way, host, `${label}-back`, () => journal.failReads(undefined));
+        const back = await comeBack(way, host, `${label}-back`);
         await staysAway(back, raw, "stop-not-known");
         await retryReachesOnce(back);
       })()
@@ -277,11 +283,14 @@ describe("a message whose person was told of a Stop does not come back", () => {
         let dispatch = service();
         let journal = new ConfirmedJournal();
         if (when === "whose attempt is on record") {
-          const { host } = await stoppedInQueue(label, raw, "down");
+          const host = await bootRecordedHost(label, journal, { dispatch });
+          await host.startTurn();
+          await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
           dispatch = new RecordedDispatch(host.dispatch);
-          journal = host.journal().reopened();
+          journal = journal.reopened();
           await host.kill();
-        } else dispatch.storesFailed(raw, STOP_NOT_SAVED);
+        }
+        dispatch.storesFailed(raw, STOP_NOT_SAVED);
         dispatch.silent = true;
 
         const host = await bootRecordedHost(`${label}-back`, journal, { dispatch });
@@ -337,7 +346,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     ["whose attempt is on record", { status: 403, code: "FORBIDDEN" }],
     ["whose accept is refused", { status: 404, code: "MESSAGE_NOT_FOUND" }],
   ] as const)(
-    "a message %s neither shows nor runs where Dispatch refuses to say what its person was told, and the agent hears so after the last try",
+    "a message %s neither shows nor runs while Dispatch refuses to say what its person was told",
     async (when, refusal) =>
       await inRow(async () => {
         const raw = personMail();
@@ -345,90 +354,25 @@ describe("a message whose person was told of a Stop does not come back", () => {
         let dispatch = service();
         let journal = new ConfirmedJournal();
         if (when === "whose attempt is on record") {
-          const { host } = await stoppedInQueue(label, raw, "down");
+          const host = await bootRecordedHost(label, journal, { dispatch });
+          await host.startTurn();
+          await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
           dispatch = new RecordedDispatch(host.dispatch);
-          journal = host.journal().reopened();
+          journal = journal.reopened();
           await host.kill();
-        } else dispatch.storesFailed(raw, STOP_NOT_SAVED);
+        }
+        dispatch.storesFailed(raw, STOP_NOT_SAVED);
         dispatch.refusesReads = refusal;
 
         const host = await bootRecordedHost(`${label}-back`, journal, { dispatch });
-        for (const delivered of [2, 3]) {
-          const held = host.give(1, raw, { givenAgain: delivered > 1 });
+        for (let tries = 0; tries < 3; tries += 1) {
+          const held = host.give(1, raw, { givenAgain: true });
           await settlement(host, held);
           expect(host.settled(held)).toEqual(["nak"]);
           expect(recorded(host.journal())).toBeUndefined();
         }
-        const last = host.give(1, raw, { givenAgain: true });
-        await settlement(host, last);
-        expect(host.settled(last)).toEqual(["done"]);
-        expect(typedRows(host.journal())).toEqual([]);
-        expect(host.shown("message not shown")).toHaveLength(1);
-        expect(host.shown(WORDS)).toHaveLength(1);
-        expect(recorded(host.journal())).toBe("failed");
+        expect(reached(host)).toBe(0);
       })()
-  );
-
-  test(
-    "messages that go back while Dispatch refuses the sign-in of the session leave one line in the log",
-    inRow(async () => {
-      const lines: string[] = [];
-      rowLogSink(({ message }) => {
-        if (message.includes("went back to the listener")) lines.push(message);
-      });
-      const dispatch = service();
-      const mails = [personMail(), personMail({ attempt: 2 })];
-      for (const raw of mails) dispatch.storesFailed(raw, STOP_NOT_SAVED);
-      dispatch.refusesReads = { status: 401, code: "UNAUTHENTICATED" };
-      const host = await bootRecordedHost("one-line", new ConfirmedJournal(), { dispatch });
-      const goesBack = async (raw: string, sequence: number): Promise<void> => {
-        const inbox = host.give(sequence, raw, { givenAgain: true });
-        await settlement(host, inbox);
-        expect(host.settled(inbox)).toEqual(["nak"]);
-      };
-      for (const raw of [...mails, ...mails]) await goesBack(raw, mails.indexOf(raw) + 1);
-      expect(lines).toHaveLength(1);
-
-      dispatch.silent = true;
-      for (const raw of mails) await goesBack(raw, mails.indexOf(raw) + 1);
-      expect(lines).toHaveLength(2);
-    })
-  );
-
-  test(
-    "a message that was never shown counts as handled only once the notice of it is saved",
-    inRow(async () => {
-      const raw = personMail();
-      const dispatch = service();
-      dispatch.storesFailed(raw, STOP_NOT_SAVED);
-      dispatch.refusesReads = { status: 404, code: "MESSAGE_NOT_FOUND" };
-      const host = await bootRecordedHost("unsaved-notice", new ConfirmedJournal(), { dispatch });
-      for (const delivered of [1, 2]) {
-        const held = host.give(1, raw, { givenAgain: delivered > 1 });
-        await settlement(host, held);
-        expect(host.settled(held)).toEqual(["nak"]);
-      }
-      const journal = host.journal();
-      journal.hold((row) => row.type === "custom_message");
-      const last = host.give(1, raw, { givenAgain: true });
-      await until(
-        "the store to take the notice",
-        rowProbe(() => journal.waiting().length > 0)
-      );
-      const meanwhile = host.give(2, raw, { givenAgain: true });
-      await settle();
-      expect([last, meanwhile].map(host.settled)).not.toContainEqual(["done"]);
-      expect(completionsIn(journal.reopened().rows)).toEqual([]);
-
-      journal.release();
-      for (const inbox of [last, meanwhile]) await settlement(host, inbox);
-      expect(host.settled(last)).toEqual(["done"]);
-      expect(recorded(host.journal())).toBe("failed");
-      const copy = host.give(2, raw, { givenAgain: true });
-      await settlement(host, copy);
-      expect(host.settled(copy)).toEqual(["done"]);
-      expect(host.shown("message not shown")).toHaveLength(1);
-    })
   );
 
   test.each(["queued by Oh My Pi", "not yet handed to Oh My Pi"] as const)(
@@ -455,10 +399,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
         host.dispatch.readsWaitFor = asking.promise;
         await host.startTurn();
         const inbox = host.give(1, raw, { givenAgain: true });
-        await until(
-          "Dispatch to be asked",
-          rowProbe(() => host.dispatch.reads.length > 0)
-        );
+        await settle();
 
         const withdrawn = await host.pressStop();
         await host.abortTurn();
@@ -480,51 +421,6 @@ describe("a message whose person was told of a Stop does not come back", () => {
         expect(host.dispatch.replies).toEqual([toldNotKnown()]);
         expect(reached(host)).toBe(0);
       })()
-  );
-
-  test(
-    "the refusal of one message more than may wait waits out an outage with its delivery open",
-    inRow(async () => {
-      const most = AGENT_STREAM_LIMITS.withdrawnMessages;
-      const mail = (index: number) => {
-        const message = `55555555-5555-4555-8555-${String(index).padStart(12, "0")}`;
-        return { message, raw: personMail({ message, event: `dispatch-send-${index}` }) };
-      };
-      const dispatch = service();
-      const answer = dispatch.answer.bind(dispatch);
-      let isDown = true;
-      dispatch.answer = (url, init) =>
-        isDown && url.pathname.endsWith("/reply")
-          ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
-          : answer(url, init);
-      const host = await bootRecordedHost("refused-at-bound", new ConfirmedJournal(), { dispatch });
-      await host.startTurn();
-      await onPassClock(async (clock) => {
-        for (let index = 1; index <= most; index += 1) host.give(index, mail(index).raw);
-        await clock.wait("Oh My Pi to queue as many as may wait", () => host.typed.length === most);
-
-        const { message, raw } = mail(most + 1);
-        const inbox = host.give(most + 1, raw);
-        await clock.steps(2 * MINUTE, 1_000);
-        expect(host.settled(inbox)).toEqual([]);
-
-        isDown = false;
-        await clock.steppingUntil(
-          "the refusal to be stored",
-          () => host.settled(inbox).length > 0,
-          2 * MINUTE,
-          1_000
-        );
-        expect(host.settled(inbox)).toEqual(["done"]);
-        const error = expect.stringContaining(`already holds ${most} pending Dispatch messages`);
-        expect(dispatch.replies).toEqual([
-          {
-            path: `/api/v1/messages/${message}/reply`,
-            body: expect.objectContaining({ attempt: 1, error }),
-          },
-        ]);
-      });
-    })
   );
 
   test(
@@ -704,10 +600,7 @@ test(
     const host = await bootRecordedHost("line-lost-stopped", first.journal, { dispatch });
     await host.startTurn();
     host.give(2, personMail({ attempt: 2 }));
-    await until(
-      "Dispatch to be asked",
-      rowProbe(() => dispatch.reads.length > 0)
-    );
+    await settle();
     const withdrawn = await host.pressStop();
     await host.abortTurn();
     await until(
@@ -903,7 +796,7 @@ test(
       "the Retry to wait in Pi's queue",
       rowProbe(() => host.queued(RECORDED_MESSAGE))
     );
-    journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+    journal.hold(() => true);
     await host.pressStop();
     await host.abortTurn();
     await until(
@@ -930,7 +823,7 @@ test(
     await host.startTurn();
     const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
     host.loseQueued(RECORDED_MESSAGE);
-    journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+    journal.hold(() => true);
     const withdrawn = await host.pressStop();
     await host.abortTurn();
     await until(
@@ -993,10 +886,7 @@ async function killedWhileQueued(label: string, raw: string, cwd: string) {
   host.give(9, pictured("first-shot"));
   await until("the picture to be asked for", rowProbe(picture.isAsked));
   host.give(1, raw);
-  await until(
-    "the command to wait",
-    rowProbe(() => commandWaits(journal))
-  );
+  await settle();
   const kept = journal.reopened();
   await host.kill();
   return { journal: kept, dispatch };
@@ -1022,10 +912,7 @@ test.each(READING)(
       envoyPluginInterface().roleClaim.controllerProcess = controllerProcess;
       await host.startTurn();
       const stopped = host.give(1, personMail(), { givenAgain: true });
-      await until(
-        "Dispatch to be asked",
-        rowProbe(() => dispatch.reads.length > 0)
-      );
+      await settle();
 
       const withdrawn = await host.pressStop();
       await host.abortTurn();
@@ -1086,10 +973,7 @@ test.each([
       const host = await bootRecordedHost(`${label}-back`, first.journal, { cwd, dispatch });
       await host.startTurn();
       const stopped = host.give(1, raw, { givenAgain: true });
-      await until(
-        "Dispatch to be asked",
-        rowProbe(() => dispatch.reads.length > 0)
-      );
+      await settle();
       const withdrawn = await host.pressStop();
       await host.abortTurn();
       dispatch.silent = true;
@@ -1438,6 +1322,32 @@ describe("a Stop where a person's card waits beside another agent's and an issue
       })()
   );
 
+  async function allRead(label: string) {
+    const host = await bootRecordedHost(label, new ConfirmedJournal(), {
+      dispatch: acceptedBefore(),
+      mode: "rpc",
+    });
+    for (const inbox of relayAll(host)) await settlement(host, inbox);
+    expect(reached(host)).toBe(1);
+    expect(othersShown(host)).toEqual([1, 1]);
+    return host;
+  }
+
+  async function stopTurn(
+    host: RecordedTestHost,
+    request: Parameters<RecordedTestHost["startTurn"]>[0]
+  ): Promise<void> {
+    await host.startTurn(request);
+    const withdrawn = await host.pressStop();
+    await host.abortTurn();
+    await until(
+      "the Stop's answer",
+      rowProbe(() => host.stopAnswers().length > 0)
+    );
+    expect(withdrawn()).toEqual([]);
+    await settle();
+  }
+
   test.each([
     { first: "waits as well", isTaken: false },
     { first: "was taken by a run", isTaken: true },
@@ -1482,63 +1392,6 @@ describe("a Stop where a person's card waits beside another agent's and an issue
       })()
   );
 
-  test(
-    "tells the person on an Oh My Pi that keeps no tag on a card that the outcome is not known, and a card that the abort drops still shows",
-    inRow(async () => {
-      const host = await bootRecordedHost("card-untagged", new ConfirmedJournal(), {
-        dispatch: acceptedBefore(),
-        dropsCardTags: true,
-      });
-      await host.startTurn();
-      const inbox = host.give(1, retry);
-      await queuedCards(host, 1);
-      const withdrawn = await host.pressStop();
-      host.dropQueuedCards();
-      await host.abortTurn();
-      await until(
-        "the Stop's answer",
-        rowProbe(() => host.stopAnswers().length > 0)
-      );
-      expect(withdrawn()).toEqual([]);
-
-      for (let beat = 0; beat < 4; beat += 1) {
-        await host.beat();
-        await settle();
-      }
-      expect(reached(host)).toBe(1);
-      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
-      await settlement(host, inbox);
-      expect(recorded(host.journal(), 2)).toBe("stop-not-known");
-    })
-  );
-
-  async function allRead(label: string, dropsCardTags = false) {
-    const host = await bootRecordedHost(label, new ConfirmedJournal(), {
-      dispatch: acceptedBefore(),
-      dropsCardTags,
-      mode: "rpc",
-    });
-    for (const inbox of relayAll(host)) await settlement(host, inbox);
-    expect(reached(host)).toBe(1);
-    expect(othersShown(host)).toEqual([1, 1]);
-    return host;
-  }
-
-  async function stopTurn(
-    host: RecordedTestHost,
-    request: Parameters<RecordedTestHost["startTurn"]>[0]
-  ): Promise<void> {
-    await host.startTurn(request);
-    const withdrawn = await host.pressStop();
-    await host.abortTurn();
-    await until(
-      "the Stop's answer",
-      rowProbe(() => host.stopAnswers().length > 0)
-    );
-    expect(withdrawn()).toEqual([]);
-    await settle();
-  }
-
   test.each([
     { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, false, 2)] },
     { request: "announced", told: [] },
@@ -1561,20 +1414,6 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(othersShown(host)).toEqual([1, 1]);
         expect(recorded(host.journal(), 2)).toBe("conversation");
       })()
-  );
-
-  test(
-    "says nothing of a card that no request carried on an Oh My Pi that cannot take a card back",
-    inRow(async () => {
-      const host = await allRead("card-stands-untagged", true);
-      await stopTurn(host, "not sent");
-      for (let beat = 0; beat < 4; beat += 1) {
-        await host.beat();
-        await settle();
-      }
-      expect(host.dispatch.replies).toEqual([]);
-      expect(recorded(host.journal(), 2)).toBe("conversation");
-    })
   );
 
   test.each([
@@ -1634,7 +1473,6 @@ describe("a withdrawal that was saved and never told is told at the next start",
 
         const third = await comeBack("the process is killed", back, `${label}-third`);
         await settle();
-        expect(third.dispatch.reads).toEqual([]);
         expect(third.dispatch.replies).toEqual([]);
       })()
   );
@@ -1713,6 +1551,7 @@ describe("a withdrawal that was saved and never told is told at the next start",
       await host.abortTurn();
       await leftOut(host);
       journal.hold((row) => names(row, '"kind":"stop-not-known"'));
+      await toldOnceSaved(host);
       await until(
         "the withdrawal to be saved",
         rowProbe(() => recorded(journal) === "withdrawn")

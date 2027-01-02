@@ -117,7 +117,7 @@ interface PaneRequest {
   readonly workspace: string;
   readonly daemonUrl: string;
   readonly envoyUrl: string;
-  readonly natsUrls: readonly string[];
+  readonly nativeNatsUrls: readonly string[];
   readonly bootTokenFile: string;
   readonly ghToken?: string;
   readonly environ: readonly string[];
@@ -174,6 +174,8 @@ export async function workerPane(
   };
   const envoy = await sessionEnvoySettings(sessionConfigFile("omp", profileEnv), profileEnv, {
     cwd: workspace,
+    // The pane's session has no id yet. A name is needed only for a credential, which no one asks for here.
+    session: launch.profile,
   });
   if (!envoy.enabled && envoy.error !== null) throw new Error(`envoy: ${envoy.error}`);
   if (envoy.enabled && "off" in envoy.inbound) throw new Error(`envoy: ${envoy.inbound.off}`);
@@ -183,7 +185,7 @@ export async function workerPane(
     workspace,
     daemonUrl: `http://127.0.0.1:${launch.port}`,
     envoyUrl: envoy.enabled ? envoy.url : DEFAULT_ENVOY_URL,
-    natsUrls: envoy.enabled && "servers" in envoy.inbound ? envoy.inbound.servers.urls : [],
+    nativeNatsUrls: envoy.enabled && "servers" in envoy.inbound ? envoy.inbound.servers.urls : [],
     bootTokenFile: path.join(stateDir, "secrets", "boot"),
     ghToken: RIG_GH_TOKEN,
     environ: Object.entries(daemonEnv).map(([key, value]) => `${key}=${value}`),
