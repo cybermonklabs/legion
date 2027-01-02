@@ -71,7 +71,7 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 			makeUndecodable(t, asked.database, asked.artifactID)
 			head := asked.storedHead(t)
 
-			rebuild := apitest.DispatchRequest(t, asked.handler, http.MethodPost, "/api/v1/artifacts/"+asked.artifactID+"/rebuild", map[string]any{}, "alice")
+			rebuild := apitest.DispatchRequest(t, asked.handler, http.MethodPost, "/api/v2/artifacts/"+asked.artifactID+"/rebuilds", map[string]any{}, "alice")
 			if row.page {
 				const open = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 				if body := rebuild.Body.String(); rebuild.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, open) {

@@ -38,6 +38,7 @@ type returnLifecycle struct {
 	issue     string
 	main      string
 	listener  *statesListener
+	records   record.Store
 	prompts   *returnLifecyclePrompts
 	snapshots *atomic.Pointer[swapPullSnapshot]
 	pull      *composedPull
@@ -50,13 +51,18 @@ func newReturnLifecycle(t *testing.T, name string, checks bool, noticeRecorder .
 	t.Helper()
 	github := new(swapPullGitHub)
 	f := newComposedOutsideWithGitHub(t, "return-"+name, github.serve)
+	issue := f.issue(f.home, "Workflow return: "+name, "backlog", "")
+	r := &returnLifecycle{composedOutside: f, issue: issue.Key, main: f.gitHome.Head(t, "main"), listener: f.deliveryListener()}
 	if len(noticeRecorder) != 0 {
 		server := httptest.NewServer(noticeRecorder[0])
 		t.Cleanup(server.Close)
 		f.home.cfg.EnvoyURL = server.URL
+		tune := f.home.tune
+		f.home.tune = func(o *overrides) {
+			tune(o)
+			o.workflowRecords = func(records record.Store) { r.records = records }
+		}
 	}
-	issue := f.issue(f.home, "Workflow return: "+name, "backlog", "")
-	r := &returnLifecycle{composedOutside: f, issue: issue.Key, main: f.gitHome.Head(t, "main"), listener: f.deliveryListener()}
 	r.snapshots = observeSwapPullSnapshot(t, f, issue.Key)
 	if checks {
 		verification := f.home.uploadDocument(r.issue, "verification.md", `:::check{#return-proof when="before_merge" surface="cli" run="check the selected revision" negative_control="The broken input fails this check."}
@@ -688,7 +694,7 @@ func testReturnFailedReview(t *testing.T) {
 
 	nextPull := r.correctPull(pull, 1)
 	corrected := r.workReport(fix, nextPull, "Correct the missing widget case", false)
-	freshTester, freshReviewer := r.nextWorkerDelivery(tester), r.nextWorkerDelivery(reviewer)
+	freshTester, freshReviewer := r.nextWorkerDelivery(tester), r.restartedWorker(r.home, reviewer, nextPull.head)
 	r.observeStart("test", freshTester.start)
 	r.observeStart("review", freshReviewer.start)
 	r.requireChecker(freshTester, corrected, nextPull)
@@ -797,7 +803,7 @@ func testReturnSixRounds(t *testing.T) {
 			tester = r.start("test", claim.RoleTester)
 			reviewer = r.start("review", claim.RoleReviewer)
 		} else {
-			tester, reviewer = r.nextWorkerDelivery(tester), r.nextWorkerDelivery(reviewer)
+			tester, reviewer = r.nextWorkerDelivery(tester), r.restartedWorker(r.home, reviewer, pull.head)
 			r.observeStart("test", tester.start)
 			r.observeStart("review", reviewer.start)
 		}
@@ -869,7 +875,7 @@ func (r *returnLifecycle) noticeBoundary(listener *noticeListener, marker string
 	architect := r.home.architectToken(r.issue)
 	topic := notify.RoleTopicPrefix + string(architect)
 	row := mustOutboxRow(t, r.issue, record.RoleMessage{Role: string(architect), Body: marker}, time.Now())
-	enqueueOutbox(t, r.home.pool, record.NewStore(), row)
+	enqueueOutbox(t, r.home.pool, r.records, row)
 	var observed []listenerPublish
 	testwait.WithinPolling(t, outboxLease+15*time.Second, testwait.Poll, "the architect's listener to accept "+marker, func() bool {
 		observed = listener.acceptedOn(topic)

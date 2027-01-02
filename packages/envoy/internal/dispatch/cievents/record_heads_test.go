@@ -169,3 +169,61 @@ func TestAFailedJobStoredDuringAReadLeavesNoHeadWholeWithoutIt(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyACommitReadADayAfterItsProofAsksWhichRepairsGaveUp(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	activatedLongAgo(t, database.Pool)
+	w := &world{t: t, pool: database.Pool}
+	recorder := &storetest.StatementRecorder{}
+	reader := StoreReader{Queryer: storetest.TracedStore(t, database, recorder).Pool}
+	asks := func() (count int) {
+		for _, sql := range recorder.Statements() {
+			if strings.Contains(sql, "ci_repair_needs") {
+				count++
+			}
+		}
+		return count
+	}
+	now := time.Now()
+	for i, row := range []struct {
+		name          string
+		first         time.Duration
+		read, gapIsIt bool
+		gaveUp        bool
+	}{
+		{name: "an hour old and never read", first: time.Hour},
+		{name: "an hour old and read", first: time.Hour, read: true},
+		{name: "more than a day old and never read", first: 25 * time.Hour},
+		{name: "more than a day old and read", first: 25 * time.Hour, read: true, gaveUp: true},
+		{name: "an hour old, in doubt for a gap more than a day old, and read", first: time.Hour, read: true, gapIsIt: true, gaveUp: true},
+	} {
+		sha, first := headSHA(8600+i), now.Add(-row.first)
+		w.openHead(testRepo, 8600+i, sha)
+		if row.gapIsIt {
+			statusAt(t, w.pool, sha, "ci/owed", 86, first, 1)
+			w.exec(`update ci_commit_statuses set first_stored_at = $2, newer_at = null, status_read_at = null where head_sha = $1`, sha, first)
+			insertLaneGap(t, w.pool, now.Add(-25*time.Hour))
+		} else {
+			w.statusMarker(sha, "ci/owed", first)
+		}
+		if row.read {
+			w.readStatus(sha, "ci/owed", first.Add(time.Minute), 502)
+		}
+		before, want := asks(), 0
+		if row.gaveUp {
+			want = 1
+		}
+		heads, err := reader.ReadHeads(t.Context(), []HeadRef{{testRepo, headSHA(8699)}, {testRepo, sha}})
+		if err != nil {
+			t.Fatalf("read the commit %s: %v", row.name, err)
+		}
+		if asked := asks() - before; asked != want {
+			t.Errorf("the read of a commit %s asked the view of the needs %d times, want %d", row.name, asked, want)
+		}
+		gaveUp := slices.ContainsFunc(heads[1].Missing, func(gap Gap) bool { return gap.Reason == GapRepairGaveUp && gap.Name == "ci/owed" })
+		if gaveUp != row.gaveUp {
+			t.Errorf("a commit %s reads the gap of a repair that gave up: %t, want %t; its gaps are %+v", row.name, gaveUp, row.gaveUp, heads[1].Missing)
+		}
+	}
+}
