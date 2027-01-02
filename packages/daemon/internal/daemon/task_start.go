@@ -293,7 +293,7 @@ func (s *taskStart) needsNewProcess() bool {
 }
 
 func (s *taskStart) readPlace(ctx context.Context) error {
-	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository)
+	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository, s.binding.Revision)
 	if matches && s.podWorktrees && s.c.Locator.Sandbox != nil {
 		live := ""
 		for _, previous := range s.held {

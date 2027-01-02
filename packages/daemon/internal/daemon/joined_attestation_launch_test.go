@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -360,6 +361,34 @@ func TestSandboxWorktreeCheckCarriesConfirmedPlacement(t *testing.T) {
 		}
 		if spec.TaskWorktree == nil || spec.TaskWorktree.Name == "" || spec.TaskWorktree.Revision != f.head || spec.ReviewHead != f.head {
 			t.Errorf("sandbox %s got worktree %+v and head %q, want a separate checkout of %s", role, spec.TaskWorktree, spec.ReviewHead, f.head)
+		}
+	}
+}
+
+func TestWorktreeSessionReuseRequiresTheRequestedRevision(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	const repo = "example-org/source"
+	const head = "abcdef0123456789abcdef0123456789abcdef01"
+	locator := runtime.Locator{Claim: "legion-legion-legion-72-implementer", Incarnation: "same-process"}
+	worker := supervise.Claim{Issue: issue, Token: locator.Claim, Session: "same-session", Generation: 3, Locator: &locator}
+	held := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: "build", Attempt: "old", Launch: 1},
+		Claim: worker.Token, Session: worker.Session, TeamRun: "team", ProcessGeneration: worker.Generation, ProcessLocator: &locator}
+	wanted := held
+	wanted.Task, wanted.Attempt = "check", "new"
+	if !taskSessionOwnsLaunch(worker, wanted, held.TeamRun) {
+		t.Fatal("the revision control must keep the owner and process fixed")
+	}
+	target := report.Placement{Workspace: "worktree", PlaceKey: issue + "/build", Repository: repo, Revision: head}
+	live := target
+	check := dispatch.WorkflowAttempt{ID: wanted.Attempt, TaskKey: wanted.Task, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &target}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{
+		{ID: held.Attempt, TaskKey: held.Task, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: worker.Session, Placement: &live}}}, check,
+	}}
+	for _, revision := range []string{"", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head} {
+		live.Revision = revision
+		if got := taskSessionPlacementMatches(snapshot, worker.Tree, worker, []store.SavedTaskLaunch{held}, wanted, check, repo, head); got != (revision == head) {
+			t.Errorf("reuse at %q for %s = %t, want %t", revision, head, got, revision == head)
 		}
 	}
 }

@@ -1531,7 +1531,7 @@ func taskSessionPlacement(snapshot dispatch.WorkflowSnapshot, launch store.Saved
 }
 
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, tree string, c supervise.Claim, held []store.SavedTaskLaunch,
-	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
+	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository, revision string,
 ) bool {
 	want := taskSessionPlacement(snapshot, launch, attempt)
 	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
@@ -1554,6 +1554,7 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, tree string
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
 		return live != nil && strings.EqualFold(live.Repository, repository) &&
+			(want.Workspace != "worktree" || revision == "" || live.Revision == revision) &&
 			(live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
 				issueWorkspace(*live, snapshot.Issue, previous.Task) && issueWorkspace(want, snapshot.Issue, attempt.TaskKey))
 	}
