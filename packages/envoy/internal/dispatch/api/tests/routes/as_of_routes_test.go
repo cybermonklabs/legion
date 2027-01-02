@@ -106,26 +106,28 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
 // rule admits (asOfProbe; a rule that takes a proven daemon alone gets that daemon's own signed
-// request). Every row that does not answer as_of, every method, answers 400
-// AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
-// pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
-// url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
-// decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
-// 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
-// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
-// runs its handler with no cut. The test identity records the person it resolves, a write, and the
-// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
-// (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
-// as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
-// count is held to the rows the registered server mounts at both versions, so a walk that skipped a
-// row fails.
+// request). Every row that does not answer as_of, every method, answers 400 AS_OF_NOT_SERVED naming
+// the row, and its handler never runs. So does each request whose as_of pair does not decode (a %
+// that escapes nothing, an escape that is no hex, a semicolon), which url.ParseQuery drops: such a
+// row refuses every as_of, whatever its value. A row whose query the decoder reads
+// (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of 400
+// QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not decode
+// 400 INVALID_QUERY, and its handler never runs. A row whose request Huma reads keeps its own
+// handler, since the query is read there: it answers as_of the same, and a query that does not
+// decode 400 INVALID_INPUT. Every row of kind answers runs its handler once, with the cut on its
+// context, rounded down to the microsecond; sent again with no as_of, it runs its handler with no
+// cut. The test identity records the person it resolves, a write, and the cut decorator refuses
+// every write under a cut, so a row whose caller rule implies a scope (GET /api/v1/inbox) runs its
+// handler only when the caller gate resolved the caller before the as_of gate put the cut on the
+// context. Each row is counted once its assertions have run, and the count is held to the rows the
+// registered server mounts at both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	const daemonToken = "notice-daemon"
+	const daemonToken, sessionToken = "notice-daemon", "a-session"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
+	broker.Says(sessionToken, apitest.PersonScopedTokenAnswer(daemon.Jkt))
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
@@ -134,10 +136,14 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+		token := daemonToken
+		switch {
+		case route.HumaReads && route.Caller.Kind == core.CallerProvenSessionForTest:
+			token = sessionToken
+		case route.Caller.Kind != core.CallerNoticeDaemonForTest:
 			return testserver.AsOfProbe(route, query, reader)
 		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), token, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
@@ -157,14 +163,22 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
-		route.Handler = recorder.Handler
+		unreadable := apicode.InvalidQuery
+		if route.HumaReads {
+			unreadable = apicode.InvalidInput
+			if route = api.ServerOperationsForTest(served)[name]; route.Handler == nil {
+				t.Fatalf("Huma reads the request of %s, and the server has no handler for it", name)
+			}
+		} else {
+			route.Handler = recorder.Handler
+		}
 		chain := api.ServerRouteHandlerForTest(served, route)
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
-			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
+			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), unreadable, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)

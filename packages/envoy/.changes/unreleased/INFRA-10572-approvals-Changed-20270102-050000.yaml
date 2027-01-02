@@ -17,7 +17,8 @@ body: |-
     `INVALID_JSON`. So is the body `null`, with which a request for approval was recorded before.
   - Text that Dispatch cannot store, in the body or the query, is `400 INVALID_INPUT`. It was
     `NUL_CHARACTER` or `INVALID_UTF8`.
-  - The query key `session` given twice is `400 INVALID_INPUT`. It was `INVALID_QUERY`.
+  - A query that cannot be read, such as `?session=%zz`, and the query key `session` given twice are
+    `400 INVALID_INPUT`. They were `INVALID_QUERY`.
   - A body that gives a member twice is refused. Before, the last one counted.
   - A member whose name differs from the documented one in upper or lower case is passed over, as
     any unknown member is. Before, it was taken.
