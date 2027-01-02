@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -176,8 +177,9 @@ func (r *Runtime) workspaceOf(kind OwnerKind, spec runtime.SpawnSpec) (string, e
 	return rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 }
 
-// ensureActor returns the owner's live record with its actor's UID: it records a fresh name, then
-// creates the actor, and binds the UID Agent Substrate gave it.
+// ensureActor returns the owner's live record with its actor's UID: it records a fresh name and
+// the request ID of its create, then creates the actor with that ID, and binds the UID Agent
+// Substrate gave it (createRecorded).
 func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (Owner, error) {
 	template := r.actors.IssueTemplate
 	if kind == OwnerController {
@@ -189,7 +191,8 @@ func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (
 		if err != nil {
 			return Owner{}, err
 		}
-		owner, _, err = r.owners.Reserve(ctx, Owner{Atespace: r.atespace, Name: name, Kind: kind, Key: key, Template: template})
+		owner, _, err = r.owners.Reserve(ctx, Owner{Atespace: r.atespace, Name: name, RequestID: uuid.NewString(),
+			Kind: kind, Key: key, Template: template})
 		if errors.Is(err, ErrNameTaken) && attempt < reserveAttempts {
 			continue
 		}
@@ -202,70 +205,90 @@ func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (
 		r.keep(owner)
 		return owner, nil
 	}
-	actor, err := r.substrate.CreateActor(ctx, owner.Atespace, owner.Name, owner.Template)
+	bound, err := r.createRecorded(ctx, owner)
 	if err != nil {
-		// The name was recorded before the call, so an actor of that name is this record's, from
-		// this call or an earlier one whose answer was lost. Agent Substrate's CreateActor takes no
-		// request ID, so one read by name is the only way to learn its UID.
-		found, readErr := r.substrate.GetActor(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name})
-		if readErr != nil {
-			return Owner{}, fmt.Errorf("create actor %s/%s from template %s: %w", owner.Atespace, owner.Name, owner.Template, errors.Join(err, readErr))
-		}
-		r.log.Info("actor runtime: CreateActor answered an error, and the recorded name holds an actor: the record takes it",
-			"actor", owner.Name, "uid", found.UID, "createError", err)
-		actor = found
-	}
-	bound, err := r.owners.Bind(ctx, owner.Atespace, owner.Name, actor.UID)
-	if errors.Is(err, ErrOwnerClosed) {
-		deleteErr := r.substrate.DeleteActor(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: actor.UID})
-		if deleteErr != nil {
-			deleteErr = fmt.Errorf("and its delete failed: %w", deleteErr)
-		}
-		return Owner{}, fmt.Errorf("bind actor %s/%s (uid %s): its record was closed while it was created, so the daemon deleted it: %w",
-			owner.Atespace, owner.Name, actor.UID, errors.Join(err, deleteErr))
-	}
-	if err != nil {
-		return Owner{}, fmt.Errorf("bind actor %s/%s (uid %s): %w", owner.Atespace, owner.Name, actor.UID, err)
+		return Owner{}, err
 	}
 	r.keep(bound)
 	return bound, nil
 }
 
-// ensureRunning returns the actor's launcher link: the one it has open, or the one its launcher
-// opens after the daemon writes its egress policy and resumes it.
-func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
-	if link := r.links.Link(owner.UID, owner.UID); link != nil && !link.Closed() {
-		return link, nil
-	}
-	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
-		return nil, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
-	}
-	wait := ctx
-	var resumeErr error
-	if _, ok := r.recoveryRecords(); ok {
-		_, resumeErr = r.bringUp(ctx, owner)
-		if errors.Is(resumeErr, ErrStopUnconfirmed) || errors.Is(resumeErr, ErrNoColdTemplate) {
-			return nil, resumeErr
+// errCreateAborted marks a CreateActor that Agent Substrate refused: the create is aborted, and
+// its record is closed with no actor.
+var errCreateAborted = errors.New("the create was refused, so its record is closed with no actor")
+
+// createRecorded creates the actor of a record that holds no UID, with the request ID that the
+// record holds, and binds the UID of the response. A create that may have started is settled by
+// the same create alone: the one with the same request ID returns the actor that the first one
+// made. So the create goes again until Agent Substrate answers it (resend), and a ctx that ends
+// first leaves the record as it is (errNoAnswer); the actor's next step sends the same create
+// again. The owner reads no actor to learn what became of its create. A refusal, ErrExists too,
+// aborts the create: the record is closed with no actor (errCreateAborted), and the next spawn
+// records a new name. An actor whose record was closed while it was created is deleted by its UID.
+// The caller holds the owner's key lock.
+func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error) {
+	var created substrate.Actor
+	err := r.resend(ctx, owner, "CreateActor", func(ctx context.Context) error {
+		actor, err := r.substrate.CreateActor(ctx, owner.Atespace, owner.Name, owner.Template, owner.RequestID)
+		created = actor
+		return err
+	})
+	switch {
+	case errors.Is(err, errNoAnswer):
+		return owner, fmt.Errorf("create actor %s/%s from template %s: %w", owner.Atespace, owner.Name, owner.Template, err)
+	case err != nil:
+		refused := fmt.Errorf("create actor %s/%s from template %s: %w: %w", owner.Atespace, owner.Name, owner.Template, errCreateAborted, err)
+		closed, closeErr := r.owners.CloseUnbound(ctx, owner.Atespace, owner.Name)
+		if closeErr != nil {
+			return owner, errors.Join(refused, fmt.Errorf("close its record: %w", closeErr))
 		}
-	} else {
-		_, resumeErr = r.substrate.ResumeActor(ctx, ref)
+		return closed, refused
 	}
-	if resumeErr != nil {
-		// A resume of an actor that runs can be refused while its launcher reconnects: wait for the
-		// link a while before the refusal counts.
-		var cancel context.CancelFunc
-		wait, cancel = context.WithTimeout(ctx, launchBound)
-		defer cancel()
+	bound, err := r.owners.Bind(ctx, owner.Atespace, owner.Name, created.UID)
+	if errors.Is(err, ErrOwnerClosed) {
+		ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: created.UID}
+		deleteErr := r.resend(ctx, owner, "DeleteActor", func(ctx context.Context) error {
+			return r.substrate.DeleteActor(ctx, ref)
+		})
+		if errors.Is(deleteErr, substrate.ErrGone) {
+			deleteErr = nil
+		}
+		if deleteErr != nil {
+			deleteErr = fmt.Errorf("and its delete failed: %w", deleteErr)
+		}
+		return owner, fmt.Errorf("bind actor %s/%s (uid %s): its record was closed while it was created, so the daemon deletes it: %w",
+			owner.Atespace, owner.Name, created.UID, errors.Join(err, deleteErr))
 	}
-	link, err := r.links.Await(wait, owner.UID, owner.UID)
 	if err != nil {
-		if resumeErr != nil {
-			return nil, fmt.Errorf("resume actor %s: %w", owner.Name, resumeErr)
-		}
-		return nil, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
+		return owner, fmt.Errorf("bind actor %s/%s (uid %s): %w", owner.Atespace, owner.Name, created.UID, err)
 	}
-	return link, nil
+	return bound, nil
+}
+
+// ensureRunning returns the actor's launcher link that its connection serves. It first finishes a
+// transition that the owner's record holds (settle); a rescue holds the actor until its pod's
+// removal is confirmed. An actor that its record holds running and whose launcher has a link needs
+// nothing more once its connection serves the link. Any other is resumed: the record takes the
+// resume before the call, and says the actor runs only once its launcher serves the link.
+func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
+	records, err := r.sleepRecords()
+	if err != nil {
+		return nil, err
+	}
+	owner, sleep, err := r.settle(ctx, records, owner)
+	if err != nil {
+		return nil, err
+	}
+	if !sleep.Suspended && r.links.Link(owner.UID, owner.UID) != nil {
+		serving, cancel := context.WithTimeout(ctx, launchBound)
+		link, err := r.links.Await(serving, owner.UID, owner.UID)
+		cancel()
+		if err == nil {
+			return link, nil
+		}
+	}
+	link, _, err := r.resume(ctx, records, owner, sleep)
+	return link, err
 }
 
 // adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no

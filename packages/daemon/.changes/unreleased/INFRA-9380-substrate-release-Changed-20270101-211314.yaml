@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The daemon and the local Agent Substrate fake build against the organization fork's release
+  `release-2027-01-01.5` of `github.com/cybermonklabs/substrate` (`b850fc75d8bf`), in place of the
+  personal fork `github.com/sjawhar/substrate` at `ef10c1dfc027`. The daemon's actor runtime sends
+  each CreateActor with the request ID its owner record holds (`CreateOptions.request_id`), which an
+  API server of an earlier release refuses, and it reads no actor's state from Agent Substrate:
+  neither GetActor nor ListActors.
+time: 2027-01-01T21:13:14Z
+custom:
+    Issue: INFRA-9380

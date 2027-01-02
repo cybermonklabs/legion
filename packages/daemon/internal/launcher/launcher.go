@@ -484,7 +484,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true,
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -581,12 +581,14 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 
 // readCommands reads the connection's commands until it ends. Then no agent call and no admission order of the
 // connection goes on, also while the teardown of the connection still runs: an order that was handed out and has not
-// applied, also one that waits for the order before it, never applies. The daemon counts an order whose answer never
-// came as not applied.
+// applied, also one that waits for the order before it, never applies. The line ends first, before the end of the
+// agent calls takes the manager's lock, so no order applies while that lock is held elsewhere. The daemon counts an
+// order whose answer never came as not applied.
 func (m *manager) readCommands(commands *commandQueue, reader *shimwire.Reader, calls *agentCalls, admissions *admissions) {
 	commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
+	admissions.stop() // The line ends with its reader.
 	m.agentCallsEnded(calls)
-	admissions.end() // The line ends with its reader.
+	admissions.end()
 }
 
 type readCommand struct {
@@ -1079,6 +1081,9 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
+	if state.Child != nil {
+		state.Child.LauncherWork = m.commandWork()
+	}
 	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
@@ -1204,6 +1209,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
+	command.ResumeFile = claudeResumeInWorkspace(command, env)
 	if command.ResumeSession != "" {
 		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
@@ -1246,6 +1252,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			visible = filepath.Join(generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation), claudeSaveSocketName)
 		}
 		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
+	}
+	if err := keeper.checkResumed(); err != nil {
+		return abandon(err)
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})

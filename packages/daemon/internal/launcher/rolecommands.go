@@ -320,6 +320,7 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 		go func() {
 			<-done
 			m.commandsLeft.Add(-1)
+			m.workChanged()
 		}()
 		return fmt.Errorf("%w: %s", errCommandLeft, command.Argv[0])
 	}
@@ -342,6 +343,7 @@ func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) 
 		m.roleCommands = map[*roleCommandHold]bool{}
 	}
 	m.roleCommands[hold] = true
+	m.workChanged()
 	return hold, nil
 }
 
@@ -355,6 +357,7 @@ func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 	m.mu.Lock()
 	delete(m.roleCommands, hold)
 	m.mu.Unlock()
+	m.workChanged()
 	close(hold.done)
 }
 

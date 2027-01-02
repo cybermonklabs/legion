@@ -209,7 +209,7 @@ func TestAServerThatComesBackRereadsIdleRooms(t *testing.T) {
 	started := time.Now()
 	room.commit(t, pair, room.issue, room.artifactID)
 	room.requireUnchanged(t, "while its process had no bus and no reread")
-	setProcessRoomFaults(t, pair.b, processRoomFaults{})
+	setProcessRoomFaults(t, pair.b, processRoomFaults{RereadTicksOff: true})
 	pair.proxy(pair.b).Restore()
 	room.requireReached(t, pair, started, "its change was asked for with the bus cut")
 }

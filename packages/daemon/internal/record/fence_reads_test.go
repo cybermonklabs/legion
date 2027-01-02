@@ -370,7 +370,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		// TestEachActorOwnerMethodRunsInTheFactsTransaction runs each in a fact, with records that reach its paths.
 		"store Store.ReserveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
 			_, _, err := st.ReserveActorOwner(ctx, store.ActorOwner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", Project: testpg.Project,
-				Kind: store.ActorOwnerIssue, Key: "TEST-1",
+				Kind: store.ActorOwnerIssue, Key: "TEST-1", CreateRequestID: "5f1d6a2e-8c3b-4e7a-9d10-3b2a1c0f9e8d",
 				ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}})
 			return err
 		},
@@ -769,9 +769,11 @@ type actorStep struct {
 // a record: fenceSeed records the issue B-1 of TEST, and the steps before each call write the record it needs.
 func actorSteps() []actorStep {
 	issue := store.ActorOwner{Atespace: "legion-test", Name: "b-1-aaaaaaaa", Project: testpg.Project, Kind: store.ActorOwnerIssue, Key: "B-1",
+		CreateRequestID: "7a0e3c1b-2d4f-4a6b-8c9d-0e1f2a3b4c5d",
 		ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}}
 	controller := issue
 	controller.Name, controller.Kind, controller.Key = "controller-aaaaaaaa", store.ActorOwnerController, testpg.Project
+	controller.CreateRequestID = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 	reached := func(ok bool, err error, what string) error {
 		if err == nil && !ok {
 			return errors.New(what)

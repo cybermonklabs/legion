@@ -53,7 +53,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { producingMessages } from "./contents-entries";
 import { PIN_CONTROL } from "./HeaderActs";

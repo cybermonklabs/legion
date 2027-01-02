@@ -1,5 +1,5 @@
 import type {
-  Agent,
+  Actor,
   ClaimHolderLiveness,
   CommentEventPayload,
   DispatchEvent,
@@ -26,7 +26,11 @@ import {
   issueReferenceSections,
   POINTER_KINDS,
 } from "@legion/contracts";
-import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AgentStateRow,
+  ReferenceDirectionV2,
+  ReferenceSummaryV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
@@ -44,6 +48,7 @@ import {
   graphReferences,
   graphSectionLines,
   inboundWords,
+  referenceLines,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -144,10 +149,10 @@ export interface LiveAgents {
 
 export async function liveAgents(
   client: DispatchClient,
-  needed: boolean,
+  sessions: readonly string[],
   cut?: ReadCut
 ): Promise<LiveAgents | undefined> {
-  if (!needed) {
+  if (sessions.length === 0) {
     return undefined;
   }
   if (cut !== undefined) {
@@ -155,7 +160,7 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.listAgents();
+    const agents = await client.agentStates(sessions);
     return {
       titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
       liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
@@ -165,15 +170,15 @@ export async function liveAgents(
   }
 }
 
-function agentLiveness(agent: Agent): ClaimHolderLiveness {
+function agentLiveness(agent: AgentStateRow): ClaimHolderLiveness {
   return {
-    ...(agent.state === undefined ? {} : { holder_state: agent.state }),
-    ...(agent.last_seen > 0 ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
+    holder_state: agent.state,
+    ...(agent.last_seen ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
   };
 }
 
-export function holdsSession(claim: IssueClaim | null | undefined): boolean {
-  return claim?.actor.kind === "session";
+export function sessionsOf(actors: readonly (Actor | null | undefined)[]): readonly string[] {
+  return actors.flatMap((actor) => (actor?.kind === "session" ? [actor.id] : []));
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
@@ -183,8 +188,14 @@ function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
 }
 
-export function routeHeldBySession(issue: RoutedIssue): boolean {
+function routeHeldBySession(issue: RoutedIssue): boolean {
   return issue.route_status === "live" && issue.route?.startsWith("role:") === true;
+}
+
+export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): readonly string[] {
+  const holders = sessionsOf([issue.claim?.actor]);
+  if (holders.length === 0 && !routeHeldBySession(issue)) return [];
+  return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }
 
 export function routeText(
@@ -445,15 +456,20 @@ function wholeRows(answer: IssueReferencesAnswer): ListedReferences {
 
 function referenceSections(
   read: IssueReferencesRead,
+  inside: readonly string[],
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   const incoming = read.incoming;
   if ("refusal" in read) {
-    if (typeof incoming === "string") return { references: [`- ${read.refusal}`] };
+    const references = [`- ${read.refusal}`];
+    if (typeof incoming === "string") {
+      return { references, referencedBy: [...referenceLines(incoming, "in"), ...inside] };
+    }
     return {
-      references: [`- ${read.refusal}`],
+      references,
       referencedBy: [
         ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+        ...inside,
         `- links from text, and links to this issue's documents: not read (${read.refusal}). The links set on purpose to the issue itself are all listed here.`,
       ],
     };
@@ -466,13 +482,16 @@ function referenceSections(
       : (incoming.edges ?? []).filter((edge) => kindsIn.includes(edge.kind));
   const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
-  const elsewhere = new Set(
-    [...outgoingEdges, ...structuralIn].map((edge) => graphNodeKey(edge.node))
-  );
+  const elsewhere = [...outgoingEdges, ...structuralIn];
+  const saidElsewhere = ({ node, kinds }: ReferenceRow) => {
+    const edges = elsewhere.filter((edge) => graphNodeKey(edge.node) === graphNodeKey(node));
+    return (
+      edges.length > 0 &&
+      (kinds ?? []).every((kind) => kind === "mentions" || edges.some((edge) => edge.kind === kind))
+    );
+  };
   const referencesLines = [
-    ...listed.references.rows
-      .filter(({ node }) => !elsewhere.has(graphNodeKey(node)))
-      .map(outgoingLine),
+    ...listed.references.rows.filter((row) => !saidElsewhere(row)).map(outgoingLine),
     ...(listed.references.cut === undefined ? [] : [listed.references.cut]),
   ];
   const referencedBy = [
@@ -480,6 +499,7 @@ function referenceSections(
     ...(typeof incoming === "string"
       ? [`- ${incoming}`]
       : edgesIn.map((edge) => edgeLine(edge, "in"))),
+    ...inside,
     ...(listed.referencedBy.cut === undefined ? [] : [listed.referencedBy.cut]),
   ];
   return {
@@ -492,6 +512,7 @@ export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
+  inside: readonly string[],
   pictures: readonly string[],
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
@@ -502,7 +523,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, outgoing);
+  const sections = referenceSections(references, inside, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");

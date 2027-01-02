@@ -93,7 +93,7 @@ func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url
 	if way != nil {
 		url = way(url)
 	}
-	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: "moves-a", Token: clientToken, Env: env, Unprovisioned: true})
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: livetest.Machine, Token: clientToken, Env: env, Unprovisioned: true})
 	awaitHealthy(t, s.listener)
 	log, err := s.hub.JS.StreamInfo(bus.Stream)
 	if err != nil {
@@ -129,7 +129,7 @@ func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 
 func (s *stand) follow(t *testing.T) {
 	t.Helper()
-	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
+	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 64, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {
@@ -286,21 +286,7 @@ func (m *mover) kill() {
 
 func (m *mover) stores(t *testing.T, topics ...string) {
 	t.Helper()
-	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: topics})
-}
-
-func (m *mover) followsToo(t *testing.T, topic string) {
-	t.Helper()
-	stands := m.consumer(t)
-	if stands == nil {
-		t.Fatalf("%s has no consumer that can follow %s", m.ID, topic)
-	}
-	config := stands.Config
-	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(m.ID), append(contracts.GithubSessionTopics(topic), m.Follows))
-	if _, err := m.JS.UpdateConsumer(bus.Stream, &config); err != nil {
-		t.Fatal(err)
-	}
-	m.stores(t, m.Follows, topic)
+	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: livetest.Machine, UpdatedAt: 1, Topics: topics})
 }
 
 type registered struct {

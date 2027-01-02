@@ -54,7 +54,8 @@ type Agent struct {
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
 // skills of RoleType before each start of the program.
 //
-// NewTries is how many times in a row the runner tries again after a model error.
+// NewTries is how many times in a row the runner tries again after a model error. Limits say when the
+// runner cancels a turn because of a call in it that has not ended.
 //
 // LoginMade is when the login of this run was made. A report that was saved before is of an earlier run.
 // Nobody sends it any more: it counts only for the launch that made it, and only that run could send it.
@@ -76,6 +77,7 @@ type Settings struct {
 	SkillInstaller string
 	RoleType       string
 	NewTries       int
+	Limits         CallLimits
 	LoginMade      time.Time
 	Socket         string
 	Clients        string
@@ -83,6 +85,15 @@ type Settings struct {
 	Saved          string
 	Log            *slog.Logger
 	Work           func(line string)
+}
+
+// CallLimits are the times after which a call that has not ended is overdue: Tool for a tool call, Wait
+// for a tool call that waits for a subagent or a background job, and Model for a call of the model. A
+// call for which the limit is zero is never overdue.
+type CallLimits struct {
+	Tool  time.Duration
+	Wait  time.Duration
+	Model time.Duration
 }
 
 // Command is a command with its whole environment.
@@ -125,6 +136,8 @@ type Process interface {
 // confirmed: a planned replacement of the pod waits for it. WaitsUnsent and ReportsUnsent say that a declared
 // wait or a report saved on the disk has no answer of Dispatch yet, as the last send of them left it; the
 // daemon is told again when either changes, so a suspend that they held back can come once they are sent.
+// JobsRunning, ResultWaiting and WorkOwed are the run's work outside a turn, as the admission answer names them:
+// the daemon is told again each time one of them changes, so its quiet period starts when the last of them ends.
 type State struct {
 	Conversation  string
 	Turn          string
@@ -132,6 +145,9 @@ type State struct {
 	WaitsUnsent   bool
 	ReportsUnsent bool
 	Compacting    bool
+	JobsRunning   bool
+	ResultWaiting bool
+	WorkOwed      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -170,7 +186,8 @@ type Dispatch interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
+// program said earlier. The runner calls Update, Nested, Call, Extension, Ending and Background one at a
+// time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
@@ -199,6 +216,8 @@ type Dispatch interface {
 //
 // Nested says whether an update belongs to a subagent, and not to the conversation itself.
 //
+// Call says what an update tells of the tool call that it is about.
+//
 // Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
 // it reads compactions.
 //
@@ -209,7 +228,9 @@ type Dispatch interface {
 //
 // Busy says that a background job of the program runs that Background does not give, such as one of a program that
 // tells the agent itself, or that such a job ended and the program has not yet taken up its end in a turn of its
-// own. Turn admission counts it as a job that runs.
+// own. Turn admission counts it as a job that runs. A program that says nothing of the jobs that its agent leaves
+// running is always busy: the runner cannot tell that none runs, so turn admission never says that the agent has no
+// work. A program whose Busy changes while no other Signal comes says so with Signal.Jobs.
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
@@ -227,6 +248,7 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
+	Call(update acpclient.Update) ToolCall
 	Background() []Job
 	Busy() bool
 	Extension(method string, params json.RawMessage) Signal
@@ -234,6 +256,19 @@ type Program interface {
 	Shows(conversation string, sent []string) (Shown, error)
 	Size(blocks []acp.ContentBlock) int
 	Place(conversation string, sought Sought) (Place, error)
+}
+
+// ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
+// said still holds.
+//
+// Name is the name of the tool. Waits says that the call waits for a subagent or a background job.
+// Deadline is the time after which the program itself ends the call. Beside says that the program gives
+// the model an answer soon, also while the call is still open.
+type ToolCall struct {
+	Name     string
+	Waits    bool
+	Deadline time.Duration
+	Beside   bool
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
@@ -249,7 +284,8 @@ type Program interface {
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
-// the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
+// the jobs that ran, which Lost names. Jobs says that the program's own count of the jobs that run (Busy)
+// changed. A Signal with one of the three says nothing of the turn.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -259,13 +295,14 @@ type Signal struct {
 	Ended   []Job
 	Died    bool
 	Lost    []Job
+	Jobs    bool
 }
 
 func (s Signal) says() bool {
 	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || s.ofJobs()
 }
 
-func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
+func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 || s.Jobs }
 
 // Job is the end of a background job. ID is one that no other end in the conversation has, and Name says
 // which job it is, such as "command `make`". Blocks are its result, which the runner gives to the model like
@@ -276,9 +313,9 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 // turn runs, and one can start meanwhile, and when the program died. It says the text once, and asks again
 // after each later turn.
 //
-// A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
-// prompt, and starts no turn: one text that begins with StoppedNote goes in as the first block of that prompt.
-// When no person stopped the turn, the model itself ended the job, and hears nothing.
+// A Quiet job is one that was cancelled. When a person's stop or the cancel of an overdue call did that, the
+// runner says so before the next prompt, and starts no turn: one text that begins with StoppedNote goes into
+// the first block of that prompt. When neither ended the turn, the model itself ended the job, and hears nothing.
 type Job struct {
 	ID     string
 	Name   string

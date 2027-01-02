@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,7 +146,7 @@ type rig struct {
 	r       *Runtime
 	owners  *fakeOwners
 	ate     *atefake.Server
-	client  substrate.Client
+	client  testClient
 	issuer  *testIssuer
 	actors  *config.Actors
 	alerts  *alertSpy
@@ -160,7 +161,10 @@ type rig struct {
 	workspace map[string]shimwire.WorkspaceWorkResult
 	drains    map[string][]string
 	deleted   map[string]bool
-	reads     atomic.Int64 // GetActor and ListActors calls: reads of actor state
+	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
+	// connection (runtimeConn); the tests read on a connection of their own.
+	reads       atomic.Int64
+	runtimeConn *grpc.ClientConn
 	// loseDelete makes the next DeleteActor that Agent Substrate commits return an error, as a delete
 	// whose reply is lost does.
 	loseDelete atomic.Bool
@@ -178,6 +182,12 @@ type rig struct {
 	holdSuspend      chan struct{}
 	kills            map[claim.Token]func(report <-chan struct{})
 	suspendDeadlines []time.Time
+	// admit, when set, plays the admission of each role launcher's agent run: each role launcher
+	// takes the admission orders and answers them from admit, reports an agent session for the
+	// generation it runs, and, as the same process, connects again with that generation when its
+	// actor resumes (running).
+	admit   runtime.AgentAdmitter
+	running map[claim.Token]uint64
 }
 
 func (g *rig) called(call string) {
@@ -210,8 +220,16 @@ func (a *alertSpy) all() []string {
 	return append([]string(nil), a.sent...)
 }
 
-// spyClient is the rig's Agent Substrate client: it starts the fake launcher of each actor
-// Agent Substrate resumes, and counts reads of actor state.
+// testClient is the tests' own Agent Substrate client, on a connection the runtime does not use:
+// it changes actors and reads them.
+type testClient struct {
+	substrate.Client
+	substrate.Reader
+}
+
+// spyClient is the runtime's Agent Substrate client: it starts the fake launcher of each actor
+// Agent Substrate resumes, and lets the next resume start it again once the actor is suspended.
+// It has no read of an actor: substrate.Client has none.
 type spyClient struct {
 	substrate.Client
 	g *rig
@@ -231,7 +249,13 @@ func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substra
 			return substrate.Actor{}, ctx.Err()
 		}
 	}
-	return c.Client.SuspendActor(ctx, ref)
+	actor, err := c.Client.SuspendActor(ctx, ref)
+	if err == nil {
+		c.g.mu.Lock()
+		c.g.launched[ref.UID] = false
+		c.g.mu.Unlock()
+	}
+	return actor, err
 }
 
 func (c spyClient) RevertActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
@@ -263,14 +287,13 @@ func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrat
 	return actor, err
 }
 
-func (c spyClient) GetActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
-	c.g.reads.Add(1)
-	return c.Client.GetActor(ctx, ref)
-}
-
-func (c spyClient) ListActors(ctx context.Context, atespace string) ([]substrate.Actor, error) {
-	c.g.reads.Add(1)
-	return c.Client.ListActors(ctx, atespace)
+// countReads is a client interceptor on the runtime's connection that counts each GetActor and
+// ListActors, whoever sends it on that connection.
+func (g *rig) countReads(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	if strings.HasSuffix(method, "/GetActor") || strings.HasSuffix(method, "/ListActors") {
+		g.reads.Add(1)
+	}
+	return invoker(ctx, method, req, reply, cc, opts...)
 }
 
 func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
@@ -316,14 +339,22 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	g := &rig{
-		t: t, ctx: testwait.Context(t), ate: ate, client: substrate.New(conn), issuer: newTestIssuer(t), actors: testActorsConfig(),
+		t: t, ctx: testwait.Context(t), ate: ate, client: testClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)},
+		issuer: newTestIssuer(t), actors: testActorsConfig(),
 		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
-		kills: map[claim.Token]func(report <-chan struct{}){},
+		kills:   map[claim.Token]func(report <-chan struct{}){},
+		running: map[claim.Token]uint64{},
 	}
+	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(g.countReads))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.runtimeConn.Close() })
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
 	verifier, err := actortoken.New([]actortoken.Issuer{{URL: g.issuer.url, CAFile: g.issuer.caFile}})
@@ -331,7 +362,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	options := Options{
-		Project: testProject, Substrate: spyClient{Client: g.client, g: g}, Owners: g.owners, Verifier: verifier, Actors: g.actors,
+		Project: testProject, Substrate: spyClient{Client: substrate.New(g.runtimeConn), g: g}, Owners: g.owners, Verifier: verifier, Actors: g.actors,
 		Start: actorstart.Input{
 			Connect: "wss://" + streamHost + ":443/stream", StreamCAFile: "/etc/legion/worker-stream-ca.pem",
 			Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh", SessionDSNFile: "/var/run/legion/session-store/dsn",
@@ -340,7 +371,9 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 			DispatchURL: "https://dispatch.legion.example",
 		},
 		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute, RecoveryRetry: 50 * time.Millisecond,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// No agent of the rig waits for its own job, so an operator's suspend is not held.
+		OwnJobWaits: func(string) bool { return false },
+		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
 		opt(&options)
@@ -392,10 +425,21 @@ func (g *rig) launch(actor substrate.Actor) {
 	writer := shimwire.NewWriter(conn)
 	g.mu.Lock()
 	g.pid1[actor.UID] = writer
+	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
 	g.mu.Unlock()
+	adopted := false
+	if reconnects && len(prior) > 0 {
+		// A resumed actor's role launchers are the processes that ran before its suspend: they connect
+		// again on their own, with the agent each runs.
+		last := prior[len(prior)-1]
+		for slot := range last.Roles {
+			g.role(actor, token, last.Issue, claim.Agent(slot))
+		}
+		adopted = true
+		close(rolesUp)
+	}
 	go func() {
 		reader := shimwire.NewReader(conn)
-		adopted := false
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -471,15 +515,24 @@ func (g *rig) rolesConnected(uid string) {
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID})
+	g.mu.Lock()
+	admit, running := g.admit, g.running[claimToken]
+	g.mu.Unlock()
+	hello := shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
+		LauncherID: "role-" + string(slot) + "-" + actor.UID}
+	if admit != nil {
+		hello.Orders = []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease}
+		hello.AgentPrograms = []string{g.agent}
+	} else {
+		running = 0
+	}
+	conn, refusal := g.hello(hello)
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
 	}
 	writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
 	var runMu sync.Mutex
-	var running uint64
 	g.mu.Lock()
 	g.kills[claimToken] = func(report <-chan struct{}) {
 		runMu.Lock()
@@ -492,8 +545,24 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		}()
 	}
 	g.mu.Unlock()
+	// withAgent gives a state of a role that runs an agent run the agent's session, as a launcher
+	// that runs it reports, when the rig plays admission.
+	withAgent := func(state shimwire.LauncherState) shimwire.LauncherState {
+		if admit != nil && state.Child != nil {
+			child := *state.Child
+			child.Agent = &shimwire.LauncherAgent{Session: fmt.Sprintf("session-%s-%d", slot, child.Generation), Conversation: "conversation-" + string(slot)}
+			state.Child = &child
+		}
+		return state
+	}
 	go func() {
-		_ = writer.WriteFrame(shimwire.LauncherState{})
+		first := shimwire.LauncherState{}
+		runMu.Lock()
+		if running != 0 {
+			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
+		}
+		runMu.Unlock()
+		_ = writer.WriteFrame(withAgent(first))
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -515,9 +584,11 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 				}
 				runMu.Lock()
 				answers := answerGeneration(frame, &running)
+				now := running
 				runMu.Unlock()
 				g.mu.Lock()
 				hold := g.holdStop
+				g.running[claimToken] = now
 				g.mu.Unlock()
 				if _, stop := frame.(shimwire.LauncherStop); stop && hold != nil {
 					go func() {
@@ -529,8 +600,30 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 					continue
 				}
 				for _, answer := range answers {
+					if state, ok := answer.(shimwire.LauncherState); ok {
+						answer = withAgent(state)
+					}
 					_ = writer.WriteFrame(answer)
 				}
+			case shimwire.LauncherAdmission:
+				answer := shimwire.LauncherAdmissionAnswer{ID: frame.ID}
+				var status shimwire.LauncherAdmissionStatus
+				err := errors.New("the rig plays no admission")
+				if admit != nil {
+					status, err = admit.AgentAdmission(g.ctx, claimToken, actor.UID, frame.Generation, frame.Op)
+				}
+				var orderErr *shimwire.LauncherOrderError
+				switch {
+				case errors.Is(err, runtime.ErrOrderNotTaken) || admit == nil:
+					answer.Unsupported = true
+				case errors.As(err, &orderErr):
+					answer.Error = orderErr
+				case err != nil:
+					answer.Error = &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: err.Error()}
+				default:
+					answer.Status = &status
+				}
+				_ = writer.WriteFrame(answer)
 			case shimwire.WorkspaceWork:
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {

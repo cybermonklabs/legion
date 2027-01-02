@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { api } from "../../../api/client";
-import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";

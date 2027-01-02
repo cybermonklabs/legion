@@ -162,6 +162,7 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
+  "REQUEST_TOO_LARGE",
   // Dispatch has no model for Rewrite: its configuration's answer, never a model busy for a moment.
   "REWRITE_NO_MODEL",
   "SNOOZE_INPUT",

@@ -28,6 +28,8 @@ type storedAnswer struct {
 	bytes       int
 }
 
+type publishAnswers func(ctx context.Context, stop *streamStop, answers []storedAnswer) (published []string, err error)
+
 func (s *RepairStep) prepared(answer lanerepair.Read, fields lanerepair.Fields) ([]storedAnswer, error) {
 	owner, repo, _ := strings.Cut(answer.Object.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
@@ -54,10 +56,7 @@ func (s *RepairStep) storeAndPublish(ctx context.Context, r *installationReads, 
 	for _, answer := range answers {
 		r.counts.lostBytes.Add(int64(answer.bytes))
 	}
-	if s.stopBeforePublish != nil && s.stopBeforePublish() {
-		return nil
-	}
-	return s.publishStored(ctx, &r.pass.lostStop, answers)
+	return s.publishStored(ctx, &r.pass.lostStop, s.aroundStored(answers))
 }
 
 func (s *RepairStep) storeAnswers(ctx context.Context, epoch, through int64, answers []storedAnswer, unanswered []lanerepair.Object) error {
@@ -99,31 +98,30 @@ func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answer
 	if len(answers) == 0 {
 		return nil
 	}
-	if s.publishRefused != nil {
-		if err := s.publishRefused(); err != nil {
-			return err
-		}
-	}
-	var published []string
-	var err error
-	for i, answer := range answers {
-		if i%outboxAnswersPerCheck == 0 {
-			if err = s.streamRoom(ctx, stop); err != nil {
-				break
-			}
-		}
-		if _, _, err = s.Publisher.PublishInputs(ctx, answer.subject, []contracts.RepairInput{answer.input}); err != nil {
-			break
-		}
-		published = append(published, answer.id)
-	}
-	if len(published) == 0 || s.stopAfterStore != nil && s.stopAfterStore() {
+	published, err := s.aroundPublish(s.publishInOrder)(ctx, stop, answers)
+	if len(published) == 0 {
 		return err
 	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 	defer cancel()
 	_, deleteErr := s.Pool.Exec(write, `delete from ci_repair_outbox where message_id = any($1)`, published)
 	return errors.Join(err, deleteErr)
+}
+
+func (s *RepairStep) publishInOrder(ctx context.Context, stop *streamStop, answers []storedAnswer) ([]string, error) {
+	var published []string
+	for i, answer := range answers {
+		if i%outboxAnswersPerCheck == 0 {
+			if err := s.streamRoom(ctx, stop); err != nil {
+				return published, err
+			}
+		}
+		if _, _, err := s.Publisher.PublishInputs(ctx, answer.subject, []contracts.RepairInput{answer.input}); err != nil {
+			return published, err
+		}
+		published = append(published, answer.id)
+	}
+	return published, nil
 }
 
 func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until time.Time) error {

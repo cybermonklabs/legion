@@ -400,6 +400,9 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
 		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
 	}
+	if call := end.Overdue; call != nil {
+		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
+	}
 	for _, launch := range end.Launches {
 		line.Launches = append(line.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: taskLaunchOf(launch), BindingID: launch.BindingID})
 	}
@@ -434,7 +437,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
 			EndsUnsent: state.EndsUnsent, WaitsUnsent: state.WaitsUnsent, ReportsUnsent: state.ReportsUnsent,
-			Compacting: state.Compacting, Unsaved: d.active.unsaved}
+			Compacting: state.Compacting, JobsRunning: state.JobsRunning, ResultWaiting: state.ResultWaiting,
+			WorkOwed: state.WorkOwed, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -625,13 +629,18 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
-		Socket:         socket,
-		Clients:        clients,
-		Journal:        filepath.Join(state, agentJournalDir),
-		Saved:          filepath.Join(state, agentSavedDir),
-		LoginMade:      login.Made,
-		Log:            m.agentLog(),
-		Work:           func(line string) { m.logf("%s", line) },
+		Limits: agentrun.CallLimits{
+			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
+			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,
+			Model: time.Duration(order.CallLimits.ModelSeconds) * time.Second,
+		},
+		Socket:    socket,
+		Clients:   clients,
+		Journal:   filepath.Join(state, agentJournalDir),
+		Saved:     filepath.Join(state, agentSavedDir),
+		LoginMade: login.Made,
+		Log:       m.agentLog(),
+		Work:      func(line string) { m.logf("%s", line) },
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
@@ -890,6 +899,7 @@ func (m *manager) sendReports(ctx context.Context) {
 	ctx, stop := context.WithCancel(ctx)
 	sender := &reportSender{stop: stop, ended: make(chan struct{})}
 	m.sender = sender
+	m.workChanged()
 	go func() {
 		defer close(sender.ended)
 		defer stop()
@@ -914,6 +924,7 @@ func (m *manager) sendReports(ctx context.Context) {
 		defer m.mu.Unlock()
 		if m.sender == sender {
 			m.sender = nil
+			m.workChanged()
 		}
 	}()
 }
@@ -926,6 +937,7 @@ func (m *manager) takeReports(active *child) {
 	if sender != nil {
 		sender.stop()
 		<-sender.ended
+		m.workChanged()
 	}
 }
 

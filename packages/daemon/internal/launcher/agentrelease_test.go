@@ -2,7 +2,10 @@ package launcher
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -314,6 +317,76 @@ func TestNoAdmissionOrderAppliesAfterTheReaderOfItsConnectionEnds(t *testing.T) 
 	}
 }
 
+// The line of a connection ends before the end of its agent calls takes the manager's lock: while another holder keeps
+// that lock, an order that waits for the gate still finds the line ended, and does not apply.
+//
+// Control (run first): a reader that ends the agent calls before it ends the line waits for the manager's lock with the
+// line still open, and the case fails.
+func TestTheLineEndsBeforeTheEndOfTheAgentCallsTakesTheManagersLock(t *testing.T) {
+	t.Parallel()
+	gate := &toldOrders{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{},
+		child: &child{generation: 7, runEnded: make(chan struct{}), orders: gate}}
+	line := &admissions{gate: &m.admitting}
+	line.more.L = &line.mu
+	applying, finish := make(chan struct{}), make(chan struct{})
+	go line.apply(func() shimwire.LauncherAdmissionAnswer {
+		close(applying)
+		<-finish
+		return shimwire.LauncherAdmissionAnswer{}
+	})
+	<-applying
+	waited := make(chan bool, 1)
+	go func() {
+		_, applied := line.apply(func() shimwire.LauncherAdmissionAnswer {
+			return m.admission(shimwire.LauncherAdmission{ID: "a-2", Generation: 7, Op: shimwire.AdmissionOpClose})
+		})
+		waited <- applied
+	}()
+	m.mu.Lock() // Another holder of the manager's lock, such as a slot's report.
+	held := true
+	t.Cleanup(func() {
+		if held {
+			m.mu.Unlock()
+		}
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	})
+	calls := &agentCalls{waits: map[string]chan shimwire.Frame{}}
+	daemonEnd, launcherEnd := net.Pipe()
+	t.Cleanup(func() { _ = launcherEnd.Close() })
+	_ = daemonEnd.Close()
+	read := make(chan struct{})
+	go func() {
+		m.readCommands(newCommandQueue(), shimwire.NewReader(launcherEnd), calls, line)
+		close(read)
+	}()
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the line to end while another holder keeps the manager's lock", func() bool {
+		line.mu.Lock()
+		defer line.mu.Unlock()
+		return line.ended
+	})
+	close(finish)
+	if <-waited {
+		t.Error("an order that waited for the gate applied while the end of the agent calls waited for the manager's lock")
+	}
+	held = false
+	m.mu.Unlock()
+	<-read
+	m.mu.Lock()
+	ended := calls.ended
+	m.mu.Unlock()
+	if !ended {
+		t.Error("the agent calls of the connection did not end with its reader")
+	}
+	if slices.Contains(gate.ops, "close") {
+		t.Errorf("the runner was told %q, want no close of the ended connection", gate.ops)
+	}
+}
+
 // The launcher counts work of its own in each of its slots, which no agent's turn counts: a command that it runs for a
 // role, such as the warming of CodeGraph, or the reports that a slot's last agent left and that it still sends. The
 // admission answer of one slot names the work of another, and a launcher with none names none.
@@ -326,9 +399,10 @@ func TestTheGateCountsTheLaunchersOwnWorkInEachSlot(t *testing.T) {
 		set  func(*manager)
 		want string
 	}{
-		"nothing":                     {set: func(*manager) {}},
-		"a role command":              {set: func(m *manager) { m.roleCommands = map[*roleCommandHold]bool{{}: true} }, want: "reviewer"},
-		"reports that it still sends": {set: func(m *manager) { m.sender = &reportSender{} }, want: "reviewer"},
+		"nothing":                         {set: func(*manager) {}},
+		"a role command":                  {set: func(m *manager) { m.roleCommands = map[*roleCommandHold]bool{{}: true} }, want: "reviewer"},
+		"reports that it still sends":     {set: func(m *manager) { m.sender = &reportSender{} }, want: "reviewer"},
+		"a command that outlived its end": {set: func(m *manager) { m.commandsLeft.Add(1) }, want: "reviewer"},
 	} {
 		tester := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{},
 			child: &child{generation: 7, runEnded: make(chan struct{}), orders: &toldOrders{}}}
@@ -345,5 +419,97 @@ func TestTheGateCountsTheLaunchersOwnWorkInEachSlot(t *testing.T) {
 		case !strings.Contains(answer.Status.LauncherWork, tc.want):
 			t.Errorf("%s in another slot: the launcher names work of its own %q, want the %s slot named", name, answer.Status.LauncherWork, tc.want)
 		}
+	}
+}
+
+// workSent waits for the next state that the slot sends, after the before ones it sent earlier, and requires it to
+// name the launcher's own work with want, or to name none when want is empty. It gives the count of states so far.
+func workSent(t *testing.T, out *lockedBuffer, before int, step, want string) int {
+	t.Helper()
+	var states []shimwire.LauncherState
+	testwait.Eventually(t, "the launcher sends the slot's state after "+step, func() bool {
+		text := out.String()
+		if whole := strings.LastIndex(text, "\n"); whole >= 0 {
+			states = decodeStates(t, text[:whole+1])
+		}
+		return len(states) > before
+	})
+	child := states[before].Child
+	switch {
+	case child == nil:
+		t.Fatalf("after %s the slot sent %#v, want the state of its agent", step, states[before])
+	case want == "" && child.LauncherWork != "":
+		t.Fatalf("after %s the slot's state names work of the launcher %q, want none", step, child.LauncherWork)
+	case !strings.Contains(child.LauncherWork, want):
+		t.Fatalf("after %s the slot's state names work of the launcher %q, want %q", step, child.LauncherWork, want)
+	}
+	return len(states)
+}
+
+// The state of a slot's agent names the launcher's own work in any of its slots, as the admission answer does, and the
+// launcher sends each slot's state again when that work starts or ends: a command that it runs for a role, one that
+// outlived its end, and the reports that a slot's last agent left and that it still sends. The daemon starts an
+// issue's quiet period only when the last of that work ends.
+//
+// Controls (run first): a state that leaves the launcher's work out, a count that leaves out a command that outlived
+// its end, and a hold, release or end of that work that sends no state each fail a step.
+func TestTheStateOfEachSlotFollowsTheLaunchersOwnWork(t *testing.T) {
+	t.Parallel()
+	slots := func(t *testing.T, other *manager) *lockedBuffer {
+		out := &lockedBuffer{}
+		builder := &manager{role: "builder", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out),
+			child: &child{generation: 7, pid: 42}}
+		builder.slots = []*manager{builder, other}
+		other.slots = builder.slots
+		return out
+	}
+	t.Run("a command of another slot", func(t *testing.T) {
+		t.Parallel()
+		reviewer := &manager{role: "reviewer", private: t.TempDir(), requests: map[string]request{}}
+		out := slots(t, reviewer)
+		hold, err := reviewer.holdRoleCommand(3, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := workSent(t, out, 0, "the start of a command", "role reviewer runs 1 command(s)")
+		reviewer.releaseRoleCommand(hold)
+		sent = workSent(t, out, sent, "the end of the command", "")
+		hold, err = reviewer.holdRoleCommand(3, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = workSent(t, out, sent, "the start of a second command", "role reviewer runs 1 command(s)")
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		gone := make(chan struct{})
+		if err := reviewer.awaitRoleCommand(ended, roleCommand{Argv: []string{"warm"}}, func() error { <-gone; return nil }, func() {}); !errors.Is(err, errCommandLeft) {
+			t.Fatalf("the command that does not end was awaited with %v, want %v", err, errCommandLeft)
+		}
+		reviewer.releaseRoleCommand(hold)
+		sent = workSent(t, out, sent, "the release of a command that outlived its end", "role reviewer runs 1 command(s)")
+		close(gone)
+		workSent(t, out, sent, "the end of the command that outlived its end", "")
+	})
+	for name, end := range map[string]func(m *manager, board *reportBoard){
+		"the reports that a slot still sends":           func(_ *manager, board *reportBoard) { board.answersWith(answers(http.StatusOK, receiptOfLeft)) },
+		"the reports that the next run of a slot takes": func(m *manager, _ *reportBoard) { m.takeReports(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := agentManager(t)
+			board := newReportBoard(t)
+			board.answersWith(losesAnswers)
+			pod := board.podWithLogin(t)
+			m.cfg.StateHome, m.cfg.roleFixedRoot, m.agentRuns = pod.StateHome, pod.roleFixedRoot, true
+			m.writer, m.agentCalls = shimwire.NewWriter(io.Discard), &agentCalls{waits: map[string]chan shimwire.Frame{}}
+			leaveReport(t, m.cfg.StateHome, m.role)
+			out := slots(t, m)
+			life, stop := context.WithCancel(context.Background())
+			t.Cleanup(func() { stop(); m.takeReports(nil) })
+			m.sendReports(life)
+			sent := workSent(t, out, 0, "the start of the sender", "role a still sends the reports")
+			end(m, board)
+			workSent(t, out, sent, "the end of the sender", "")
+		})
 	}
 }

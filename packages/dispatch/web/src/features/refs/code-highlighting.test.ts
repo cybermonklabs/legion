@@ -2,45 +2,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { CodeToken } from "@legion/proof-editor";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { FakeHighlightWorker as FakeWorker } from "../../__tests__/fake-highlight-worker";
 import {
   drawCodeHighlights,
   requestCodeHighlighting,
   resetCodeHighlighting,
 } from "./code-highlighting";
-import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { drawnSources } from "./drawn-sources";
-
-class FakeWorker {
-  static created: FakeWorker[] = [];
-  sent: HighlightRequest[] = [];
-  terminated = false;
-  private listeners: Record<string, ((event: unknown) => void)[]> = { message: [], error: [] };
-
-  constructor() {
-    FakeWorker.created.push(this);
-  }
-
-  addEventListener(type: string, listener: (event: unknown) => void): void {
-    this.listeners[type]?.push(listener);
-  }
-
-  postMessage(request: HighlightRequest): void {
-    this.sent.push(request);
-  }
-
-  reply(reply: HighlightReply): void {
-    if (this.terminated) return;
-    for (const listener of this.listeners.message) listener({ data: reply });
-  }
-
-  fail(): void {
-    for (const listener of this.listeners.error) listener(new Event("error"));
-  }
-
-  terminate(): void {
-    this.terminated = true;
-  }
-}
 
 const pageWorker = globalThis.Worker;
 beforeEach(() => {

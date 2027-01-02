@@ -39,6 +39,41 @@ func TestTheReportsWithoutAnAnswerAreCounted(t *testing.T) {
 	})
 }
 
+// A saved answer is a final answer only with an HTTP status and the clock of the answer: an answer file that holds
+// {}, null, the status 0 or no clock is none, so its report stays unsent, as the sender sends it again. Control: the
+// answer with its status and its clock is final, and its report is not unsent.
+func TestAnAnswerWithNoStatusOrNoClockIsNoFinalAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		// Dispatch does not answer, so no send writes an answer beside the test's.
+		r.daemon.dispatchAway(true)
+		for body, final := range map[string]bool{
+			`{}`:   false,
+			`null`: false,
+			`{"status":0,"body":"{}","at":"2026-12-31T06:00:01Z"}`:   false,
+			`{"status":600,"body":"{}","at":"2026-12-31T06:00:01Z"}`: false,
+			`{"status":200,"body":"{}"}`:                             false,
+			`{"status":200,"body":"{}","at":"2026-12-31T06:00:01Z"}`: true,
+		} {
+			if _, err := agentrun.DecodeSavedAnswer([]byte(body)); (err == nil) != final {
+				t.Errorf("DecodeSavedAnswer(%s) = %v, want a final answer %t", body, err, final)
+			}
+			key := r.save(report())
+			if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			unsent, err := agentrun.UnsentReports(r.settings.Saved, r.settings.LoginMade)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held := slices.ContainsFunc(unsent, func(report launcherwire.SavedReport) bool { return report.Key == key }); held == final {
+				t.Errorf("the report whose answer is %s is unsent: %t, want %t", body, held, !final)
+			}
+		}
+	})
+}
+
 func (r *rig) unsent() (count int, err error) {
 	keys, err := agentrun.UnsentReports(r.settings.Saved, r.settings.LoginMade)
 	return len(keys), err

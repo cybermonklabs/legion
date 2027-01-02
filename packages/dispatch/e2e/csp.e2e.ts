@@ -665,7 +665,7 @@ test("an upload that a browser stored as JavaScript runs neither as a script nor
     contentType: "text/javascript",
     name: "stored.js",
   });
-  const address = `${dashboardOrigin}/api/v1/artifacts/${upload.id}/versions/1`;
+  const address = `${dashboardOrigin}/api/v2/artifacts/${upload.id}/versions/1`;
   await page.route(address, (route) =>
     route.fulfill({ body: source, contentType: "text/javascript" })
   );

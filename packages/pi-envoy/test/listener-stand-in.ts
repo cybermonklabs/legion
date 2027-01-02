@@ -14,6 +14,9 @@ import {
   type Status,
 } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
+import { fromEndedRow, rowCheck } from "./row-scope";
+
+export * from "./row-scope";
 
 type MessageHeaders = { readonly get: (name: string) => string };
 
@@ -89,33 +92,6 @@ Object.defineProperty(globalThis, "fetch", {
     if (next !== recordingFetch) installedFetch = next;
   },
 });
-
-const rowBody = new AsyncLocalStorage<number>();
-
-export let rowGeneration = 0;
-
-export function advanceRowGeneration(): void {
-  rowGeneration += 1;
-}
-
-export function rowCheck(): () => boolean {
-  const generation = rowBody.getStore() ?? rowGeneration;
-  return () => generation === rowGeneration;
-}
-
-export function stillOn(ownRow: () => boolean, what: string): void {
-  if (!ownRow()) throw new Error(`stopped ${what}: the row ended`);
-}
-
-export function fromEndedRow(): boolean {
-  return !rowCheck()();
-}
-
-export { rowBody as rowScope, rowGeneration as currentRow };
-
-export function inRow(body: () => Promise<unknown>): () => Promise<unknown> {
-  return () => rowBody.run(rowGeneration, body);
-}
 
 function relayControls(subject: string): SubscriptionControls | undefined {
   if (!relayCarries(subject)) return undefined;
@@ -412,6 +388,14 @@ export function response(body: unknown): Response {
   });
 }
 
+const SESSION_CHECK_INS = /^\/api\/v2\/agents\/[^/]+\/check-ins$/;
+
+export function noCheckIns(path: string): Response | undefined {
+  return SESSION_CHECK_INS.test(path)
+    ? response({ now: new Date().toISOString(), check_ins: [] })
+    : undefined;
+}
+
 export function busOutageAnswer(status: number): Response {
   return Response.json(
     { error: `${BUS_UNANSWERED_PREFIX}: bus: NATS is reconnecting` },
@@ -446,7 +430,7 @@ export function responseWithRegistration(
       status: written.status,
     });
   }
-  if (path !== "/v1/interests/subscribe") return response(fallback);
+  if (path !== "/v1/interests/subscribe") return noCheckIns(path) ?? response(fallback);
   const body = JSON.parse(init?.body?.toString() ?? "{}") as {
     readonly session_id: string;
     readonly dir: string;

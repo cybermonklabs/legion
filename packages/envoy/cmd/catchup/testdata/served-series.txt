@@ -10,11 +10,23 @@
 # TYPE envoy_catchup_heartbeats_total counter
 # TYPE envoy_catchup_lists_total counter
 # TYPE envoy_catchup_lists_uncompared gauge
+# TYPE envoy_catchup_oldest_owed_seconds gauge
 # TYPE envoy_catchup_own_record_since_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
 # TYPE envoy_catchup_write_seconds histogram
 # TYPE envoy_catchup_writes_under_way gauge
+envoy_catchup_calls_total{call="give_again",outcome="bad_request"}
+envoy_catchup_calls_total{call="give_again",outcome="marked"}
+envoy_catchup_calls_total{call="give_again",outcome="no_reply_address"}
+envoy_catchup_calls_total{call="give_again",outcome="no_request_id"}
+envoy_catchup_calls_total{call="give_again",outcome="not_known_here"}
+envoy_catchup_calls_total{call="give_again",outcome="not_replaced"}
+envoy_catchup_calls_total{call="give_again",outcome="not_sent"}
+envoy_catchup_calls_total{call="give_again",outcome="nothing"}
+envoy_catchup_calls_total{call="give_again",outcome="old_path"}
+envoy_catchup_calls_total{call="give_again",outcome="replaced"}
+envoy_catchup_calls_total{call="give_again",outcome="unavailable"}
 envoy_catchup_calls_total{call="list",outcome="bad_request"}
 envoy_catchup_calls_total{call="list",outcome="changed"}
 envoy_catchup_calls_total{call="list",outcome="end_unavailable"}
@@ -39,6 +51,15 @@ envoy_catchup_calls_total{call="mail",outcome="page"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_old"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_row"}
 envoy_catchup_calls_total{call="mail",outcome="unavailable"}
+envoy_catchup_calls_total{call="move_end",outcome="bad_request"}
+envoy_catchup_calls_total{call="move_end",outcome="changed"}
+envoy_catchup_calls_total{call="move_end",outcome="counted"}
+envoy_catchup_calls_total{call="move_end",outcome="ended"}
+envoy_catchup_calls_total{call="move_end",outcome="later_stay"}
+envoy_catchup_calls_total{call="move_end",outcome="no_reply_address"}
+envoy_catchup_calls_total{call="move_end",outcome="no_request_id"}
+envoy_catchup_calls_total{call="move_end",outcome="not_sent"}
+envoy_catchup_calls_total{call="move_end",outcome="unavailable"}
 envoy_catchup_calls_total{call="receipt",outcome="bad_request"}
 envoy_catchup_calls_total{call="receipt",outcome="no_request_id"}
 envoy_catchup_calls_total{call="receipt",outcome="not_sent"}
@@ -54,6 +75,22 @@ envoy_catchup_calls_total{call="refuse",outcome="other_mailbox"}
 envoy_catchup_calls_total{call="refuse",outcome="refused"}
 envoy_catchup_calls_total{call="refuse",outcome="too_high"}
 envoy_catchup_calls_total{call="refuse",outcome="unavailable"}
+envoy_catchup_calls_total{call="report",outcome="bad_request"}
+envoy_catchup_calls_total{call="report",outcome="no_reply_address"}
+envoy_catchup_calls_total{call="report",outcome="no_request_id"}
+envoy_catchup_calls_total{call="report",outcome="not_known_here"}
+envoy_catchup_calls_total{call="report",outcome="not_sent"}
+envoy_catchup_calls_total{call="report",outcome="report"}
+envoy_catchup_calls_total{call="report",outcome="unavailable"}
+envoy_catchup_calls_total{call="set_place",outcome="bad_request"}
+envoy_catchup_calls_total{call="set_place",outcome="no_reply_address"}
+envoy_catchup_calls_total{call="set_place",outcome="no_request_id"}
+envoy_catchup_calls_total{call="set_place",outcome="not_known_here"}
+envoy_catchup_calls_total{call="set_place",outcome="not_sent"}
+envoy_catchup_calls_total{call="set_place",outcome="not_there"}
+envoy_catchup_calls_total{call="set_place",outcome="right"}
+envoy_catchup_calls_total{call="set_place",outcome="set"}
+envoy_catchup_calls_total{call="set_place",outcome="unavailable"}
 envoy_catchup_cases_total{case="build_refused"}
 envoy_catchup_cases_total{case="copy_beside_chain"}
 envoy_catchup_cases_total{case="copy_damaged"}

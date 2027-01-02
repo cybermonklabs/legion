@@ -338,7 +338,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/2");
       expect(shot.className.split(" ")).toContain("max-w-full");
       expect(shot.className.split(" ")).not.toContain("h-10");
       expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png");
@@ -378,7 +378,7 @@ describe("Dispatch pictures", () => {
         );
       });
       const v3 = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(v3).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
+      expect(v3).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/3");
     } finally {
       getIssueSummary.mockRestore();
       view.unmount();
@@ -427,19 +427,24 @@ describe("Dispatch pictures", () => {
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-      shot.dispatchEvent(click);
+      act(() => {
+        shot.dispatchEvent(click);
+      });
       expect(click.defaultPrevented).toBe(true);
-      const lightbox = document.querySelector<HTMLDialogElement>(
-        '[data-testid="picture-lightbox"]'
-      );
-      expect(lightbox?.open).toBe(true);
+      const lightbox = document.querySelector<HTMLElement>('[data-testid="picture-lightbox"]');
+      expect(lightbox?.getAttribute("role")).toBe("dialog");
+      expect(lightbox?.getAttribute("aria-modal")).toBe("true");
       expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
         "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
       );
-      lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      act(() => {
+        lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 
-      shot.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
+      act(() => {
+        shot.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
+      });
       expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
       view.unmount();
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
@@ -465,9 +470,7 @@ describe("Dispatch pictures", () => {
       const link = await within(view.container).findByRole("link", { name: "shot.png" });
       const thumbnail = await waitFor(() => {
         const image = link.querySelector("img");
-        expect(image?.getAttribute("src")).toBe(
-          "/api/v1/issues/CORE-1/artifacts/shot-png/versions/99"
-        );
+        expect(image?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/99");
         return image as HTMLImageElement;
       });
       // A picture failing to load is an `error` event, which user-event has no form for.
@@ -827,7 +830,9 @@ describe("Dispatch pictures", () => {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
       await waitFor(() => expect(shot.closest("a")).not.toHaveAttribute("href"));
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-      shot.dispatchEvent(click);
+      act(() => {
+        shot.dispatchEvent(click);
+      });
       expect(click.defaultPrevented).toBe(true);
       expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
       fireEvent.error(shot);
@@ -859,7 +864,7 @@ describe("Dispatch pictures", () => {
         summaryRead.resolve(issueSummary([picture]));
       });
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/2");
       expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
       expect(within(view.container).queryByText("CORE-1 shot-png")).not.toBeInTheDocument();
     } finally {
@@ -932,7 +937,9 @@ describe("Dispatch pictures", () => {
       expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
       expect(view.container.querySelector('[href^="javascript"]')).toBeNull();
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-      shot.dispatchEvent(click);
+      act(() => {
+        shot.dispatchEvent(click);
+      });
       expect(click.defaultPrevented).toBe(true);
       expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
     } finally {

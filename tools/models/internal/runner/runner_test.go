@@ -138,7 +138,7 @@ const declaredChild = "MODELS_DECLARED_BINARY_CHILD"
 
 func TestDeclaredBinaryChild(t *testing.T) {
 	if os.Getenv(declaredChild) == "" {
-		t.Skip("runs only as the declared test executable of the declared fault tests")
+		t.Fatal("runs only as the declared test executable of the declared fault tests")
 	}
 	if filepath.Base(os.Args[0]) != "checks.test" {
 		t.Fatal("planted model disagreement")

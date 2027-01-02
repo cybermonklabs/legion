@@ -3,6 +3,7 @@ package launcher
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +50,7 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	controller := savedDir(t, states, "controller")
 	writeSaved(t, controller, "held.json", savedReport("held", savedAt))
 	writeSaved(t, controller, "answered.json", savedReport("answered", savedAt))
-	writeSaved(t, controller, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
+	writeSaved(t, controller, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}", At: savedAt.Add(time.Second)})
 	writeSaved(t, controller, "waiting.json", launcherwire.SavedWait{
 		Key: "waiting", Body: "{}", Issue: "ACME-7", Attempt: "a1", Launch: 1, BindingID: "b1", Session: "s1", SavedAt: savedAt,
 	})
@@ -113,7 +114,7 @@ func TestSavedHoldsNamesAReportWhoseAnswerTheSenderCannotTakeAsUnread(t *testing
 	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
 	dir := savedDir(t, states, "implementer")
 	writeSaved(t, dir, "answered.json", savedReport("answered", savedAt))
-	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
+	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}", At: savedAt.Add(time.Second)})
 	writeSaved(t, dir, "damaged.json", savedReport("damaged", savedAt))
 	if err := os.WriteFile(filepath.Join(dir, "damaged.answer.json"), []byte(`{"status":`), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,6 +127,19 @@ func TestSavedHoldsNamesAReportWhoseAnswerTheSenderCannotTakeAsUnread(t *testing
 	if err := os.Mkdir(filepath.Join(dir, "folder.answer.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// An answer that holds no HTTP status or no clock is no final answer: the sender sends the report
+	// again, so it is unread too.
+	for name, body := range map[string]string{
+		"empty":    `{}`,
+		"null":     `null`,
+		"nostatus": `{"status":0,"body":"{}","at":"2026-12-31T06:00:01Z"}`,
+		"noclock":  `{"status":200,"body":"{}"}`,
+	} {
+		writeSaved(t, dir, name+".json", savedReport(name, savedAt))
+		if err := os.WriteFile(filepath.Join(dir, name+".answer.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	holds, unread, err := listSavedWithin(t, states)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +148,8 @@ func TestSavedHoldsNamesAReportWhoseAnswerTheSenderCannotTakeAsUnread(t *testing
 		t.Errorf("holds = %+v, want none: each report has a file of its answer's name", holds)
 	}
 	at := "implementer/" + agentSavedDir + "/"
-	if want := []string{at + "damaged.json", at + "folder.json", at + "piped.json"}; !slices.Equal(unread, want) {
+	want := []string{at + "damaged.json", at + "empty.json", at + "folder.json", at + "noclock.json", at + "nostatus.json", at + "null.json", at + "piped.json"}
+	if !slices.Equal(unread, want) {
 		t.Errorf("unread = %q, want %q: the reports whose answer the sender cannot take", unread, want)
 	}
 }
@@ -232,5 +247,51 @@ func TestTheSavedListResultCutsEachListAndCountsTheRest(t *testing.T) {
 		if control := savedListResult("list-2", root); control.Error != "" || len(control.Holds) != 0 || len(control.Unread) != 0 {
 			t.Errorf("control: the result for %s is %+v, want empty", name, control)
 		}
+	}
+}
+
+// v-saved-report-keeps-disk, through the real launcher: a report that the agent saved, whose answer
+// file holds {} and so no final answer, is a hold on the actor in the list that the actor link
+// answers (SavedHolds), so the daemon keeps the actor and its volume. The role's launcher sends the
+// report to Dispatch, writes Dispatch's receipt as the final answer in place of the {}, and the list
+// then holds nothing, so the daemon's delete goes on. Control: an answer writer that keeps any answer
+// file that is JSON keeps the {}, the list still names the report, and this test fails.
+func TestASavedReportHoldsTheActorUntilTheLauncherHasDispatchsReceipt(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := board.podWithLogin(t)
+	leaveReport(t, cfg.StateHome, "tester")
+	answer := filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r1"+launcherwire.SavedAnswerSuffix)
+	if err := os.WriteFile(answer, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{})
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		<-told
+		answers(http.StatusOK, receiptOfLeft)(w, r)
+	})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	if g.latest.UnsentReports != 1 {
+		t.Fatalf("the launcher told %+v, want the report whose answer is {} unsent", g.latest)
+	}
+	holds, unread, err := SavedHolds(cfg.StateHome)
+	held := "tester/" + agentSavedDir + "/r1.json"
+	if err != nil || len(holds) != 0 || !slices.Equal(unread, []string{held}) {
+		t.Fatalf("the actor link's list before the receipt = %+v, %q, %v; want %s held as unread", holds, unread, err, held)
+	}
+	close(told)
+	if state, ok := g.next().(shimwire.LauncherState); !ok || state.UnsentReports != 0 {
+		t.Fatalf("after Dispatch's receipt the launcher told %+v, want no report that waits", state)
+	}
+	if got := board.reports(); !slices.Equal(got, []string{reportOnBoard}) {
+		t.Errorf("Dispatch got %q, want the saved report once", got)
+	}
+	kept, err := answerOnDisk(cfg, "tester")
+	if err != nil || kept.Status != http.StatusOK || kept.Body != receiptOfLeft || kept.At.IsZero() {
+		t.Fatalf("the answer on the disk is %+v, %v; want Dispatch's receipt with its clock in place of the {}", kept, err)
+	}
+	holds, unread, err = SavedHolds(cfg.StateHome)
+	if err != nil || len(holds) != 0 || len(unread) != 0 {
+		t.Fatalf("the actor link's list after the receipt = %+v, %q, %v; want nothing held", holds, unread, err)
 	}
 }

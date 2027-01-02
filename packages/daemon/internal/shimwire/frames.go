@@ -166,6 +166,10 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -490,11 +494,16 @@ const (
 	VolumeReportFaults       = 3
 )
 
+// LauncherChild is the agent that a launcher runs. LauncherWork names work of the launcher itself in any of its
+// slots, as the admission answer does (a command that it runs for a role, or reports that an earlier run left),
+// and is empty when there is none; the launcher sends its state again each time it changes. A launcher from before
+// this field leaves it out.
 type LauncherChild struct {
 	Generation   uint64             `json:"generation"`
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	LauncherWork string             `json:"launcherWork,omitempty"`
 }
 
 type LauncherExit struct {

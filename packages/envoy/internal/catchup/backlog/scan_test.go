@@ -10,7 +10,7 @@ import (
 type fullScanMail struct{ *Mail[fullText] }
 
 func newFullScanMail(most int, ahead, within uint64, alert func(sid, what string)) fullScanMail {
-	return fullScanMail{New[fullText](most, ahead, within, playWait, alert)}
+	return fullScanMail{New[fullText](most, 1, ahead, within, playWait, alert)}
 }
 
 func (m fullScanMail) tick(now time.Time) {
@@ -53,8 +53,10 @@ func (m fullScanMail) work(now time.Time) (work Work[fullText]) {
 	if m.most != 0 {
 		m.makesRoom(Batch)
 		if room = min(room, m.most-m.held); room <= 0 {
+			m.givesBack(now)
 			return work
 		}
+		m.hadRoom = now
 	}
 	if next-way.position > m.ahead {
 		way.position = next

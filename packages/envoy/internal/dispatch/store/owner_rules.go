@@ -73,6 +73,8 @@ const (
 // Failed restoration rolls back tx, and the whole transaction where that fails, as it does once fn ended the savepoint that
 // tx is. Nested owner operations and system transactions do not switch roles.
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back.
+// Where the role is lost after every statement of fn held, AsOwner answers that and gives what fn answered as text alone,
+// since a caller that matched a refusal of fn would take it for the outcome of work that is rolled back.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -101,13 +103,19 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	}()
 	failed := fn(tx)
 	role.asOwner = false
-	if !level.isWithin(state.active) {
+	held := TxStatus(tx) == 'T' && !ConnClosed(tx)
+	lost := func(err error) error {
 		giveUp()
-		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
+		if held && failed != nil {
+			return fmt.Errorf("%w, after the operation answered: %v", err, failed)
+		}
+		return errors.Join(failed, err)
+	}
+	if !level.isWithin(state.active) {
+		return lost(fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
 	}
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		giveUp()
-		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
+		return lost(fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
 	}
 	return failed
 }
@@ -160,6 +168,10 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 	}
 	return role
 }
+
+// RunsAsRequest reports whether the statements of tx run in a database role of requests, and not as the tables' owner. It is false for no
+// transaction.
+func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
 type OwnerReadProvider interface {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -244,7 +245,14 @@ func (spec deliveryLiveSpec) heldTo(ctx context.Context) context.Context {
 	if spec.reader == nil {
 		return ctx
 	}
-	return WithHeldViewer(ctx, *spec.reader.Viewer)
+	return store.WithViewer(WithHeldViewer(ctx, *spec.reader.Viewer), StoreViewerOf(*spec.reader.Viewer))
+}
+
+func (h *DeliveryHub) contentPool(spec deliveryLiveSpec) *store.Pool {
+	if spec.reader == nil {
+		return h.Server.Deps.Store.Pool
+	}
+	return h.Server.Deps.Requests.Pool
 }
 
 const subViewerReads = 3

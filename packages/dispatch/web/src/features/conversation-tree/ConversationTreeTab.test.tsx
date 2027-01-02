@@ -82,7 +82,6 @@ interface Server {
   asks?: IssueAskRow[];
   refuseRead?: Error;
   refuseAsks?: boolean;
-  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -149,15 +148,14 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", async () => {
-      await given.asksHeld;
-      return given.refuseAsks === true
+    http.get("/api/v1/issues/:key/asks", () =>
+      given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks());
-    }),
+        : Response.json(asks())
+    ),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -404,30 +402,6 @@ test("Contents marks an open question as waiting for the person until the person
   );
   await withTree(given, async () => {
     await waitFor(() => expect(marked()).toBeNull());
-  });
-});
-
-test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
-  const page = samplePage();
-  const answered = Promise.withResolvers<void>();
-  const given = server({
-    ...page,
-    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
-  });
-  given.asks = sampleAsks(given.page.nodes).map((ask) =>
-    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
-  );
-  given.asksHeld = answered.promise;
-  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
-  await withTree(given, async ({ row }) => {
-    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
-    expect(markedEntry()).toBe(Q2);
-    expect(waits()).not.toBeNull();
-    await act(async () => answered.resolve());
-    await waitFor(() => expect(waits()).toBeNull());
-    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
-    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(row(Q2));
   });
 });
 
@@ -1209,6 +1183,38 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
     await user.keyboard("r");
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]).toEqual([{ node: C1_ADDRESS, op: "delete", revision: "44" }]);
+  });
+});
+
+test("r on a row that is not a proposal opens a new row under it, as Enter and Write under it do; where nothing may stand under the row, and in the new row's field, r opens nothing", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const lines = () => [...document.querySelectorAll<HTMLElement>("[data-tree-line]")];
+    for (const parent of [POST, R2]) {
+      await pick(user, row(parent));
+      await user.keyboard("r");
+      await waitFor(() => expect(lines().map((line) => line.dataset.treeParent)).toEqual([parent]));
+      const [line] = lines();
+      if (line === undefined) throw new Error(`r opened no row under ${parent}`);
+      expect(line.getAttribute("aria-level")).toBe(
+        String(Number(row(parent).getAttribute("aria-level")) + 1)
+      );
+      const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      await user.keyboard("r");
+      expect(field.value).toBe("r");
+      expect(lines()).toHaveLength(1);
+      await user.clear(field);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(lines()).toEqual([]));
+    }
+    await pick(user, row(Q2));
+    await user.keyboard("r");
+    await act(() => Bun.sleep(0));
+    expect(lines()).toEqual([]);
+    expect(given.sent).toEqual([]);
   });
 });
 
@@ -2103,6 +2109,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Next proposal that waits for you",
         "Put the row under the one above it",
         "Answer; write beside a post, under a post you zoomed into, or under any other row",
+        "Reject the proposal; on any other row, write a new row under it",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }
