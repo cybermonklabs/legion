@@ -1428,7 +1428,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-export const lostConnectionReads: readonly RefreshTarget[] = [
+const readsOfAccess: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
   {
     queryKey: ["issues", "project"],
@@ -1450,6 +1450,11 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
   ...readsOfPins,
 ];
 
+export const lostConnectionReads: readonly RefreshTarget[] = readsOfAccess.map((target) => ({
+  ...target,
+  afterGap: true,
+}));
+
 const doneIsOpen: RefreshCheck = (_data, _query, client) =>
   client
     ?.getQueryCache()
@@ -1462,7 +1467,7 @@ export const readsAfterGap: readonly RefreshTarget[] = [
 ];
 
 export const readsKeptWhileDrawn: readonly RefreshTarget[] = [
-  ...lostConnectionReads,
+  ...readsOfAccess,
   { queryKey: checkInsKey },
   { queryKey: checkInThreadsKey },
 ];

@@ -101,10 +101,12 @@ export interface ReadAgainPlaces {
   readonly rows?: RefObject<HTMLElement | null>;
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
-  readonly goneRow?: "holder";
+  readonly gapAnswers?: readonly (number | undefined)[];
   readonly places?: (row: HTMLElement) => readonly HTMLElement[];
   readonly standIn?: (row: string) => HTMLElement | null;
 }
+
+const NO_ANSWERS: readonly (number | undefined)[] = [];
 
 function entryControls(row: HTMLElement): readonly HTMLElement[] {
   return [...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
@@ -116,12 +118,13 @@ export function useReadAgainFocus({
   rows = holder,
   attribute,
   land,
-  goneRow,
+  gapAnswers = NO_ANSWERS,
   places = entryControls,
   standIn,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
+  const seenAnswers = useRef(gapAnswers);
   const focusOn = (place: FocusPlace | undefined) => {
     focused.current?.leave();
     focused.current = place;
@@ -138,6 +141,10 @@ export function useReadAgainFocus({
     []
   );
   useLayoutEffect(() => {
+    const answeredAfterGap = gapAnswers.some(
+      (answer, at) => answer !== undefined && answer !== seenAnswers.current[at]
+    );
+    seenAnswers.current = gapAnswers;
     if (readingAgain) {
       const place = focused.current;
       const element = holder.current;
@@ -153,7 +160,7 @@ export function useReadAgainFocus({
     if (focusLost()) {
       const lost = focused.current?.row;
       focusOn(undefined);
-      if (goneRow === "holder" && lost !== undefined) {
+      if (answeredAfterGap && lost !== undefined) {
         const row = rowOf(lost);
         const instead = standIn === undefined ? null : (row ?? standIn(lost));
         const target = instead ?? (row === null ? holder.current : null);

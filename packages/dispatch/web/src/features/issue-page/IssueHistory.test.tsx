@@ -59,7 +59,11 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
+import {
+  accessChangeReads,
+  eventRefreshTargets,
+  lostConnectionReads,
+} from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery, issueQuery, issueStepsQuery } from "../../api/queries";
@@ -5341,6 +5345,27 @@ test("after the connection is lost, an entry that the read again does not bring 
         name: CONTROL_LABELS.history,
       })
     );
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test.each([
+  ["an ordinary read", [{ queryKey: historyLogKey(KEY) }]],
+  ["a change of access", accessChangeReads],
+])("an entry that %s takes away leaves the focus alone", async (_what, targets) => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    gap.first = pageOf(PAGE_SIZE, 600);
+    answer();
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, targets));
+    await waitFor(() => expect(drawnEntryIds()).not.toContain(focusedEntry));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     drawn.unmount();
     restore();

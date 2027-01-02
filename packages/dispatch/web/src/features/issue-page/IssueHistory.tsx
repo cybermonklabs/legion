@@ -26,6 +26,7 @@ import {
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
+import { answerAfterGap } from "../../api/query-refresh";
 import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
@@ -454,7 +455,7 @@ export function IssueHistory({
   };
   const listFocus = useReadAgainFocus({
     attribute: HISTORY_ENTRY_ATTRIBUTE,
-    goneRow: "holder",
+    gapAnswers: [answerAfterGap(queryClient, historyLogKey(issueKey))],
     holder: heading,
     land: handTo,
     readingAgain: !listDrawn,

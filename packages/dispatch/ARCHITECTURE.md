@@ -149,6 +149,7 @@ Each concern goes through one module (paths under `web/src/`):
   A change of access, and a resume whose replay is not complete, drop the lists of references before those are read again, because what was read before belongs to the old access.
   A lost connection alone keeps them: its replay brings each event that was missed, a change of access among them, so to drop them would only take the rows and the place from the reader.
   The other lists, which `lostConnectionReads` names, stay drawn through a lost connection until Dispatch has answered the reads that go out at once, because no answer is not a refusal.
+  Only such an answer (`answerAfterGap`) may move the focus from a row of the timeline or an entry of the history that it takes away: an ordinary read or a change of access brings another person's act, which moves no focus.
 
 - What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
   A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.

@@ -22,12 +22,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
-import { lostConnectionReads } from "../../../api/event-refresh";
+import { accessChangeReads, lostConnectionReads } from "../../../api/event-refresh";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
-import { refreshQueries } from "../../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
@@ -929,6 +930,37 @@ test("a timeline read again without the row that held the focus leaves the focus
     fetched.mockRestore();
   }
 });
+
+test.each([
+  ["an ordinary read", [{ queryKey: issueTimelineQuery(TIMELINE_KEY).queryKey }]],
+  ["a change of access", accessChangeReads],
+])(
+  "a row that %s takes away leaves the focus alone, also after a lost connection took none",
+  async (_what, reads) => {
+    const user = userEvent.setup();
+    const client = freshClient();
+    const view = renderTimeline(READ_AGAIN, {}, client);
+    const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue({ ...READ_AGAIN });
+    const row = () => view.container.querySelector('[data-timeline-task="z"]');
+    try {
+      await user.click(rowOf(view, "z"));
+      act(() => refreshQueries(client, lostConnectionReads));
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(focusedRow()).toBe("z");
+
+      fetched.mockResolvedValue(timelineRead(READ_AGAIN.tasks.filter((task) => task.key !== "z")));
+      setSystemTime(TIMELINE_NOW + 2 * MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(client, reads));
+      await waitFor(() => expect(row()).toBeNull());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+      fetched.mockRestore();
+    }
+  }
+);
 
 test("a child issue that finished while the timeline was read again gives the focus to the shut fold of the finished children", async () => {
   const user = userEvent.setup();

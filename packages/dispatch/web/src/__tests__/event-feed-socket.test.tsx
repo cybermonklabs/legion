@@ -7,6 +7,7 @@ import type {
 } from "@legion/contracts";
 import {
   focusManager,
+  notifyManager,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -37,11 +38,12 @@ import {
   inboxQuery,
   issueAsksQuery,
   issueDocumentAsksQuery,
+  issueTimelineQuery,
   projectsQuery,
 } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
+import { answerAfterGap, MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../api/query-refresh";
 import { issueReferenceCountsQuery } from "../api/reference-reads";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -526,6 +528,63 @@ test.each(["an ended subscription", "a closed socket"])(
     }
   }
 );
+
+test("the first answer after a gap and after a replay that is not complete counts as one after a lost connection, and that of an ordinary read or a change of access does not", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const { queryKey } = issueTimelineQuery("CORE-1");
+  queryClient.setQueryData(queryKey, { read: 0 });
+  let read = 0;
+  const observer = new QueryObserver<{ read: number }>(queryClient, {
+    queryFn: async () => ({ read: ++read }),
+    queryKey: [...queryKey] as QueryKey,
+  });
+  const answers: boolean[] = [];
+  let drawn = 0;
+  const stop = observer.subscribe(
+    notifyManager.batchCalls(({ data }: { readonly data: { read: number } | undefined }) => {
+      if (data === undefined || data.read === drawn) return;
+      drawn = data.read;
+      answers.push(answerAfterGap(queryClient, queryKey) !== undefined);
+    })
+  );
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  const next = async () => {
+    const from = answers.length;
+    await advance(2 * MIN_REFETCH_INTERVAL_MS + 300);
+    return answers.slice(from);
+  };
+  try {
+    openFeed("5", true);
+    act(() => sockets.latest().restart());
+    expect(await next(), "the gap").toEqual([true]);
+    act(() => refreshQueries(queryClient, [{ queryKey }]));
+    expect(await next(), "an ordinary read").toEqual([false]);
+
+    await advance(RESTART_RECONNECT_MS);
+    const { socket, sub } = openFeed("5", false);
+    expect(await next(), "a replay that is not complete, then the whole cache").toEqual([
+      true,
+      false,
+    ]);
+    receive(
+      socket,
+      eventFrame(sub, {
+        ...quietEvent(6),
+        payload: {},
+        type: "project.access_changed",
+      } as DispatchEvent)
+    );
+    const changed = await next();
+    expect(changed, "a change of access").toContain(false);
+    expect(changed, "a change of access").not.toContain(true);
+  } finally {
+    hook.unmount();
+    stop();
+    queryClient.clear();
+    realClock();
+  }
+});
 
 test.each([
   { enabled: true, name: "while Done is open", reads: 1 },

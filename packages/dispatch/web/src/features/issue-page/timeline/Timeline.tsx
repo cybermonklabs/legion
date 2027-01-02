@@ -6,7 +6,7 @@ import type {
   TimelineTask,
 } from "@legion/contracts/dispatch-api-v2";
 import { DisclosureButton } from "@legion/design/ui";
-import { hashKey, useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -21,6 +21,7 @@ import {
 import { flushSync } from "react-dom";
 import { useRowAnswer } from "../../../api/page-error";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
+import { answerAfterGap } from "../../../api/query-refresh";
 import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
@@ -154,6 +155,7 @@ function rowPlaces(row: HTMLElement): readonly HTMLElement[] {
 }
 
 export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
+  const queryClient = useQueryClient();
   const timelineQuery = issueTimelineQuery(issueKey);
   const read = useRowAnswer(timelineQuery.queryKey, useQuery(timelineQuery));
   const milestonesQuery = issueMilestonesQuery(issueKey);
@@ -184,7 +186,9 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   }, []);
   const focus = useReadAgainFocus({
     attribute: "data-timeline-task",
-    goneRow: "holder",
+    gapAnswers: [timelineQuery, milestonesQuery].map(({ queryKey }) =>
+      answerAfterGap(queryClient, queryKey)
+    ),
     holder: section,
     land: (element) => {
       const held = heldRun.current;

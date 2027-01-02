@@ -16,7 +16,6 @@ import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
-import { readOut } from "../../hooks/read-button";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,

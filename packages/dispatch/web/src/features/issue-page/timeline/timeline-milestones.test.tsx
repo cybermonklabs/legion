@@ -3,15 +3,17 @@ import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-ap
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { refusal } from "../../../__tests__/kept-page";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
+import { lostConnectionReads } from "../../../api/event-refresh";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { refreshQueries } from "../../../api/query-refresh";
+import { useFocusAfterPress } from "../../../components/press-focus";
 import { statusText } from "../../../lib/issue-status";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -64,6 +66,16 @@ function milestone(extra: Partial<MilestoneRead> = {}): MilestoneRead {
   } as MilestoneRead;
 }
 
+function Page({ children }: { children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useFocusAfterPress(main);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
+}
+
 function renderWith(
   read: IssueTimeline,
   milestones: readonly MilestoneRead[] | undefined,
@@ -82,7 +94,9 @@ function renderWith(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <IssueScope />
-          <Timeline issueKey={TIMELINE_KEY} />
+          <Page>
+            <Timeline issueKey={TIMELINE_KEY} />
+          </Page>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -578,6 +592,40 @@ test("Clear of a milestone's due day, pressed with a key, gives the focus to the
     send.mockRestore();
   }
 });
+
+test.each([
+  ["an ordinary read", "nowhere", [{ queryKey: issueMilestonesQuery(TIMELINE_KEY).queryKey }]],
+  ["the read after a lost connection", "on the milestone's row", lostConnectionReads],
+] as const)(
+  "Clear of a due day that another person removed, gone at %s, leaves the focus %s",
+  async (_read, where, reads) => {
+    const user = userEvent.setup();
+    const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([
+      { ...DUE_MILESTONE, due_date: null },
+    ]);
+    const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead(TASKS));
+    let client: QueryClient | undefined;
+    const view = renderWith(timelineRead(TASKS), [DUE_MILESTONE], (made) => {
+      client = made;
+    });
+    try {
+      const group = await openMilestone(view, user);
+      await user.click(document.body);
+      const clear = view.getByRole("button", { name: "Clear the due day of First part" });
+      act(() => clear.focus());
+      await afterFrameAndTasks();
+      act(() => refreshQueries(client as QueryClient, reads));
+      await waitFor(() => expect(clear).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(group).toBeInTheDocument();
+      expect(document.activeElement).toBe(where === "nowhere" ? document.body : group);
+    } finally {
+      view.unmount();
+      milestones.mockRestore();
+      timeline.mockRestore();
+    }
+  }
+);
 
 test.each([
   ["milestones", "getIssueMilestones", issueMilestonesQuery(TIMELINE_KEY).queryKey],
