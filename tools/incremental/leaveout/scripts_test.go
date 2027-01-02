@@ -1,0 +1,144 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// checkout is a repository with the two scripts, two Go modules and stand-ins for all programs that the scripts start. Each stand-in writes what it
+// was asked into the file asked.
+type checkout struct {
+	t    *testing.T
+	root string
+}
+
+func newCheckout(t *testing.T) checkout {
+	t.Helper()
+	c := checkout{t, t.TempDir()}
+	for name, at := range map[string]string{"../on-main.sh": "tools/incremental/on-main.sh", "before-bazel.sh": "tools/incremental/leaveout/before-bazel.sh"} {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.write(at, string(text))
+	}
+	for _, name := range []string{"a/go.mod", "a/one/BUILD.bazel", "a/one/one_test.go", "a/two/BUILD.bazel", "b/go.mod", "b/BUILD.bazel", "b/b_test.go", "state/store/empty"} {
+		c.write(name, "")
+	}
+	c.write("bin/bazel", `#!/bin/bash
+verb=$1; shift
+echo "bazel $verb $*" >> "$ASKED"
+case $verb in
+  query) printf '%s\n' //a/one:held //a/one:changed //a/two:broken //b:held ;;
+  info) echo /base ;;
+  test)
+    for arg; do case $arg in --target_pattern_file=*) sed 's/^/tests /' "${arg#*=}" >> "$ASKED" ;; --build_event_json_file=*) echo events > "${arg#*=}" ;; esac; done
+    exit "${TEST_ENDS:-0}" ;;
+esac
+`)
+	c.write("bin/targets", `#!/bin/bash
+echo "targets $MODULE" >> "$ASKED"
+[[ $MODULE != "${BREAKS:-}" ]] || exit 1
+while (($#)); do case $1 in -out) out=$2 ;; -tests) tests=$2 ;; esac; shift; done
+if [[ -n ${tests:-} ]]; then echo '{}' > "$out"; else printf -- '-race\texample.com/%s\n' "$MODULE" > "$out"; fi
+`)
+	c.write("bin/gotests", "#!/bin/bash\necho 'example.com/x TestA: TestA'\n")
+	c.write("bin/incremental-engine", "#!/bin/bash\necho \"engine $1 in ${PWD##*/}\" >> \"$ASKED\"\n[[ $1 != run ]] || exit \"${ENGINE_ENDS:-0}\"\n")
+	c.write("bin/leaveout", `#!/bin/bash
+while (($#)); do case $1 in -list) list=$2 ;; -report) report=$2 ;; esac; shift; done
+sed -i "\#^//$MODULE.*:held\$#d" "$list"; echo "some hold" > "$report"
+`)
+	c.write("bin/passed", "#!/bin/bash\necho \"passed $(grep -o -- -targets <<< \"$*\" | wc -l)\" >> \"$ASKED\"\n")
+	return c
+}
+
+func (c checkout) write(name, text string) {
+	c.t.Helper()
+	at := filepath.Join(c.root, name)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(at), 0o755), os.WriteFile(at, []byte(text), 0o755)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// onMain runs on-main.sh and gives what it printed, what its programs were asked, and how it ended.
+func (c checkout) onMain(environment []string, args ...string) (out, asked string, err error) {
+	c.t.Helper()
+	at := filepath.Join(c.t.TempDir(), "asked")
+	cmd := exec.Command("bash", append([]string{filepath.Join(c.root, "tools/incremental/on-main.sh")}, args...)...)
+	cmd.Dir = c.root
+	cmd.Env = append(os.Environ(), append([]string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci"}, environment...)...)
+	var said strings.Builder
+	cmd.Stdout, cmd.Stderr = &said, c.t.Output()
+	err = cmd.Run()
+	text, _ := os.ReadFile(at)
+	return said.String(), string(text), err
+}
+
+func TestTheOtherRunLeavesOutWhatThisOneTakes(t *testing.T) {
+	c := newCheckout(t)
+	for _, text := range []string{"", "# a/one\n\n"} {
+		c.write("tools/incremental/on-main.txt", text)
+		if out, _, err := c.onMain(nil, "patterns"); out != "" || err != nil {
+			t.Errorf("with %q in the list the patterns are %q (%v), want none", text, out, err)
+		}
+	}
+	c.write("tools/incremental/on-main.txt", "a/one\na/gone\nb since today\n")
+	if out, _, err := c.onMain(nil, "patterns"); out != "-//a/one:all\n-//b:all\n" || err != nil {
+		t.Errorf("the patterns are %q (%v)", out, err)
+	}
+}
+
+func TestBazelTestsOnMainWhatDoesNotHold(t *testing.T) {
+	c := newCheckout(t)
+	c.write("tools/incremental/on-main.txt", "a/one\na/two\nb\n")
+	tests := func(asked string) string {
+		var out []string
+		for line := range strings.Lines(asked) {
+			if label, ok := strings.CutPrefix(strings.TrimSpace(line), "tests "); ok {
+				out = append(out, label)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	for _, one := range []struct {
+		name        string
+		environment []string
+		tests, note string
+		ends        int
+	}{
+		{"all goes well", nil, "//a/one:changed //a/two:broken", "passed 2", 0},
+		{"a test fails in Bazel", []string{"TEST_ENDS=3"}, "//a/one:changed //a/two:broken", "passed 2", 3},
+		{"a test fails in the engine", []string{"ENGINE_ENDS=1"}, "//a/one:changed //a/two:broken", "passed 2", 0},
+		{"the last module cannot be read", []string{"BREAKS=b"}, "//a/one:changed //a/two:broken //b:held", "passed 1", 0},
+		{"the first module cannot be read", []string{"BREAKS=a"}, "//a/one:held //a/one:changed //a/two:broken", "passed 1", 0},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			_, asked, err := c.onMain(one.environment, "run", "state", "report")
+			ends := 0
+			if failed := (*exec.ExitError)(nil); errors.As(err, &failed) {
+				ends = failed.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := tests(asked); got != one.tests || ends != one.ends || !strings.Contains(asked, one.note+"\n") {
+				t.Errorf("bazel tests %q and the end is %d, want %q and %d, with %q in what was asked:\n%s", got, ends, one.tests, one.ends, one.note, asked)
+			}
+		})
+	}
+	report, err := os.ReadFile(filepath.Join(c.root, "report"))
+	if err != nil || !strings.HasPrefix(string(report), "4 targets in 3 packages: ") {
+		t.Errorf("the report is %q (%v)", report, err)
+	}
+}
+
+func TestWithNoPackageNothingRunsOnMain(t *testing.T) {
+	c := newCheckout(t)
+	_, asked, err := c.onMain(nil, "run", "state", "report")
+	if asked != "" || err != nil {
+		t.Errorf("without a list the programs were asked %q (%v), want nothing", asked, err)
+	}
+}

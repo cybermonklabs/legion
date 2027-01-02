@@ -3,6 +3,8 @@ load(":lake.bzl", "lake_package")
 
 all_files(exclude = [".lake/**"])
 
+exports_files(["on-main.sh"])
+
 lake_package(
     name = "incremental",
     srcs = glob(

@@ -44,10 +44,30 @@ func TestEventsWithoutTheirEndChangeNothing(t *testing.T) {
 		{"half a line", summary("//a:test", "PASSED") + `{"id":`, old},
 		{"all", summary("//a:test", "PASSED") + end, "new"},
 	} {
-		err := run(at("events", c.events), targets, built)
+		err := run(at("events", c.events), []string{targets}, built)
 		got, readErr := os.ReadFile(built)
 		if readErr != nil || !strings.Contains(string(got), c.want) || (err == nil) != (c.want == "new") {
 			t.Errorf("%s: the error is %v and the file %s, want %s", c.name, err, got, c.want)
 		}
+	}
+}
+
+func TestTheTargetsOfEachModuleAreNoted(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name, text string) string {
+		name = filepath.Join(dir, name)
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	events := at("events", summary("//a:test", "PASSED")+summary("//b:test", "PASSED")+end)
+	built := at("built", `{"//a:test":"old","//b:test":"old"}`)
+	if err := run(events, []string{at("a", `{"//a:test":{"built":"new a"}}`), at("b", `{"//b:test":{"built":"new b"}}`)}, built); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(built)
+	if err != nil || !strings.Contains(string(got), "new a") || !strings.Contains(string(got), "new b") {
+		t.Errorf("the file is %s (%v), want the new way of both", got, err)
 	}
 }

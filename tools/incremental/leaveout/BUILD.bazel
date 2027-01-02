@@ -15,6 +15,13 @@ go_binary(
 
 go_test(
     name = "leaveout_test",
-    srcs = ["leaveout_test.go"],
+    srcs = [
+        "leaveout_test.go",
+        "scripts_test.go",
+    ],
+    data = [
+        "before-bazel.sh",
+        "//tools/incremental:on-main.sh",
+    ],
     embed = [":leaveout_lib"],
 )

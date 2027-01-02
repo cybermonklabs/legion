@@ -1,6 +1,6 @@
 // Command passed notes how Bazel built and started each target that it saw pass.
 //
-//	passed -events <file> -targets <file> -built <file>
+//	passed -events <file> -targets <file> [-targets <file>] -built <file>
 //
 // The record of a test says what the test used, and not that the way passes in which Bazel builds and starts its target: the run that made the record
 // was none of Bazel's. Only Bazel's own run shows that. So the file -built, which the command leaveout reads, changes for a target only where Bazel
@@ -86,7 +86,7 @@ func note(was map[string]string, ended map[string]string, targets map[string]tar
 	return now, passed
 }
 
-func run(eventsFile, targetsFile, builtFile string) error {
+func run(eventsFile string, targetsFiles []string, builtFile string) error {
 	events, err := os.Open(eventsFile)
 	if err != nil {
 		return err
@@ -96,9 +96,11 @@ func run(eventsFile, targetsFile, builtFile string) error {
 	if err != nil {
 		return err
 	}
-	var targets map[string]target
-	if err := readJSON(targetsFile, &targets); err != nil {
-		return err
+	targets := map[string]target{}
+	for _, name := range targetsFiles {
+		if err := readJSON(name, &targets); err != nil {
+			return err
+		}
 	}
 	was := map[string]string{}
 	if err := readJSON(builtFile, &was); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -137,14 +139,18 @@ func readJSON(name string, into any) error {
 
 func main() {
 	events := flag.String("events", "", "Bazel's events of the run, as JSON")
-	targets := flag.String("targets", "", "what the command targets wrote at the commit of that run")
+	var targets []string
+	flag.Func("targets", "what the command targets wrote at the commit of that run; once for each Go module", func(name string) error {
+		targets = append(targets, name)
+		return nil
+	})
 	built := flag.String("built", "", "the file to change: for each target how Bazel built and started it when it last passed")
 	flag.Parse()
-	if *events == "" || *targets == "" || *built == "" || flag.NArg() > 0 {
+	if *events == "" || len(targets) == 0 || *built == "" || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*events, *targets, *built); err != nil {
+	if err := run(*events, targets, *built); err != nil {
 		fmt.Fprintln(os.Stderr, "passed:", err)
 		os.Exit(1)
 	}
