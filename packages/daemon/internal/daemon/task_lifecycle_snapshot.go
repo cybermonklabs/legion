@@ -339,6 +339,12 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 		fact.Type, fact.Status, fact.CancelledCloseSeq = "issue.closed", record.DoneStatus, event.Seq
 		return true, q.applyTaskCloseFactFrom(ctx, "dispatch", event.ID, fact)
 	case "backlog":
+		var agents []claim.Token
+		for _, machine := range q.work.outbox.claimsOfIssue(snapshot.Issue) {
+			agents = append(agents, machine.View().Claim.Token)
+		}
+		q.work.readTotals(ctx, agents, factTotalsObserver{issue: snapshot.Issue, started: func(record.LaunchKey) {},
+			observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} }})
 		change.Parked, fact.StatusChanged, fact.ExplicitStop = true, !event.ExplicitStop, event.ExplicitStop
 		change.ParentParked = event.WriterRole == "managing_parent" && !event.ExplicitStop
 		fact.ManagingParentPark = change.ParentParked
