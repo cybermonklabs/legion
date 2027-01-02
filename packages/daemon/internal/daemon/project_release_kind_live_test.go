@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,6 +193,20 @@ func (w *releaseWorld) step(name string, body func()) {
 func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWorld {
 	t.Helper()
 	fixtureenv.Live(t)
+	if want := os.Getenv("LEGION_E2E_TESTED_SHA"); want != "" {
+		var revision string
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, setting := range info.Settings {
+				if setting.Key == "vcs.revision" {
+					revision = setting.Value
+				}
+			}
+		}
+		if revision != want {
+			t.Fatalf("the running project release daemon records commit %q, want %s", revision, want)
+		}
+		fmt.Printf("project release daemon commit %s\n", revision)
+	}
 	needed := []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT",
 		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv}
 	for _, name := range needed {

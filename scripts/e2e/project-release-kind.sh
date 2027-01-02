@@ -114,6 +114,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e HOME="$work" -e TMPDIR="$work/tmp" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
   -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
+  -e LEGION_E2E_TESTED_SHA="${LEGION_E2E_TESTED_SHA:-}" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" -e LEGION_E2E_RIG_MODEL=standin \
@@ -147,7 +148,7 @@ if [ -n "$control" ]; then
 fi
 set +e
 LEGION_E2E_NATS_BIN="$nats_bin" LEGION_E2E_RIG_GRANTS="$evidence/grants.json" LEGION_E2E_ENVOY_LISTENER=checkout-build \
-  LEGION_E2E_RELEASE_CONTROL="$control" go test -C packages/daemon "${overlay[@]}" -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
+  LEGION_E2E_RELEASE_CONTROL="$control" go test -C packages/daemon "${overlay[@]}" -buildvcs=true -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
   -run "$selection" ./internal/daemon 2>&1 | tee "$evidence/proof.log"
 statuses=("${PIPESTATUS[@]}")
 status=${statuses[0]}

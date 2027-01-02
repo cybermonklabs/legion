@@ -20,6 +20,7 @@ permissions:
 cache-mode: read
 env:
   TESTED_SHA: ${{ inputs.tested_sha || github.sha }}
+  PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   worker:
@@ -51,6 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ $TESTED_SHA =~ ^[a-f0-9]{40}$ ]]
+          test "$TESTED_SHA" = "$PROOF_HEAD"
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$TESTED_SHA")
           test -n "$stamp"
@@ -127,17 +129,22 @@ jobs:
         env:
           PROJECT_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof
           ARM: ${{ matrix.arm }}
+          LEGION_E2E_TESTED_SHA: ${{ env.TESTED_SHA }}
         run: |
           set -euo pipefail
           [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$PROJECT_RELEASE_EVIDENCE_DIR"
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
-          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\narm=%s\n' \
-            "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" \
+          test "$TESTED_SHA" = "$PROOF_HEAD"
+          worker_version=$(docker run --rm --network none --entrypoint /opt/legion/bin/legion "$LEGION_E2E_IMAGE" version)
+          [[ ${worker_version%%$'\n'*} == "legion "*" commit $PROOF_HEAD" ]]
+          printf 'checkout=%s\nimage=%s\nworkerCommit=%s\nrun=%s\nattempt=%s\narm=%s\n' \
+            "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$PROOF_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" \
             | tee "$PROJECT_RELEASE_EVIDENCE_DIR/input.txt"
           args=()
           if [[ $ARM != positive ]]; then args=(--control "$ARM"); fi
           bash scripts/e2e/project-release-kind.sh "${args[@]}" 2>&1 | tee "$PROJECT_RELEASE_EVIDENCE_DIR/output.log"
+          grep -Fx "project release daemon commit $PROOF_HEAD" "$PROJECT_RELEASE_EVIDENCE_DIR/proof.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
