@@ -1,5 +1,5 @@
 Fault: With the setting on, the reader waives a manual check that holds no result at a merge of main: the gate no longer drops checks CI does not run from the merge bot's interim waiver (withoutManualChecks), so the merge goes ahead before the check's assigned decider records a fresh result there.
-Expect: the gate at the next merge of main [0-9a-f]{40} = .*want the acceptance carried, proof failing=true and waived=false
+Expect: workflow_task_approval_commit_test.go:648: the gate at the next merge of main [0-9a-f]{40} = .*want the acceptance carried, proof failing=true and waived=false
 diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
 --- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
 +++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
