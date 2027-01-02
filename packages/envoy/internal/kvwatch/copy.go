@@ -12,6 +12,7 @@ type Copy[V any] struct {
 	decodedCreated map[string]int64
 	marks          marks
 	readEpoch      uint64
+	unread         *unreadKeys
 }
 
 type Rows[V any] struct {
@@ -62,6 +63,7 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 func (c *Copy[V]) BeginRead(read Read) {
 	c.marks.begin()
 	c.readEpoch = read.Epoch
+	c.unread = read.unread
 	if read.Recreated {
 		clear(c.revisions)
 		clear(c.decodedCreated)
@@ -78,6 +80,9 @@ func (c *Copy[V]) Delivered(entry Entry) error {
 }
 
 func (c *Copy[V]) CompleteRead() {
+	for _, key := range c.unread.list() {
+		c.marks.mark(key)
+	}
 	removed := c.rows.Swept
 	if removed == nil {
 		removed = c.rows.Removed
@@ -86,6 +91,7 @@ func (c *Copy[V]) CompleteRead() {
 	sweep(&c.marks, c.revisions, nil)
 	sweep(&c.marks, c.decodedCreated, nil)
 	c.marks.end()
+	c.unread = nil
 }
 
 func (c *Copy[V]) Put(w *Watcher, epoch uint64, key string, value V, revision uint64) Outcome {

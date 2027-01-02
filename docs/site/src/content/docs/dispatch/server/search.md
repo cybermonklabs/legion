@@ -750,7 +750,7 @@ They are zero where no such read ran, and name no kind and no project, because a
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
-A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
+A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`.
 `SearchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.

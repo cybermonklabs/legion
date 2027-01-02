@@ -1,3 +1,4 @@
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
   hashKey,
@@ -6,9 +7,7 @@ import {
   type QueryClient,
   type QueryStatus,
 } from "@tanstack/react-query";
-
 import { isAgentListRefilling } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
 import {
   type AgentRegistry,
   type AgentRow,

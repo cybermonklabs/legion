@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -175,7 +176,7 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 		{"a repository that is no source", http.MethodDelete, specSourcePath(version, "CORE", "acme/web"), "SOURCE_NOT_FOUND", nil, http.StatusNotFound},
 	} {
 		response := apitest.DispatchRequest(t, handler, refused.method, refused.path, refused.body, "alice")
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 		if response.Code != refused.status || refusal.Code != refused.code {
 			t.Errorf("%s answers %d %s, want %d %s", refused.name, response.Code, response.Body.String(), refused.status, refused.code)
 		}
@@ -282,6 +283,36 @@ func aSpecSourceIsReadFromABranchTheAppReads(t *testing.T, version string) {
 	}
 	if got, want := specSourceEvents(t, database), []string{"CORE acme/app@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the spec source events are %q, want %q", got, want)
+	}
+}
+
+// The log line of a spec source's refused access check names the file of the save that asked, though
+// an architecture source's save shares the check: where the App has no installation, and where the
+// repository has no such branch.
+//
+// Control: with checkSourceAccess or sourceAccessError off apirefusal.Forwards, the line names
+// architecture_source.go.
+func TestASpecSourcesRefusedAccessCheckLogsItsOwnFile(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/app"))
+	options.Logger = logger
+	handler, _, _ := testserver.NewTestServer(t, options)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	for _, refused := range []struct{ repo, branch string }{{"acme/missing", "main"}, {"acme/app", "gone"}} {
+		before := len(logged.String())
+		if response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("v2", "CORE", refused.repo), map[string]any{"branch": refused.branch}, "alice"); response.Code != http.StatusConflict {
+			t.Fatalf("a save of %s on %q answers %d %s, want 409", refused.repo, refused.branch, response.Code, response.Body.String())
+		}
+		var lines []string
+		for _, line := range strings.Split(logged.String()[before:], "\n") {
+			if strings.Contains(line, " code=SOURCE_ACCESS ") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "/spec_source.go:") {
+			t.Errorf("the refused save of %s on %q logs %q, want one line whose site is in spec_source.go", refused.repo, refused.branch, lines)
+		}
 	}
 }
 

@@ -175,14 +175,11 @@ func (b *Bus) send() {
 		b.queue = b.queue[1:]
 		b.bytes -= message.size()
 		b.mu.Unlock()
-		b.sendOne(message)
+		b.faults.aroundSend(b.sendOne)(message)
 	}
 }
 
 func (b *Bus) sendOne(message outgoing) {
-	if b.faults.dropsSent(message.kind) {
-		return
-	}
 	body := message.body
 	if message.alone != nil && int64(len(body)) > b.transport.MaxPayload() {
 		body = message.alone

@@ -76,14 +76,14 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 			{ID: gapA, Kind: "lost", Session: "ses_a", MailboxID: "m-1", LastLost: 39, Since: 1798525300000, OpenStart: true, Reason: newReason},
 			{ID: gapB, Kind: "went_to", Session: "ses_a", MailboxID: "m-1", Since: 1798525300001, To: "ses_b"},
 		},
-		Refused:      []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
-		Late:         []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
-		GivenAgain:   &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
-		LastGivenAt:  1798525300007,
-		NotedLost:    []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
-		MustAsk:      []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
-		Withheld:     []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
-		PassedUnseen: &mailrules.UnseenCopy{Seq: 38, Told: true}, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 35, By: "ses_b"},
+		Refused:          []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
+		Late:             []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
+		GivenAgain:       &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
+		LastEndedGivenAt: 1798525300007,
+		NotedLost:        []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
+		MustAsk:          []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
+		Withheld:         []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
+		PassedUnseen:     &mailrules.UnseenCopy{Seq: 38, Told: true}, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 35, By: "ses_b"},
 		MoveLost: 7,
 	}, numbers)
 
@@ -118,7 +118,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
 	}), recordText(t, stored))
 
-	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastGivenAt: 1798525300007}
+	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastEndedGivenAt: 1798525300007}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
 		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,

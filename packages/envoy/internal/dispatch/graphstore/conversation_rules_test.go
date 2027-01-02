@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -83,7 +84,7 @@ func (r *conversationRules) tuple(id, kind, toKind, toID string, asserted bool, 
 }
 
 func (r *conversationRules) checkTuple(id, kind, toKind, toID string, asserted bool) Tuple {
-	tuple := r.tuple(id, kind, toKind, toID, asserted, model.BrowserActor("alice"))
+	tuple := r.tuple(id, kind, toKind, toID, asserted, modeltest.BrowserActor("alice"))
 	tuple.FromKind = KindCheck
 	return tuple
 }
@@ -124,7 +125,7 @@ func agentOfPerson(person, session string) model.Actor {
 func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	person, a, b := model.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
+	person, a, b := modeltest.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
 	refused := func(name string, err error) {
 		t.Helper()
 		var permission *ConversationPermissionError
@@ -166,7 +167,7 @@ func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
 func TestTheGuardJudgesTheStateTheStoreKeeps(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
+	id := r.requirement(r.comment(), StateSettled, modeltest.BrowserActor("alice"))
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef", Credential: &model.Credential{Scopes: []string{}}}
 	node, _, err := ReadAnyNode(r.ctx, r.database.Pool, KindRequirement, id)
 	if err != nil {
@@ -297,7 +298,7 @@ func TestAPersonWithoutApproveDeletesTheProposalTheyWroteAtTheBrowser(t *testing
 func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	source := r.comment()
 	refused := func(name string, err error) {
 		t.Helper()
@@ -339,7 +340,7 @@ func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 func TestARestoreStandsOnlyUnderASourceThatIsThereNow(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	person := model.BrowserActor("alice")
+	person := modeltest.BrowserActor("alice")
 	source := r.comment()
 	id := r.requirement(source, StateSettled, person)
 	if err := r.moved(id, StateGone, person); err != nil {
@@ -363,7 +364,7 @@ func TestARestoreStandsOnlyUnderASourceThatIsThereNow(t *testing.T) {
 func TestTheUncausedWritePathRefusesRequirementsAndChecks(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	nodes, tuples := []Node{r.node(id, StateProposed, alice)}, []Tuple{r.tuple(id, TupleOfIssue, KindIssue, r.issue(1), true, alice)}
 	for _, write := range []struct {
@@ -392,7 +393,7 @@ func TestTheUncausedWritePathRefusesRequirementsAndChecks(t *testing.T) {
 func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	const (
 		person = `{"kind":"user","id":"alice"}`
 		agent  = `{"kind":"user","id":"alice","proven":true,"act":{"session":"ses_a1b2c3d4e5f6","session_proven":true,"scopes":["person"]}}`
@@ -462,7 +463,7 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	for _, write := range []struct {
 		name   string
@@ -488,7 +489,7 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 func TestEveryWriteLeavesEachCheckServingARequirement(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	first, second := r.requirement(r.comment(), StateSettled, alice), r.requirement(r.comment(), StateSettled, alice)
 	check := func(id string, tuples ...Tuple) error {
 		node := r.node(id, StateSettled, alice)
@@ -563,7 +564,7 @@ func TestEveryWriteLeavesEachCheckServingARequirement(t *testing.T) {
 func TestARequirementIsInItsIssuesProject(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	node := r.node(id, StateSettled, alice)
 	node.Project = ""
@@ -597,7 +598,7 @@ func TestAWriterStatesNoStateOfARequirementByATuple(t *testing.T) {
 func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice, bob, agent := model.BrowserActor("alice"), model.BrowserActor("bob"), agentOfPerson("alice", "ses_a1b2c3d4e5f6")
+	alice, bob, agent := modeltest.BrowserActor("alice"), modeltest.BrowserActor("bob"), agentOfPerson("alice", "ses_a1b2c3d4e5f6")
 	id := r.requirement(r.comment(), StateSettled, alice)
 	restate := func(node, tuple model.Actor) error {
 		return r.moved(id, StateSettled, node, r.tuple(id, AttributeState, KindValue, StateSettled, true, tuple))
@@ -641,7 +642,7 @@ func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 func TestAReadAsksForTheWriterOnlyOfATupleThatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
+	id := r.requirement(r.comment(), StateSettled, modeltest.BrowserActor("alice"))
 	storetest.LeaveWritersToEvents(t, r.database, AttributeState, TupleOfIssue)
 	storetest.HideRowsWithoutWriters(t, r.database)
 	carol := store.WithViewer(r.ctx, store.Viewer{Person: "carol", Sees: []string{conversationRulesProject}})
