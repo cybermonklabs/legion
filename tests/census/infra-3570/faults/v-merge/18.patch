@@ -1,5 +1,5 @@
 Fault: a merger may return the work when GitHub's readiness is held for a missing repository review, as if the review were a failed task
-Expect: refuse returning the work for the missing review: status=200
+Expect: refuse returning the work for the missing review: status=200|the merger's return of the work for the missing review = <nil>, want HTTP 409
 diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
 index ed5f7e23092..b1f4606e825 100644
 --- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go

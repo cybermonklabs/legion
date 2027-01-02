@@ -173,6 +173,7 @@ _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt
 # The second half of the merge scenario: each test runs a daemon, a Dispatch server and the agents of one
 # plan, so each has a part of its own, as the attestation tests above.
 _MERGE_SCENARIO_TWO = {
+    "daemon_merge_missing_review_test": "TestTheMergeScenarioHoldsAMissingRepositoryReviewForAnAddedReviewer",
     "daemon_merge_sibling_test": "TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect",
 }
 
