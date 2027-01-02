@@ -670,16 +670,28 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	for _, name := range append(slices.Clone(allocated), parents...) {
 		add(name)
 	}
+	checked := 0
 	for name, table := range needed {
 		entry, found := RowSecurityClasses[name]
 		if !found || !entry.Keyed() || entry.Unkeyed {
 			continue
 		}
 		wanted := wantedProtectionColumns(t, name)
+		legacy := slices.Clone(table.columns)
+		_, stripped, _ := protectionStoredNow(t, database, name)
+		legacy = slices.DeleteFunc(legacy, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool {
 			return slices.Contains(wanted, column.name) && removableProtectionColumn(name, column.name, column.notNull)
 		})
+		if !slices.EqualFunc(table.columns, legacy, func(a, b seedColumn) bool { return a.name == b.name }) {
+			t.Fatalf("seed columns for %s differ from the independent protection query", name)
+		}
+		checked++
 	}
+	if checked == 0 {
+		t.Fatal("no seeded tables checked against the independent protection query")
+	}
+	t.Logf("seed catalog equivalence: %d tables match the independent protection query", checked)
 	for _, name := range []string{"asks", "comments", "ask_followers"} {
 		if table := needed[name]; table != nil {
 			table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return column.name == "node_kind" || column.name == "node_address" })

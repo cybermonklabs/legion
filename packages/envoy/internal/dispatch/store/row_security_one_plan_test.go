@@ -649,3 +649,113 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
 	judgeOnePlan(t, state, database, fixed, tables)
 }
+
+func TestOnePlanFixtureMatchesLiveCatalog(t *testing.T) {
+	database, _ := openOnePlanStore(t, 1)
+	tables := stampedTables()
+	catalog := readOnePlanTableColumns(t, database, tables)
+	if len(tables) == 0 || len(catalog) != len(tables) {
+		t.Fatalf("batched catalog holds %d of %d stamped tables", len(catalog), len(tables))
+	}
+	equal := func(actual, want onePlanTableColumns) bool {
+		return maps.Equal(actual.kinds, want.kinds) && slices.Equal(actual.insertable, want.insertable)
+	}
+	controlled := false
+	ctx := t.Context()
+	for _, table := range tables {
+		rows, err := database.Pool.Query(ctx, `select attname::text, format_type(atttypid, null) from pg_attribute
+			where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped`, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := onePlanTableColumns{kinds: map[string]string{}}
+		var name, kind string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &kind}, func() error {
+			want.kinds[name] = kind
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = database.Pool.Query(ctx, `select attname::text from pg_attribute
+			where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = '' order by attnum`, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.insertable, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if actual := catalog[table]; !equal(actual, want) {
+			t.Fatalf("%s: batched catalog %+v differs from independent reads %+v", table, actual, want)
+		}
+		if !controlled && len(want.insertable) > 0 {
+			short := want
+			short.insertable = short.insertable[1:]
+			if equal(catalog[table], short) {
+				t.Fatalf("%s: catalog check admitted a missing insert column", table)
+			}
+			controlled = true
+		}
+	}
+	if !controlled {
+		t.Fatal("no insert column observed for the catalog control")
+	}
+	t.Logf("plan catalog equivalence: %d live tables match old column reads and the missing column is rejected", len(tables))
+	requireBulkSeedCopyEquivalence(t, database)
+}
+
+func requireBulkSeedCopyEquivalence(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `create type public.bulk_seed_detail as (held text, changed text);
+		create table public.bulk_seed_shape (
+			id bigint generated always as identity primary key,
+			position integer not null unique,
+			detail public.bulk_seed_detail,
+			names text[],
+			metadata json,
+			derived bigint generated always as (id * 2) stored
+		);
+		insert into public.bulk_seed_shape (id, position, detail, names, metadata) overriding system value values
+			(0, 0, row('old field', 'old value')::public.bulk_seed_detail, '[2:3]={a,b}', '{"b":0,"a":1,"a":2}');
+		create temporary table bulk_seed_effects (id bigint, position integer, primary key (id, position));
+		create function pg_temp.bulk_seed_audit() returns trigger language plpgsql as $body$
+		begin
+			insert into pg_temp.bulk_seed_effects values (new.id, new.position);
+			return new;
+		end
+		$body$;
+		create trigger bulk_seed_audit after insert on public.bulk_seed_shape
+		for each row execute function pg_temp.bulk_seed_audit()`); err != nil {
+		t.Fatal(err)
+	}
+	fixture := keyFillClone{relation: "bulk_seed_shape", row: map[string]string{
+		"id":       `nextval('public.bulk_seed_shape_id_seq')`,
+		"position": `n`,
+		"detail":   `jsonb_build_object('changed', 'new value')`,
+		"metadata": `case when n % 2 = 0 then original.value -> 'metadata' else 'null'::jsonb end`,
+	}}
+	if err := cloneKeyFillRows(ctx, tx, fixture, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	var positions []int32
+	var complete, effects, lastValue int
+	if err := tx.QueryRow(ctx, `select array_agg(id order by id), array_agg(position order by position),
+		count(*) filter (where (detail).held is null and (detail).changed = 'new value' and names::text = '{a,b}' and derived = id * 2
+			and case when position = 2 then metadata::text = '{"a": 2, "b": 0}' else metadata is null end),
+		(select count(*) from pg_temp.bulk_seed_effects join public.bulk_seed_shape using (id, position)),
+		(select last_value from public.bulk_seed_shape_id_seq)
+		from public.bulk_seed_shape where id <> 0`).Scan(&ids, &positions, &complete, &effects, &lastValue); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int64{1, 2, 3}) || !slices.Equal(positions, []int32{1, 2, 3}) || complete != 3 || effects != 3 || lastValue != 3 {
+		t.Fatalf("bulk seed copies: IDs %v, positions %v, full rows %d, trigger rows %d, sequence last value %d, want [1 2 3], [1 2 3], 3, 3, 3", ids, positions, complete, effects, lastValue)
+	}
+	t.Log("bulk seed equivalence: exact range, nested replacement, canonical array, nullable JSON, generated column, trigger rows and sequence")
+}
