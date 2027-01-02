@@ -244,15 +244,13 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the publish of %s: %v", githubLane, err)
 	}
-	testwait.Eventually(t, "the hub to refuse the daemon's publish of "+githubLane+", or the stream to store it", func() bool {
-		return strings.Contains(tokenPermissionRefusals(logs, hub), githubLane) || len(onSubject(storedRates(t, streams), githubLane)) > 0
+	testwait.Until(t, "the daemon's log and the hub's to name the refusal of "+githubLane+", or the stream to store it (the reading is each refusal the two logs name)", func() (string, bool) {
+		named := len(linesNaming(logs.String(), "NATS refused the daemon a permission", githubLane)) > 0 &&
+			len(linesNaming(hub.ServerLog(), "Publish Violation", githubLane)) > 0
+		return tokenPermissionRefusals(logs, hub), named || len(onSubject(storedRates(t, streams), githubLane)) > 0
 	})
 	if stored := onSubject(storedRates(t, streams), githubLane); len(stored) != 0 {
 		t.Fatalf("the notification stream stored %d message(s) the daemon published on %s, want none: its grant publishes the github_rate lane alone", len(stored), githubLane)
-	}
-	if len(linesNaming(logs.String(), "NATS refused the daemon a permission", githubLane)) == 0 ||
-		len(linesNaming(hub.ServerLog(), "Publish Violation", githubLane)) == 0 {
-		t.Fatalf("the refusal of %s is not named by both the daemon's log and the hub's:\n%s", githubLane, tokenPermissionRefusals(logs, hub))
 	}
 }
 
