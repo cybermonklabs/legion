@@ -944,59 +944,92 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 	}
 }
 
-// A session's own unsubscribe moves its known record's last_seen to now by the registration that the
-// session bucket's leader holds, not by this pod's copy: a pod whose watch has not seen the session's
-// latest heartbeat would take the session for one that stopped, and leave last_seen where it was.
-func TestASessionsOwnUnsubscribeStampsItsRecordByTheLeadersRegistrationWhileThePodsCopyLags(t *testing.T) {
+// A session's own unsubscribe judges its known record's last_seen by the registration that the
+// session bucket's leader holds, not by this pod's copy, in both directions of the copy's lag: a copy
+// that has not seen the session's latest heartbeat would take the session for one that stopped and
+// leave last_seen where it was, and a copy that has not seen the session's stop would take it for one
+// that runs and move last_seen to now.
+func TestASessionsOwnUnsubscribeJudgesItsRecordByTheLeadersRegistrationWhileThePodsCopyLags(t *testing.T) {
 	t.Parallel()
-	const target = "ses_snapshot_unsubscribe_behind"
-	const kept, dropped = "notifications.team.behind-kept", "notifications.team.behind-dropped"
-	rig, _ := newSnapshotRig(t, false)
-	// The known-session store reads the wall clock and the session registry the rig's session clock:
-	// the registration is written a live window and a minute ago by the latter, so this pod's copy of
-	// it is no live registration by the store's clock, while the heartbeat that the leader gets below
-	// is one.
-	rig.harness.sessionClock.Set(time.Now().Add(-session.LiveWindow - time.Minute))
-	startSessionStandIn(t, rig.url, target, answerDone)
-	registered := rig.namedToken(target, "PUB")
-	subscribe := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":"registration under PUB","capabilities":["steer"],"topics":[%q,%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, target, kept, dropped)
-	requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", subscribe), http.StatusOK, "the registration of "+target)
-	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
-	if err != nil {
-		t.Fatalf("open the session bucket: %v", err)
-	}
-	stored, err := kv.Get(target)
-	if err != nil {
-		t.Fatalf("read the registration of %s: %v", target, err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(stored.Value(), &fields); err != nil {
-		t.Fatal(err)
-	}
-	rig.deps.sessions.StopWatch()
-	heartbeat := time.Now().UnixMilli()
-	if fields["updated_at"], err = json.Marshal(heartbeat); err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.Put(target, body); err != nil {
-		t.Fatalf("write the heartbeat of %s at the leader: %v", target, err)
-	}
-	if copied, err := rig.deps.sessions.Get(target); err == nil && heartbeat-copied.UpdatedAt <= session.LiveWindow.Milliseconds() {
-		t.Fatalf("UNKNOWN: this pod's copy holds a registration of %d, inside the live window of the heartbeat %d, so the leader's registration is not under test", copied.UpdatedAt, heartbeat)
-	}
-	before, found := rig.deps.known.Get(target)
-	if !found || before.LastSeen >= heartbeat {
-		t.Fatalf("UNKNOWN: the known record of %s names last_seen %d (found %t) before the unsubscribe, want one older than the heartbeat %d", target, before.LastSeen, found, heartbeat)
-	}
-	unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
-	requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
-	after, _ := rig.deps.known.Get(target)
-	if after.LastSeen < heartbeat {
-		t.Errorf("the session's own unsubscribe left its record's last_seen at %d, want it moved to the heartbeat's %d or later: this pod judged its lagging copy", after.LastSeen, heartbeat)
+	for _, stopped := range []bool{false, true} {
+		name := "the_leader_holds_a_newer_heartbeat"
+		if stopped {
+			name = "the_leader_holds_no_registration"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const target = "ses_snapshot_unsubscribe_behind"
+			const kept, dropped = "notifications.team.behind-kept", "notifications.team.behind-dropped"
+			rig, _ := newSnapshotRig(t, false)
+			if !stopped {
+				// The known-session store reads the wall clock and the session registry the rig's session
+				// clock: the registration is written a live window and a minute ago by the latter, so this
+				// pod's copy of it is no live registration by the store's clock, while the heartbeat that
+				// the leader gets below is one.
+				rig.harness.sessionClock.Set(time.Now().Add(-session.LiveWindow - time.Minute))
+			}
+			startSessionStandIn(t, rig.url, target, answerDone)
+			registered := rig.namedToken(target, "PUB")
+			subscribe := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":"registration under PUB","capabilities":["steer"],"topics":[%q,%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, target, kept, dropped)
+			requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", subscribe), http.StatusOK, "the registration of "+target)
+			kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+			if err != nil {
+				t.Fatalf("open the session bucket: %v", err)
+			}
+			rig.deps.sessions.StopWatch()
+			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
+			if stopped {
+				if err := kv.Delete(target); err != nil {
+					t.Fatalf("delete the registration of %s at the leader: %v", target, err)
+				}
+				copied, err := rig.deps.sessions.Get(target)
+				if err != nil || time.Now().UnixMilli()-copied.UpdatedAt > session.LiveWindow.Milliseconds() {
+					t.Fatalf("UNKNOWN: this pod's copy holds %+v (%v), no live registration, so the leader's absence is not under test", copied, err)
+				}
+				before, found := rig.deps.known.Get(target)
+				if !found {
+					t.Fatalf("UNKNOWN: the registration of %s left no known record", target)
+				}
+				testwait.Eventually(t, "the wall clock to pass the record's last_seen", func() bool { return time.Now().UnixMilli() > before.LastSeen })
+				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+				after, _ := rig.deps.known.Get(target)
+				if after.LastSeen != before.LastSeen || slices.Contains(after.Topics, dropped) {
+					t.Errorf("the session's own unsubscribe left its record with last_seen %d and topics %v, want last_seen %d without %s: this pod judged its copy of a registration the leader holds none of", after.LastSeen, after.Topics, before.LastSeen, dropped)
+				}
+				return
+			}
+			stored, err := kv.Get(target)
+			if err != nil {
+				t.Fatalf("read the registration of %s: %v", target, err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(stored.Value(), &fields); err != nil {
+				t.Fatal(err)
+			}
+			heartbeat := time.Now().UnixMilli()
+			if fields["updated_at"], err = json.Marshal(heartbeat); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kv.Put(target, body); err != nil {
+				t.Fatalf("write the heartbeat of %s at the leader: %v", target, err)
+			}
+			if copied, err := rig.deps.sessions.Get(target); err == nil && heartbeat-copied.UpdatedAt <= session.LiveWindow.Milliseconds() {
+				t.Fatalf("UNKNOWN: this pod's copy holds a registration of %d, inside the live window of the heartbeat %d, so the leader's registration is not under test", copied.UpdatedAt, heartbeat)
+			}
+			before, found := rig.deps.known.Get(target)
+			if !found || before.LastSeen >= heartbeat {
+				t.Fatalf("UNKNOWN: the known record of %s names last_seen %d (found %t) before the unsubscribe, want one older than the heartbeat %d", target, before.LastSeen, found, heartbeat)
+			}
+			requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+			after, _ := rig.deps.known.Get(target)
+			if after.LastSeen < heartbeat {
+				t.Errorf("the session's own unsubscribe left its record's last_seen at %d, want it moved to the heartbeat's %d or later: this pod judged its lagging copy", after.LastSeen, heartbeat)
+			}
+		})
 	}
 }
 

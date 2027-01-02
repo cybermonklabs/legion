@@ -3,24 +3,29 @@ body: |-
   The listener answers a lapsed session's `last_seen` from `last_seen` in its known-session record
   (`envoy_known_sessions`), for the session TTL and retention after that time (4 h by default), as
   before. Every listener pod watches the same records, so pods answer alike once each pod's copy of
-  the store has caught up, a pod started after the session lapsed too. The record's projects decide
-  which callers may see the time, a project's daemon that asks who holds a role included. A lookup of
-  a role takes the holder's registration time only where that registration is of the holder's
-  process, and once it lapsed the session's known record; for a role that the role service serves,
-  that time comes before the service's own, which stands only where the listener knows none. A
-  topic change moves the record's `last_seen` to now only for a registration
-  inside the live window, judged at the session bucket's leader for the session's own unsubscribe,
-  so a session gone unresponsive does not look fresh once it lapses.
+  the store has caught up, a pod started after the session lapsed too, except that a pod whose cache
+  still holds an unexpired registration that the leader deleted answers that registration's time
+  until it expires. A record that the store's leader lists and the pod's copy could not read gives
+  no time. The record's projects decide which callers may see the time, a project's daemon that asks
+  who holds a role and a session that asks of its own hold included. For a role that the role
+  service serves, the holder's registration gives the time only where it names the holder's process,
+  and once the leader holds no registration the known record gives the session's last-seen time;
+  that time comes before the service's own, which stands only where the listener has neither. A
+  topic change moves the record's `last_seen` to now only for a registration inside the live window
+  (5 minutes by default), judged by the registration that the session bucket's leader holds for the
+  session's own unsubscribe and for an edge listener's removal of GitHub topics, so a session gone
+  unresponsive or stopped does not look fresh once it lapses.
   The listener no longer opens, writes or reads the store `envoy_last_seen`. The grants of the
   listener, the webhook listener, the Dispatch listener and the listener host (`natsgrant.LastSeen`)
   and the NATS layout no longer name it, which takes back the `dispatch-listener` right to it that
   INFRA-8535 added. The store itself stays until an operator deletes it.
   Deploy the auth service before the listener, as for the other grant changes of this release. A
-  listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: once the auth
-  service of this release runs, NATS refuses each try, and that listener logs an error, keeps
-  last-seen times in its own memory and goes on serving until it moves. A listener of this release
-  opens nothing of the store, so an auth service of an earlier release costs it nothing. Delete the
-  store `envoy_last_seen` once no listener runs an earlier release.
+  listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: where its grant
+  refuses the open, that listener logs an error, keeps last-seen times in its own memory and goes
+  on serving until it moves. The auth service of this release issues such grants; a grant rendered
+  into a hub's config changes only when that config is deployed. A listener of this release
+  opens nothing of the store, so an auth service of an earlier release costs it nothing. Once no
+  listener runs an earlier release, delete the store `envoy_last_seen` if it is present.
 time: 2027-01-01T23:04:55Z
 custom:
     Issue: INFRA-6344

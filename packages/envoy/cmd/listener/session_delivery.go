@@ -1844,11 +1844,11 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 }
 
 func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, session.SessionEntry{}, removal, err, mutation))
+	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, leaderAnswer{}, removal, err, mutation))
 	return err
 }
 
-func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, own session.SessionEntry, removal store.InterestRemoval, err error, mutation *interestMutation) error {
+func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, removal store.InterestRemoval, err error, mutation *interestMutation) error {
 	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
 		return nil
 	}
@@ -1871,17 +1871,26 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 }
 
 func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	return reconcileTopicsOf(ctx, d, sessionID, session.SessionEntry{}, sent, rowChanged, restored...)
+	return reconcileTopicsOf(ctx, d, sessionID, leaderAnswer{}, sent, rowChanged, restored...)
+}
+
+// leaderAnswer is a session's registration as the session bucket's leader answered it. read says that
+// the leader answered: entry is then its registration, or the zero entry where it holds none. A zero
+// leaderAnswer is one that no read of the leader made.
+type leaderAnswer struct {
+	entry session.SessionEntry
+	read  bool
 }
 
 // reconcileTopicsOf writes sessionID's known-session record after a change of its topics. It judges
-// own, the registration that the session bucket's leader answered to the session's own call
-// (sessionMutationHidden), where there is one, and otherwise this pod's copy: a copy that lags the
-// heartbeat the leader holds would take a session that runs for one that stopped, and leave the
-// record's last_seen where it was.
-func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own session.SessionEntry, sent bus.Sent, rowChanged bool, restored ...string) error {
-	entry := own
-	if entry.UpdatedAt == 0 {
+// own, the registration that the session bucket's leader answered to the call (sessionMutationHidden,
+// keepGithubTopicsAllowedSince), where the leader was read, and otherwise this pod's copy: a copy that
+// lags the heartbeat the leader holds would take a session that runs for one that stopped, and leave
+// the record's last_seen where it was, and a copy that missed a stop the leader holds would take a
+// session that stopped for one that runs, and move last_seen to now.
+func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored ...string) error {
+	entry := own.entry
+	if !own.read {
 		entry, _ = d.sessions.Get(sessionID)
 	}
 	if len(restored) > 0 {

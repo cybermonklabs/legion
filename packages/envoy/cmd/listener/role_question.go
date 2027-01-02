@@ -122,10 +122,11 @@ func whoHolds(ctx context.Context, d *listenerDeps, question native.RolePassRead
 			return native.RoleLeaseRead{}, err
 		}
 	}
-	if caller.Kind == native.RoleCallerDaemon {
-		// A project's daemon is told who holds a role of its project, but the holder's time only where the
-		// private-project rule shows it to a caller of that project: by the scope of the registration or
-		// known-session record that the time is of.
+	if caller.Kind == native.RoleCallerSession || caller.Kind == native.RoleCallerDaemon {
+		// A session or a project's daemon is told the holder's time only where the private-project rule shows
+		// it to a caller of the projects its token names: by the scope of the registration or known-session
+		// record that the time is of. A session that asks of its own hold is still told the holder and epoch,
+		// so that it can release the role, and a project's daemon who holds a role of its project.
 		held.LastSeen = d.privateProjects.holdNaming(caller.Scope.Projects).shownLastSeen(held)
 	}
 	if held.State == roles.Unclaimed {

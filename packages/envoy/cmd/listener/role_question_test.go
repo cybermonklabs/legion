@@ -175,10 +175,11 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 }
 
 // A role question answers the holder's last_seen from its known-session record alone, judged by that
-// record's projects for every caller, a project's daemon too. While the record that a stop under PRIV
-// left is current, a caller without PRIV is told no time of it, whether or not it may know the holder;
-// once a public record replaced it, every caller is answered the public record's time and none the
-// private stop's.
+// record's projects for every caller, a project's daemon and the holder itself too. While the record
+// that a stop under PRIV left is current, a caller without PRIV is told no time of it, whether or not
+// it may know the holder; the holder asking with a token that no longer names PRIV is still told its
+// hold and epoch. Once a public record replaced it, every caller is answered the public record's time
+// and none the private stop's.
 func TestARoleQuestionAnswersTheTimeOfTheHoldersKnownRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -193,6 +194,7 @@ func TestARoleQuestionAnswersTheTimeOfTheHoldersKnownRecord(t *testing.T) {
 		{"session_names_PRIV_and_not_the_private_PRIW", passSession(passSender, "INFRA", "PRIV"), "PRIW", true, true},
 		{"Dispatch", passDispatch(), "", true, true},
 		{"daemon_of_the_roles_project", passDaemon("INFRA"), "", true, false},
+		{"the_holder_itself_without_PRIV", passSession(passHolder, "INFRA"), "", true, false},
 	} {
 		for _, replaced := range []bool{false, true} {
 			record := "stops_record_current"

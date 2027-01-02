@@ -276,26 +276,23 @@ func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionE
 // it. For the session's own call it answers the rule of its authority and the session's registration
 // as the session bucket's leader holds it, which the write of the session's record after the change
 // judges in place of this pod's copy (reconcileTopicsOf): the registration that rule was checked
-// against, or where the rule checks none (a key-held session), one read for that write alone, whose
-// failure leaves the write to this pod's copy.
-func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, session.SessionEntry, error) {
+// against, or where the rule checks none (a key-held session), one read for that write alone. A read
+// that fails leaves the write to this pod's copy; a leader that holds no registration leaves it none.
+func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, leaderAnswer, error) {
 	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
 		authority, err := ownSessionAuthority(ctx, r, known, sessionID)
 		if err != nil {
-			return false, authority.rule, session.SessionEntry{}, err
+			return false, authority.rule, leaderAnswer{}, err
 		}
 		if authority.rule == nil {
-			stored, found, err := sessions.StoredByWriter(ctx, sessionID)
-			if err != nil || !found {
-				stored = session.SessionEntry{}
-			}
-			return false, nil, stored, nil
+			stored, _, err := sessions.ReadEntry(ctx, sessionID)
+			return false, nil, leaderAnswer{entry: stored, read: err == nil}, nil
 		}
 		stored, err := authority.rule.checkStored(ctx, sessions, sessionID)
-		return false, authority.rule, stored, err
+		return false, authority.rule, leaderAnswer{entry: stored, read: err == nil}, err
 	}
 	hidden, err := private.holdOf(r).hidesNamed(sessions, known, sessionID)
-	return hidden, nil, session.SessionEntry{}, err
+	return hidden, nil, leaderAnswer{}, err
 }
 
 func roleClaimHidden(ctx context.Context, r *http.Request, d *listenerDeps, sessionID string) (bool, sessionAuthority, error) {

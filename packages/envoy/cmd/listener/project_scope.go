@@ -911,7 +911,9 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 
 // removeGithubTopics brings the known-session record and the consumer's filter in line with the row
 // even where it stored every topic again or failed after the removal: a registration can have set the
-// filter from the row between the two writes, and the next pass finds nothing to remove.
+// filter from the row between the two writes, and the next pass finds nothing to remove. The record's
+// write judges the registration that the leader answered after the removal, so that a pod whose copy
+// missed the session's stop does not take it for one that runs.
 func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string, leaving []string, logger *logging.Logger) ([]string, error) {
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
@@ -921,26 +923,29 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 		return nil, completeInterestRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation, logger)
 	}
 	defer removal.End()
-	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	recordFollowedTopics(removeCtx, d, sessionID, mutation.sent, removalStands(removal, restored), logger, restored...)
+	left, restored, leader, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
+	warnTopicsUnrecorded(logger, sessionID, reconcileTopicsOf(removeCtx, d, sessionID, leader, mutation.sent, removalStands(removal, restored), restored...))
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
 
-func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, err error) {
+func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, leader leaderAnswer, err error) {
 	entry, found, err := d.sessions.ReadEntry(ctx, sessionID)
+	if err == nil {
+		leader = leaderAnswer{entry: entry, read: true}
+	}
 	if err == nil && !found {
-		return removal.Taken, nil, nil
+		return removal.Taken, nil, leader, nil
 	}
 	if err == nil {
 		left, _ = d.githubTopicsLeaving(sessionID, entry, removal.Taken)
 	}
 	allowed := topicsBeside(removal.Taken, left)
 	if len(allowed) == 0 {
-		return left, nil, err
+		return left, nil, leader, err
 	}
 	restored, restoreErr := removal.Restore(ctx, allowed, sent)
-	return left, restored, errors.Join(err, restoreErr)
+	return left, restored, leader, errors.Join(err, restoreErr)
 }
 
 func (e *edgeRepositories) notePruneList(err error) bool {

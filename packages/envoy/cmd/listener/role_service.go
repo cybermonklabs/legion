@@ -309,22 +309,28 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 		held.State = roles.Live
 	}
 	registration, err := (roleHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}).Holder(ctx, held.Holder)
+	// The holder's registration, or once the leader holds none its known-session record, is the one
+	// source of the holder's time and of the scope that judges who may see it
+	// (privateHold.shownLastSeen). A registration names its process, and one that names another than
+	// the holder's, or none where the holder names one, gives no time of the holder. The known record
+	// is the session's and names no process: its time is the session's last-seen time, not the named
+	// process's, as on the listener's own route (roles.ResolveHolder). The service's own time stands
+	// only where the listener has no such time.
+	var seen session.SessionEntry
 	switch {
 	case err == nil:
 		held.Entry = registration
+		if registration.ClientInstanceID == held.HolderClientInstanceID {
+			seen = registration
+		}
 	case errors.Is(err, nats.ErrKeyNotFound):
-		registration = d.sessions.LastSeenEntry(ctx, d.known, held.Holder)
+		seen = d.sessions.RecordedLastSeenEntry(d.known, held.Holder)
 	default:
 		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
 	}
-	// The holder's registration, or once it lapsed its known-session record, is the one source of the
-	// holder's time and of the scope that judges who may see it (privateHold.shownLastSeen). A
-	// registration names its process, and one of another process than the holder's gives no time of
-	// the holder; the known record is the session's and names none, as on the listener's own route
-	// (roles.ResolveHolder). The service's own time stands only where the listener knows no such one.
 	switch {
-	case registration.UpdatedAt > 0 && (registration.ClientInstanceID == "" || registration.ClientInstanceID == held.HolderClientInstanceID):
-		held.LastSeenEntry, held.LastSeen = registration, registration.UpdatedAt
+	case seen.UpdatedAt > 0:
+		held.LastSeenEntry, held.LastSeen = seen, seen.UpdatedAt
 	case read.Holder.LastSeen != nil:
 		held.LastSeen = *read.Holder.LastSeen
 	}

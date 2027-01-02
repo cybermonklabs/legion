@@ -4231,7 +4231,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed
 }
 
-func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, own session.SessionEntry, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
+func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
 	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
 		return store.InterestRemoval{}, nil, err

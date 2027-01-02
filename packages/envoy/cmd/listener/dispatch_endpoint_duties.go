@@ -106,7 +106,7 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 		return "", nil, errBadEndpointRequest("a role's topic is no follow: its removal hands the role back")
 	}
 	unopened := d.known.Unreadable()
-	removal, unrecorded, err := removeInterests(ctx, d, request.SessionID, session.SessionEntry{}, request.Topics, store.RoleReleaseAuthority{})
+	removal, unrecorded, err := removeInterests(ctx, d, request.SessionID, leaderAnswer{}, request.Topics, store.RoleReleaseAuthority{})
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil

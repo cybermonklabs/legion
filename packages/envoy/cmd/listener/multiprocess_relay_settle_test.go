@@ -376,8 +376,8 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 		return acquiredLine != ""
 	})
 	acquired := mpLineTime(t, acquiredLine)
-	if acquired.Before(released) {
-		t.Fatalf("UNKNOWN: %s logged a lease acquisition at %s, before %s's release at %s, so it is not the acquisition of the released lease", b.instance, acquired, a.instance, released)
+	if acquiredAt, releasedAt := mpLineRevision(t, acquiredLine), mpLineRevision(t, releasedLine); acquiredAt <= releasedAt {
+		t.Fatalf("UNKNOWN: %s logged a lease acquisition at revision %d, not after %s's release at revision %d, so it is not the acquisition of the released lease", b.instance, acquiredAt, a.instance, releasedAt)
 	}
 	t.Logf("%s acquired the lease %s after the release and began pulling %s after its acquisition", b.instance, acquired.Sub(released), started.Sub(acquired))
 	if waited := started.Sub(acquired); waited < relayFormerSettle-100*time.Millisecond {
@@ -400,6 +400,17 @@ func mpLineTime(t *testing.T, line string) time.Time {
 		t.Fatalf("read the time of the log line %q: %v", line, err)
 	}
 	return record.Time
+}
+
+func mpLineRevision(t *testing.T, line string) uint64 {
+	t.Helper()
+	var record struct {
+		Revision uint64 `json:"revision"`
+	}
+	if err := json.Unmarshal([]byte(line), &record); err != nil || record.Revision == 0 {
+		t.Fatalf("read the lease revision of the log line %q: %v", line, err)
+	}
+	return record.Revision
 }
 
 // A session that moves to the machine's other pod while the stopping relay is still inside its
