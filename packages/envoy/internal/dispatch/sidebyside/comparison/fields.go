@@ -45,9 +45,10 @@ var computedTimes = map[string]string{
 }
 
 var computedColumns = map[string]string{
-	"github_repository_visibility.validated_at": agedByHook,
-	"github_reader_proofs.validated_at":         agedByHook,
-	"github_pending_links.created_at":           agedByHook,
+	"github_repository_generations.visibility_checked_at": agedByHook,
+	"github_repository_visibility.validated_at":           agedByHook,
+	"github_reader_proofs.validated_at":                   agedByHook,
+	"github_pending_links.created_at":                     agedByHook,
 }
 
 const (
