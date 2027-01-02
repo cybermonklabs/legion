@@ -48,8 +48,14 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their Markdown writer's settings from one object (`markdownWriterSettings`, `src/markdown-writer.ts`), so a document is written alike wherever it is written, and neither names a handler of its own.
   A paragraph, a heading or a table cell is written in two spellings: the plain one, which leaves text that ends in a space before a mark as it is, and the one with every escape.
-  The plain one goes out where the engines read both alike, because stored texts hold it and the server's own spelling is nearer to it, and the escaped one everywhere else.
-  The two are read in their place alone (`src/engine-reader.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
+  The plain one goes out where the engines read both alike, or where it alone reads back as what the block holds, because stored texts hold it and the server's own spelling is nearer to it.
+  The escaped one goes out everywhere else, also where neither reads back whole and where the reading fails, since it loses less.
+  The two are read in their place alone (`src/trial-reading.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
+  The root handler notes those footnotes first, so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
+
+- The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
+  The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
+  A character that the writer codes is coded whole, never one of its two units (`src/coded-neighbours.ts`).
 
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/table-writer.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
@@ -111,6 +117,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
   The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- A copy's plain text holds the spaces at the two ends of the selection as spaces, and none at the other line ends, because the writer stores a space there as `&#x20;` and a person would read that code (`src/record-mark-copies.ts`).
 
 ## Decisions
 

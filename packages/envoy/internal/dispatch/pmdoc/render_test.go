@@ -13,7 +13,7 @@ import (
 
 var orderedMarker = regexp.MustCompile(`(?m)^\d+\.\s*`)
 var spanTag = regexp.MustCompile(`</?span(?:\s[^>]*)?>`)
-var linkDestination = regexp.MustCompile(`\]\\?\([^)]*\)`)
+var linkWithDestination = regexp.MustCompile(`(\\?\[(?:[^\[\]\\]|\\.)*\])\([^)]*\)`)
 var setextEquals = regexp.MustCompile(`(?m)^([ >]*)=+[ \t]*$`)
 var emptyAttribute = regexp.MustCompile(`(\s[A-Za-z][\w-]*)=""`)
 
@@ -253,7 +253,12 @@ func plain(markdown string) string {
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
 	markdown = spanTag.ReplaceAllString(markdown, "")
-	markdown = linkDestination.ReplaceAllString(markdown, "]")
+	markdown = linkWithDestination.ReplaceAllStringFunc(markdown, func(link string) string {
+		if strings.HasPrefix(link, `\`) {
+			return link
+		}
+		return linkWithDestination.ReplaceAllString(link, "$1")
+	})
 	markdown = strings.NewReplacer("\\", "", "*", "", "_", "", "~", "", "`", "", "#", "", ">", "", "<", "", "-", "", "|", "", "[", "", "]", "", "(", "", ")", "").Replace(markdown)
 	return strings.Join(strings.Fields(markdown), " ")
 }
