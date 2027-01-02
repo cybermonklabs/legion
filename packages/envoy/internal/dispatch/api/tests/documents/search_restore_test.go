@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -349,15 +351,16 @@ func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T
 				t.Fatal(err)
 			}
 			restored := restoreDumpOf(t, source)
-			if err := restored.Migrate(t.Context()); err != nil {
-				t.Fatalf("migrate the restored copy: %v", err)
-			}
+			err := restored.Migrate(t.Context())
 			if activated {
+				if err != nil {
+					t.Fatalf("migrate the restored copy: %v", err)
+				}
 				apitest.ProcessAllPending(t, restored, &apitest.FakeEmbedder{})
 				requireWaitingTextsStored(t, restored, waiting, renamed)
 			} else {
-				if _, err := restored.RetireSearchUpkeep(t.Context()); !errors.Is(err, store.ErrOlderUpkeepOwed) {
-					t.Errorf("the removal on a restored database whose older upkeep owes a window: %v, want %v", err, store.ErrOlderUpkeepOwed)
+				if refused := "document_block " + waitingWindow; !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), refused) {
+					t.Fatalf("migrate a restored copy whose older upkeep owes a window: %v, want SQLSTATE 55000 and %q", err, refused)
 				}
 				requireOlderTextsWaiting(t, restored, waiting, renamed)
 			}

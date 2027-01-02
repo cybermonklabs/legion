@@ -158,7 +158,7 @@ A replay fails where an archive is missing, holds another number of traces or be
 A stand-in for the stream gives each answer that the model gives, and a clock of its own tells each process whether it slept past its hold.
 The outbox may read two answers that are in from two destinations in either order, and the order decides whether the session's copies go as a batch, so after each answer that says that a copy is stored the test waits until the pass has read it.
 After each step the test compares what the outbox handed off, what the rows say and which events the outbox counts as sent before.
-The traces take turns between the two storage modes of the delivery state, `compatibility` and `state-only`, and between recipients recorded at the commit and recipients looked up.
+The traces take turns between recipients recorded at the commit and recipients looked up.
 The test names the behaviours that its traces must hold, and fails if one is absent.
 Its Bazel target replays four traces at a time, each on a database of its own.
 

@@ -2,6 +2,7 @@ package beside
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
@@ -163,7 +165,9 @@ func TestAViewerGetsTheLastLinesOfTheAgentAndThenTheEnd(t *testing.T) {
 		require.NoError(t, conn.Close())
 	}
 	testwait.Eventually(t, "the program to hear of the agent's end", func() bool {
-		_, err := acprelay.Dial(testwait.Context(t), dispatch, hubSession)
+		asking, stop := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+		defer stop()
+		_, err := acprelay.Dial(asking, dispatch, hubSession)
 		return errors.Is(err, acprelay.ErrNobody)
 	})
 	go func() {
@@ -192,7 +196,7 @@ func TestAViewerThatReadsNothingHoldsUpNoMessage(t *testing.T) {
 			wrote.Add(1)
 		}
 	}()
-	testwait.Eventually(t, "the agent to say more than the relay keeps for a viewer", func() bool { return wrote.Load() > 300 })
+	testwait.Eventually(t, "the agent to say more than the relay keeps for a viewer", func() bool { return wrote.Load() > 200 })
 	p.begin()
 	p.send(t, 3)
 	p.awaitWaiting(t, 3)

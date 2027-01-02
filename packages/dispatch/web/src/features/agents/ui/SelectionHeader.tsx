@@ -1,7 +1,6 @@
+import type { Agent } from "@legion/contracts";
 import { Button, Checkbox, CONTROL_CLEARANCE } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
-
-import type { Agent } from "../../../api/types";
 import { ARM_ON_PRESS, useFocusPlace } from "../../../components/focus-place";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { matchingSelection, selectionSummary } from "../selection";
