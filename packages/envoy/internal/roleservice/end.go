@@ -20,11 +20,11 @@ const publishedKey = "publish."
 type ender struct {
 	*Engine
 	role     rolelease.Role
-	side     Side
+	side     rolelease.Side
 	identity string
 }
 
-func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender {
+func (e *Engine) ender(role rolelease.Role, side rolelease.Side) rolemailbox.Ender {
 	return &ender{Engine: e, role: role, side: side}
 }
 
@@ -45,7 +45,8 @@ func (e *ender) mailbox(ctx context.Context) (string, error) {
 // write decides and the others finish its end, and a call that holds a copy that is gone decides nothing
 // for the message that is stored under its id now.
 func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) (rolemailbox.End, error) {
-	if _, err := copyRecord(c); err != nil {
+	record, err := copyRecord(c)
+	if err != nil {
 		return rolemailbox.End{}, err
 	}
 	identity, err := e.mailbox(ctx)
@@ -74,7 +75,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
 		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, rolelease.Outcome{
 			Answer: rolelease.SendAnswer{EventID: item.EventID}, Mailbox: identity, Ended: reasonOf(how), Sequence: how.Sequence, EndedAt: how.At,
-			Words: wordsOf(e.role, c.Body),
+			Words: wordsOf(e.role, c.Body), Sent: sentOf(record, c.Body),
 		}), revision)
 		if err != nil {
 			return rolemailbox.End{}, err
@@ -166,7 +167,7 @@ func (e *ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.En
 // older than the end covers it, so a second call for one end writes nothing and the gap moves once. For a role
 // that a listener serves it writes nothing: the listener keeps the holders of its roles itself.
 func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox.End) error {
-	if e.side == SideListener {
+	if e.side == rolelease.SideListener {
 		return nil
 	}
 	for range writeTries {
