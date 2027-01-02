@@ -304,6 +304,26 @@ test("the focus lands on the current row once the tree is drawn after its questi
   });
 });
 
+test("the first focus and its scroll into view come in the commit that draws the rows, so no frame shows the rows before the scroll", async () => {
+  await withoutTheWait(async () => {
+    const intoTree = watchScrollsIntoView();
+    const given = reads(sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post));
+    const asks = Promise.withResolvers<void>();
+    given.asksHeld = asks.promise;
+    const tab = openTab(given, treeClient());
+    await waitFor(() => expect(given.tree).toBe(1), SEEN);
+    await rest(100);
+    const frames: FrameRequestCallback[] = [];
+    stub(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) =>
+      frames.push(callback)
+    );
+    await act(async () => asks.resolve());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    expect(document.activeElement, "the first focus waited for a frame").toBe(tab.row(Q2));
+    expect(intoTree(), "the first focus scrolled no row into view").toBe(true);
+  });
+});
+
 test("an address lands on its row once the tree is drawn after its questions' read, and scrolls it into view", async () => {
   await withoutTheWait(async () => {
     const intoTree = watchScrollsIntoView();

@@ -70,7 +70,7 @@ const SCROLLING_KEYS: Record<string, true> = {
 export interface ReaderFirst {
   readonly chose: () => boolean;
   readonly scrolled: (row: HTMLElement | null) => boolean;
-  readonly focusSoon: (rowId: string, focus: (scroll: boolean) => void) => void;
+  readonly focusFirst: (rowId: string, focus: (scroll: boolean) => void) => void;
 }
 
 interface Seen {
@@ -100,12 +100,10 @@ export function useReaderFirst(
       const box = row === null ? null : boxOf(row);
       return !seen.over && box !== null && seen.scrolled.has(box);
     };
-    const focusSoon = (rowId: string, focus: (scroll: boolean) => void): void => {
-      requestAnimationFrame(() => {
-        if (!chose()) focus(!scrolled(document.getElementById(rowId)));
-      });
+    const focusFirst = (rowId: string, focus: (scroll: boolean) => void): void => {
+      if (!chose()) focus(!scrolled(document.getElementById(rowId)));
     };
-    return { chose, focusSoon, scrolled, seen };
+    return { chose, focusFirst, scrolled, seen };
   });
   useLayoutEffect(() => {
     if (drawn) return;
