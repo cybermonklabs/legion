@@ -22,6 +22,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		"MODEL_CALL_TIME", "MODEL_REFUSED", "MODEL_CONTENT_FILTER", "MODEL_FAILED", "AGENT_KILLED",
 		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED", "TOO_LARGE",
 		"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
+		"SCOPE_MISSING", "SCOPE_MISSING:person", "SCOPE_MISSING:approve", "SCOPE_MISSING:p0", "SCOPE_MISSING:settings", "SCOPE_MISSING:issue-create",
 	}
 	if got, want := slices.Sorted(slices.Values(EndCodes)), slices.Sorted(slices.Values(codes)); !slices.Equal(got, want) {
 		t.Fatalf("EndCodes = %v, want %v", got, want)
@@ -46,6 +47,8 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 			agentwire.StateStopped, "SESSION_ENDED"},
 		{"a revoked token", refused(apicode.AgentGrantEnded.FrameName(), "TOKEN_REVOKED"), agentwire.StateStopped, "TOKEN_REVOKED"},
 		{"an ended membership", refused(apicode.AgentGrantEnded.FrameName(), "MEMBERSHIP_ENDED"), agentwire.StateStopped, "MEMBERSHIP_ENDED"},
+		{"a scope the token does not hold", refused(apicode.AgentGrantEnded.FrameName(), "SCOPE_MISSING:p0"), agentwire.StateStopped, "SCOPE_MISSING:p0"},
+		{"a scope the server could not name", refused(apicode.AgentGrantEnded.FrameName(), "SCOPE_MISSING"), agentwire.StateStopped, "SCOPE_MISSING"},
 		{"a grant reason the server never named", refused(apicode.AgentGrantEnded.FrameName(), "SOMETHING_NEW"), agentwire.StateFailed, "GRANT_ENDED"},
 		{"a grant end with no reason", refused(apicode.AgentGrantEnded.FrameName(), ""), agentwire.StateFailed, "GRANT_ENDED"},
 		{"the call budget", refused(apicode.AgentCallBudget.FrameName(), ""), agentwire.StateStopped, "CALL_BUDGET"},
