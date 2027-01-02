@@ -191,8 +191,13 @@ test("an address that names a session opens its inspector, with its issue and ro
           .filter(({ pathname }) => pathname === "/api/timeline")
           .map((url) => url.searchParams.get("cursor"))
       ).toEqual([null, "issues-2"]);
-      const found = reads.filter(({ pathname }) => pathname !== "/api/timeline");
+      // The session's pull request lines are read by the session, not by its issue.
+      const found = reads.filter(
+        ({ pathname }) => pathname !== "/api/timeline" && pathname !== "/api/timeline/pull-lines"
+      );
       expect(found.every((url) => url.searchParams.get("issue") === "DEMO-5")).toBe(true);
+      const pulls = reads.filter(({ pathname }) => pathname === "/api/timeline/pull-lines");
+      expect(pulls.every((url) => url.searchParams.has("session"))).toBe(true);
       expect(found.every((url) => url.searchParams.get("generation") === receipt.generation)).toBe(
         true
       );
