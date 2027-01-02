@@ -55,7 +55,7 @@ export function useDrawnChoices({
   const long = values.length > MOST_CHOICES_DRAWN_WHOLE;
   const [row, setRow] = useState(MOUSE_ROW);
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  const kept = [active, focused].flatMap((value) => {
+  const kept = [focused].flatMap((value) => {
     const at = value === undefined ? -1 : values.indexOf(value);
     return at === -1 ? [] : [at];
   });
