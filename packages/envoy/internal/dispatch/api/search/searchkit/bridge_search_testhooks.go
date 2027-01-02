@@ -1166,6 +1166,10 @@ type SearchExactNumberSourceForTest = searchExactNumberSource
 
 var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
 
+const SearchExactNumberMeetingSQLForTest = searchExactNumberMeetingSQL
+
+var SearchNamedMeetingSQLForTest = searchNamedMeetingSQL
+
 const SearchIssuesAloneForTest = searchIssuesAlone
 
 var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL

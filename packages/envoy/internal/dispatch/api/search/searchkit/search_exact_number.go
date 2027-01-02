@@ -45,7 +45,7 @@ func searchExactNumberSourcesSQL() string {
                  (select f.text from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
 	return `with selected as materialized (
   select c.kind, c.id
-    from jsonb_to_recordset($3::jsonb) as c(kind text, id text)
+    from jsonb_to_recordset($2::jsonb) as c(kind text, id text)
 )
 select s.kind, s.id,
        case s.kind
@@ -53,18 +53,49 @@ select s.kind, s.id,
                               from public.issues i where i.key = s.id)
          when 'document' then (select array[a.name, a.slug, ` + body + `]
                                  from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + `]
+         when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$1") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
          when 'ask' then (select k.found_pieces from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.FoundPieces)) + ` k where k.id = ` + store.CanonicalUUID("s.id") + `)
          when 'message' then (select array[m.body] from public.messages m where m.id = ` + store.CanonicalUUID("s.id") + `)
        end as fields
-  from selected c join public.search_items s on s.kind = c.kind and s.id = c.id
- where s.search @@ phraseto_tsquery('english', $1)`
+  from selected s`
 }
 
-func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters SearchParameters, candidates searchExactNumberCandidates) ([]searchExactNumberSource, error) {
-	rows, err := tx.Query(ctx, searchExactNumberSourcesSQL(), strings.TrimSpace(parameters.Text),
-		access.VisibilityArgument(parameters.Viewer), candidates.items)
+const searchExactNumberMeetingSQL = `select c.kind, c.id
+  from jsonb_to_recordset($2::jsonb) as c(kind text, id text)
+  join public.search_items s on s.kind = c.kind and s.id = c.id
+ where s.search @@ phraseto_tsquery('english', $1)`
+
+func boundAndReadExactNumberMeeting(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, statementLimit time.Duration, candidates searchExactNumberCandidates) (map[[2]string]bool, error) {
+	setting, err := searchRemainingBoundSetting(ctx, parameters, deadline, statementLimit)
+	if err != nil {
+		return nil, err
+	}
+	batch := &pgx.Batch{}
+	store.QueueExec(batch, "bound the exact-number sources", setting)
+	meeting := map[[2]string]bool{}
+	if err := store.QueueReadAsOwner(ctx, tx, batch, store.OwnerPicksSearchCandidates, func(b *pgx.Batch) {
+		b.Queue(searchExactNumberMeetingSQL, strings.TrimSpace(parameters.Text), candidates.items).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var kind, id string
+				if err := rows.Scan(&kind, &id); err != nil {
+					return fmt.Errorf("scan an exact-number candidate that holds the number: %w", err)
+				}
+				meeting[[2]string{kind, id}] = true
+			}
+			return rows.Err()
+		})
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("read exact-number candidates that hold the number: %w", err)
+	}
+	return meeting, nil
+}
+
+func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters SearchParameters, candidates searchExactNumberCandidates, meeting map[[2]string]bool) ([]searchExactNumberSource, error) {
+	rows, err := tx.Query(ctx, searchExactNumberSourcesSQL(), access.VisibilityArgument(parameters.Viewer), candidates.items)
 	if err != nil {
 		return nil, fmt.Errorf("read exact-number sources: %w", err)
 	}
@@ -75,7 +106,9 @@ func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters Sea
 		if err := rows.Scan(&source.kind, &source.id, &source.fields); err != nil {
 			return nil, fmt.Errorf("scan exact-number source: %w", err)
 		}
-		sources = append(sources, source)
+		if meeting[[2]string{source.kind, source.id}] {
+			sources = append(sources, source)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read exact-number sources: %w", err)
@@ -143,10 +176,11 @@ func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	if err != nil {
 		return nil, err
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
+	meeting, err := boundAndReadExactNumberMeeting(ctx, tx, parameters, read.deadline, statementLimit, candidates)
+	if err != nil {
 		return nil, err
 	}
-	sources, err := readSearchExactNumberSources(ctx, tx, parameters, candidates)
+	sources, err := readSearchExactNumberSources(ctx, tx, parameters, candidates, meeting)
 	if err != nil {
 		return nil, err
 	}

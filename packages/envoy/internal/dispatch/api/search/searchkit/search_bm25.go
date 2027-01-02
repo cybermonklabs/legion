@@ -31,13 +31,13 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors int
-	rerank                                                                                 bool
-	lists                                                                                  SearchKeywordLists
+	words, must, status, author, since, until, seen, viewer, top, addIssue, named, count, vectors int
+	rerank                                                                                        bool
+	lists                                                                                         SearchKeywordLists
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, named: seen + 11, count: seen + 12}
 	if window == searchUntil {
 		p.until = base + 4
 	}

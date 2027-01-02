@@ -23,6 +23,7 @@ type searchBM25Read struct {
 	matched           *int64
 	broadened         bool
 	path              string
+	namedMeeting      []string
 }
 
 func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) []any {
@@ -101,12 +102,29 @@ func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParamet
 			read.broadened = true
 		}
 	}
-	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+	batch := &pgx.Batch{}
+	if len(parameters.ownKeys) > 0 {
+		text := parameters.Text
+		if read.broadened {
+			text = searchBroadenedSnippetQuery(read.engine.ranked)
+		}
+		batch.Queue(searchNamedMeetingSQL, text, parameters.ownKeys, access.VisibilityArgument(parameters.Viewer)).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&read.namedMeeting)
+		})
+	}
+	store.QueueExec(batch, "reset the read's settings", reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now())))
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
 	return read, nil
 }
+
+var searchNamedMeetingSQL = `select coalesce(array_agg(s.id order by s.id), '{}'::text[])
+  from public.search_items s
+ where s.kind = 'issue' and s.id = any($2::text[])
+   and s.search @@ websearch_to_tsquery('english', ` + searchWebsearchText + `)
+   and ` + searchPlanNeutral(access.ProjectClause("s.project_key", "$3"))
 
 func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
 	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
@@ -247,7 +265,11 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIss
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
 	addIssue := addedIssues && !read.broadened && read.engine.conditions == ""
-	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
+	named := read.namedMeeting
+	if named == nil {
+		named = []string{}
+	}
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue, named)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)
 	}

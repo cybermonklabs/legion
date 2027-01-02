@@ -38,9 +38,9 @@ func searchBM25Top(p searchBM25Params) string {
     from unnest($%[1]d::text[], $%[2]d::text[], $%[3]d::text[], $%[4]d::timestamptz[]) with ordinality as t(list, kind, id, written_at, at)
 ),
 placement as (
-  select $%[5]d::boolean as add_issue
+  select $%[5]d::boolean as add_issue, $%[6]d::text[] as named_meeting
 ),
-`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue)
+`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue, p.named)
 }
 
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds SearchKinds) string {
@@ -60,7 +60,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(`exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`)
+     and ` + searchNamedKeyMeets(`i.key = any((select named_meeting from placement))`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
