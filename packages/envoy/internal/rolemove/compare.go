@@ -102,9 +102,10 @@ func (m *mover) cut(side rolelease.Side, number uint64, stores ...Store) (plan [
 
 // mayGoOver says whether a number may go over an empty cutoff of the holders. Where none stands, the mover may be a late
 // one that nothing holds back, and its lower number would hide that from everybody who reads it. So it writes an empty
-// value of its own first, then it looks at the group's record, and then its number goes over just that value.
+// value of its own first, then it looks at the group's record, and then its number goes over just that value. The look is
+// the one that each step takes at the record before it asks here.
 func (m *mover) mayGoOver(revision uint64, store Store) bool {
-	return m.Looked && revision > 0 && m.Empty[store] == revision
+	return revision > 0 && m.Empty[store] == revision
 }
 
 func (m *mover) highestCutoff() uint64 {
@@ -123,7 +124,7 @@ func (m *mover) highestCutoff() uint64 {
 func (m *mover) cutoffStands(a Action, revision uint64) {
 	store := a.Cutoff.Store
 	if a.Cutoff.Number == 0 {
-		m.Empty, m.Looked = with(m.Empty, store, revision), false
+		m.Empty = with(m.Empty, store, revision)
 		return
 	}
 	m.Cuts = with(m.Cuts, store, OwnCutoff{Store: store, Number: a.Cutoff.Number, Revision: revision})
@@ -168,22 +169,24 @@ func (m *mover) unfit() []string {
 	}
 	for _, u := range here.Unreadable {
 		if !slices.Contains(m.Leave, u.StoredID) {
-			all = append(all, fmt.Sprintf("no server can read the copy %s for the role %s: the message %q of the sender %q", u.StoredID, u.Role.Key(), u.ID, u.From))
+			all = append(all, cannotBeRead(u))
 		}
 	}
 	return all
 }
 
-// missing says which store lists more messages than its reading has, beside those that a person leaves behind.
+func cannotBeRead(u Unreadable) string {
+	return fmt.Sprintf("no server can read the copy %s for the role %s: the message %q of the sender %q", u.StoredID, u.Role.Key(), u.ID, u.From)
+}
+
+// missing says which store lists more messages than its reading has, beside the copies that it names as unreadable.
 func (m *mover) missing() string {
-	left := map[Store]int{}
+	named := map[Store]int{}
 	for _, u := range m.side(m.Leaving).Unreadable {
-		if slices.Contains(m.Leave, u.StoredID) {
-			left[u.Store]++
-		}
+		named[u.Store]++
 	}
 	for _, p := range m.side(m.Leaving).Positions {
-		if p.Read+left[p.Store] < p.Listed {
+		if p.Read+named[p.Store] < p.Listed {
 			return fmt.Sprintf("the leader lists %d unread messages in %s, and gives %d of them", p.Listed, p.Store, p.Read)
 		}
 	}
@@ -224,13 +227,15 @@ func (m *mover) copiesOf(messages []Message) []Action {
 
 // doubt remembers a copy whose write had no answer, also if a later one gets one.
 func (m *mover) doubt(e Message) {
-	if !slices.ContainsFunc(m.Unsure, func(c Copied) bool { return c.StoredID == e.StoredID }) {
-		m.Unsure = append(m.Unsure[:len(m.Unsure):len(m.Unsure)], Copied{Message: nameOf(e), StoredID: e.StoredID, Role: e.Role})
+	if c := (Copied{Message: nameOf(e), Role: e.Role}); !slices.Contains(m.Unsure, c) {
+		m.Unsure = append(m.Unsure[:len(m.Unsure):len(m.Unsure)], c)
 	}
 }
 
 // difference is what the receiving side lacks. void are the ids of the copies whose message was read or has ended, doubt
-// says that the write of one of them can still land, and order that the copies lie in another order than the messages.
+// says that the write of one of them can still land, and order that the copies lie in another order than the messages. A
+// copy in doubt lies in the log too, and so among void, since its write goes out until the log has confirmed it. It lies
+// there twice if the first write comes after the minutes for which the log remembers an id.
 type difference struct {
 	ends, notices, copies, deletes, holders []Action
 
@@ -266,7 +271,9 @@ func (m *mover) compare() difference {
 		case e.Record.Move == m.Number && waits[name]:
 			copies = append(copies, e)
 		case e.Record.Move == m.Number:
-			d.void = append(d.void, e.StoredID)
+			if !slices.Contains(d.void, e.StoredID) {
+				d.void = append(d.void, e.StoredID)
+			}
 			if e.Store.Kind == StoreMailbox {
 				d.deletes = append(d.deletes, Action{Kind: ActionDelete, Side: m.receiving(), Delete: MailDelete{Store: e.Store, Subject: e.Subject}})
 			}
@@ -277,12 +284,8 @@ func (m *mover) compare() difference {
 		stands[name] = true
 	}
 	for _, c := range m.Unsure {
-		if waits[c.Message] {
-			continue
-		}
-		d.doubt = "a copy for the role " + c.Role.Key() + " had a write without an answer, and its message was read or has ended since"
-		if !slices.Contains(d.void, c.StoredID) {
-			d.void = append(d.void, c.StoredID)
+		if !waits[c.Message] {
+			d.doubt = "a copy for the role " + c.Role.Key() + " had a write without an answer, and its message was read or has ended since"
 		}
 	}
 	d.copies = m.copiesOf(slices.DeleteFunc(slices.Clone(unread), func(e Message) bool { return stands[nameOf(e)] }))

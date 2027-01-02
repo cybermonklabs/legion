@@ -1,8 +1,10 @@
 package rolemove
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roles"
@@ -65,8 +67,8 @@ type Action struct {
 type EndReason string
 
 const (
-	// EndDone says that the goal serves the group, and that no move of it is left unfinished. A cause then counts messages
-	// that wait on the other side.
+	// EndDone says that the goal serves the group, and that no move of it is left unfinished. A cause then names messages
+	// that wait on the other side, or a list of roles that was not kept.
 	EndDone EndReason = "done"
 	// EndSuperseded says that the group's record or a cutoff shows another mover, or another writer.
 	EndSuperseded EndReason = "superseded"
@@ -87,9 +89,8 @@ const (
 // Copied is a copy that this try has sent and whose write once had no answer. That write can still land, also after a
 // later one was confirmed.
 type Copied struct {
-	Message  string
-	StoredID string
-	Role     rolelease.Role
+	Message string
+	Role    rolelease.Role
 }
 
 // State is what a mover knows between two decisions. A start sets Group, Goal, FirstGone, Key and Leave, and leaves the
@@ -99,11 +100,12 @@ type Copied struct {
 // alone then, and the start only ends the move that is under way. Key is the secret that goes into the ids of copies.
 // Leave has the StoredID of each copy that no server can read and that a person leaves behind on a way back.
 //
+// Unkept names two different lists of the small group's roles, of which the mover goes by one.
+//
 // Number is the number of this try's first record, and Leaving the side that the group leaves. Own is the record that
 // stands by the mover's last knowledge, and Wants the one that it is writing. Plan are the writes that the last reading
 // asks for, Sent says how many of the first ones wait for their answers, and Busy how often in a row a store had another
-// write on the same cutoff. Cuts are the mover's own cutoffs, Empty the empty ones that it wrote, and Looked says that
-// the record was still its own after the last of those.
+// write on the same cutoff. Cuts are the mover's own cutoffs, and Empty the empty ones that it wrote.
 type State struct {
 	Group     string
 	Goal      rolelease.Side
@@ -119,12 +121,12 @@ type State struct {
 	Unsettled bool
 	Revisions [2]uint64
 	Small     []string
+	Unkept    string
 	Plan      []Action
 	Sent      int
 	Busy      int
 	Cuts      map[Store]OwnCutoff
 	Empty     map[Store]uint64
-	Looked    bool
 	Unsure    []Copied
 	Told      []string
 	Late      []string
@@ -186,6 +188,9 @@ const (
 // Next decides what a mover does, and says it with what the mover knows from then on.
 func Next(state State, in Input) Decision {
 	m := &mover{State: state, in: in}
+	if in.Checked != nil && len(*in.Checked) == 0 {
+		m.CheckedAt = in.Now
+	}
 	if m.Sent > 0 {
 		if d, ends := m.answered(in.Results); ends {
 			return d
@@ -251,6 +256,9 @@ func (m *mover) plans(plan []Action) Decision {
 }
 
 func (m *mover) ends(end EndReason, cause string) Decision {
+	if m.Unkept != "" {
+		cause = strings.TrimPrefix(cause+"; "+m.Unkept, "; ")
+	}
 	return Decision{State: m.State, End: end, Cause: cause, Alarm: end != EndDone || cause != ""}
 }
 
@@ -465,7 +473,6 @@ func (m *mover) repair() Decision {
 	if why := m.unfit(); len(why) > 0 {
 		return m.ends(EndBlocked, sentences(why))
 	}
-	m.Looked = true
 	for _, side := range both {
 		for _, c := range m.side(side).Cutoffs {
 			if n := len(c.Values); n > 0 && c.Values[n-1].Number == m.Number && m.isForeign(c.Store, c.Values[n-1]) {
@@ -492,7 +499,11 @@ func (m *mover) repair() Decision {
 	if plan := m.holdersToSettle(); len(plan) > 0 {
 		return m.plans(plan)
 	}
-	return m.begin(mended(notes, m.Goal))
+	d := m.begin(mended(notes))
+	if d.Cause == "" {
+		d.Cause, d.Alarm = m.Unkept, m.Unkept != ""
+	}
+	return d
 }
 
 func (m *mover) cutReceiving() Decision {
@@ -587,15 +598,12 @@ func (m *mover) checks(sides ...rolelease.Side) (Decision, bool) {
 	switch {
 	case m.receiving() != rolelease.SideService || isFresh:
 		return Decision{}, false
-	case m.in.Checked == nil:
-		d := m.again(true, sides...)
-		d.Check = true
-		return d, true
-	case len(*m.in.Checked) > 0:
+	case m.in.Checked != nil:
 		return m.holdsBack(EndBlocked, sentences(*m.in.Checked)), true
 	}
-	m.CheckedAt = m.in.Now
-	return Decision{}, false
+	d := m.again(true, sides...)
+	d.Check = true
+	return d, true
 }
 
 // partly asks once more where the leader counts more messages than the reading has.
@@ -673,25 +681,29 @@ func (m *mover) copyRest() Decision {
 func (m *mover) opened(diff difference) roles.Group {
 	record := m.Own
 	record.Side, record.From, record.Number, record.Read = roles.GroupSide(m.receiving()), "", m.Number+2, nil
-	positions := m.side(m.Leaving).Positions
-	if m.Leaving == rolelease.SideListener {
-		last := positions[0]
-		record.Read = []uint64{last.Sequence}
-		if last.Sequence > 0 {
-			record.Place = rolelease.Place{Number: last.Sequence, At: last.At}
-		}
+	last := m.lastRead()
+	for _, p := range last {
+		record.Read = append(record.Read, p.Sequence)
+	}
+	if m.Leaving == rolelease.SideService {
+		record.Place = m.firstCutoff()
+		record.Place.Void = diff.void
 		return record
 	}
-	for _, store := range mailStores(m.Leaving) {
-		for _, p := range positions {
-			if p.Store == store {
-				record.Read = append(record.Read, p.Sequence)
-			}
-		}
+	if last[0].Sequence > 0 {
+		record.Place = rolelease.Place{Number: last[0].Sequence, At: last[0].At}
 	}
-	record.Place = m.firstCutoff()
-	record.Place.Void = diff.void
 	return record
+}
+
+// lastRead is how far the leaving side was read: one position for each stream of role mail, and one for the log. What lies
+// behind the shortest list of the log was not read whole.
+func (m *mover) lastRead() []Position {
+	positions := slices.SortedFunc(slices.Values(m.side(m.Leaving).Positions), func(a, b Position) int { return int(a.Store.Number) - int(b.Store.Number) })
+	if m.Leaving == rolelease.SideService {
+		return positions
+	}
+	return []Position{slices.MinFunc(positions, func(a, b Position) int { return cmp.Compare(a.Sequence, b.Sequence) })}
 }
 
 func (m *mover) clean() Decision {

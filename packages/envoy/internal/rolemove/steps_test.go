@@ -51,7 +51,7 @@ func (r reading) decides(s rolemove.State) rolemove.Decision {
 func toService() (rolemove.State, reading) {
 	rest := roles.Group{Side: roles.GroupListener, Number: 20}
 	small := roles.Group{Side: roles.GroupListener, Number: 19, Roles: []string{"ACME.builder"}}
-	return rolemove.State{Group: bus.RoleGroupRest, Goal: rolelease.SideService}, reading{
+	return rolemove.State{Group: bus.RoleGroupRest, Goal: rolelease.SideService, Key: []byte("a key")}, reading{
 		now: start,
 		notes: rolemove.NotesRead{
 			Small: [2]rolemove.NoteRead{note(small, 2), note(small, 7)},

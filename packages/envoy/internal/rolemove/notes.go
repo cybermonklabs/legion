@@ -39,6 +39,11 @@ func (m *mover) start() Decision {
 		return m.ends(end, why)
 	}
 	m.Revisions = [2]uint64{notes[0].Revision, notes[1].Revision}
+	if small := m.in.Notes.Small; !m.FirstGone && contradict(small) && !slices.Equal(small[0].Answer.Group.Roles, small[1].Answer.Group.Roles) {
+		kept, _ := listOf(small)
+		m.Unkept = fmt.Sprintf("the two stores name different roles for the small group: %q and %q. The list of the move counts, %q, and the other one is not kept: change-group has to run again after the move",
+			small[0].Answer.Group.Roles, small[1].Answer.Group.Roles, kept)
+	}
 	asks := RequestOf(m.Group, *m.in.Notes)
 	wasRead := m.side(both[0]) != nil && m.side(both[1]) != nil && slices.Equal(asks.Small, m.Small)
 	m.Small = asks.Small
@@ -46,6 +51,8 @@ func (m *mover) start() Decision {
 		if !wasRead {
 			return m.again(true, both...)
 		}
+		// Both sides are cut off, so the side that the goal is not counts as the one that serves: what is unread on either
+		// side is unread on the goal then.
 		m.Step, m.Leaving = StepRepair, other(m.Goal)
 		m.forget()
 		m.Number = m.nextNumber(max(notes[0].Answer.Group.Number, m.Number, m.highestCutoff()))
@@ -78,26 +85,40 @@ func (m *mover) start() Decision {
 		return m.again(true, both...)
 	case g.Side != roles.GroupSide(m.Goal) && !m.FirstGone:
 		return m.begin(g)
-	case started:
+	}
+	m.Leaving = other(rolelease.Side(g.Side))
+	if d, waits := m.partly(both...); waits {
+		return d
+	}
+	if started {
 		return m.abandon(EndDone, m.leftBehind())
 	}
 	return m.ends(EndDone, m.leftBehind())
 }
 
-// leftBehind says what senders stored on the side that does not serve, and that waits there unread. That happens after
+// leftBehind says what senders stored on the side that the group has left, and that waits there unread. That happens after
 // two records that contradicted each other, or if the store went that alone said who serves, and no move has opened a
-// side since.
+// side since. A message that came late and that no server can read stays there too.
 func (m *mover) leftBehind() string {
-	side, count := other(rolelease.Side(m.Own.Side)), 0
+	side, count := m.Leaving, 0
 	for _, e := range m.side(side).Messages {
 		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !(side == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)) {
 			count++
 		}
 	}
-	if count == 0 {
-		return ""
+	var all []string
+	if count > 0 {
+		all = append(all, fmt.Sprintf("%d messages wait unread on the side %s, which does not serve: a move there brings the group to them", count, side))
 	}
-	return fmt.Sprintf("%d messages wait unread on the side %s, which does not serve: a move there brings the group to them", count, side)
+	for _, u := range m.side(side).Unreadable {
+		if !u.Ended {
+			all = append(all, cannotBeRead(u))
+		}
+	}
+	if why := m.missing(); why != "" {
+		all = append(all, why)
+	}
+	return sentences(all)
 }
 
 // RequestOf asks a side for what belongs to the group by the records that count. What is done by the lower place of two
@@ -119,6 +140,8 @@ func (m *mover) noStart() (EndReason, string) {
 	_, counts := m.counts(notes)
 	_, known := m.smallRoles()
 	switch a, b := notes[0].Answer.Group, notes[1].Answer.Group; {
+	case len(m.Key) == 0:
+		return EndBlocked, "the mover has no key for the ids of the copies"
 	case m.isNewer():
 		return EndLaterRelease, laterRelease
 	case m.FirstGone && answers(notes[0]):
@@ -127,7 +150,7 @@ func (m *mover) noStart() (EndReason, string) {
 		return EndUnanswered, "the second store of the groups' records gives no answer"
 	case first.At.Before(m.in.Now.Add(-clockLimit)) || first.At.After(m.in.Now.Add(clockLimit)):
 		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.Now.UTC(), first.At.UTC())
-	case !known && m.twoLists():
+	case !known && contradict(m.in.Notes.Small):
 		small := m.in.Notes.Small
 		return EndBlocked, fmt.Sprintf("the two stores name different roles for the small group: %q and %q", small[0].Answer.Group.Roles, small[1].Answer.Group.Roles)
 	case !known:
@@ -261,23 +284,35 @@ func (m *mover) counts(notes [2]NoteRead) (roles.Group, bool) {
 	return newest, found
 }
 
-// smallRoles is the list of the small group, if it is known. Two records that contradict each other about the side can
-// still name the same roles.
+// smallRoles is the list of the small group, if it is known.
 func (m *mover) smallRoles() ([]string, bool) {
+	if small := m.in.Notes.Small; !m.FirstGone && contradict(small) {
+		return listOf(small)
+	}
 	g, ok := m.counts(m.in.Notes.Small)
-	return g.Roles, ok && (m.FirstGone || !m.twoLists())
+	return g.Roles, ok
 }
 
-func (m *mover) twoLists() bool {
-	small := m.in.Notes.Small
-	return contradict(small) && !slices.Equal(small[0].Answer.Group.Roles, small[1].Answer.Group.Roles)
+// listOf is the list of roles after two records that contradict each other. Where they name different roles, the list of
+// the one that a move wrote counts, since the move has begun with it. change-group wrote the other one, and can run again.
+func listOf(notes [2]NoteRead) ([]string, bool) {
+	a, b := notes[0].Answer.Group, notes[1].Answer.Group
+	switch {
+	case slices.Equal(a.Roles, b.Roles):
+		return a.Roles, true
+	case a.StartedAt.IsZero() == b.StartedAt.IsZero():
+		return nil, false
+	case a.StartedAt.IsZero():
+		return b.Roles, true
+	}
+	return a.Roles, true
 }
 
-// mended is the record from which step 1 goes on after two that contradict each other. The side that the goal is not
-// counts as the one that serves, since both are cut off: what is unread on either side is unread on the goal then.
-func mended(notes [2]NoteRead, goal rolelease.Side) roles.Group {
+// mended is the record over which step 1 goes after two that contradict each other.
+func mended(notes [2]NoteRead) roles.Group {
 	g, second := notes[0].Answer.Group, notes[1].Answer.Group
-	g.Side, g.Place = roles.GroupSide(other(goal)), g.Place.Lower(second.Place)
+	g.Roles, _ = listOf(notes)
+	g.Place = g.Place.Lower(second.Place)
 	g.LeasesLostAt = rolelease.Latest(g.LeasesLostAt, second.LeasesLostAt)
 	g.RestoredAt = rolelease.Latest(g.RestoredAt, second.RestoredAt)
 	return g
@@ -293,8 +328,24 @@ func withoutMove(g roles.Group) roles.Group {
 // messages give finer times. What the mover compares with the record that it reads back has to be what the record keeps.
 func (m *mover) write(record roles.Group) Decision {
 	record.Place.At = record.Place.At.UTC().Truncate(time.Millisecond)
+	if _, err := roles.EncodeGroup(m.Group, record); err != nil {
+		return m.cannotWrite(err)
+	}
 	m.Wants = &record
 	return m.plans(m.noteWrites(record, func(int) bool { return true }))
+}
+
+// cannotWrite ends a move whose next record no store could ever hold. The leaving side goes on, and the record shows no move.
+func (m *mover) cannotWrite(err error) Decision {
+	cause := "the group's next record cannot be written: " + err.Error()
+	switch {
+	case m.End != "":
+		return m.ends(m.End, m.Cause)
+	case m.Own.Side == roles.GroupMoving:
+		m.End = EndBlocked
+		return m.giveUp(cause)
+	}
+	return m.holdsBack(EndBlocked, cause)
 }
 
 func (m *mover) noteWrites(record roles.Group, into func(store int) bool) []Action {
@@ -342,7 +393,7 @@ func (m *mover) stands(g roles.Group) {
 		if was.Number != m.Number+1 {
 			return
 		}
-		if m.Stops++; m.Stops == stopsAtMost {
+		if m.Stops++; m.Stops == stopsAtMost && m.End == "" {
 			m.End = EndStops
 		}
 	case g.Goal == g.Side:
@@ -391,7 +442,7 @@ func (m *mover) settle() (Decision, bool) {
 	default:
 		return m.ends(EndSuperseded, fmt.Sprintf("the group's record has the number %d, and the mover's own %d", g.Number, m.Own.Number)), true
 	}
-	m.Unsettled, m.Looked = false, true
+	m.Unsettled = false
 	if d, waits := m.catchUp(notes); waits {
 		return d, true
 	}

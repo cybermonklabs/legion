@@ -35,7 +35,9 @@ module role_move_settings {
       acts: Set("claim"), begins: 2, moves: 2, loses: Set() },
     { name: "two records, messages", serves: "both", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set("end"), begins: 2, moves: 2, loses: Set() },
-    { name: "two records, a send and a claim", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set("b"),
+    { name: "two records, a send", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set(),
+      acts: Set("send"), begins: 2, moves: 2, loses: Set() },
+    { name: "two records, a claim and nothing unread", serves: "both", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
       acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
     { name: "two records, a lost cutoff", serves: "both", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 2, loses: Set("roles") },
@@ -56,6 +58,8 @@ module role_move_settings {
   )
   /// Too large for a check. The ci depth takes samples of these, and the deep depth visits them whole.
   pure val LARGE = Set(
+    { name: "two records, a send and a claim", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set("b"),
+      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
     { name: "copies of the service", serves: "service", holder: "a", client: "today", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 2, loses: Set() },
     { name: "a lost cutoff, three movers", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set(), sessions: Set("b"),

@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// manyUnread are so many messages that a mover copies them before the stop also where its first reading comes late.
+const manyUnread = 22
+
 // until takes a mover forward until it has taken a decision of a kind, or has ended.
 func (s *stage) until(r *runner, is func(rolemove.Decision) bool) rolemove.Decision {
 	s.t.Helper()
@@ -128,27 +131,38 @@ func TestACopyWithoutAnAnswerWhoseMessageIsReadIsShutOut(t *testing.T) {
 	}
 }
 
+// TestTheRecordNamesACopyInTheLogThatCanStillArrive lets the first write of a copy arrive once the log has forgotten its
+// id, before the listeners serve or after it.
 func TestTheRecordNamesACopyInTheLogThatCanStillArrive(t *testing.T) {
 	t.Parallel()
-	s := served(t, rolelease.SideService, 1)
-	s.give(rolelease.SideService)
-	r := s.start(rolelease.SideListener)
-	s.until(r, writes(rolemove.ActionCopy))
-	copied := first(r.last).Copy.Message.StoredID
-	s.fate(rolemovetest.Late)
-	s.act(r)
-	s.w.Fate = nil
-	s.confirm(s.mail[1])
-	s.until(r, writes(rolemove.ActionNote))
-	s.ends(r, rolemove.EndDone)
-	for s.w.Late() > 0 {
-		s.w.Land(0)
-	}
-	if void := s.group().Place.Void; !slices.Equal(void, []string{copied}) {
-		s.fail("the record names %v and not %s", void, copied)
-	}
-	if got := s.waiting(rolelease.SideListener); len(got) > 0 {
-		s.fail("what was read waits again: %v", got)
+	for _, before := range []bool{true, false} {
+		s := served(t, rolelease.SideService, manyUnread)
+		s.give(rolelease.SideService)
+		r := s.start(rolelease.SideListener)
+		s.until(r, writes(rolemove.ActionCopy))
+		copied := first(r.last).Copy.Message.StoredID
+		s.fate(rolemovetest.Late)
+		s.act(r)
+		s.w.Fate = nil
+		s.confirm(s.mail[1])
+		if before {
+			s.until(r, writes(rolemove.ActionHolder))
+			s.now = s.now.Add(3 * time.Minute)
+			s.w.Land(0)
+		}
+		s.ends(r, rolemove.EndDone)
+		if !before {
+			s.w.Land(0)
+		}
+		if lie := s.w.Listener.Mail(); len(lie) != manyUnread+1 || s.stopped != 1 {
+			s.fail("in the log lie %d messages after %d stops", len(lie), s.stopped)
+		}
+		if void := s.group().Place.Void; !slices.Equal(void, []string{copied}) {
+			s.fail("the record names %v and not %s", void, copied)
+		}
+		if got := s.waiting(rolelease.SideListener); len(got) != manyUnread-1 || slices.Contains(got, "m2") {
+			s.fail("what was read waits again: %v", got)
+		}
 	}
 }
 
@@ -287,10 +301,13 @@ func sideCutoffs(side *rolemovetest.Side) []rolemove.CutoffValue {
 
 func TestNoHolderComesToTheListenerWithAnOldRenewal(t *testing.T) {
 	t.Parallel()
-	s := served(t, rolelease.SideService, 1)
+	s := served(t, rolelease.SideService, manyUnread)
 	r := s.start(rolelease.SideListener)
 	s.until(r, writes(rolemove.ActionHolder))
 	s.act(r)
+	if s.observe(); s.stopped > 0 {
+		s.fail("the holder comes in the stop")
+	}
 	s.now = s.now.Add(31 * time.Second)
 	s.stops(r)
 	if h, _ := s.w.Listener.Holder(builder); s.now.Sub(h.RenewedAt) > time.Second {
@@ -324,18 +341,26 @@ func TestAMessageThatIsTooLargeHoldsTheMoveBack(t *testing.T) {
 	s.stays(rolelease.SideListener)
 }
 
-func TestANativeHolderInTheStopGivesItUp(t *testing.T) {
+func TestANativeHolderHoldsAWayBackAlsoAfterItHasBegun(t *testing.T) {
 	t.Parallel()
-	s := served(t, rolelease.SideService, 1)
-	r := s.start(rolelease.SideListener)
-	s.stops(r)
-	h, revision := s.w.Service.Holder(builder)
-	native := *h.Lease.Holder
-	native.Context = "a context"
-	h.Lease.Holder = &native
-	s.w.Service.SetHolder(h, revision)
-	s.ends(r, rolemove.EndBlocked, "native")
-	s.stays(rolelease.SideService)
+	for stops := range 2 {
+		s := served(t, rolelease.SideService, 1)
+		r := s.start(rolelease.SideListener)
+		s.until(r, atStep(rolemove.StepAhead))
+		if stops > 0 {
+			s.stops(r)
+		}
+		h, revision := s.w.Service.Holder(builder)
+		native := *h.Lease.Holder
+		native.Context = "a context"
+		h.Lease.Holder = &native
+		s.w.Service.SetHolder(h, revision)
+		s.ends(r, rolemove.EndBlocked, "native")
+		s.stays(rolelease.SideService)
+		if s.stopped != stops {
+			s.fail("the group was stopped %d times, and not %d times", s.stopped, stops)
+		}
+	}
 }
 
 func TestAChangedListOfTheSmallGroupEndsTheMove(t *testing.T) {
@@ -522,6 +547,19 @@ func TestARoleWithoutAHolderHasNoneAfterTheMove(t *testing.T) {
 	s.ends(r, rolemove.EndDone)
 	if got, _ := s.w.Service.Holder(builder); got.Lease.Holder != nil || got.Lease.Epoch != h.Lease.Epoch || got.Lease.ReleasedAt.IsZero() {
 		s.fail("there stands %+v", got.Lease)
+	}
+}
+
+func TestAHolderThatTheLeavingSideDoesNotKnowIsReleased(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s, role := served(t, from, 0), fourRoles()[1]
+		there := s.w.Side(other(from))
+		there.SetHolder(rolemove.Holder{Lease: rolelease.Lease{Role: role, Epoch: 7, Holder: &rolelease.Holder{Session: sessionB, ClaimedAt: start}}}, 0)
+		s.ends(s.start(other(from)), rolemove.EndDone)
+		if got, _ := there.Holder(role); got.Lease.Holder != nil || got.Lease.Epoch != 7 || got.Lease.ReleasedAt.IsZero() {
+			s.fail("from the %s: there stands %+v", from, got.Lease)
+		}
 	}
 }
 
@@ -718,6 +756,43 @@ func TestTheChecksAreAskedBeforeTheMoveAndBeforeTheStop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheAnswerToTheChecksHoldsForAMinute has a reading with many new messages after the checks. The mover copies those
+// first, and asks again only if that took a minute.
+func TestTheAnswerToTheChecksHoldsForAMinute(t *testing.T) {
+	t.Parallel()
+	for copies, want := range map[time.Duration]int{0: 2, time.Minute: 3} {
+		s := served(t, rolelease.SideListener, 0)
+		r, asked := s.start(rolelease.SideService), 0
+		r.Check = func(context.Context) []string {
+			asked++
+			return nil
+		}
+		s.until(r, func(d rolemove.Decision) bool { return d.Check && d.State.Step == rolemove.StepAhead })
+		for i := range 21 {
+			s.put(rolelease.SideListener, builder, fmt.Sprintf("new-%d", i))
+		}
+		s.until(r, writes(rolemove.ActionCopy))
+		s.now = s.now.Add(copies)
+		s.stops(r)
+		if asked != want {
+			s.fail("the copies take %s, and the checks were asked %d times", copies, asked)
+		}
+		s.ends(r, rolemove.EndDone)
+	}
+}
+
+func TestAStartWithoutAKeyWritesNothing(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	r := s.start(rolelease.SideService)
+	r.State.Key = nil
+	s.ends(r, rolemove.EndBlocked, "no key")
+	if r.sent > 0 {
+		s.fail("the mover wrote %d times", r.sent)
+	}
+	s.stays(rolelease.SideListener)
 }
 
 func TestAStartNamesAllThatHoldsItBack(t *testing.T) {

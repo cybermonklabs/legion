@@ -1,6 +1,7 @@
 package rolemove_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -177,7 +178,10 @@ func (p mover) wrote(was, is world, next mover) (string, []string) {
 	return p.At + ": delete", gone(there)
 }
 
-func storedID(e entry, i int) string { return fmt.Sprintf("%s-%d-%d", e.Of, e.Era, i) }
+// storedID has the form of a copy's id, since a record takes no other.
+func storedID(e entry, i int) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s-%d-%d", e.Of, e.Era, i)))
+}
 
 // isOwn says whether the group's record is the one that this mover wrote last.
 func (p mover) isOwn(w world) bool {
@@ -366,7 +370,7 @@ func (p mover) state(w world) rolemove.State {
 			}
 		}
 		if (p.Phase == "asks" || p.Phase == "writes") && p.Over.Number == 0 {
-			s.Empty[holders], s.Looked = revision(p.Over), p.Phase == "writes"
+			s.Empty[holders] = revision(p.Over)
 		}
 	}
 	return s
@@ -429,7 +433,9 @@ func (w world) read(side string) *rolemove.SideRead {
 		c.Values = append(c.Values, rolemove.CutoffValue{Number: v.Number, Revision: revision(v) - before, At: stored})
 	}
 	s.Cutoffs = append(s.Cutoffs, c)
-	position := rolemove.Position{Store: of, Sequence: w.MailCut[side].standing() * eachCutoff, At: stored}
+	for k := range uint8(topology.RoleMailStreams) {
+		s.Positions = append(s.Positions, rolemove.Position{Store: mail(k), Sequence: w.MailCut[side].standing() * eachCutoff, At: stored})
+	}
 	for i, e := range w.Box[side] {
 		if e.By == "service" {
 			continue
@@ -454,11 +460,10 @@ func (w world) read(side string) *rolemove.SideRead {
 			m.End = &rolemove.End{Reason: rolelease.EndExpired, Store: of, Sequence: numbered(uint64(e.Ends), i)}
 		}
 		s.Messages = append(s.Messages, m)
-		position.Listed++
-		position.Read++
+		s.Positions[of.Number].Listed++
+		s.Positions[of.Number].Read++
 	}
 	slices.SortStableFunc(s.Messages, func(a, b rolemove.Message) int { return a.First.Compare(b.First) })
-	s.Positions = []rolemove.Position{position}
 	if h := w.Holder[side]; h.Who != "" {
 		lease := rolelease.Lease{Role: role, Epoch: h.Epoch + 1}
 		if h.Who != "nobody" {

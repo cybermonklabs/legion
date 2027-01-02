@@ -193,5 +193,8 @@ const eachCutoff = 1000
 func numbered(era uint64, i int) uint64 { return era*eachCutoff + uint64(i) + 1 }
 
 func placed(before uint64, void ...string) rolelease.Place {
+	if before == 0 {
+		return rolelease.Place{Void: void}
+	}
 	return rolelease.Place{Number: before * eachCutoff, At: stored, Void: void}
 }

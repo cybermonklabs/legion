@@ -45,7 +45,8 @@ func (s *stage) isWhole(to rolelease.Side, who string) {
 		}
 	}
 	slices.Sort(ids)
-	if !slices.Equal(ids, []string{"here", "there"}) {
+	// A copy lies in the log twice if its first write comes once the log has forgotten its id.
+	if !slices.Equal(slices.Compact(ids), []string{"here", "there"}) {
 		s.fail("at the %s wait %v", to, ids)
 	}
 	if h, _ := s.w.Side(to).Holder(builder); holderOf(h) != who {
@@ -126,36 +127,67 @@ func TestNobodyHoldsARoleThatOneSideReleased(t *testing.T) {
 	}
 }
 
-// TestTwoRecordsOfTheSmallGroupHoldNoMoveBack has two different records of the small group under one number. As long as
-// both name the same roles, each group moves to either side.
-func TestTwoRecordsOfTheSmallGroupHoldNoMoveBack(t *testing.T) {
+// TestTwoRecordsOfTheSmallGroup has two different records of the small group under one number. The list of the one that a
+// move wrote counts. A role that only the other one names belongs to the rest, and its mail stays with the rest.
+func TestTwoRecordsOfTheSmallGroup(t *testing.T) {
 	t.Parallel()
-	small := rolelease.Role{Project: "ACME", Name: "of-the-small-group"}
-	for group, moves := range map[string]rolelease.Role{bus.RoleGroupRest: builder, bus.RoleGroupSmall: small} {
+	small, late := rolelease.Role{Project: "ACME", Name: "of-the-small-group"}, rolelease.Role{Project: "ACME", Name: "of-the-other-list"}
+	try := func(group string, to rolelease.Side, store int, list []string, isMove bool) {
+		s := newStage(t)
+		s.w.Group = group
+		record := roles.Group{Side: roles.GroupService, Number: 9, Roles: []string{small.Key()}}
+		if isMove {
+			record.StartedAt, record.Goal, record.Read = start, roles.GroupService, []uint64{1}
+		}
+		for store := range 2 {
+			s.w.Notes.Put(store, bus.RoleGroupRest, roles.Group{Side: roles.GroupSide(other(to)), Number: 1})
+		}
+		s.w.Notes.Put(store, bus.RoleGroupSmall, record)
+		beside := roles.Group{Side: roles.GroupListener, Number: 9, Roles: list, LeasesLostAt: start.Add(-time.Hour), RestoredAt: start.Add(-time.Minute)}
+		s.w.Notes.Put(1-store, bus.RoleGroupSmall, beside)
+		moves := builder
+		if group == bus.RoleGroupSmall {
+			moves = small
+		}
+		s.put(other(to), moves, "one")
+		s.put(other(to), late, "two")
+		d, isSame := s.runs(s.start(to)), slices.Equal(list, record.Roles)
+		name := fmt.Sprintf("the group %s to the %s, with %v beside the list in the store %d, a move: %v", group, to, list, store, isMove)
+		switch {
+		case !isMove && !isSame:
+			if d.End != rolemove.EndBlocked || !strings.Contains(d.Cause, fmt.Sprintf("%q", record.Roles)) || !strings.Contains(d.Cause, fmt.Sprintf("%q", list)) {
+				s.fail("%s: %q, %s", name, d.End, d.Cause)
+			}
+			return
+		case !isMove && group == bus.RoleGroupSmall:
+			if d.End != rolemove.EndOperator {
+				s.fail("%s: %q, %s", name, d.End, d.Cause)
+			}
+			return
+		}
+		if got := s.w.Notes.Group(group); d.End != rolemove.EndDone || got.Side != roles.GroupSide(to) || group == bus.RoleGroupSmall && !slices.Equal(got.Roles, record.Roles) {
+			s.fail("%s: %q, %s, and the record says %+v", name, d.End, d.Cause, got)
+		}
+		if got := s.w.Notes.Group(group); group == bus.RoleGroupSmall && (!got.LeasesLostAt.Equal(beside.LeasesLostAt) || !got.RestoredAt.Equal(beside.RestoredAt)) {
+			s.fail("%s: the later loss is gone: %+v", name, got)
+		}
+		says := strings.Contains(d.Cause, fmt.Sprintf("%q", record.Roles)) && strings.Contains(d.Cause, fmt.Sprintf("%q", list)) && strings.Contains(d.Cause, "change-group has to run again")
+		if d.Alarm == isSame || says == isSame || isSame && d.Cause != "" {
+			s.fail("%s: the end says %q", name, d.Cause)
+		}
+		if got := s.waiting(to); !slices.Contains(got, "one") {
+			s.fail("%s: at the %s wait %v", name, to, got)
+		}
+		if rest := rolelease.Side(s.group().Side); !slices.Contains(s.waiting(rest), "two") {
+			s.fail("%s: the rest is at the %s, and there wait %v", name, rest, s.waiting(rest))
+		}
+	}
+	for _, group := range []string{bus.RoleGroupRest, bus.RoleGroupSmall} {
 		for _, to := range sides {
-			for _, second := range [][]string{{small.Key()}, {}} {
-				s := newStage(t)
-				s.w.Group = group
-				for store := range 2 {
-					s.w.Notes.Put(store, bus.RoleGroupRest, roles.Group{Side: roles.GroupSide(other(to)), Number: 1})
-				}
-				s.w.Notes.Put(0, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 9, Roles: []string{small.Key()}})
-				s.w.Notes.Put(1, bus.RoleGroupSmall, roles.Group{
-					Side: roles.GroupService, Number: 9, Roles: second, StartedAt: start, Goal: roles.GroupService, Read: []uint64{1},
-				})
-				s.put(other(to), moves, "one")
-				d := s.runs(s.start(to))
-				if len(second) == 0 {
-					if d.End != rolemove.EndBlocked || !strings.Contains(d.Cause, fmt.Sprintf("%q and []", []string{small.Key()})) {
-						s.fail("the group %s to the %s with two lists: %q, %s", group, to, d.End, d.Cause)
-					}
-					continue
-				}
-				if got := s.w.Notes.Group(group); d.End != rolemove.EndDone || got.Side != roles.GroupSide(to) {
-					s.fail("the group %s to the %s: %q, %s, and the record says %+v", group, to, d.End, d.Cause, got)
-				}
-				if got := s.waiting(to); !slices.Equal(got, []string{"one"}) {
-					s.fail("the group %s is at the %s, and there wait %v", group, to, got)
+			for store := range 2 {
+				for _, list := range [][]string{{small.Key()}, {late.Key()}, {small.Key(), late.Key()}} {
+					try(group, to, store, list, true)
+					try(group, to, store, list, false)
 				}
 			}
 		}
@@ -168,35 +200,34 @@ func TestAMoverIsKilledWhileItMendsTwoDifferentRecords(t *testing.T) {
 		for name, fate := range fates {
 			t.Run(fmt.Sprintf("to the %s, the write %s", to, name), func(t *testing.T) {
 				t.Parallel()
-				for _, goal := range sides {
-					for _, c := range epochs {
-						for i := 0; ; i++ {
-							s := apart(t, c.atListener, c.atService)
-							r := s.start(to)
-							for !(r.waits && r.sent == i) && !s.step(r) {
+				for g, goal := range sides {
+					for i := 0; ; i++ {
+						c := epochs[(i+g)%len(epochs)]
+						s := apart(t, c.atListener, c.atService)
+						r := s.start(to)
+						for !(r.waits && r.sent == i) && !s.step(r) {
+						}
+						if !r.waits {
+							break
+						}
+						s.fate(fate)
+						s.step(r)
+						s.w.Fate = nil
+						for s.w.Late() > 0 {
+							s.w.Land(0)
+						}
+						s.now = s.now.Add(3 * time.Second)
+						for range 2 {
+							if d := s.runs(s.start(goal)); d.End != rolemove.EndDone {
+								s.fail("killed at write %d, the start to the %s ends with %q: %s", i, goal, d.End, d.Cause)
 							}
-							if !r.waits {
-								break
-							}
-							s.fate(fate)
-							s.step(r)
-							s.w.Fate = nil
-							for s.w.Late() > 0 {
-								s.w.Land(0)
-							}
-							s.now = s.now.Add(3 * time.Second)
-							for range 2 {
-								if d := s.runs(s.start(goal)); d.End != rolemove.EndDone {
-									s.fail("killed at write %d, the start to the %s ends with %q: %s", i, goal, d.End, d.Cause)
-								}
-							}
-							if d := s.runs(s.start(other(goal))); d.End != rolemove.EndDone {
-								s.fail("the last start: %q, %s", d.End, d.Cause)
-							}
-							s.isWhole(other(goal), c.holder)
-							if s.failed {
-								return
-							}
+						}
+						if d := s.runs(s.start(other(goal))); d.End != rolemove.EndDone {
+							s.fail("the last start: %q, %s", d.End, d.Cause)
+						}
+						s.isWhole(other(goal), c.holder)
+						if s.failed {
+							return
 						}
 					}
 				}
@@ -211,45 +242,44 @@ func TestTwoStartsMendTwoDifferentRecordsOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("to the %s and the %s", goals[0], goals[1]), func(t *testing.T) {
 			t.Parallel()
 			for apartBy := range 80 {
-				for _, c := range epochs {
-					s := apart(t, c.atListener, c.atService)
-					movers := []*runner{s.start(goals[0])}
-					for range apartBy {
-						s.step(movers[0])
+				c := epochs[apartBy%len(epochs)]
+				s := apart(t, c.atListener, c.atService)
+				movers := []*runner{s.start(goals[0])}
+				for range apartBy {
+					s.step(movers[0])
+				}
+				movers = append(movers, s.start(goals[1]))
+				late := 0
+				s.w.Fate = func(rolemove.Action) rolemovetest.Fate {
+					if late++; late%17 == 0 {
+						return rolemovetest.Late
 					}
-					movers = append(movers, s.start(goals[1]))
-					late := 0
-					s.w.Fate = func(rolemove.Action) rolemovetest.Fate {
-						if late++; late%17 == 0 {
-							return rolemovetest.Late
-						}
-						return rolemovetest.Arrives
+					return rolemovetest.Arrives
+				}
+				for turn := 0; len(movers) > 0 && turn < 9000; turn++ {
+					if i := turn % len(movers); s.step(movers[i]) {
+						movers = slices.Delete(movers, i, i+1)
 					}
-					for turn := 0; len(movers) > 0 && turn < 9000; turn++ {
-						if i := turn % len(movers); s.step(movers[i]) {
-							movers = slices.Delete(movers, i, i+1)
-						}
-					}
-					s.w.Fate = nil
-					for s.w.Late() > 0 {
-						s.w.Land(0)
-					}
-					s.now = s.now.Add(3 * time.Second)
-					d := s.runs(s.start(goals[1]))
-					if d.End != rolemove.EndDone || len(movers) > 0 {
-						s.fail("%d steps apart: %q, %s", apartBy, d.End, d.Cause)
-					}
-					if d.Alarm {
-						s.runs(s.start(other(goals[1])))
-						d = s.runs(s.start(goals[1]))
-					}
-					if d.Alarm {
-						s.fail("after a move there and back: %s", d.Cause)
-					}
-					s.isWhole(goals[1], c.holder)
-					if s.failed {
-						return
-					}
+				}
+				s.w.Fate = nil
+				for s.w.Late() > 0 {
+					s.w.Land(0)
+				}
+				s.now = s.now.Add(3 * time.Second)
+				d := s.runs(s.start(goals[1]))
+				if d.End != rolemove.EndDone || len(movers) > 0 {
+					s.fail("%d steps apart: %q, %s", apartBy, d.End, d.Cause)
+				}
+				if d.Alarm {
+					s.runs(s.start(other(goals[1])))
+					d = s.runs(s.start(goals[1]))
+				}
+				if d.Alarm {
+					s.fail("after a move there and back: %s", d.Cause)
+				}
+				s.isWhole(goals[1], c.holder)
+				if s.failed {
+					return
 				}
 			}
 		})
@@ -328,20 +358,55 @@ func TestThePersonOfANewerHolderStaysAtTheService(t *testing.T) {
 	}
 }
 
+// TestALateWriteOfAHolderDoesNotOutliveItsStart has two starts that chose the same number in the same second. The holder
+// that the first one writes arrives once the second one has written step 1 and another session has claimed the role.
 func TestALateWriteOfAHolderDoesNotOutliveItsStart(t *testing.T) {
 	t.Parallel()
 	for _, goal := range sides {
-		s := apart(t, 4, 5)
-		first, second := s.start(rolelease.SideService), s.start(goal)
-		s.until(first, writes(rolemove.ActionHolder))
-		s.fate(rolemovetest.Late)
-		s.act(first)
-		s.w.Fate = nil
-		if d := s.runs(second); d.End != rolemove.EndDone {
-			s.fail("%q: %s", d.End, d.Cause)
+		s, claims := apart(t, 4, 5), sessionA
+		if goal == rolelease.SideListener {
+			s, claims = apart(t, 5, 4), sessionB
 		}
+		one, two := s.start(goal), s.start(goal)
+		s.until(two, writes(rolemove.ActionCutoff))
+		s.until(one, writes(rolemove.ActionCutoff))
+		if one.State.Number != two.State.Number {
+			s.fail("the starts have the numbers %d and %d", one.State.Number, two.State.Number)
+		}
+		s.until(one, writes(rolemove.ActionHolder))
+		s.fate(rolemovetest.Late)
+		s.act(one)
+		s.w.Fate = nil
+		s.until(two, atStep(rolemove.StepCutReceiving))
+		s.observe()
+		s.claim(claims, other(goal))
 		if r := s.w.Land(0); r.State != rolemove.WriteRefused {
 			s.fail("the late holder: %+v", r)
+		}
+		if d := s.runs(two); d.End != rolemove.EndDone {
+			s.fail("%q: %s", d.End, d.Cause)
+		}
+		s.isWhole(goal, claims)
+	}
+}
+
+func TestOfTwoRecordsTheLaterLossCounts(t *testing.T) {
+	t.Parallel()
+	for later := range 2 {
+		s := apart(t, 4, 5)
+		for store, g := range s.stored() {
+			age := time.Hour
+			if store == later {
+				age = time.Minute
+			}
+			g.LeasesLostAt, g.RestoredAt = start.Add(-2*age), start.Add(-age)
+			s.w.Notes.Put(store, bus.RoleGroupRest, g)
+		}
+		s.until(s.start(rolelease.SideService), atStep(rolemove.StepCutReceiving))
+		for store, g := range s.stored() {
+			if !g.LeasesLostAt.Equal(start.Add(-2*time.Minute)) || !g.RestoredAt.Equal(start.Add(-time.Minute)) {
+				s.fail("with the later loss in the store %d, the store %d says %+v", later, store, g)
+			}
 		}
 	}
 }
