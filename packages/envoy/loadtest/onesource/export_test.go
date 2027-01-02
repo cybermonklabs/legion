@@ -451,3 +451,6 @@ func SettleBuild(ctx context.Context, k *Keep, build Build) error { return k.set
 
 // EndedBy gives an hour what ended it.
 func EndedBy(ctx context.Context, h *Hour, what Word, failed error) { h.endedBy(ctx, what, failed) }
+
+// Finished ends the load of an hour and gives the hour what its judge says.
+func Finished(ctx context.Context, h *Hour, log *Log, load Load) { h.finished(ctx, log, load, nil) }

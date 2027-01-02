@@ -43,6 +43,14 @@ func TestTheLogSaysWhatTheMigrateStepRunsWhileItRuns(t *testing.T) {
 		Log: onesource.NewLog(log, time.Now), Dir: t.TempDir(), Looks: 20 * time.Millisecond, Database: conn.Config(), Program: func(onesource.Build) string { return self },
 		Settings: []string{asServer + "=says", migrates + "=select pg_advisory_lock(10253), 'a secret', (select count(*) from public.read_beside)"},
 	}
+	other := conn.Config()
+	other.RuntimeParams["application_name"] = "a-planted-name"
+	beside, err := pgx.ConnectConfig(t.Context(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = beside.Close(t.Context()) }()
+	mustExec(t, beside, `begin; select count(*) from public.written_beside`)
 	migrated := make(chan error, 1)
 	go func() { migrated <- station.Migrate(t.Context(), "older") }()
 	until := func(words string) {
@@ -65,12 +73,20 @@ func TestTheLogSaysWhatTheMigrateStepRunsWhileItRuns(t *testing.T) {
 	mustExec(t, conn, `insert into public.written_beside select generate_series(1, 300)`)
 	mustExec(t, conn, `select pg_stat_force_next_flush()`)
 	until(`"what":"rows that were written since the last look","build":"older","table":"written_beside","rows":300}`)
+	mustExec(t, conn, `insert into public.written_beside select generate_series(1, 20)`)
+	mustExec(t, conn, `select pg_stat_force_next_flush()`)
+	until(`"table":"written_beside","rows":20}`)
 	mustExec(t, conn, `select pg_advisory_unlock(10253)`)
 	if err := <-migrated; err != nil {
 		t.Fatal(err)
 	}
-	if said, err := os.ReadFile(log.Name()); err != nil || strings.Contains(string(said), "secret") {
-		t.Errorf("the log holds a value, or cannot be read: %v\n%s", err, said)
+	said, err := os.ReadFile(log.Name())
+	if err != nil || strings.Contains(string(said), "secret") || strings.Contains(string(said), "idle in transaction") {
+		t.Errorf("the log holds a value or the step of another program, or cannot be read: %v\n%s", err, said)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if later, err := os.ReadFile(log.Name()); err != nil || len(later) != len(said) {
+		t.Errorf("the looks go on after the step: %v\n%s", err, later[len(said):])
 	}
 }
 

@@ -41,6 +41,7 @@ type Cluster struct {
 	Roll       []string                                 `json:"roll"`
 	Down       []string                                 `json:"down"`
 	Lost       []string                                 `json:"lost"`
+	Postgres   string                                   `json:"postgres"`
 	Images     map[Build]struct{ Commit, Image string } `json:"images"`
 	API        string                                   `json:"api"`
 	Worker     string                                   `json:"worker"`
@@ -60,12 +61,14 @@ const (
 	serverPods    = "dispatch-loadtest/deployment="
 	serverProgram = "/usr/local/bin/envoy-dispatch"
 	lookForClone  = 30 * time.Second
-	carryTries    = 3
-	mounted       = "/var/run/"
-	troubleFor    = 5 * time.Minute
-	troubleEvery  = 5 * time.Second
-	looksAtOnce   = 100
-	sharedLock    = "dispatch-loadtest-lock"
+
+	databaseWithin = time.Hour
+	carryTries     = 3
+	mounted        = "/var/run/"
+	troubleFor     = 5 * time.Minute
+	troubleEvery   = 5 * time.Second
+	looksAtOnce    = 100
+	sharedLock     = "dispatch-loadtest-lock"
 )
 
 var neverCarried = []string{"DATABASE_URL", "DISPATCH_PPROF_PORT", "KUBERNETES_"}
@@ -87,6 +90,8 @@ type There struct {
 	Indexed      time.Duration
 	CloseRepair  bool
 	Range        int64
+	Whole        bool
+	Upkept       time.Duration
 	Warm, Hourly time.Duration
 	LoadWithin   time.Duration
 	Runs         int
@@ -273,7 +278,7 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 		if seen != "" {
 			return Cloned{}, ErrGone
 		}
-		if half == 1 {
+		if half == 1 && t.Secrets[0] != t.Secrets[1] {
 			_, err := t.got(ctx, "get", "secret", t.Secrets[1], "-o", "name")
 			if err == nil {
 				return Cloned{}, ErrGone
@@ -532,27 +537,12 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 func (t *There) searched(ctx context.Context, since time.Time) error {
 	looked := time.Now().Add(t.Looks)
 	if err := t.on(ctx, func(db *pgx.Conn) error {
-		if err := Deliver(ctx, t.Log, t.config, t.Range); err != nil {
-			return err
-		}
-		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
-			return err
-		}
-		if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
-			return err
-		}
-		if err := Built(ctx, t.Log, db, builtStill, searchedEvery, func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) }, t.dropped...); err != nil {
-			return err
-		}
-		if err := upkeptHere(ctx, t.Log, db); err != nil {
-			return err
-		}
-		ended, err := KeysEnded(ctx, t.Log, db)
-		if err != nil {
-			return err
-		}
-		t.ended = endedBy(t.ended, t.build, ended)
-		return t.Log.searches(ctx, db)
+		keys, err := settling{
+			Range: t.Range, Whole: t.Whole, Upkept: t.Upkept, Dropped: t.dropped, Owing: func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) },
+			Wait: IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair},
+		}.end(ctx, t.Log, db)
+		t.ended = endedBy(t.ended, t.build, keys)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -854,6 +844,48 @@ func (t *There) Behind(ctx context.Context) (all []Waiting, err error) {
 func (t *There) Going(ctx context.Context) (rows int64, err error) {
 	err = t.on(ctx, func(db *pgx.Conn) error { rows, err = StillGoing(ctx, db); return err })
 	return rows, err
+}
+
+// Anew ends the pod of the database, which its owner then makes again, so that a build finds no page in
+// memory that an earlier one has read. The checkpoint before it makes the end short: a server that has to
+// recover starts to count from nothing.
+func (t *There) Anew(ctx context.Context) error {
+	began := time.Now()
+	old, err := t.got(ctx, "get", "pod", t.Postgres, "-o", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return Fail("the pod of the database", err)
+	}
+	if err := t.on(ctx, func(db *pgx.Conn) error { _, err := db.Exec(ctx, "checkpoint"); return err }); err != nil {
+		return Fail("a checkpoint", err)
+	}
+	if _, err := t.got(ctx, "delete", "pod", t.Postgres); err != nil {
+		return Fail("ending the pod of the database", err)
+	}
+	for end := time.Now().Add(databaseWithin); ; {
+		now, err := t.got(ctx, "get", "pod", t.Postgres, "-o", "jsonpath={.metadata.uid}")
+		if err == nil && len(now) > 0 && !bytes.Equal(now, old) {
+			err = t.on(ctx, func(db *pgx.Conn) error { return db.Ping(ctx) })
+			if err == nil {
+				t.Log.Say("the database started anew", Millis("took", time.Since(began)))
+				return nil
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Now().After(end) {
+			return Fail("the database does not come back", cmp.Or(err, error(Refuse("its pod is the old one"))))
+		}
+		if err := pause(ctx, t.lookEvery()); err != nil {
+			return err
+		}
+	}
+}
+
+// Tables counts what has changed in each table of the clone, and says whether a half has run on it before.
+func (t *There) Tables(ctx context.Context) (tables map[string]TableRows, ran bool, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { tables, ran, err = ChangedSoFar(ctx, db); return err })
+	return tables, ran, err
 }
 
 // Faults compares a part of the comments, and every row of the smaller tables, with the graph.

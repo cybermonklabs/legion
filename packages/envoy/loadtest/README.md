@@ -998,6 +998,11 @@ Two hours before `-second-clone-by` the run stops waiting for it, and no load of
 At `-second-clone-until` it stops waiting for the second copy.
 A half whose copy does not come in time has failed.
 
+Where the cluster file names one Secret for both halves, they run one after the other on one copy.
+The second half then finds what the load and the writes of the first one left: the result names for each table how many rows that added, changed and deleted.
+Short answers of the first half and a difference that its servers left do not stop the second half.
+Where the cluster file also names the pod of the database as `postgres`, that pod is ended and comes back after a `vacuum (analyze)` before each build that is measured, so that no build finds the pages that an earlier one read in memory.
+
 A write leaves rows behind, also a deleted comment.
 So the writes go to open issues, and the largest document of no issue, that no list measures.
 Beside the load, each build writes to the same.

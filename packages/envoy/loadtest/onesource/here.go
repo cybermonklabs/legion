@@ -101,6 +101,15 @@ func (h *Here) Going(ctx context.Context) (rows int64, err error) {
 	return rows, err
 }
 
+// Anew leaves the database as it is: the clone is not a server of its own.
+func (h *Here) Anew(context.Context) error { return nil }
+
+// Tables counts what has changed in each table of the clone, and says whether a half has run on it before.
+func (h *Here) Tables(ctx context.Context) (tables map[string]TableRows, ran bool, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { tables, ran, err = ChangedSoFar(ctx, db); return err })
+	return tables, ran, err
+}
+
 // Faults compares a part of the comments, and every row of the smaller tables, with the graph.
 func (h *Here) Faults(ctx context.Context, percent int) (int64, error) {
 	return Faults(ctx, h.Log, h.Database, percent)
@@ -143,27 +152,11 @@ func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
 	owing := func(context.Context) ([]string, error) {
 		return SearchesOwed([][][]byte{h.serving.said(searchIndexes)}, looked, time.Now()), nil
 	}
-	if err := Deliver(ctx, log, h.Database, h.Range); err != nil {
-		return err
-	}
-	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
-		return err
-	}
-	if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
-		return err
-	}
-	if err := Built(ctx, log, db, builtStill, searchedEvery, owing); err != nil {
-		return err
-	}
-	if err := upkeptHere(ctx, log, db); err != nil {
-		return err
-	}
-	ended, err := KeysEnded(ctx, log, db)
-	if err != nil {
-		return err
-	}
-	h.ended = endedBy(h.ended, h.build, ended)
-	return log.searches(ctx, db)
+	keys, err := settling{
+		Range: h.Range, Owing: owing, Wait: IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair},
+	}.end(ctx, log, db)
+	h.ended = endedBy(h.ended, h.build, keys)
+	return err
 }
 
 // Alone stops the servers first: a worker would add its own pages to those of a write.

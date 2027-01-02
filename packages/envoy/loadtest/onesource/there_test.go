@@ -48,7 +48,7 @@ get)
   elif [ -e "$F/$2/$3" ]; then cat "$F/$2/$3"
   else echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; fi ;;
 apply) object=$(cat); printf %s "$object" >"$F/configmap/$(jq -r .metadata.name <<<"$object")" ;;
-delete) rm -f "$F/$2/$3" ;;
+delete) rm -f "$F/$2/$3"; [ ! -e "$F/$2/$3-next" ] || mv "$F/$2/$3-next" "$F/$2/$3" ;;
 scale) echo "scale ${*:4}" >>"$F/verbs"; [ "$4" != dispatch ] || rm -f "$F/up" ;;
 patch)
   [ -e "$F/$2/$3" ] || { echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; }
@@ -82,7 +82,7 @@ start | rollout)
   echo '{"message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >>"$F/root/log"
   [ -e "$F/silent" ] || echo '{"message":"dispatch: version pass deferred"}' >>"$F/root/log" ;;
 up) echo '{"data": {"run": "a-run"}}' >"$F/configmap/lock" ;;
-replay-mix) rm -f "$F/up" ;;
+replay-mix) rm -f "$F/up"; [ ! -e "$F/no-load" ] || { echo "a-planted-word" >&2; exit 7; } ;;
 down) rm -f "$F/up" "$F/configmap/lock" ;;
 esac
 `
@@ -869,6 +869,95 @@ func TestARecordThatOneConfigMapCannotHoldStandsInParts(t *testing.T) {
 	}
 	if set, many := parts(); many != 0 {
 		t.Errorf("%d parts of the set %q are left behind a record that needs none", many, set)
+	}
+}
+
+func TestACloneWhoseWorkersStillOweItWorkIsNotMeasured(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	c.Upkept = time.Millisecond
+	if _, err := c.Clone(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.ConnectConfig(t.Context(), c.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(t.Context()) }()
+	oldEvents(t, db, 9, []int64{5}, []int64{12})
+	c.Range = 4
+	for _, one := range []struct {
+		name, sql string
+		whole     bool
+		wants     string
+	}{
+		{"the old events have no delivery, and nothing may copy them", "select", true, "the old events of this clone have no delivery yet"},
+		{"the servers never began the upkeep of the search", "update search_upkeep_state set activated_at = null", false, onesource.ErrUnkept.Error()},
+		{"nothing is owed", "update search_upkeep_state set activated_at = now(); update event_delivery_rollout set seeded = true", true, ""},
+	} {
+		mustExec(t, db, one.sql)
+		c.Whole = one.whole
+		if err := c.Serve(t.Context(), onesource.Original); (err == nil) != (one.wants == "") || err != nil && !strings.Contains(err.Error(), one.wants) {
+			t.Errorf("%s: the server serves with %v; want %q", one.name, err, one.wants)
+		}
+	}
+}
+
+func TestAnHourWhoseLoadFailedIsBroken(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	c.Hourly = time.Hour
+	if _, err := c.Clone(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.write(t, "no-load", "")
+	hour, err := c.Hour(t.Context(), onesource.Original, "one")
+	if err != nil || !strings.HasPrefix(hour.Broken, "the command of the load") || strings.Contains(hour.Broken, "a-planted-word") {
+		t.Errorf("the load ended with 7, and the hour says %q, %v", hour.Broken, err)
+	}
+}
+
+func TestTheDatabaseIsThereAgainOnceItsPodIsAnotherOne(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	if _, err := c.Clone(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.Postgres = "postgres-0"
+	c.write(t, "pod/postgres-0", "a-uid")
+	c.write(t, "pod/postgres-0-next", "another-uid")
+	if err := c.Anew(t.Context()); err != nil {
+		t.Errorf("with a pod of another uid the database is not there: %v", err)
+	}
+	c.write(t, "pod/postgres-0-next", "another-uid")
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	if err := c.Anew(ctx); err == nil {
+		t.Error("the old pod counts as a new start of the database")
+	}
+}
+
+func TestOneSecretForBothHalvesIsOneClone(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	c.write(t, "secret/second-clone", secretOf(t, c.database, ""))
+	if _, err := c.Clone(t.Context(), 1, ""); !errors.Is(err, onesource.ErrGone) {
+		t.Errorf("once the second clone is there the first one counts as %v", err)
+	}
+	c.Secrets[1] = c.Secrets[0]
+	for half := 1; half <= 2; half++ {
+		if clone, err := c.Clone(t.Context(), half, ""); err != nil || clone.Name != "a-clone" {
+			t.Errorf("half %d gets the clone %+v, %v", half, clone, err)
+		}
+	}
+	if _, ran, err := c.Tables(t.Context()); err != nil || ran {
+		t.Errorf("a fresh clone counts as one on which a half ran: %v, %v", ran, err)
+	}
+	if err := c.Keep(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if tables, ran, err := c.Tables(t.Context()); err != nil || !ran || len(tables) == 0 {
+		t.Errorf("after the first half the clone counts as fresh: %v, %v, with %d tables", ran, err, len(tables))
 	}
 }
 

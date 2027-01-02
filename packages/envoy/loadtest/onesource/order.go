@@ -90,6 +90,7 @@ type Rig interface {
 	Repair(ctx context.Context, file string) (map[string]int64, error)
 	Shut(ctx context.Context) error
 	Going(ctx context.Context) (int64, error)
+	Tables(ctx context.Context) (tables map[string]TableRows, ran bool, err error)
 	Faults(ctx context.Context, percent int) (int64, error)
 	Use(picks *Picks)
 	Picks() *Picks
@@ -110,6 +111,7 @@ type Rig interface {
 	Drift(ctx context.Context) (Drift, error)
 	Indexes(ctx context.Context) ([]string, error)
 	Drop(ctx context.Context, indexes []string) error
+	Anew(ctx context.Context) error
 	Down(ctx context.Context) error
 	Free(ctx context.Context) (int64, error)
 }
@@ -170,25 +172,28 @@ type Half struct {
 	Loading  string `json:"loading,omitempty"`
 	Repeated bool   `json:"repeated,omitempty"`
 
-	Picks    *Picks              `json:"picks,omitempty"`
-	Steps    map[string]float64  `json:"step_hours,omitempty"`
-	Items    map[string][]Item   `json:"items,omitempty"`
-	Loads    map[string]Hour     `json:"loads,omitempty"`
-	Indexes  map[string][]string `json:"indexes,omitempty"`
-	Waits    map[Build]Waits     `json:"waits,omitempty"`
-	Unfilled map[Build][]string  `json:"steps_of_the_key_fill_that_nobody_filled,omitempty"`
-	Drift    map[string]Drift    `json:"beside_the_kept_statistics,omitempty"`
-	Broke    []string            `json:"broke,omitempty"`
-	Tried    []Tried             `json:"hours_that_do_not_count,omitempty"`
-	Late     []string            `json:"loads_not_ready,omitempty"`
-	Going    *int64              `json:"short_answers_of_the_copy,omitempty"`
-	Repairs  []Repaired          `json:"repairs,omitempty"`
-	Faults   map[string]int64    `json:"faults,omitempty"`
-	Beside   map[Build][]string  `json:"beside,omitempty"`
-	Since    string              `json:"since,omitempty"`
-	Jobs     map[string][]Due    `json:"jobs,omitempty"`
-	Answers  map[Build][]int64   `json:"answers_of_sessions,omitempty"`
-	Result   *Result             `json:"result,omitempty"`
+	Picks    *Picks               `json:"picks,omitempty"`
+	Steps    map[string]float64   `json:"step_hours,omitempty"`
+	Items    map[string][]Item    `json:"items,omitempty"`
+	Loads    map[string]Hour      `json:"loads,omitempty"`
+	Indexes  map[string][]string  `json:"indexes,omitempty"`
+	Waits    map[Build]Waits      `json:"waits,omitempty"`
+	Unfilled map[Build][]string   `json:"steps_of_the_key_fill_that_nobody_filled,omitempty"`
+	Drift    map[string]Drift     `json:"beside_the_kept_statistics,omitempty"`
+	Broke    []string             `json:"broke,omitempty"`
+	Tried    []Tried              `json:"hours_that_do_not_count,omitempty"`
+	Late     []string             `json:"loads_not_ready,omitempty"`
+	Going    *int64               `json:"short_answers_of_the_copy,omitempty"`
+	Tables   map[string]TableRows `json:"changed_before_its_first_server,omitempty"`
+	After    bool                 `json:"after_the_first_half_on_one_clone,omitempty"`
+	Left     map[string]TableRows `json:"what_the_first_half_left,omitempty"`
+	Repairs  []Repaired           `json:"repairs,omitempty"`
+	Faults   map[string]int64     `json:"faults,omitempty"`
+	Beside   map[Build][]string   `json:"beside,omitempty"`
+	Since    string               `json:"since,omitempty"`
+	Jobs     map[string][]Due     `json:"jobs,omitempty"`
+	Answers  map[Build][]int64    `json:"answers_of_sessions,omitempty"`
+	Result   *Result              `json:"result,omitempty"`
 }
 
 // Tried is an hour of the load that does not count, with the word for it. Broke says that the load or
@@ -254,6 +259,7 @@ type Options struct {
 	Builds       Builds
 
 	FirstCounts, FaultsGoOn bool
+	Anew                    bool
 
 	Trial, WholeLoad bool
 	OfATrial         []string
@@ -556,7 +562,7 @@ func (r *run) close(ctx context.Context, n int, failed error) error {
 		if h.Result == nil {
 			r.judgeTwo(h)
 		}
-		h.Result.Hours, h.Result.Drift = r.used(), h.Drift
+		h.Result.Hours, h.Result.Drift, h.Result.Left = r.used(), h.Drift, h.Left
 		h.Result.judge(r.options, r.head())
 		r.sayEnd(h)
 	}
@@ -654,7 +660,7 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 		picks = r.record[0].Picks
 	}
 	r.rig.Use(picks)
-	if err := r.sound(ctx, h); err != nil {
+	if err := r.sound(ctx, n, h); err != nil {
 		return err
 	}
 	if !h.Served {
@@ -667,13 +673,19 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 		if err := r.rig.Shut(ctx); err != nil {
 			return notBegun{Fail("the rights on the clone", err)}
 		}
-		if n == 2 {
-			if err := r.rig.Keep(ctx, false); err != nil {
-				return notBegun{err}
-			}
+		if err := r.rig.Keep(ctx, false); err != nil {
+			return notBegun{err}
 		}
 		if err := r.due(ctx, h, beforeServers); err != nil {
 			return notBegun{err}
+		}
+		if r.options.Anew && !h.After {
+			if err := r.rig.Analyze(ctx, true); err != nil {
+				return notBegun{err}
+			}
+			if err := r.rig.Anew(ctx); err != nil {
+				return notBegun{err}
+			}
 		}
 		if err := r.rig.Serve(ctx, h.Serving); err != nil {
 			return notBegun{Fail("starting the first build on the clone", err)}
@@ -909,7 +921,23 @@ func (r *run) roll(ctx context.Context, h *Half, letter Word, to Build) error {
 }
 
 func (r *run) fresher(ctx context.Context, h *Half, letter Word, of Build, vacuum bool) error {
-	return r.step(ctx, 2, h, letter, "statistics "+string(of), func() error { return r.rig.Analyze(ctx, vacuum) })
+	err := r.step(ctx, 2, h, letter, "statistics "+string(of), func() error { return r.rig.Analyze(ctx, vacuum) })
+	if err != nil || !vacuum || !r.options.Anew {
+		return err
+	}
+	return r.step(ctx, 2, h, letter, "anew "+string(of), func() error {
+		if err := r.rig.Down(ctx); err != nil {
+			return Fail("removing the servers", err)
+		}
+		if err := r.rig.Anew(ctx); err != nil {
+			return err
+		}
+		if err := r.rig.Serve(ctx, h.Serving); err != nil {
+			return Fail("starting the build that served last", err)
+		}
+		r.fresh = false
+		return nil
+	})
 }
 
 func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Build, name, against string) error {

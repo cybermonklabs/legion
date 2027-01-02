@@ -415,7 +415,7 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, err
 	}
 	there := &There{
-		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Range: in.ranged, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Range: in.ranged, Whole: in.masked && !in.trial, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
 		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, Looks: workerLooks, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 		Awaited: [2]Awaited{{From: in.plan.firstAt}, {From: in.plan.secondBy, By: in.plan.until}},
 	}
@@ -632,6 +632,7 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 		for _, build := range in.needed(there.brings) {
 			options.Builds[build] = there.Images[build].Commit
 		}
+		options.Anew = there.Postgres != ""
 		return Run(ctx, log, there, InConfigMap{there}, time.Now, options)
 	}
 	if in.giveUp {

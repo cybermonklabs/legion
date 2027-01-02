@@ -1,6 +1,7 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -65,10 +66,46 @@ func Upkept(ctx context.Context, log *Log, db *pgx.Conn, within, every time.Dura
 	}
 }
 
-func upkeptHere(ctx context.Context, log *Log, db *pgx.Conn) error {
-	whole, err := Upkept(ctx, log, db, upkeptWithin, searchedEvery)
-	if err == nil && !whole {
-		return ErrUnkept
+type settling struct {
+	Range   int64
+	Whole   bool
+	Wait    IndexWait
+	Upkept  time.Duration
+	Owing   func(context.Context) ([]string, error)
+	Dropped []string
+}
+
+func (s settling) end(ctx context.Context, log *Log, db *pgx.Conn) (keys []string, err error) {
+	if s.Whole {
+		owes, err := seeding(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+		if owes {
+			return nil, stop{error: Refuse("the old events of this clone have no delivery yet, and hours of it would go by until they had one")}
+		}
 	}
-	return err
+	if err := Deliver(ctx, log, db.Config(), s.Range); err != nil {
+		return nil, err
+	}
+	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
+		return nil, err
+	}
+	if err := Indexed(ctx, log, db, s.Wait); err != nil {
+		return nil, err
+	}
+	if err := Built(ctx, log, db, builtStill, searchedEvery, s.Owing, s.Dropped...); err != nil {
+		return nil, err
+	}
+	whole, err := Upkept(ctx, log, db, cmp.Or(s.Upkept, upkeptWithin), searchedEvery)
+	if err != nil {
+		return nil, err
+	}
+	if !whole {
+		return nil, ErrUnkept
+	}
+	if keys, err = KeysEnded(ctx, log, db); err != nil {
+		return nil, err
+	}
+	return keys, log.searches(ctx, db)
 }

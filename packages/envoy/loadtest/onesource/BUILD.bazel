@@ -22,6 +22,7 @@ go_library(
         "jobs.go",
         "keep.go",
         "keep_command.go",
+        "left.go",
         "lists.go",
         "lists_command.go",
         "load.go",

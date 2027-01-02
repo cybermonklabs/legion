@@ -2,8 +2,10 @@ package onesource_test
 
 import (
 	"context"
+	"io"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
@@ -60,6 +62,29 @@ func TestAnHourNamesWhatEndedItButNotTheStopOfTheProgram(t *testing.T) {
 		hour := onesource.Hour{Broken: c.before}
 		if onesource.EndedBy(c.ctx, &hour, "the load", c.failed); hour.Broken != c.want {
 			t.Errorf("%s: the hour broke off by %q; want %q", c.name, hour.Broken, c.want)
+		}
+	}
+}
+
+type loadThatEnds struct {
+	onesource.Nobody
+	judged onesource.Judged
+	failed error
+}
+
+func (l loadThatEnds) Finish(context.Context) (onesource.Judged, error) { return l.judged, l.failed }
+
+func TestAnHourWhoseJudgeFailedIsBroken(t *testing.T) {
+	t.Parallel()
+	judged := onesource.Judged{Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: 200}}}
+	for _, c := range []struct {
+		failed error
+		want   string
+	}{{nil, ""}, {onesource.Refuse("it ended"), "the load and its judge: it ended"}} {
+		hour := onesource.Hour{}
+		onesource.Finished(t.Context(), &hour, onesource.NewLog(io.Discard, time.Now), loadThatEnds{judged: judged, failed: c.failed})
+		if hour.Broken != c.want || len(hour.Numbers) != 1 {
+			t.Errorf("the judge ends with %v, and the hour has %d numbers and is broken by %q; want %q", c.failed, len(hour.Numbers), hour.Broken, c.want)
 		}
 	}
 }

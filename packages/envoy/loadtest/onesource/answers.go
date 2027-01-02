@@ -102,14 +102,14 @@ func (r *run) answers() (Answers, error) {
 	return r.options.Answers()
 }
 
-func (r *run) sound(ctx context.Context, h *Half) error {
+func (r *run) sound(ctx context.Context, n int, h *Half) error {
 	if h.Served {
 		return nil
 	}
 	for until := r.now().Add(troubleHours); ; {
 		err := r.repaired(ctx, h)
 		if err == nil {
-			err = r.ofTheCopy(ctx, h)
+			err = r.ofTheCopy(ctx, n, h)
 		}
 		var open unanswered
 		if !errors.As(err, &open) {
@@ -156,7 +156,10 @@ func (r *run) repaired(ctx context.Context, h *Half) error {
 
 const ofTheClone = "the copy"
 
-func (r *run) ofTheCopy(ctx context.Context, h *Half) error {
+func (r *run) ofTheCopy(ctx context.Context, n int, h *Half) error {
+	if err := r.onThisClone(ctx, n, h); err != nil {
+		return err
+	}
 	if h.Going == nil {
 		going, err := r.rig.Going(ctx)
 		if err != nil {
@@ -165,7 +168,7 @@ func (r *run) ofTheCopy(ctx context.Context, h *Half) error {
 		h.Going = &going
 	}
 	r.log.Say("the short answers that the copy held before our first server", Count("rows", *h.Going))
-	if *h.Going != 0 {
+	if *h.Going != 0 && !h.After {
 		return stop{Refuse("the copy holds short answers, whose nodes the scrub did not change with them"), true}
 	}
 	if _, done := h.Faults[ofTheClone]; !done {
@@ -176,7 +179,7 @@ func (r *run) ofTheCopy(ctx context.Context, h *Half) error {
 		h.Faults[ofTheClone] = faults
 	}
 	switch {
-	case h.Faults[ofTheClone] == 0 || r.options.FaultsGoOn:
+	case h.Faults[ofTheClone] == 0 || r.options.FaultsGoOn || h.After:
 	case len(h.Repairs) > 0:
 		return unanswered{Refuse("the comparison is not 0 after the files that repair rows")}
 	default:

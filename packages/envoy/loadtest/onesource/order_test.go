@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +72,10 @@ type world struct {
 	dropped, blunt, quick, none, empty, strange bool
 	beside, open                                bool
 	shut, sets                                  []string
+	clone                                       string
+	followed                                    float64
+	unnamed                                     bool
+	ran                                         map[string]bool
 	drifts                                      []onesource.Drift
 	half                                        int
 	picks                                       *onesource.Picks
@@ -126,6 +131,7 @@ func (w *world) Clone(_ context.Context, half int, _ string) (onesource.Cloned, 
 	if copied, other := w.copies[half]; other {
 		clone.Copy = copied
 	}
+	w.clone = clone.Name
 	return clone, w.act(fmt.Sprintf("clone %d", half), 0)
 }
 
@@ -152,6 +158,10 @@ func (w *world) Shut(context.Context) error {
 
 func (w *world) Keep(_ context.Context, sets bool) error {
 	w.sets = append(w.sets, fmt.Sprintf("%t after %s of half %d", sets, w.acts[len(w.acts)-1], w.half))
+	if w.ran == nil {
+		w.ran = map[string]bool{}
+	}
+	w.ran[w.clone] = true
 	return w.quiet("keep")
 }
 
@@ -170,6 +180,18 @@ func (w *world) Followed(context.Context) error {
 }
 
 func (w *world) Going(context.Context) (int64, error) { return w.going, w.quiet("going") }
+
+func (w *world) Tables(context.Context) (map[string]onesource.TableRows, bool, error) {
+	loads := int64(0)
+	for _, act := range w.acts {
+		if strings.HasPrefix(act, "load ") {
+			loads++
+		}
+	}
+	return map[string]onesource.TableRows{"comments": {Added: 90 + 10*loads, Changed: loads}, "labels": {Added: 7}}, w.ran[w.clone], w.quiet("tables")
+}
+
+func (w *world) Anew(context.Context) error { return w.act("anew", 0) }
 
 func (w *world) Faults(_ context.Context, percent int) (int64, error) {
 	w.percents = append(w.percents, percent)
@@ -314,7 +336,10 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	if build == onesource.Graph {
 		hour.Indexes = w.uses
 	}
-	followed := onesource.Number{Name: "p95 of " + onesource.ControlSubject, Subject: onesource.ControlSubject, Limit: 300, Value: 6}
+	followed := onesource.Number{Name: "p95 of " + onesource.ControlSubject, Subject: onesource.ControlSubject, Limit: 300, Value: cmp.Or(w.followed, 6)}
+	if w.dropped && w.unnamed {
+		followed.Name = "another number of " + onesource.ControlSubject
+	}
 	if w.dropped {
 		followed.Value = value
 	}
@@ -635,6 +660,48 @@ func TestTheMedianOfTheThreeRunsDecides(t *testing.T) {
 				t.Errorf("the run ends with %d and the verdict %+v; want %d", w.exit, v, c.exit)
 			}
 		})
+	}
+}
+
+func TestBothHalvesOnOneCloneNameWhatTheFirstOneLeft(t *testing.T) {
+	t.Parallel()
+	left := map[string]onesource.TableRows{"comments": {Added: 40, Changed: 4}}
+	for _, one := range []struct {
+		name  string
+		names map[int]string
+		left  map[string]onesource.TableRows
+	}{{"one clone", map[int]string{2: "clone-1"}, left}, {"a clone for each half", nil, nil}} {
+		w, options := newWorld(), usual()
+		w.names = one.names
+		w.passes(t, options)
+		if second := w.kept[1]; second.After != (one.left != nil) || !reflect.DeepEqual(second.Left, one.left) || !reflect.DeepEqual(w.result().Left, one.left) {
+			t.Errorf("%s: the second half finds %v, after the first one: %v; want %v", one.name, second.Left, second.After, one.left)
+		}
+		w = newWorld()
+		w.names = one.names
+		options.Half = 1
+		w.passes(t, options)
+		w.going, w.faults, w.acts, options.Half = 3, 2, nil, 2
+		if _, err, _ := w.run(t, options); (err == nil) != (one.left != nil) {
+			t.Errorf("%s: short answers and differences that stand there before the second half end it with %v", one.name, err)
+		}
+	}
+}
+
+func TestTheDatabaseStartsAnewBeforeEachBuildThatIsMeasured(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	w.names, options.Anew = map[int]string{2: "clone-1"}, true
+	w.passes(t, options)
+	var before []string
+	for i, act := range w.acts {
+		if act == "anew" {
+			before = append(before, strings.Join(slices.Concat(w.acts[max(i-2, 0):i], w.acts[i+1:i+3]), ", "))
+		}
+	}
+	want := []string{"faults, vacuum, serve original, alone original", "vacuum, down, serve before, alone before", "vacuum, down, serve graph, alone graph"}
+	if !slices.Equal(before, want) {
+		t.Errorf("around each new start of the database run %q; want %q", before, want)
 	}
 }
 
@@ -1424,7 +1491,7 @@ func TestPartThreeRunsWithTheStatisticsThatWereKeptRightBeforeIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
 	w.passes(t, usual())
-	wantActs(t, w.sets, "false after faults of half 2", "true after vacuum of half 2")
+	wantActs(t, w.sets, "false after faults of half 1", "false after faults of half 2", "true after vacuum of half 2")
 	for i, pass := range w.held {
 		if pass.Sets != (i >= 3) || pass.AtStart != (i == 2) {
 			t.Errorf("pass %d has the kept sets %v and asks for the plans of the start %v; want the sets in the last three and that question with the head under trial", i+1, pass.Sets, pass.AtStart)
@@ -1747,10 +1814,19 @@ func TestTheControlPassesOnlyByAWholeHourAndTheTwoIndexes(t *testing.T) {
 		pass   bool
 		loads  int
 	}{
-		"the list alone shows it":                   {func(w *world, _ *onesource.Options) { w.quick = false }, failed, true, 0},
-		"its pages show it on a small database":     {func(_ *world, o *onesource.Options) { o.JudgeByPages = true }, failed, true, 0},
-		"the load shows it":                         {func(w *world, _ *onesource.Options) { w.loads["control"] = 301 }, failed, true, 1},
-		"the list keeps its limit in the load":      {func(*world, *onesource.Options) {}, "the list kept its limit without its indexes", false, 1},
+		"the list alone shows it":               {func(w *world, _ *onesource.Options) { w.quick = false }, failed, true, 0},
+		"its pages show it on a small database": {func(_ *world, o *onesource.Options) { o.JudgeByPages = true }, failed, true, 0},
+		"the load shows it":                     {func(w *world, _ *onesource.Options) { w.loads["control"] = 301 }, failed, true, 1},
+		"the list keeps its limit in the load":  {func(*world, *onesource.Options) {}, "the list kept its limit without its indexes", false, 1},
+		"the list misses its limit with its indexes too": {func(w *world, _ *onesource.Options) {
+			for _, build := range []string{"original", "graph"} {
+				for n := 1; n <= 3; n++ {
+					w.loads[fmt.Sprintf("%s-%d", build, n)] = 310
+				}
+			}
+			w.followed, w.loads["control"] = 310, 320
+		}, "the list kept its limit without its indexes", false, 1},
+		"no hour of the head has the number":        {func(w *world, _ *onesource.Options) { w.unnamed, w.loads["control"] = true, 301 }, "the list kept its limit without its indexes", false, 1},
 		"the hour broke off and the next one shows": {func(w *world, _ *onesource.Options) { w.broken["control"], w.loads["control"] = 1, 301 }, failed, true, 2},
 		"each hour broke off":                       {func(w *world, _ *onesource.Options) { w.broken["control"], w.loads["control"] = 2, 301 }, unmeasured, false, 2},
 		"no hour has a number for the list":         {func(w *world, _ *onesource.Options) { w.empty, w.loads["control"] = true, 301 }, unmeasured, false, 1},

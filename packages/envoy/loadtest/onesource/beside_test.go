@@ -230,14 +230,23 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	b.Statements["the count"] = id
 	mustExec(t, owner, `begin`)
 	mustExec(t, owner, `lock table held in access exclusive mode`)
-	time.AfterFunc(3500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
-	waited := make(chan error, 1)
-	go func() {
-		_, err := waiter.Exec(ctx, "the count")
-		waited <- err
-	}()
+	waited, marks := make(chan error, 1), 0
+	b.Five = time.Second
+	b.Mark = func(context.Context) error {
+		switch marks++; marks {
+		case 1:
+			go func() {
+				_, err := waiter.Exec(ctx, "the count")
+				waited <- err
+			}()
+		case 4:
+			_, err := owner.Exec(ctx, `commit`)
+			return errors.Join(err, <-waited)
+		}
+		return nil
+	}
 	hour, err := b.Run(ctx, time.Now(), time.Now().Add(5*time.Second))
-	if err := errors.Join(err, <-waited); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
@@ -248,14 +257,20 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	time.AfterFunc(2500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
 	from := time.Now().Add(3500 * time.Millisecond)
 	go func() {
-		_, held := waiter.Exec(ctx, "the count")
-		time.Sleep(time.Until(from.Add(time.Second)))
-		_, free := waiter.Exec(ctx, "the count")
-		waited <- errors.Join(held, free)
+		_, err := waiter.Exec(ctx, "the count")
+		waited <- err
 	}()
-	b.Every = true
+	marks, b.Every = 0, true
+	b.Mark = func(context.Context) error {
+		if marks++; marks > 1 {
+			return nil
+		}
+		held := <-waited
+		_, free := waiter.Exec(ctx, "the count")
+		return errors.Join(held, free)
+	}
 	hour, err = b.Run(ctx, from, from.Add(3*time.Second))
-	if err := errors.Join(err, <-waited); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	if use, every := hour.Statements["the count"][id[0]].Use, hour.Every[id[0]].Use; hour.Broken != "" || use.LockMs != 0 || every.LockMs != 0 || every.Calls != 1 {
@@ -290,7 +305,15 @@ func TestAnHourInWhichTheDatabaseForgetsAStatementIsBroken(t *testing.T) {
 		{counted, ""},
 		{`select pg_stat_statements_reset(0, (select oid from pg_database where datname = current_database()), ` + id + `)`, "the database forgot the counts of a statement, for which pg_stat_statements.max is too low"},
 	} {
-		time.AfterFunc(time.Second, func() { _, _ = db.Exec(ctx, c.meanwhile) })
+		marks := 0
+		b.Five = time.Second
+		b.Mark = func(ctx context.Context) error {
+			if marks++; marks > 1 {
+				return nil
+			}
+			_, err := db.Exec(ctx, c.meanwhile)
+			return err
+		}
 		if hour, err := b.Run(ctx, time.Now(), time.Now().Add(2*time.Second)); err != nil || hour.Broken != c.broken {
 			t.Errorf("%s: the hour ends with %v, broken %q; want %q", c.meanwhile, err, hour.Broken, c.broken)
 		}

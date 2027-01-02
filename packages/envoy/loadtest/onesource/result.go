@@ -40,9 +40,10 @@ type Result struct {
 	OtherStats []string          `json:"rounds_with_other_statistics,omitempty"`
 	Slowed     map[string]Slowed `json:"turns_beside_a_slow_machine,omitempty"`
 
-	LargestIssue *Stand   `json:"largest_issue,omitempty"`
-	GoneIndexes  []string `json:"gone_indexes,omitempty"`
-	GoneInPlans  []string `json:"gone_in_plans,omitempty"`
+	Left         map[string]TableRows `json:"what_the_first_half_left,omitempty"`
+	LargestIssue *Stand               `json:"largest_issue,omitempty"`
+	GoneIndexes  []string             `json:"gone_indexes,omitempty"`
+	GoneInPlans  []string             `json:"gone_in_plans,omitempty"`
 
 	Control       string   `json:"control"`
 	ControlPassed bool     `json:"control_passed"`

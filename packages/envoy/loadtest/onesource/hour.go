@@ -314,13 +314,17 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 	err = errors.Join(err, Untaken(ctx, s.Log, db))
 	hour.Build, hour.Readied = string(build), ready.Readied
 	hour.Requests = k.takes
-	judged, finished := load.Finish(ctx)
-	hour.With(s.Log, judged, s.Family)
-	hour.endedBy(ctx, "the load and its judge", finished)
+	hour.finished(ctx, s.Log, load, s.Family)
 	if left, err := shop.Clean(ctx); err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
 	}
 	return hour, err
+}
+
+func (h *Hour) finished(ctx context.Context, log *Log, load Load, family func(method, path string) Route) {
+	judged, err := load.Finish(ctx)
+	h.With(log, judged, family)
+	h.endedBy(ctx, "the load and its judge", err)
 }
 
 func (h *Hour) endedBy(ctx context.Context, what Word, failed error) {
