@@ -174,7 +174,9 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
+var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
+	return function == "answer_agreements_row_security_stamp()"
+}), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comments_direct_row_security_stamp()"}, stampFunctions(joinedOnePlanTables))
 
 func stampFunctions(tables []string) []string {
@@ -321,7 +323,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes, installedClasses := beforeUnseenReaders(beforeDirectPosts(releasedRegistry)), contentInstalledRegistry()
+	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(releasedRegistry))), contentInstalledRegistry()
 	for _, name := range tables {
 		installed, found := installedClasses[name]
 		if !found {

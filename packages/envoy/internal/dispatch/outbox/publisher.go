@@ -104,10 +104,10 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
-	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
+	// RoleClaims and Sessions are where a role route's holder is resolved (roleresolution.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
+	// roleresolution.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
@@ -115,7 +115,7 @@ type Deps struct {
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
-	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
 	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
@@ -589,7 +589,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			event.outcome.accountedIntents = event.accountedIntents
 			event.outcome.recipients = deps.recipientsOf(event)
-			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
 			event.outcome.earlierTrace = event.earlierTrace
 			part.outcomes = append(part.outcomes, event.outcome)
@@ -976,10 +975,7 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
-	// unrecorded are those of reached that the record leaves out of published_destinations
-	// (unrecordedCopies).
-	unrecorded []unrecordedCopy
-	batched    []string
+	batched []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1379,9 +1375,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		delays = append(delays, delay)
 		until = append(until, result.until)
 		for _, topic := range result.reached {
-			if slices.ContainsFunc(result.unrecorded, func(left unrecordedCopy) bool { return left.subject == topic }) {
-				continue
-			}
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
 			reachedBatched = append(reachedBatched, slices.Contains(result.batched, topic))
@@ -1433,10 +1426,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored.Params...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
-	if deadline, ok := ctx.Deadline(); ok {
-		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
-		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
-	}
 	if stored.Locks != "" {
 		batch.Queue(stored.Locks, stored.LockParams...)
 	}
@@ -1524,7 +1513,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	`, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
 	})
-	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+	if err := deps.lanes.statement(func() error {
+		if deadline, ok := ctx.Deadline(); ok {
+			left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+			batch.QueuedQueries = slices.Insert(batch.QueuedQueries, 0, &pgx.QueuedQuery{
+				SQL: `select set_config('transaction_timeout', $1, true)`, Arguments: []any{strconv.FormatInt(left, 10)},
+			})
+		}
+		return deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}); err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
@@ -1535,13 +1532,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
-	}
-	for _, result := range outcomes {
-		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
-		for _, left := range result.unrecorded {
-			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
-				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
-		}
 	}
 	return holds, events, nil
 }
@@ -1743,10 +1733,10 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	rows, err := db.Query(ctx, `
 		select distinct e.id, source.project_key, source.key
 		from events e
-		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
+		`+store.AttributedPullRequestMergeSourcesJoin("e.payload->>'repository'", "(e.payload->>'number')::int")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
-		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
+		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged' and h.base_ref = e.payload->>'base'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
 		  and landed.number::text = e.payload->>'number'

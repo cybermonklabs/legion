@@ -108,6 +108,7 @@ go_library(
         "version_nodes.go",
         "version_texts.go",
         "visibility.go",
+        "visibility_gated.go",
         "window_membership_repair.go",
         "within.go",
         "words_revision.go",

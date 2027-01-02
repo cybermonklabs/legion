@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -387,7 +388,10 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) openParentRowMove(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
-	if err := lockStoredPullRequestHeads(ctx, tx, []string{row.repo, row.urlRepo}, []int{row.number, row.number}); err != nil {
+	if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
+		{Repository: row.repo, Number: row.number},
+		{Repository: row.urlRepo, Number: row.number},
+	}); err != nil {
 		return parentRowMove{}, err
 	}
 	var urlRepo *string

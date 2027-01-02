@@ -143,7 +143,7 @@ var judgedAnewHere = []string{"issue_facts", "issue_filings", "write_suggestions
 // stands as the content stage installed it. The first file holds the new functions alone. A function that a stored trigger
 // calls already is replaced in the second file, together with the triggers.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
-	_, before, err := joinedObjects(releasedRegistry, contentSQLRegistry())
+	_, before, err := joinedObjects(releasedRegistry, contentFinalRegistry())
 	if err != nil {
 		return nil, err
 	}

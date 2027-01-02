@@ -117,7 +117,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			}
 		}
 	}
-	itemClaims, err := itemClaimMarksInstalled(ctx, system)
+	itemClaims, err := itemClaimMarksInstalled(ctx, opened)
 	if err != nil {
 		opened.Close()
 		return nil, err

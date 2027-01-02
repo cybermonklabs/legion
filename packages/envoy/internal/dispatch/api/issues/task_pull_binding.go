@@ -20,13 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
-	bound         map[report.ResultPullRequest]bool
+	removed       map[taskArchivePull]bool
 	inherited     string
 	callerProject core.ProjectTie
 	locked        []string
@@ -75,7 +74,7 @@ func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref rep
 	return pull.head, pull.err
 }
 
-func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, tasks []workflowstore.PlanTask,
+func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, previous *workflowstore.Plan, tasks []workflowstore.PlanTask,
 	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
@@ -83,6 +82,11 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
 	prepareSlots(preview)
+	var err error
+	reads.removed, err = readRemovedTaskPulls(ctx, pool, issue, previous, preview)
+	if err != nil {
+		return reads, err
+	}
 	for i, task := range preview[:until] {
 		if task.PullRequest == 0 {
 			continue
@@ -104,10 +108,6 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
-			if reads.bound == nil {
-				reads.bound = make(map[report.ResultPullRequest]bool)
-			}
-			reads.bound[ref] = true
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -143,26 +143,19 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
-	if len(reads.observed) == 0 {
-		return nil
+	pulls := make([]report.ResultPullRequest, 0, len(reads.removed)+len(reads.observed))
+	for pull := range reads.removed {
+		pulls = append(pulls, report.ResultPullRequest{
+			Repository: pull.repository, Number: pull.number, RepositoryID: pull.repositoryID, PullID: pull.id,
+		})
 	}
-	repositories := make([]string, 0, len(reads.observed))
-	numbers := make([]int, 0, len(reads.observed))
-	var binding []string
-	for ref := range reads.observed {
-		repositories = append(repositories, ref.Repository)
-		numbers = append(numbers, ref.Number)
-		if !reads.bound[ref] {
-			binding = append(binding, ref.Repository)
+	for ref, observed := range reads.observed {
+		if observed != nil {
+			ref.RepositoryID, ref.PullID = observed.PullRepositoryID, observed.PullRequestID
 		}
+		pulls = append(pulls, ref)
 	}
-	if len(binding) != 0 {
-		if err := delivery.LockRepositoryHeadWrites(ctx, tx, binding); err != nil {
-			return err
-		}
-	}
-	_, err := advisorystore.LockPullRequestLinkReadPairs(repositories, numbers).Exec(ctx, tx)
-	return err
+	return delivery.LockPullRequestHeadWrites(ctx, tx, pulls)
 }
 
 func (reads taskPullReads) issuesToTell(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
@@ -241,9 +234,6 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
-	}
-	if reads.bound[report.ResultPullRequest{Repository: repository, Number: task.PullRequest}] {
-		return nil, core.ErrReportStale
 	}
 	current, err := readOwnTaskPullHead(ctx, tx, issue, repository, task.PullRequest)
 	if err != nil {

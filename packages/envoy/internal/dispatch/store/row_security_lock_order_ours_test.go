@@ -14,7 +14,7 @@ func TestAStampStillWaitsForARequiredIssueThatIsBeingDeleted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	installPropagation(t, database, contentSQLRegistry(), "handoffs")
+	installPropagation(t, database, contentFinalRegistry(), "handoffs")
 	seedRacedChildren(t, database)
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-3", "project_key": "ALPHA", "number": 3})
 	changeRow(t, database, `do $$

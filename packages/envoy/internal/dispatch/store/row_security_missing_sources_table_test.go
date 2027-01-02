@@ -220,11 +220,12 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("artifact_versions", "the agent of its conversation", columnValues{"artifact_id": unstoredRowID(62), "number": 1}, "agent_sessions").before = []tableRow{unknownFile}
 	add("artifact_reviews", "its writer", columnValues{"artifact_id": unstoredRowID(61), "actor": agentOf(unstoredAgent)}, "agent_sessions").before = []tableRow{knownFile}
 	for table, values := range map[string]columnValues{
-		"artifact_versions": {"number": 1}, "artifact_reviews": {}, "decision_keeps": {"kept_by": unstoredLogin},
+		"artifact_versions": {"number": 1}, "artifact_reviews": {}, "decision_keeps": {"kept_by": unstoredLogin}, "agreements": {"login": unstoredLogin},
 		"user_document_reads": {"login": unstoredLogin}, "definitions": {"person": unstoredLogin},
 	} {
 		excused(add(table, "a document", with(values, columnValues{"artifact_id": unstoredID}), "artifacts"), heldByKey)
 	}
+	excused(add("agreements", "a question", columnValues{"ask_id": unstoredID, "login": unstoredLogin}, "asks"), heldByKey)
 	add("definitions", "a question", columnValues{"ask_id": unstoredID, "person": unstoredLogin}, "asks")
 	add("definitions", "the agent that answered", columnValues{"person": unstoredLogin, "agent_answer": "words", "writer": agentOf(unstoredAgent)}, "agent_sessions")
 	add("session_titles", "its agent", columnValues{"session_id": unstoredAgent, "title": "words", "writer_actor": agentOf(unstoredAgent)}, "agent_sessions")

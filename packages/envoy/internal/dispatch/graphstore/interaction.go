@@ -164,6 +164,9 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
+// TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
+const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
+
 // QuestionRowLockSQL shares the going_requests row of the run $1. Whoever changes the keys of a question holds its row and
 // then takes its node through a trigger, so every other writer takes the question first, too.
 var QuestionRowLockSQL = `select 1 from going_requests where id = ` + store.CanonicalUUID("$1::text") + ` for key share`

@@ -56,9 +56,6 @@ func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers [
 	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
 }
 
-// SessionOwnerLock is the namespace for changes to a person's session ownership.
-const SessionOwnerLock = "dispatch-session-owner"
-
 type lockSQLToken struct {
 	kind pgmigrate.TokenKind
 	text string

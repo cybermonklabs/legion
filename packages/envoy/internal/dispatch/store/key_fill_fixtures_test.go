@@ -132,6 +132,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
+	case "agreements":
+		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "document_indexed_versions":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n"), "version": `1`}
 	case "artifact_version_forms":

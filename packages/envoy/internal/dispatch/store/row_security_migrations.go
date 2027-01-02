@@ -5,7 +5,6 @@ package store
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -44,8 +43,6 @@ func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
 	return beforeDirectPosts(releasedRegistry).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
-var functionStart = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
-
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	stamp, err := classes.stampSQL("events")
 	if err != nil {
@@ -53,10 +50,6 @@ func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	}
 	function, _, _ := strings.Cut(stamp, "\ncreate or replace trigger ")
 	return head + strings.TrimRight(function, "\n") + "\n", nil
-}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
@@ -79,7 +72,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
+	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -113,10 +106,6 @@ func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
 		}
 	}
 	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry())
 }
 
 // contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
@@ -355,29 +344,8 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(beforeDirectPosts(releasedRegistry))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(releasedRegistry)))
 	maps.Copy(classes, droppedTables)
-	return classes
-}
-
-// contentMigrationRegistry is the registry that the files of the content stages are rendered from.
-func contentMigrationRegistry() RowSecurityList {
-	classes := beforeDirectPosts(releasedRegistry)
-	for name, table := range classes {
-		table.ParentGuard = false
-		classes[name] = table
-	}
-	for _, name := range retainedDocumentRevisionTables {
-		table, declared := classes[name], declaredRowSecurityClasses[name]
-		table.Parents, table.Owner, table.Unfound = declared.Parents, declared.Owner, declared.Unfound
-		classes[name] = table
-	}
-	classes = beforeLaterStages(beforeIssueNames(classes))
-	delete(classes, "check_ins")
-	maps.Copy(classes, droppedTables)
-	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
-	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
-	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
 

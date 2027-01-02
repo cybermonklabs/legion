@@ -249,7 +249,9 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 		for _, carries := range []bool{false, true} {
 			t.Run(fmt.Sprintf("stored first=%t/carries=%t", childrenFirst, carries), func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+					config.ConnConfig.RuntimeParams["deadlock_timeout"] = "2s"
+				})
 				limit := keyFillDeadlockTimeout(t, database) / 2
 				fillClock(t, database)
 				seedContentProjects(t, database)

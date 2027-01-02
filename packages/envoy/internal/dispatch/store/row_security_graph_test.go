@@ -9,7 +9,7 @@ import (
 
 func TestGraphRowSecurityRendererActivatesOnlyItsOwnRelations(t *testing.T) {
 	t.Parallel()
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	activateGraphRowSecurity(classes)
 	for name := range droppedTables {
 		delete(classes, name)

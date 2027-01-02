@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // SaveLockWait is how long one statement of a person's save waits for the locks on the values that it stores.
@@ -19,7 +20,7 @@ const valueLockLimit = "dispatch.value_lock_limit"
 var LimitSaveLocks = fmt.Sprintf("select set_config('%s', '%d', true)", valueLockLimit, SaveLockWait.Milliseconds())
 
 // ValueLockNamespace is the first key of the advisory locks on the values by which rows find a parent.
-const ValueLockNamespace = 1397052244
+const ValueLockNamespace = int(advisorystore.SourceValueNamespace)
 
 // ValueLocks is how many locks all values of one parent share. A row can name any number of values, and PostgreSQL keeps
 // the locks of every session of the server in one table of a fixed size.
@@ -71,7 +72,3 @@ func newNameLocks(names []NewNames) (string, []any) {
 	select set_config('lock_timeout', bound.before, true) from (select count(*) from locked) waited cross join bound`,
 		valueLockLimit, ValueLockNamespace, strings.Join(keys, " union all ")), args
 }
-
-// AgentRootLockNamespace is the first key of the advisory lock on the root of an Agent thread. A dismissal takes it alone, and
-// the trigger user_agent_thread_dismissed_clear takes it shared for a session's reply.
-const AgentRootLockNamespace int32 = 0x44534D53
