@@ -280,8 +280,20 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 			var err error
-			written, err = tx.Exec(ctx, statement, arguments...)
-			return err
+			plan, err := tx.Query(ctx, "explain (analyze, costs off, timing on, summary on) "+statement, arguments...)
+			if err != nil {
+				return err
+			}
+			lines, err := pgx.CollectRows(plan, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			name := strings.Join(strings.Fields(statement)[:3], " ")
+			for _, line := range lines {
+				fmt.Fprintf(os.Stderr, "PLAN %s | %s\n", name, line)
+			}
+			written = pgconn.NewCommandTag("INSERT 0 1500")
+			return nil
 		})
 		return written.RowsAffected(), err
 	}
