@@ -153,15 +153,15 @@ func issueKeyBodyRows() []issueKeyRow {
 		issueKeyRefused("PUT /api/v1/issues/{key}/plans/{id}", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"needs": []any{"dispatch://$"}})),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
-	for route, through := range map[string]string{
-		"POST /api/v1/me/inbox/read": "read_through", "POST /api/v1/me/inbox/read-by-type": "read_through",
-		"POST /api/v1/me/inbox/dismiss": "dismiss_through", "POST /api/v1/me/inbox/dismiss-by-type": "dismiss_through",
+	for _, inbox := range []struct{ route, through string }{
+		{"POST /api/v1/me/inbox/dismiss", "dismiss_through"}, {"POST /api/v1/me/inbox/dismiss-by-type", "dismiss_through"},
+		{"POST /api/v1/me/inbox/read", "read_through"}, {"POST /api/v1/me/inbox/read-by-type", "read_through"},
 	} {
-		fields := map[string]any{"issue": "$", through: now}
-		if strings.HasSuffix(route, "-by-type") {
+		fields := map[string]any{"issue": "$", inbox.through: now}
+		if strings.HasSuffix(inbox.route, "-by-type") {
 			fields["type"] = []any{"comment"}
 		}
-		rows = append(rows, issueKeyAnswered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
+		rows = append(rows, issueKeyAnswered(inbox.route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
 	}
 	rows = append(rows,
 		issueKeyAnswered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{

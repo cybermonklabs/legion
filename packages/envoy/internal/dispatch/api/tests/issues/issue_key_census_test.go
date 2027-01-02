@@ -16,11 +16,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -59,8 +61,10 @@ var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 // that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
 // answered, and for the relay and the outbox; work they do not track is not judged. The path parts
 // cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
-// checks that the parts together run each case once and every row of the census.
+// their bodies, each part every eighth of its cases; TestTheIssueKeyCensusPartsHoldEveryRow builds
+// the cases again for each part, as the parts do, and checks that every build lists them in one
+// order under distinct names, that the parts together run each case once and that they hold every
+// row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
@@ -77,6 +81,22 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 	runIssueKeyCensusPart(t, issueKeyPathCases, 4)
 }
 
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 5)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 6)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 7)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 8)
+}
+
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 1)
 }
@@ -91,6 +111,22 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 5)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 6)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 7)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 8)
 }
 
 func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
@@ -150,20 +186,37 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
-	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
-		ran := make([]int, len(cases))
+	for _, build := range []func(*testing.T, *testserver.RouteTour) []issueKeyCase{issueKeyPathCases, issueKeyBodyCases} {
+		first := issueKeyCaseNames(build(t, tour))
+		ran := make(map[string]int, len(first))
+		for _, name := range first {
+			if _, twice := ran[name]; twice {
+				t.Errorf("two census cases are named %s", name)
+			}
+			ran[name] = 0
+		}
 		for part := 1; part <= issueKeyCensusParts; part++ {
-			low, high := issueKeyCensusPartBounds(len(cases), part)
-			for index := low; index < high; index++ {
-				ran[index]++
-				for _, row := range cases[index].rows {
+			cases := build(t, tour)
+			if names := issueKeyCaseNames(cases); !slices.Equal(names, first) {
+				at := 0
+				for at < min(len(names), len(first)) && names[at] == first[at] {
+					at++
+				}
+				t.Errorf("part %d built %d cases in another order than the first build of %d, from case %d on", part, len(names), len(first), at)
+			}
+			for index, c := range cases {
+				if issueKeyCensusPartOf(index) != part {
+					continue
+				}
+				ran[c.name]++
+				for _, row := range c.rows {
 					held[row] = true
 				}
 			}
 		}
-		for index, times := range ran {
-			if times != 1 {
-				t.Errorf("the census parts run the case %s %d times, want once", cases[index].name, times)
+		for _, name := range slices.Sorted(maps.Keys(ran)) {
+			if ran[name] != 1 {
+				t.Errorf("the census parts run the case %s %d times, want once", name, ran[name])
 			}
 		}
 	}
@@ -185,7 +238,26 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	}
 }
 
-const issueKeyCensusParts = 4
+func TestTheIssueKeyCensusCallerGivesItsServersOneSecondLimitsTheTestsAllowance(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	served, _, _ := (&issueKeyTourCall{parent: t}).next(t, *api.ServerDepsForTest(tour.Served))
+	limited, cancel := served.Clock().WithTimeout(t.Context(), core.SessionUseTimeoutForTest)
+	defer cancel()
+	if deadline, bounded := limited.Deadline(); bounded && time.Until(deadline) <= core.SessionUseTimeoutForTest {
+		t.Fatalf("the census caller's server limits the record of a session's use to %s, want the test's allowance of %s", time.Until(deadline).Round(time.Millisecond), testwait.Margin())
+	}
+}
+
+func issueKeyCaseNames(cases []issueKeyCase) []string {
+	names := make([]string, len(cases))
+	for index, c := range cases {
+		names[index] = c.name
+	}
+	return names
+}
+
+const issueKeyCensusParts = 8
 
 type issueKeyCase struct {
 	name string
@@ -200,8 +272,10 @@ func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.Rout
 		tourCall: &issueKeyTourCall{parent: t},
 	}
 	cases := build(t, issues.tour)
-	low, high := issueKeyCensusPartBounds(len(cases), part)
-	for _, c := range cases[low:high] {
+	for index, c := range cases {
+		if issueKeyCensusPartOf(index) != part {
+			continue
+		}
 		if !t.Run(c.name, func(t *testing.T) { c.run(t, issues) }) {
 			if issues.tourCall != nil && issues.tourCall.cleanupIncomplete {
 				return
@@ -211,8 +285,8 @@ func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.Rout
 	}
 }
 
-func issueKeyCensusPartBounds(cases, part int) (int, int) {
-	return cases * (part - 1) / issueKeyCensusParts, cases * part / issueKeyCensusParts
+func issueKeyCensusPartOf(index int) int {
+	return index%issueKeyCensusParts + 1
 }
 
 func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase {
@@ -222,18 +296,21 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 	for _, row := range pathRows {
 		twins[row.route] = true
 	}
+	mountedRoutes := map[string]core.ApiRouteForTest{}
+	for _, mounted := range testserver.ServedRoutes(tour.Served) {
+		mountedRoutes[mounted.Method+" "+mounted.Pattern] = mounted
+	}
 	var cases []issueKeyCase
+	var markRows []string
+	var marks []func(t *testing.T, issues *unbornIssues) bool
 	for _, step := range testserver.TourSteps() {
 		if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.Route() != issueKeyMarkRoute {
 			continue
 		}
 		param, setup := "key", step.Setup
-		if step.Route() == issueKeyMarkRoute {
-			marks := step.Setup(t, tour)
-			if marks.Path["kind"] != "issue" {
-				continue
-			}
-			param, setup = "id", func(*testing.T, *testserver.RouteTour) testserver.TourRequest { return marks }
+		marking := step.Route() == issueKeyMarkRoute
+		if marking {
+			param = "id"
 		}
 		route := tour.StepRoute(t, step)
 		row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
@@ -248,19 +325,14 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		twin := row
 		twin.route = route.Method + " /api/v1" + step.Pattern
 		var v1 *core.ApiRouteForTest
-		if !twins[twin.route] {
-			for _, mounted := range testserver.ServedRoutes(tour.Served) {
-				if mounted.Method+" "+mounted.Pattern == twin.route {
-					twins[twin.route], v1 = true, &mounted
-				}
-			}
+		if mounted, served := mountedRoutes[twin.route]; served && !twins[twin.route] {
+			twins[twin.route], v1 = true, &mounted
 		}
-		c := issueKeyCase{name: step.NameMethod(), rows: []string{row.Name()}}
+		rows := []string{row.Name()}
 		if v1 != nil {
-			c.rows = append(c.rows, twin.Name())
+			rows = append(rows, twin.Name())
 		}
-		c.run = func(t *testing.T, issues *unbornIssues) {
-			request := setup(t, issues.tour)
+		walk := func(t *testing.T, issues *unbornIssues, request testserver.TourRequest) {
 			unborn := apitest.NextIssueKey(t, issues.tour.Database, projectOfKey(t, request.Path[param]))
 			request.Path = maps.Clone(request.Path)
 			request.Path[param] = unborn
@@ -282,10 +354,39 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			request.Path[param] = unborn
 			issues.Run(t, issues.tour.Served, twin, *v1, request, unborn)
 		}
-		cases = append(cases, c)
+		if !marking {
+			cases = append(cases, issueKeyCase{name: step.NameMethod(), rows: rows, run: func(t *testing.T, issues *unbornIssues) {
+				walk(t, issues, setup(t, issues.tour))
+			}})
+			continue
+		}
+		for _, name := range rows {
+			if !slices.Contains(markRows, name) {
+				markRows = append(markRows, name)
+			}
+		}
+		marks = append(marks, func(t *testing.T, issues *unbornIssues) bool {
+			request := setup(t, issues.tour)
+			if request.Path["kind"] != "issue" {
+				return false
+			}
+			walk(t, issues, request)
+			return true
+		})
+	}
+	if len(marks) > 0 {
+		cases = append(cases, issueKeyCase{name: issueKeyMarkRoute, rows: markRows, run: func(t *testing.T, issues *unbornIssues) {
+			marked := false
+			for _, mark := range marks {
+				marked = mark(t, issues) || marked
+			}
+			if !marked {
+				t.Fatalf("no step of %s marks an issue, so the census walks none of its keys", issueKeyMarkRoute)
+			}
+		}})
 	}
 	for _, row := range pathRows {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+		cases = append(cases, issueKeyCase{name: row.caseName(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			if row.base != nil {
 				issues.RunOnBase(t, row)
 				return
@@ -304,7 +405,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
 	}
-	cases := []issueKeyCase{{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+	cases := []issueKeyCase{{name: reviewRow.caseName(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := testserver.NewCookieCommandWitness(t, tour.Database, false)
 		issue, blocker, replacement := tour.Issue(t), tour.Issue(t), tour.Issue(t)
@@ -344,7 +445,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		}
 	}}}
 	for _, row := range issueKeyBodyRows() {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+		cases = append(cases, issueKeyCase{name: row.caseName(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			issues.RunOnBase(t, row)
 		}})
 	}
@@ -362,6 +463,15 @@ type issueKeyTourCall struct {
 	handler           http.Handler
 	pool              *pgxpool.Pool
 	cleanupIncomplete bool
+}
+
+type issueKeyCensusClock struct{ clock.Clock }
+
+func (c issueKeyCensusClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == core.SessionUseTimeoutForTest {
+		d = testwait.Margin()
+	}
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTest, http.Handler, uint32) {
@@ -382,6 +492,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	c.pool = opened
 	deps.Store = &store.Store{Pool: store.NewPool(opened)}
 	deps.Notices = nil
+	deps.Clock = issueKeyCensusClock{Clock: cmp.Or[clock.Clock](deps.Clock, clock.Real())}
 	testcleanup.Add(c.parent, func() {
 		testwait.Returns(c.parent, "the census caller's one-connection pool to close", deps.Store.Pool.Close)
 	})
@@ -539,7 +650,7 @@ type issueKeyRow struct {
 }
 
 func (row issueKeyRow) caseName() string {
-	return row.Name() + " " + row.code + " " + row.sender + " " + row.variant
+	return strings.TrimSpace(row.Name() + " " + row.code + " " + row.sender + " " + row.variant)
 }
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
