@@ -487,13 +487,21 @@ either: its connections stay until their logins end, 10 minutes at most.
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
-**To end one pod of a service, or a Google service account's tokens**, the operator's entry of
+**To end one pod of a service, or the tokens of a Google service account or an AWS role**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
 | Body | What ends |
 | --- | --- |
 | `{"pod_uid": "<metadata.uid>", "reason": "<why>"}` | The one pod, for ever. The hub refuses each token of that pod, also a new one. The other pods of the service go on |
 | `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first. A connection that signs in with a later token in the first seconds after the end can be cut once. The same token gets in again at once |
+| `{"account": "<the role's whole ARN>", "reason": "<why>"}` | Each token of the AWS role that was made up to now, of every task that runs as the role |
+
+**An end of an AWS role also keeps the role's good tasks out.**
+A running task signs in with the token in its file until `envoy-infra aws-role-token` fetches the next one, which can take 48 minutes.
+For fan-out and the read service, that is an outage for every project.
+So replace the role's tasks right after the end, such as with `aws ecs update-service --force-new-deployment`: each new task fetches a new token.
+Whoever still has the role's AWS credentials gets a newer token at once, so take those away first.
+A broker without `BROKER_NATS_AWS_AUDIENCE` refuses a role with 400 `bad_request`.
 
 The answer has the time from which the end counts (`ended_at`) and the number that the log names under
 `ends` (`cut`). The hub refuses such a token as `service_ended` in
@@ -556,7 +564,7 @@ other kind of entry without them refuses the start. The boot's `NATS auth servic
 runs, answers an edge listener's own connection with the edge listener's NATS grant for the
 projects its entry lists, so there an edge listener's entry needs its NATS audience as every
 other entry does: `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account and
-`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. An AWS role is no edge listener's account. It takes a Kubernetes account's token there only
+`BROKER_NATS_GOOGLE_AUDIENCE` for a Google one. It takes a Kubernetes account's token there only
 from the issuers its entry names, as it does every other entry's, and refuses its token of another
 issuer as an account no entry lists. Every entry is read once, at the start: an entry of no form
 refuses the start for its form,

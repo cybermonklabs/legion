@@ -1126,15 +1126,18 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// End one pod of a service, or every token of one Google service account up to now, at the NATS hub.
+		// End one pod of a service, or every token of one Google service account or AWS role up to now, at the
+		// NATS hub.
 		// The end and the row that has the connections cut are stored in one transaction. From then on the auth
 		// service refuses each token of the pod, whatever its age, or each token of the account that was made
 		// at or before the end, as service_ended, and the hub's connections by them are cut within 10 seconds.
 		// The other pods of the service go on. The same request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
-		// its good pods would stay out with the bad one until each has a new token. A body that names both or
-		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores nothing and answers 409 cut_off.
+		// its good pods would stay out with the bad one until each has a new token. An AWS role is taken, and its
+		// good tasks do stay out so, since its token names no task that could end alone. A body that names both
+		// or neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request,
+		// and so is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection
+		// stores nothing and answers 409 cut_off.
 		{http.MethodPost, "/v1/nats/ends", operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id

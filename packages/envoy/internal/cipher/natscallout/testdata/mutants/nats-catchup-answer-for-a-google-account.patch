@@ -9,9 +9,9 @@
  	if err != nil {
  		return NATSService{}, err
  	}
--	if takes := entry.Kind.RefusesAccount(parsed.Kind); takes != "" {
-+	if takes := entry.Kind.RefusesAccount(parsed.Kind); takes != "" && entry.Kind != NATSCatchupAnswer {
- 		return NATSService{}, fmt.Errorf("%s entry %q must name %s", NATSServicesVariable, text, takes)
+-	if err := entry.Kind.CheckAccount(parsed.Kind); err != nil {
++	if err := entry.Kind.CheckAccount(parsed.Kind); err != nil && entry.Kind != NATSCatchupAnswer {
+ 		return NATSService{}, fmt.Errorf("%s entry %q %w", NATSServicesVariable, text, err)
  	}
  	entry.Account = parsed
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
@@ -20,8 +20,8 @@
  		}
  	}
  	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
--		entry.Kind.RefusesAccount(caller.Account.Kind) != "" {
-+		(entry.Kind != config.NATSCatchupAnswer && entry.Kind.RefusesAccount(caller.Account.Kind) != "") {
+-		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
++		(entry.Kind != config.NATSCatchupAnswer && entry.Kind.CheckAccount(caller.Account.Kind) != nil) {
  		reason := "service not listed: " + caller.Account.Address
  		if req.User != natscred.ServiceUser {
  			reason += " as user " + req.User

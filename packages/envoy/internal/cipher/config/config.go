@@ -1308,7 +1308,8 @@ type Config struct {
 	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
+	// each account written as BROKER_API_ACCOUNTS writes one, or as the whole ARN of an AWS role
+	// where BROKER_NATS_AWS_AUDIENCE is set, and, for a Kubernetes account, the
 	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed

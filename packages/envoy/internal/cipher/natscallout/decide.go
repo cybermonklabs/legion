@@ -758,7 +758,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
-		entry.Kind.RefusesAccount(caller.Account.Kind) != "" {
+		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
