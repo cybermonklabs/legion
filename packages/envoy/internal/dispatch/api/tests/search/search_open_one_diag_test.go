@@ -358,13 +358,13 @@ func diagReplay(t *testing.T, pool *pgxpool.Pool, sent []*diagSent) []*diagRepla
 			if diagSkipped(s.sql) {
 				continue
 			}
-			replayed := &diagReplayed{sent: s, rows: diagRun(ctx, conn.Conn(), s.sql, s.args)}
+			replayed := &diagReplayed{sent: s, rows: diagGuarded(ctx, conn.Conn(), s.sql, s.args)}
 			if prefix, names, ok := diagCTEs(s.sql); ok && len(s.sql) > 1500 && replayed.rows.err == "" {
 				replayed.ctes, replayed.probe = names, map[string]diagRows{}
 				for _, name := range names {
-					replayed.probe[name] = diagRun(ctx, conn.Conn(), prefix+"\nselect * from "+name, s.args)
+					replayed.probe[name] = diagGuarded(ctx, conn.Conn(), prefix+"\nselect * from "+name, s.args)
 				}
-				role := diagRun(ctx, conn.Conn(), "select current_user::text || ' ' || current_setting('row_security') || ' ' || coalesce(current_setting('dispatch.viewer_sees', true), '-') || ' ' || coalesce(current_setting('hnsw.ef_search', true), '-') || ' ' || coalesce(current_setting('hnsw.iterative_scan', true), '-')", nil)
+				role := diagGuarded(ctx, conn.Conn(), "select current_user::text || ' ' || current_setting('row_security') || ' ' || coalesce(current_setting('dispatch.viewer_sees', true), '-') || ' ' || coalesce(current_setting('hnsw.ef_search', true), '-') || ' ' || coalesce(current_setting('hnsw.iterative_scan', true), '-')", nil)
 				replayed.role = strings.Join(role.rows, ";") + role.err
 			}
 			out = append(out, replayed)
@@ -376,6 +376,23 @@ func diagReplay(t *testing.T, pool *pgxpool.Pool, sent []*diagSent) []*diagRepla
 			_, _ = conn.Conn().PgConn().Exec(ctx, "rollback").ReadAll()
 		}
 		conn.Release()
+	}
+	return out
+}
+
+func diagGuarded(ctx context.Context, conn *pgx.Conn, sql string, args []any) diagRows {
+	if conn.PgConn().TxStatus() != 'T' {
+		return diagRun(ctx, conn, sql, args)
+	}
+	if _, err := conn.PgConn().Exec(ctx, "savepoint diag_guard").ReadAll(); err != nil {
+		return diagRun(ctx, conn, sql, args)
+	}
+	out := diagRun(ctx, conn, sql, args)
+	switch conn.PgConn().TxStatus() {
+	case 'E':
+		_, _ = conn.PgConn().Exec(ctx, "rollback to savepoint diag_guard").ReadAll()
+	case 'T':
+		_, _ = conn.PgConn().Exec(ctx, "release savepoint diag_guard").ReadAll()
 	}
 	return out
 }
@@ -570,9 +587,9 @@ func diagWorld(t *testing.T, world string) {
 		}
 		fmt.Printf("DIAG-STATE\t%s\t%s\tdiffer=%d of %d\n", world, name, differ, rounds)
 	}
-	state("nobody limited", 5)
+	state("nobody limited", 2)
 	testserver.SeedMember(t, f.Database, deps, searchRoutesRestricted, "restricted", "OPEN")
-	state("a member limited", 25)
+	state("a member limited", 6)
 	storetest.TurnRowSecurityOn(t, f.Database)
-	state("row security on", 10)
+	state("row security on", 3)
 }
