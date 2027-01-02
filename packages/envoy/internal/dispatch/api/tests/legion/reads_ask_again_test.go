@@ -82,8 +82,18 @@ func memberOfAnotherKind(t *testing.T, f *routedrives.SightFixture) {
 	api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
 }
 
-func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
+func TestAV1ReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
+	requireReadsAskAgain(t, "/api/v1")
+}
+
+func TestAV2ReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
+	t.Parallel()
+	requireReadsAskAgain(t, "/api/v2")
+}
+
+func requireReadsAskAgain(t *testing.T, version string) {
+	t.Helper()
 	const bindings, series, replay = "the bindings", "the series", "the replay"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
 	each, comma := "id="+strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id="), strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, ",")
@@ -102,6 +112,9 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			read{version + "/artifacts/{id}/subscribers", otherProject, bindings})
 	}
 	for _, asked := range reads {
+		if !strings.HasPrefix(asked.target, version) {
+			continue
+		}
 		t.Run(asked.target+", "+asked.change+", "+asked.during, func(t *testing.T) {
 			t.Parallel()
 			reader := &eventfulPodReader{}
