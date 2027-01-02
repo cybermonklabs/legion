@@ -795,7 +795,8 @@ describe("separate-pod observations", () => {
     const notice =
       "Your pod ran out of memory. Kubernetes ended the container that runs every role " +
       "of this issue, with the reason OOMKilled, and that end is what stopped your turn.";
-    expect(score("oom", [task(notice), line(), work, result()], "pass")).toEqual(passes);
+    const recovered = `Your previous turn on this task was interrupted. Then continue the task.\n\n${notice} The work that filled the pod can be another role's, not yours.\n\nVerify the index.`;
+    expect(score("oom", [task(recovered), line(), work, result()], "pass")).toEqual(passes);
     expect(score("oom", [line(notice), line(), work, result()], "pass")).toEqual({
       ...passes,
       line: false,

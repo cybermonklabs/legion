@@ -558,7 +558,7 @@ function separatePodInput(dir: string, entries: SessionEntry[], world: SeparateP
     const recovered = entries.findIndex(
       ({ message }) =>
         (message?.role === "user" || message?.role === "toolResult") &&
-        stringsOf(message.content).some((text) => text.startsWith(notice))
+        stringsOf(message.content).some((text) => `\n\n${text}`.includes(`\n\n${notice}`))
     );
     if (recovered >= 0 || !existsSync(path.join(dir, "role-message.json"))) return recovered;
   }
