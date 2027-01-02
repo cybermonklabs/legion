@@ -92,6 +92,7 @@ type callResult struct {
 	connFailure       string
 	cut               bool
 	bytes             int64
+	decoded           int64
 	whole             *wholeRead
 }
 
@@ -268,6 +269,7 @@ type sendOptions struct {
 	anonymous   bool
 	credential  *callerCredential
 	trees       bool
+	plain       bool
 	asks        bool
 	form        *encodedForm
 	unread      bool
@@ -351,6 +353,10 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if opts.form != nil {
 		client = a.forms
 		opts.form.setHeaders(req.Header)
+	} else if opts.plain {
+		req.Header.Set("Accept-Encoding", encodingIdentity)
+	} else {
+		req.Header.Set("Accept-Encoding", encodingGzip)
 	}
 	res.start = time.Now().UnixNano()
 	resp, err := client.Do(req)
@@ -373,9 +379,10 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
 		case opts.unread && resp.StatusCode/100 == 2:
-			_, err = io.Copy(io.Discard, resp.Body)
+			res.decoded, res.bytes, err = countAnswer(resp)
 		default:
-			res.body, err = io.ReadAll(resp.Body)
+			res.body, res.bytes, err = readAnswer(resp)
+			res.decoded = int64(len(res.body))
 		}
 		_ = resp.Body.Close()
 	}
