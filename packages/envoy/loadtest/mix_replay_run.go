@@ -86,6 +86,7 @@ type mixRun struct {
 	tags                   *mixTags
 	sessions               *agentSessions
 	inflightCap            int64
+	searchBurst            *mixSearchBurstRecord
 	counts                 map[string]*mixEntryCounts
 	numbers                *collector[effectsNumber]
 	writes                 *collector[mixWrite]
@@ -264,7 +265,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		refills := make(chan struct{})
 		defer close(refills)
 		wg.Go(func() { mr.refillEvery(ctx, st.cfg.ep.pg, refills) })
-		fire := func(d *mixDrawer, r *rand.Rand, at time.Time, in bool) {
+		fire := func(d *mixDrawer, r *rand.Rand, at time.Time, in bool) int {
 			var reqs []mixRequest
 			var held []bool
 			if mr.setup.opt.phaseCopies > 0 {
@@ -301,7 +302,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				}
 			}
 			if len(reqs) == 0 {
-				return
+				return 0
 			}
 			if in {
 				for _, req := range reqs {
@@ -316,7 +317,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 						minute.dropped.Add(int64(len(reqs)))
 					}
 				}
-				return
+				return 0
 			}
 			for _, req := range reqs {
 				req.scheduleMinute = minute
@@ -326,7 +327,9 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 					mr.send(ctx, a, req, in, load.recs)
 				})
 			}
+			return len(reqs)
 		}
+		wg.Go(func() { st.sendSearchBurst(ctx, d.phrases, fire) })
 		wg.Go(func() {
 			st.openLoop(ctx, mixOneProjectStream, one.total, st.mixPlan, nil, func(r *rand.Rand, at time.Time, in bool) { fire(one, r, at, in) })
 		})
@@ -1095,6 +1098,7 @@ type mixRecord struct {
 	SessionTraffic    *sessionTrafficRecord `json:"session_traffic,omitempty"`
 	TopUp             *mixTopUpRecord       `json:"top_up,omitempty"`
 	Search            *searchRecord         `json:"search_text"`
+	SearchBurst       *mixSearchBurstRecord `json:"search_burst,omitempty"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
@@ -1174,7 +1178,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.ItemsFile, out.ItemDraws, out.ItemPolls = s.itemsSource(), s.itemDraws, s.itemPolls(s.sessionIDs())
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
-	out.Search = mr.search.record(s.pools.search)
+	out.Search, out.SearchBurst = mr.search.record(s.pools.search), mr.searchBurst
 	if out.EditDocuments = s.editDocuments(); out.EditDocuments != nil && s.edits != nil && s.edits.pool != nil {
 		out.EditDocuments.Questions = mr.questions.record(s.edits.questions)
 	}

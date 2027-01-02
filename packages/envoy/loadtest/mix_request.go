@@ -68,7 +68,11 @@ func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *
 }
 
 func newEntryDrawer(s *mixSetup, oneProject bool, ids []string, nonce int64, marker func() int64) *mixDrawer {
-	d := &mixDrawer{s: s, entries: s.drawnEntries(oneProject), ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker, phrases: newSearchPhraseUse(s.pools.search)}
+	return newDrawerOf(s, s.drawnEntries(oneProject), ids, nonce, marker)
+}
+
+func newDrawerOf(s *mixSetup, entries []*mixEntry, ids []string, nonce int64, marker func() int64) *mixDrawer {
+	d := &mixDrawer{s: s, entries: entries, ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker, phrases: newSearchPhraseUse(s.pools.search)}
 	for _, e := range d.entries {
 		d.total += e.total
 		d.cum = append(d.cum, d.total)

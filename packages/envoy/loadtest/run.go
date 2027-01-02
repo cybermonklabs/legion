@@ -334,6 +334,8 @@ Other environment:
 	windowEndFile := fs.String("window-end-file", "", "a file whose appearance ends the window: looked for every -end-file-poll from the window's opening on, the window ending at the first look that finds it, or at -duration")
 	poll := fs.Duration("end-file-poll", endFilePoll, "how often the step looks for -warmup-end-file and for -window-end-file; must be more than 0")
 
+	searchBurstText := fs.String(searchBurstFlag, "", "with -source mix, a burst of searches inside the warm-up, "+searchBurstForm+": from OFFSET after the load's start, for LENGTH, the mix's search routes together send RATE requests/s, "+
+		"and everything else goes on. It has to end within the shortest warm-up. summary.json's mix.search_burst holds its times and counts")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
@@ -438,6 +440,9 @@ Other environment:
 	}
 	if given[loadStartTablesFlag] && (!fromMix || *loadStartWait < 0) {
 		return fmt.Errorf("-%s applies only to -source mix and must be 0 or more, not %s", loadStartTablesFlag, *loadStartWait)
+	}
+	if given[searchBurstFlag] && (!fromMix || *warmupFrom != "" || *warmupFromFile != "") {
+		return fmt.Errorf("-%s applies only to -source mix, and not with -warmup-from or -warmup-from-file, which can shorten the warm-up", searchBurstFlag)
 	}
 	if given["schedule-start-minute"] && !fromMix {
 		return fmt.Errorf("-schedule-start-minute applies only to -source mix")
@@ -691,6 +696,19 @@ Other environment:
 			return err
 		}
 		ms.opt.loadSeconds = warmup.Seconds() + ms.plannedLoadSeconds(*duration)
+		if *searchBurstText != "" {
+			least := *warmup
+			if *warmupEndFile != "" {
+				least = *warmupMin
+			}
+			burst, err := parseSearchBurst(*searchBurstText, least)
+			if err != nil {
+				return err
+			}
+			if err := ms.takeSearchBurst(burst); err != nil {
+				return err
+			}
+		}
 		if ms.registered < 1 {
 			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g and -registered-session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions, o.registered)
 		}
