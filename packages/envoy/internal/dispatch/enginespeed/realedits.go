@@ -51,7 +51,7 @@ func (s *subject) notesOf(texts ...string) []string {
 	}
 	for _, text := range texts {
 		for _, found := range reference.FindAllStringSubmatch(text, -1) {
-			if slices.Contains(s.notes, found[1]) && !slices.Contains(named, found[1]) && !strings.Contains(text, "[^"+found[1]+"]:") {
+			if slices.Contains(s.notes, found[1]) && !slices.Contains(named, found[1]) && !defines(text, found[1]) {
 				named = append(named, found[1])
 			}
 		}
@@ -64,36 +64,25 @@ func (s *subject) planEdit(ch blockChange) editPlan {
 	if why != "" {
 		return s.planText(ch, wordOf(why))
 	}
-	nodes := cutRuns(inline.next, inline.nextFrom, inline.nextTo)
-	with, ok := markdownOf(nodes)
-	if !ok {
-		return s.planText(ch, "new_text_not_written")
+	change, called := changedBlock{}, []string{ch.old}
+	for _, one := range inline.ranges {
+		with, ok := markdownOf(cutRuns(inline.next, one.nextFrom, one.nextTo))
+		if !ok {
+			return s.planText(ch, "new_text_not_written")
+		}
+		called = append(called, with)
+		change.Changes = append(change.Changes, oneChange{
+			inline.start + sizeBefore(inline.block, one.from), inline.start + sizeBefore(inline.block, one.to), with,
+		})
 	}
-	return editPlan{op: "edit blocks", change: changedBlock{
-		From: inline.start + sizeBefore(inline.block, inline.from),
-		To:   inline.start + sizeBefore(inline.block, inline.to),
-		With: with, Footnotes: s.notesOf(ch.old, with),
-	}}
+	change.Footnotes = s.notesOf(called...)
+	return editPlan{op: "edit blocks", change: change}
 }
 
 // planText is a change that one range of one textblock does not hold, as the lines of the block that
 // differ.
 func (s *subject) planText(ch blockChange, why word) editPlan {
-	from, to, end := textChange(ch.old, ch.new)
-	change := changedBlock{With: ch.new[from:end], Footnotes: s.notesOf(ch.new), From: from, To: to}
-	if !isASCII(ch.old) {
-		change.From = units(ch.old[:from])
-		change.To = change.From + units(ch.old[from:to])
-	}
-	return editPlan{op: "upload blocks", change: change, why: why}
-}
-
-func spelled(engine *mdengine.Engine, text string, notes []string) (string, bool) {
-	got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: notes}}})
-	if err != nil || len(got.Parts[0].Content) != 1 || !got.Parts[0].Same {
-		return "", false
-	}
-	return got.Parts[0].Markdown, true
+	return editPlan{op: "upload blocks", change: changedBlock{Changes: textChanges(ch.old, ch.new), Footnotes: s.notesOf(ch.new)}, why: why}
 }
 
 func (r *realRun) value(kind string, doc, changes int, samples map[string][]sample, arms ...string) {
@@ -120,12 +109,14 @@ func (r *realRun) value(kind string, doc, changes int, samples map[string][]samp
 func (r *realRun) tellCall(kind string, doc, number int, arm string, ch realChange, took sample) {
 	tell("TIME", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"change", number}, field{"arm", wordOf(arm)}, field{"bytes", len(ch.new)},
 		field{"ms", ms(took.wall)}, field{"cpu", ms(took.cpu)}, field{"engine", ms(took.parts["engine"])}, field{"read", ms(took.parts["(in engine) read"])},
-		field{"cut", ms(took.parts["(in engine) cut"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])})
+		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])})
 }
 
-func (r *realRun) tellChange(kind string, number int, ch realChange, route, why, answer word) {
-	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"edit", ch.edit}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
-		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why}, field{"answer", answer})
+func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces int) {
+	span, changed, places := changeSize(ch.old, ch.new)
+	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
+		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why},
+		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces})
 }
 
 // passes is how often each of the changes is made, for as many calls as the run wants.
@@ -134,11 +125,19 @@ func (r *realRun) passes(changes int) int { return max((r.calls+changes-1)/max(c
 type plannedEdit struct {
 	realChange
 	number int
-	old    string
 	plan   editPlan
+	before realChange
+	answer writtenBlock
+}
+
+// answered is what one change gives as an edit and as an upload.
+type answered struct {
+	edit   *plannedEdit
+	upload *uploaded
 }
 
 func (p plannedEdit) run(engine *mdengine.Engine, c *clock) (writtenBlock, error) {
+	c.part("find the places", func() { placesIn(p.old, p.new, near) })
 	out, err := changeBlock(engine, p.plan.op, p.was, p.old, p.plan.change, c)
 	if err == nil {
 		c.part("splice", func() { p.stored.withText(p.block, out.text) })
@@ -146,53 +145,41 @@ func (p plannedEdit) run(engine *mdengine.Engine, c *clock) (writtenBlock, error
 	return out, err
 }
 
-func (r *realRun) planned(ch realChange, number int) (plannedEdit, writtenBlock, bool) {
-	p := plannedEdit{realChange: ch, number: number, plan: ch.stored.planEdit(ch.blockChange)}
-	var ok bool
-	if p.old, ok = spelled(r.engine, ch.old, ch.stored.notesOf(ch.old)); !ok || p.plan.op == "upload blocks" {
-		p.old = ch.old
-	}
+func (r *realRun) planned(ch, before realChange, number int) (plannedEdit, writtenBlock, bool) {
+	p := plannedEdit{realChange: ch, number: number, plan: ch.stored.planEdit(ch.blockChange), before: before}
 	got, err := p.run(r.engine, newClock())
 	if p.plan.op == "edit blocks" && (err != nil || !got.block.Equal(ch.is)) {
 		why := word("the_range_gives_another_block")
 		if err != nil {
 			why = "the_range_is_refused"
 		}
-		p.old, p.plan = ch.old, ch.stored.planText(ch.blockChange, why)
+		p.plan = ch.stored.planText(ch.blockChange, why)
 		got, err = p.run(r.engine, newClock())
 	}
 	return p, got, err == nil
 }
 
-func (r *realRun) edits(h *history) {
-	changes, alone := h.counted()
+func (r *realRun) edits(h *history, found, changes []realChange, alone bool, answers []answered) {
 	if len(changes) == 0 {
 		tell("NOTHING", field{"kind", word("edit")}, field{"doc", h.doc})
 		return
 	}
 	var plans []plannedEdit
-	refused, differ, respelled := 0, 0, 0
+	refused := 0
 	for index, ch := range changes {
-		p, got, ok := r.planned(ch, index+1)
+		p, got, ok := r.planned(ch, found[index], index+1)
 		if !ok {
 			refused++
-			r.tellChange("edit", index+1, ch, "none", p.plan.why, "refused")
+			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0)
 			continue
-		}
-		if p.old != ch.old {
-			respelled++
 		}
 		route := word("whole_block")
 		if got.cut {
 			route = "part"
 		}
-		same := word("not_compared")
-		if r.compare {
-			if same = r.sameAsWhole(p, got); same != "same" {
-				differ++
-			}
-		}
-		r.tellChange("edit", index+1, ch, route, p.plan.why, same)
+		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces)
+		p.answer = got
+		answers[index].edit = &p
 		plans = append(plans, p)
 	}
 	samples := map[string][]sample{}
@@ -213,8 +200,7 @@ func (r *realRun) edits(h *history) {
 		arms = append(arms, "go 1", "go 2")
 	}
 	r.value("edit", h.doc, len(plans), samples, arms...)
-	tell("ANSWERS", field{"kind", word("edit")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)},
-		field{"compared", r.compare}, field{"differ", differ}, field{"refused", refused}, field{"respelled", respelled})
+	tell("ANSWERS", field{"kind", word("edit")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", refused})
 }
 
 // goCopies makes some of the edits with the Go copy, each time from a document that it has parsed
@@ -227,7 +213,7 @@ func (r *realRun) goCopies(doc int, plans []plannedEdit, samples map[string][]sa
 	picked := random.Perm(len(plans))[:min(r.goEdits, len(plans))]
 	for _, index := range picked {
 		p := plans[index]
-		full, ok := validSubject(p.stored)
+		full, ok := validSubject(p.before.stored)
 		if !ok {
 			tell("GO_REFUSED", field{"doc", doc}, field{"change", p.number})
 			continue
@@ -235,7 +221,9 @@ func (r *realRun) goCopies(doc int, plans []plannedEdit, samples map[string][]sa
 		for turn := range r.passes(len(picked)) {
 			for _, arm := range [][]string{{"go 1", "go 2"}, {"go 2", "go 1"}}[turn%2] {
 				runtime.GC()
-				took := timed(func(c *clock) { full.goChange(p.block, p.blockChange, p.plan, c) })
+				took := timed(func(c *clock) {
+					full.goChange(p.block, p.before.blockChange, p.before.stored.planEdit(p.before.blockChange), c)
+				})
 				samples[arm] = append(samples[arm], took)
 				r.tellCall("edit", doc, p.number, arm, p.realChange, took)
 			}
@@ -243,42 +231,7 @@ func (r *realRun) goCopies(doc int, plans []plannedEdit, samples map[string][]sa
 	}
 }
 
-// sameAsWhole holds an edit's answer against the editor's code over the whole block, and over the
-// whole document with the edited block in it.
-func (r *realRun) sameAsWhole(p plannedEdit, got writtenBlock) word {
-	if r.plant {
-		got.text += " "
-	}
-	uncut := p.plan.change
-	uncut.Uncut = true
-	whole, err := changeBlock(r.engine, p.plan.op, p.was, p.old, uncut, newClock())
-	switch {
-	case err != nil:
-		return "the_whole_block_is_refused"
-	case p.old != p.realChange.old || p.plan.op == "edit blocks":
-		if whole.text != got.text {
-			return "another_text_than_the_whole_block"
-		}
-	}
-	if !whole.block.Equal(got.block) {
-		return "another_tree_than_the_whole_block"
-	}
-	read := engineReader{r.engine}.read(p.stored.withText(p.block, got.text), newClock())
-	switch {
-	case read.err != nil:
-		return "the_whole_document_is_refused"
-	case len(read.blocks) != len(p.stored.tops):
-		return "another_number_of_blocks_in_the_document"
-	case read.texts[p.block] != whole.text || r.plant:
-		return "another_text_in_the_document"
-	case !read.blocks[p.block].Equal(got.block):
-		return "another_tree_in_the_document"
-	}
-	return "same"
-}
-
-func (r *realRun) uploads(h *history) {
-	changes, alone := h.counted()
+func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, answers []answered) {
 	if len(changes) == 0 {
 		tell("NOTHING", field{"kind", word("upload")}, field{"doc", h.doc})
 		return
@@ -288,15 +241,19 @@ func (r *realRun) uploads(h *history) {
 		r    reader
 	}{{"engine", engineReader{r.engine}}, {"go 1", goReader{}}, {"go 2", goReader{}}}
 	samples := map[string][]sample{}
-	differ, refused := 0, 0
+	refused := 0
 	for pass := range r.passes(len(changes)) {
 		for index, ch := range changes {
-			text := ch.stored.withText(ch.block, ch.new)
 			for turn := range arms {
 				arm := arms[(turn+index+pass+r.start)%len(arms)]
 				runtime.GC()
+				given := found[index]
+				if arm.name == "engine" {
+					given = ch
+				}
+				text := given.stored.withText(given.block, given.new)
 				var got uploaded
-				took := timed(func(c *clock) { got = ch.stored.uploadParts(arm.r, text, largeNeighbour, "", c) })
+				took := timed(func(c *clock) { got = given.stored.uploadParts(arm.r, text, largeNeighbour, "", c) })
 				samples[arm.name] = append(samples[arm.name], took)
 				r.tellCall("upload", h.doc, index+1, arm.name, ch, took)
 				if pass > 0 || arm.name != "engine" {
@@ -312,25 +269,76 @@ func (r *realRun) uploads(h *history) {
 				case got.cut > 0:
 					route = "part_of_the_block"
 				}
-				same := word("not_compared")
-				if r.compare {
-					if same = r.sameAsWholeText(ch.stored, text, got); same != "same" {
-						differ++
-					}
-				}
-				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), same)
+				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces)
+				answers[index].upload = &got
 			}
 		}
 	}
 	r.value("upload", h.doc, len(changes), samples, "engine", "go 1", "go 2")
-	tell("ANSWERS", field{"kind", word("upload")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)},
-		field{"compared", r.compare}, field{"differ", differ}, field{"refused", refused})
+	tell("ANSWERS", field{"kind", word("upload")}, field{"doc", h.doc}, field{"start", r.start}, field{"alone", alone}, field{"changes", len(changes)}, field{"refused", refused})
 }
 
-// sameAsWholeText holds an upload from its changed parts against the editor's code over the whole
-// text. The unchanged blocks keep the spelling that they are stored in.
-func (r *realRun) sameAsWholeText(stored *subject, text string, got uploaded) word {
-	whole := stored.uploadWhole(engineReader{r.engine}, text, newClock())
+// compared holds each answer against the editor's code over the whole new text, which it reads once
+// for the edit and the upload.
+func (r *realRun) compared(doc int, changes []realChange, answers []answered) {
+	count, differ := map[string]int{}, map[string]int{}
+	for index, ch := range changes {
+		text := ch.stored.withText(ch.block, ch.new)
+		read := func(text string) uploaded { return ch.stored.uploadWhole(engineReader{r.engine}, text, newClock()) }
+		whole := read(text)
+		judge := func(kind string, same word) {
+			count[kind]++
+			if same != "same" {
+				differ[kind]++
+				tell("DIFFERS", field{"kind", word(kind)}, field{"doc", doc}, field{"change", index + 1}, field{"block", wordOf(ch.was.Type)}, field{"how", same})
+			}
+		}
+		if p := answers[index].edit; p != nil {
+			edited := whole
+			if p.answer.text != ch.new {
+				edited = read(ch.stored.withText(ch.block, p.answer.text))
+			}
+			judge("edit", r.sameEdit(*p, edited))
+		}
+		if got := answers[index].upload; got != nil {
+			judge("upload", r.sameUpload(ch.stored, *got, whole))
+		}
+	}
+	for _, kind := range []string{"edit", "upload"} {
+		if count[kind] > 0 {
+			tell("COMPARED", field{"kind", word(kind)}, field{"doc", doc}, field{"answers", count[kind]}, field{"differ", differ[kind]})
+		}
+	}
+}
+
+func (r *realRun) sameEdit(p plannedEdit, read uploaded) word {
+	got := p.answer
+	if r.plant {
+		got.text += " "
+	}
+	uncut := p.plan.change
+	uncut.Uncut = true
+	whole, err := changeBlock(r.engine, p.plan.op, p.was, p.old, uncut, newClock())
+	switch {
+	case err != nil:
+		return "the_whole_block_is_refused"
+	case whole.text != got.text:
+		return "another_text_than_the_whole_block"
+	case !whole.block.Equal(got.block):
+		return "another_tree_than_the_whole_block"
+	case read.err != nil:
+		return "the_whole_document_is_refused"
+	case len(read.blocks) != len(p.stored.tops):
+		return "another_number_of_blocks_in_the_document"
+	case read.texts[p.block] != got.text:
+		return "another_text_in_the_document"
+	case !read.blocks[p.block].Equal(got.block):
+		return "another_tree_in_the_document"
+	}
+	return "same"
+}
+
+func (r *realRun) sameUpload(stored *subject, got, whole uploaded) word {
 	switch {
 	case (whole.err == nil) != (got.err == nil):
 		return "one_of_the_two_is_refused"
@@ -343,8 +351,7 @@ func (r *realRun) sameAsWholeText(stored *subject, text string, got uploaded) wo
 		if !block.Equal(whole.blocks[index]) {
 			return "another_tree"
 		}
-		kept := index < len(stored.tops) && block == stored.tree.Children[index] || len(got.blocks) != len(stored.tops)
-		if r.plant || !kept && withoutIDs(got.texts[index]) != withoutIDs(whole.texts[index]) && got.cut == 0 {
+		if r.plant || withoutIDs(got.texts[index]) != withoutIDs(whole.texts[index]) {
 			return "another_text"
 		}
 	}
@@ -353,22 +360,21 @@ func (r *realRun) sameAsWholeText(stored *subject, text string, got uploaded) wo
 
 func (r *realRun) run(histories []*history, edits, uploads bool) {
 	for _, h := range histories {
-		single, singleEdits := 0, 0
-		for _, ch := range h.changes {
-			if ch.alone {
-				single++
-				if ch.edit {
-					singleEdits++
-				}
-			}
-		}
 		tell("DOC", field{"doc", h.doc}, field{"bytes", h.bytes}, field{"versions", h.versions}, field{"same", h.same}, field{"unread", h.unread},
-			field{"several_blocks", h.several}, field{"one_block", single}, field{"one_block_edits", singleEdits}, field{"changed_blocks", len(h.changes)})
+			field{"several_blocks", h.several}, field{"one_block", len(h.picked)}, field{"changed_blocks", len(h.changes)})
+		own := newOwn(r.engine)
+		found, alone := h.counted()
+		changes := own.changes(found)
+		own.tell(h.doc)
+		answers := make([]answered, len(changes))
 		if edits {
-			r.edits(h)
+			r.edits(h, found, changes, alone, answers)
 		}
 		if uploads {
-			r.uploads(h)
+			r.uploads(h, found, changes, alone, answers)
+		}
+		if r.compare {
+			r.compared(h.doc, changes, answers)
 		}
 	}
 }
@@ -392,10 +398,12 @@ func (s *subject) goChange(block int, ch blockChange, plan editPlan, c *clock) {
 			check(err)
 			return
 		}
-		_, _, err := pmdoc.ParseFragmentReadingDefinitions(plan.change.With, false, pmdoc.NewWriteBudget(), s.tree)
-		check(err)
-		_, err = pmdoc.ParseInlineReferring(plan.change.With, labels, pmdoc.NewWriteBudget())
-		check(err)
+		for _, change := range plan.change.Changes {
+			_, _, err := pmdoc.ParseFragmentReadingDefinitions(change.With, false, pmdoc.NewWriteBudget(), s.tree)
+			check(err)
+			_, err = pmdoc.ParseInlineReferring(change.With, labels, pmdoc.NewWriteBudget())
+			check(err)
+		}
 	})
 	next := *s.tree
 	c.part("edit", func() {
@@ -409,7 +417,7 @@ func (s *subject) goChange(block int, ch blockChange, plan editPlan, c *clock) {
 func firstCall(engine *mdengine.Engine, start int) {
 	got, err := pmdoc.Parse("The quiet river carries seven lanterns past the gate.\n")
 	check(err)
-	change := changedBlock{From: 5, To: 10, With: "early"}
+	change := changedBlock{Changes: []oneChange{{5, 10, "early"}}}
 	for _, arm := range []string{"first call", "second call"} {
 		began := time.Now()
 		_, err := changeBlock(engine, "edit blocks", got.Children[0], "The quiet river carries seven lanterns past the gate.", change, newClock())

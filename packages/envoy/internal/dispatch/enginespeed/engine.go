@@ -40,7 +40,7 @@ type writtenPart struct {
 	Content  []json.RawMessage `json:"content"`
 	Open     bool              `json:"open"`
 	Same     bool              `json:"same"`
-	Piece    *cutPiece         `json:"piece"`
+	Pieces   []cutPiece        `json:"pieces"`
 }
 
 type answer struct {
@@ -82,12 +82,15 @@ var minted atomic.Int64
 // idsFor gives as many ids as the texts can open blocks without one: no more than they hold runs of
 // three colons.
 func idsFor(r request) []string {
-	opened := 0
+	opened := strings.Count(r.Markdown, ":::")
 	for _, p := range r.Parts {
 		opened += strings.Count(p.Markdown, ":::") + strings.Count(p.With, ":::")
 	}
 	for _, b := range r.Blocks {
-		opened += strings.Count(b.Markdown, ":::") + strings.Count(b.With, ":::")
+		opened += strings.Count(b.Markdown, ":::")
+		for _, change := range b.Changes {
+			opened += strings.Count(change.With, ":::")
+		}
 	}
 	ids := make([]string, opened)
 	for index := range ids {

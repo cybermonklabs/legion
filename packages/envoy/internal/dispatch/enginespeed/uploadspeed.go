@@ -43,7 +43,19 @@ func uploadDocuments() []uploadDocument {
 		rows = append(rows, "| "+w.words(2)+" | "+strings.TrimSuffix(w.paragraph(500), ".")+" | `"+w.word()+"` |")
 	}
 	markdown, _ = documentAround(strings.Join(rows, "\n"), mib, w)
-	return append(out, uploadDocument{"1 MiB, a table of 1,000 rows", markdown, func(s *subject, block int) bool { return s.tree.Children[block].Type == "table" }})
+	out = append(out, uploadDocument{"1 MiB, a table of 1,000 rows", markdown, func(s *subject, block int) bool { return s.tree.Children[block].Type == "table" }})
+	var tasks []string
+	for size := 50_000; size <= 150_000; size += 20_000 {
+		var inner []string
+		for length := 0; length < size; {
+			next := w.paragraph(300 + w.random.IntN(6000))
+			inner = append(inner, next)
+			length += len(next) + 2
+		}
+		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
+	}
+	markdown, _ = documentAround(strings.Join(tasks, "\n\n"), mib, w)
+	return append(out, uploadDocument{"1 MiB, typed blocks of 50 to 150 KB", markdown, longerThan(50_000)})
 }
 
 var (

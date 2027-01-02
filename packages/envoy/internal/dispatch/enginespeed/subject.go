@@ -16,6 +16,7 @@ type subject struct {
 	topLines []span
 	lines    []int
 	notes    []string
+	within   bool
 }
 
 func (s *subject) text(block int) string {

@@ -1,7 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
 import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
-import { type ChangedBlock, EngineHost, sameTree, type WrittenBlock } from "../src/engine-host.js";
+import {
+  type Change,
+  type ChangedBlock,
+  EngineHost,
+  sameTree,
+  type WrittenBlock,
+} from "../src/engine-host.js";
+import type { Range } from "../src/engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
@@ -29,7 +36,7 @@ function stored(text: string): Stored {
 interface Written {
   readonly markdown: string;
   readonly block: ProseMirrorNode;
-  readonly cut: boolean;
+  readonly pieces: number;
 }
 
 const WORDS = ["gate", "road", "the", "a", "who", "river", "early", "1.", "-", "#", "and,", "2"];
@@ -48,6 +55,16 @@ const NEW = [
   "_",
   "\\",
   "| ",
+];
+
+const PAIRS: readonly (readonly [string, string])[] = [
+  [" **gate ", " road** "],
+  [" *gate ", " road* "],
+  [" `gate ", " road` "],
+  [" ~~gate ", " road~~ "],
+  [" [gate ", " road](https://example.test) "],
+  [" <a ", " b> "],
+  [" <!-- gate ", " road --> "],
 ];
 
 const MARKED: readonly ((words: string) => string)[] = [
@@ -88,23 +105,48 @@ function generator(seed: number): () => number {
   };
 }
 
-function change(op: "edit blocks" | "upload blocks", on: Stored, given: Partial<ChangedBlock>) {
-  const asked = { from: 0, to: 0, with: "", markdown: on.markdown, ...given };
+function change(
+  op: "edit blocks" | "upload blocks",
+  on: Stored,
+  changes: readonly Change[],
+  given: Partial<ChangedBlock> = {}
+): Written {
   const block = on.doc.child(0).toJSON() as DocumentJSON;
-  const { parts } = host.call({ op, ids, blocks: [{ ...asked, block }] }) as {
-    parts: readonly WrittenBlock[];
-  };
+  const { parts } = host.call({
+    op,
+    ids,
+    blocks: [{ block, markdown: on.markdown, changes, ...given }],
+  }) as { parts: readonly WrittenBlock[] };
   const answer = parts[0] as WrittenBlock;
-  const content = Fragment.fromJSON(editor.schema, answer.content);
-  if (answer.piece === undefined) {
-    return { markdown: answer.markdown, block: content.child(0), cut: false };
+  const content = (own: readonly unknown[]) => Fragment.fromJSON(editor.schema, own);
+  if (answer.pieces === undefined) {
+    return { markdown: answer.markdown, block: content(answer.content).child(0), pieces: 0 };
   }
-  const { start, inner, written } = answer.piece;
-  return {
-    markdown: on.markdown.slice(0, written.from) + answer.markdown + on.markdown.slice(written.to),
-    block: on.doc.replace(start + inner.from, start + inner.to, new Slice(content, 0, 0)).child(0),
-    cut: true,
-  };
+  let { markdown, doc } = on;
+  for (const piece of [...answer.pieces].reverse()) {
+    const { start, inner, written } = piece;
+    markdown = markdown.slice(0, written.from) + piece.markdown + markdown.slice(written.to);
+    doc = doc.replace(
+      start + inner.from,
+      start + inner.to,
+      new Slice(content(piece.content), 0, 0)
+    );
+  }
+  return { markdown, block: doc.child(0), pieces: answer.pieces.length };
+}
+
+function changesIn(within: Range, count: number, pick: Pick, random: () => number): Change[] {
+  const places = Array.from(
+    { length: count },
+    () => within.from + Math.floor(random() * (within.to - within.from))
+  ).sort((a, b) => a - b);
+  const pair = count > 1 ? pick([...PAIRS, undefined, undefined]) : undefined;
+  return places.map((from, index) => {
+    const end = places[index + 1] ?? within.to;
+    const to = Math.min(from + pick([0, 0, 1, 4, 9, 20]), end);
+    const paired = index === 0 ? pair?.[0] : index === count - 1 ? pair?.[1] : undefined;
+    return { from, to, with: paired ?? pick(NEW) };
+  });
 }
 
 function either(run: () => Written): Written | string {
@@ -128,17 +170,29 @@ describe("a piece of a block", () => {
   test("keeps the word after a mark that ends in the same word", () => {
     const on = stored("before it a ~~bench orchards~~ orchards #while the gate stands open");
     const from = on.doc.textContent.indexOf("bench") + 1;
-    const { markdown } = change("edit blocks", on, { from, to: from + 5, with: "gate" });
+    const { markdown } = change("edit blocks", on, [{ from, to: from + 5, with: "gate" }]);
     expect(markdown).toBe("before it a ~~gate orchards~~ orchards #while the gate stands open");
   });
 
-  test("gives the same block as the whole one, wherever the change stands", () => {
+  test("is cut for each change that stands apart from the others", () => {
+    const between = "and a quiet road past the gate ".repeat(9);
+    const on = stored(`The first lantern ${between}the last lantern.`);
+    const changes = ["first", "last"].map((word) => {
+      const from = on.doc.textContent.indexOf(word) + 1;
+      return { from, to: from + word.length, with: "**new**" };
+    });
+    const { markdown, pieces } = change("edit blocks", on, changes);
+    expect(markdown).toBe(`The **new** lantern ${between}the **new** lantern.`);
+    expect(pieces).toBe(2);
+  });
+
+  test("gives the same block as the whole one, wherever the changes stand", () => {
     const random = generator(20270102);
     const pick: Pick = (items) =>
       items[Math.floor(random() * items.length)] as (typeof items)[number];
     let marks = 0;
     const mark = () => `m${++marks}`;
-    const counts = { cut: 0, whole: 0 };
+    const counts: [number, number, number] = [0, 0, 0];
     for (let round = 0; round < 70; round++) {
       const on = stored(blockOf(pick, mark));
       const textblocks: { from: number; to: number }[] = [];
@@ -148,27 +202,26 @@ describe("a piece of a block", () => {
       });
       for (let turn = 0; turn < 3; turn++) {
         const within = pick(textblocks);
-        const at = within.from + Math.floor(random() * (within.to - within.from));
-        const until = Math.min(at + pick([0, 0, 1, 4, 9, 20]), within.to);
-        const line = Math.floor(random() * on.markdown.length);
-        const edit = { from: at, to: until, with: pick(NEW) };
-        const upload = {
-          from: line,
-          to: Math.min(line + pick([0, 1, 5]), on.markdown.length),
-          with: pick(NEW),
-        };
-        for (const [op, given] of [
-          ["edit blocks", edit],
-          ["upload blocks", upload],
+        const edits = changesIn(within, pick([1, 1, 2, 3]), pick, random);
+        const uploads = changesIn(
+          { from: 0, to: on.markdown.length },
+          pick([1, 1, 2, 3]),
+          pick,
+          random
+        );
+        for (const [op, changes] of [
+          ["edit blocks", edits],
+          ["upload blocks", uploads],
         ] as const) {
-          const cut = either(() => change(op, on, given));
-          const whole = either(() => change(op, on, { ...given, uncut: true }));
-          expectSame(cut, whole, `${op} ${JSON.stringify(given)} in ${on.markdown}`);
-          if (typeof cut !== "string") counts[cut.cut ? "cut" : "whole"]++;
+          const cut = either(() => change(op, on, changes));
+          const whole = either(() => change(op, on, changes, { uncut: true }));
+          expectSame(cut, whole, `${op} ${JSON.stringify(changes)} in ${on.markdown}`);
+          if (typeof cut !== "string") counts[Math.min(cut.pieces, 2)]++;
         }
       }
     }
-    expect(counts.cut).toBeGreaterThan(120);
+    expect(counts[1]).toBeGreaterThan(100);
+    expect(counts[2]).toBeGreaterThan(20);
   });
 });
 

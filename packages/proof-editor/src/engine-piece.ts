@@ -20,7 +20,7 @@ interface Place {
   readonly written: number;
 }
 
-interface Textblock {
+export interface Textblock {
   readonly node: ProseMirrorNode;
   readonly start: number;
   readonly flat: string;
@@ -116,7 +116,7 @@ function* spaces(text: string, from: number, step: 1 | -1): Generator<number> {
   }
 }
 
-function textblocksOf(doc: ProseMirrorNode): Textblock[] {
+export function textblocksOf(doc: ProseMirrorNode): Textblock[] {
   const blocks: Textblock[] = [];
   doc.descendants((node, position) => {
     if (!node.isTextblock) return true;
@@ -192,9 +192,9 @@ export function pieceOfEdit(
 export function pieceOfUpload(
   markdown: string,
   doc: ProseMirrorNode,
+  blocks: readonly Textblock[],
   change: Range
 ): Piece | undefined {
-  const blocks = textblocksOf(doc);
   const find = (from: number, step: 1 | -1) => {
     for (const space of spaces(markdown, from, step)) {
       const place = fromText(markdown, blocks, space);
@@ -208,4 +208,36 @@ export function pieceOfUpload(
   if (block === undefined || (after !== undefined && after.block !== block)) return undefined;
   if (block.node.type.spec.code) return undefined;
   return pieceOf(markdown, doc, block, before?.place, after?.place);
+}
+
+export interface Cut<Change extends Range> {
+  readonly changes: readonly Change[];
+  readonly piece: Piece;
+}
+
+function apart(before: Piece, after: Piece): boolean {
+  return (
+    before.start + before.inner.to + 1 < after.start + after.inner.from &&
+    before.written.to + 1 < after.written.from
+  );
+}
+
+export function cutsOf<Change extends Range>(
+  changes: readonly Change[],
+  pieceOf: (change: Range) => Piece | undefined
+): readonly Cut<Change>[] | undefined {
+  const cuts: Cut<Change>[] = [];
+  for (const change of changes) {
+    let joined: readonly Change[] = [change];
+    let piece = pieceOf(change);
+    for (let last = cuts.at(-1); last !== undefined; last = cuts.at(-1)) {
+      if (piece === undefined || apart(last.piece, piece)) break;
+      cuts.pop();
+      joined = [...last.changes, ...joined];
+      piece = pieceOf({ from: (joined[0] as Change).from, to: change.to });
+    }
+    if (piece === undefined) return undefined;
+    cuts.push({ changes: joined, piece });
+  }
+  return cuts;
 }

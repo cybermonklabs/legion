@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -16,6 +17,7 @@ type reader interface {
 	read(text string, c *clock) readPart
 	readAll(texts []string, c *clock) []readPart
 	pieces(given []blockGiven, c *clock) []writtenBlock
+	inside(block *pmdoc.Node, text string, notes []string) []span
 	name() string
 }
 
@@ -137,6 +139,7 @@ func partOfAnswer(written writtenPart) readPart {
 }
 
 type uploaded struct {
+	pieces   int
 	blocks   []*pmdoc.Node
 	texts    []string
 	markdown string
@@ -147,7 +150,12 @@ type uploaded struct {
 	places   int
 }
 
+var errWithin = errors.New("the blocks of a typed block are not read as a whole document")
+
 func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
+	if s.within {
+		return uploaded{err: errWithin}
+	}
 	got := r.read(text, c)
 	return uploaded{blocks: got.blocks, texts: got.texts, err: got.err}
 }
@@ -156,12 +164,11 @@ func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
 // than searched for a piece.
 const smallBlock = 1024
 
-// insideBlock is a stretch that changes the text inside one stored block and no line around it.
-func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
-	if place.end != place.first+1 || len(s.text(place.first)) <= smallBlock {
-		return blockGiven{}, false
+// nextOf is the new text of the one stored block that a stretch changes, if no line around it changes.
+func (s *subject) nextOf(text string, place stretch) (string, bool) {
+	if place.end != place.first+1 {
+		return "", false
 	}
-	next := text[place.from:place.to]
 	lead, tail := "\n\n", "\n\n"
 	if place.first == 0 {
 		lead = s.rendered.Markdown[:s.tops[0].from]
@@ -169,20 +176,19 @@ func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
 	if place.end == len(s.tops) {
 		tail = s.rendered.Markdown[s.tops[place.first].to:]
 	}
-	next, before := strings.CutPrefix(next, lead)
+	next, before := strings.CutPrefix(text[place.from:place.to], lead)
 	next, after := strings.CutSuffix(next, tail)
-	if !before || !after {
+	return next, before && after
+}
+
+// insideBlock is a stretch that changes the text inside one stored block and no line around it.
+func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
+	next, ok := s.nextOf(text, place)
+	if !ok || len(s.text(place.first)) <= smallBlock {
 		return blockGiven{}, false
 	}
 	old := s.text(place.first)
-	from, to, end := textChange(old, next)
-	change := changedBlock{With: next[from:end], Footnotes: s.notesOf(next), PieceOnly: true}
-	if isASCII(old) {
-		change.From, change.To = from, to
-	} else {
-		change.From = units(old[:from])
-		change.To = change.From + units(old[from:to])
-	}
+	change := changedBlock{Changes: textChanges(old, next), Footnotes: s.notesOf(next), PieceOnly: true}
 	return blockGiven{s.tree.Children[place.first], old, change}, true
 }
 
@@ -213,10 +219,26 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 			}
 		}
 	})
+	for index, place := range places {
+		if next, ok := s.nextOf(text, place); ok {
+			block := s.tree.Children[place.first]
+			if h := holderOf(r, block, s.text(place.first), s.notes); h != nil {
+				if written, _, ok := h.upload(r, block, next, letterFrom, skip, c); ok {
+					out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
+					read[index] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
+				}
+			}
+		}
+	}
+	for index := len(inside) - 1; index >= 0; index-- {
+		if read[insideOf[index]] != nil {
+			inside, insideOf = slices.Delete(inside, index, index+1), slices.Delete(insideOf, index, index+1)
+		}
+	}
 	if len(inside) > 0 {
 		for at, written := range r.pieces(inside, c) {
 			if written.cut {
-				out.cut++
+				out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
 				read[insideOf[at]] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 			}
 		}
@@ -356,8 +378,13 @@ func (w *writer) block(depth int) string {
 		return "```go\n" + w.words(3) + "\n\n- " + w.word() + "\n```"
 	case kind == 12 && depth < 2:
 		return nest(w.block(depth+1), "> ", "> ")
-	case kind == 13 && depth == 0:
-		return ":::callout{#c" + fmt.Sprint(w.random.IntN(1_000_000)) + " kind=\"note\"}\n" + w.block(2) + "\n\n" + w.words(4) + "\n:::"
+	case (kind == 13 || kind == 9) && depth == 0:
+		return w.typedBlock(func(paragraphs bool) string {
+			if paragraphs {
+				return w.words(4+w.random.IntN(20)) + " `" + w.word() + "`"
+			}
+			return w.block(1)
+		})
 	case kind == 14:
 		return "<div>\n" + w.words(3) + "\n</div>"
 	case kind == 15:
@@ -408,6 +435,7 @@ func (w *writer) mutate(text string) string {
 }
 
 func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64, show int) {
+	holdersFrom = 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 7))}
 	silent := func() *clock { return newClock() }
 	type tally struct{ uploads, parts, whole, grown, differ, cut int }

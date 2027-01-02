@@ -22,7 +22,7 @@ const greedy = `
   const acts = {
     "a list that grows": () => { const held = []; for (;;) held.push([held.length]); },
     "a list that doubles": () => { let held = [1, 2, 3, 4]; for (;;) held = held.concat(held); },
-    "one parse that passes the limit": () => JSON.stringify(JSON.parse("[" + "[1],".repeat(4000000) + "1]").length),
+    "a JSON text of 60 MB": () => String(JSON.parse("[" + "1,".repeat(30_000_000) + "1]").length),
     "a call that never ends": () => { for (;;); },
     "a function that calls itself": () => { const again = (depth) => again(depth + 1) + 1; return again(0); },
   };
@@ -89,13 +89,14 @@ func peakMiB(t *testing.T) int {
 }
 
 func TestEveryInstancePassesTheMemoryLimitAtOneTime(t *testing.T) {
-	for _, act := range []string{"a list that grows", "a list that doubles", "one parse that passes the limit"} {
+	for _, act := range []string{"a list that grows", "a list that doubles", "a JSON text of 60 MB"} {
 		t.Run(act, func(t *testing.T) {
 			engine := limited(t, Config{})
 			for index, failure := range together(engine, act) {
 				if !errors.Is(failure, ErrMemoryLimit) {
 					t.Errorf("instance %d of %d answers %v", index+1, engine.config.Instances, failure)
 				}
+				t.Logf("instance %d: %v", index+1, failure)
 			}
 			answers(t, engine)
 			t.Logf("%d instances of %d MiB; peak of the process so far %d MiB", engine.config.Instances, engine.config.HeapLimit>>20, peakMiB(t))
@@ -104,7 +105,7 @@ func TestEveryInstancePassesTheMemoryLimitAtOneTime(t *testing.T) {
 }
 
 func TestACallThatNeverEndsIsStopped(t *testing.T) {
-	engine := limited(t, Config{Instances: 2, CPULimit: time.Second})
+	engine := limited(t, Config{})
 	for _, failure := range together(engine, "a call that never ends") {
 		if !errors.Is(failure, ErrCPULimit) {
 			t.Errorf("a call that never ends answers %v", failure)

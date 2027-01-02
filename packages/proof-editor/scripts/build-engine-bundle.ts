@@ -2,26 +2,6 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import type { BunPlugin } from "bun";
 
-const usage = "usage: bun scripts/build-engine-bundle.ts [--out <path>]";
-
-let output: string | undefined;
-try {
-  ({
-    values: { out: output },
-  } = parseArgs({
-    options: { out: { type: "string" } },
-    allowPositionals: false,
-  }));
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
-
-const packageDir = join(import.meta.dir, "..");
-const entry = join(packageDir, "src", "engine-bundle.ts");
-const bundlePath = "packages/envoy/internal/dispatch/editorengine/engine.js";
-const out = output ?? join(packageDir, "..", "..", bundlePath);
-
 const plainEntities: BunPlugin = {
   name: "plain-named-character-references",
   setup(build) {
@@ -34,21 +14,28 @@ const plainEntities: BunPlugin = {
   },
 };
 
-const result = await Bun.build({
-  entrypoints: [entry],
-  target: "browser",
-  format: "iife",
-  define: { "process.env.NODE_ENV": '"production"' },
-  minify: true,
-  plugins: [plainEntities],
-});
-const [bundle] = result.outputs;
-if (!result.success || bundle === undefined || result.outputs.length !== 1) {
-  for (const log of result.logs) console.error(log);
-  console.error(`the engine bundle did not build into one file (${result.outputs.length} outputs)`);
-  process.exit(1);
+export async function buildEngineBundle(): Promise<string> {
+  const { logs, outputs, success } = await Bun.build({
+    entrypoints: [join(import.meta.dir, "..", "src", "engine-bundle.ts")],
+    target: "browser",
+    format: "iife",
+    define: { "process.env.NODE_ENV": '"production"' },
+    minify: true,
+    plugins: [plainEntities],
+  });
+  const [bundle] = outputs;
+  if (!success || bundle === undefined || outputs.length !== 1) {
+    throw new AggregateError(logs, `the engine bundle built into ${outputs.length} files, not one`);
+  }
+  return bundle.text();
 }
-const bytes = new Uint8Array(await bundle.arrayBuffer());
 
-await Bun.write(out, bytes);
-console.log(`wrote ${out} (${bytes.length} bytes)`);
+if (import.meta.main) {
+  const { out } = parseArgs({ options: { out: { type: "string" } } }).values;
+  if (out === undefined) {
+    console.error("usage: bun scripts/build-engine-bundle.ts --out <path>");
+    process.exit(2);
+  }
+  const bytes = await Bun.write(out, await buildEngineBundle());
+  console.log(`wrote ${out} (${bytes} bytes)`);
+}

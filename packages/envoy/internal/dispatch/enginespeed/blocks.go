@@ -19,12 +19,24 @@ import (
 type changedBlock struct {
 	Block     json.RawMessage `json:"block"`
 	Markdown  string          `json:"markdown"`
-	From      int             `json:"from"`
-	To        int             `json:"to"`
-	With      string          `json:"with"`
+	Changes   []oneChange     `json:"changes"`
 	Footnotes []string        `json:"footnotes,omitempty"`
 	Uncut     bool            `json:"uncut,omitempty"`
 	PieceOnly bool            `json:"pieceOnly,omitempty"`
+}
+
+// ends is where the first of the changes starts and the last one ends.
+func (b changedBlock) ends() (first, last int) {
+	return b.Changes[0].From, b.Changes[len(b.Changes)-1].To
+}
+
+func (b changedBlock) moved(by int) changedBlock {
+	b.Changes = slices.Clone(b.Changes)
+	for index := range b.Changes {
+		b.Changes[index].From += by
+		b.Changes[index].To += by
+	}
+	return b
 }
 
 var (
@@ -38,9 +50,11 @@ type rangeOf struct {
 }
 
 type cutPiece struct {
-	Start   int     `json:"start"`
-	Inner   rangeOf `json:"inner"`
-	Written rangeOf `json:"written"`
+	Start    int               `json:"start"`
+	Inner    rangeOf           `json:"inner"`
+	Written  rangeOf           `json:"written"`
+	Markdown string            `json:"markdown"`
+	Content  []json.RawMessage `json:"content"`
 }
 
 func blockJSON(block *pmdoc.Node) json.RawMessage {
@@ -143,6 +157,8 @@ type writtenBlock struct {
 	block *pmdoc.Node
 	text  string
 	cut   bool
+
+	pieces int
 }
 
 type blockGiven struct {
@@ -153,6 +169,9 @@ type blockGiven struct {
 
 // changeBlock has the engine change one block, and puts the answer in its place.
 func changeBlock(engine *mdengine.Engine, op string, block *pmdoc.Node, text string, change changedBlock, c *clock) (writtenBlock, error) {
+	if out, ok := changeInside(engine, op, blockGiven{block, text, change}, change.Footnotes, c); ok {
+		return out, nil
+	}
 	out, err := changeBlocks(engine, op, 1, []blockGiven{{block, text, change}}, c)
 	if err != nil {
 		return writtenBlock{}, err
@@ -276,7 +295,7 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
 	c.part("place", func() {
 		for index, one := range given {
-			if one.change.PieceOnly && got.Parts[index].Piece == nil {
+			if one.change.PieceOnly && len(got.Parts[index].Pieces) == 0 {
 				continue
 			}
 			out[index], failures[index] = one.placed(got.Parts[index])
@@ -290,7 +309,7 @@ func (g blockGiven) placed(written writtenPart) (writtenBlock, error) {
 	if !written.Same {
 		return out, errReadsOtherwise
 	}
-	if written.Piece == nil {
+	if len(written.Pieces) == 0 {
 		blocks := blocksOf(written.Content)
 		if len(blocks) != 1 {
 			return out, errSeveralBlocks
@@ -298,14 +317,13 @@ func (g blockGiven) placed(written writtenPart) (writtenBlock, error) {
 		out.block, out.text = blocks[0], written.Markdown
 		return out, nil
 	}
-	p := written.Piece
-	from, to := p.Written.From, p.Written.To
-	if !isASCII(g.text) {
-		from, to = bytesAt(g.text, from, to)
+	out.cut, out.pieces, out.block = true, len(written.Pieces), g.block
+	changes := make([]oneChange, len(written.Pieces))
+	for index, p := range slices.Backward(written.Pieces) {
+		changes[index] = oneChange{p.Written.From, p.Written.To, p.Markdown}
+		out.block = replaceInline(out.block, p.Start, p.Inner.From, p.Inner.To, inlineOf(p.Content))
 	}
-	out.cut = true
-	out.text = g.text[:from] + written.Markdown + g.text[to:]
-	out.block = replaceInline(g.block, p.Start, p.Inner.From, p.Inner.To, inlineOf(written.Content))
+	out.text = changedText(g.text, changes)
 	return out, nil
 }
 
@@ -336,7 +354,14 @@ func (w *writer) richBlock() string {
 	paragraph := func() string { return w.richParagraph(w.random.IntN(2) == 0) }
 	nest := func(text, first, rest string) string { return first + strings.ReplaceAll(text, "\n", "\n"+rest) }
 	one := func() string { return strings.ReplaceAll(strings.ReplaceAll(paragraph(), "\\\n", " "), "\n", " ") }
-	switch w.random.IntN(12) {
+	switch w.random.IntN(14) {
+	case 12, 13:
+		return w.typedBlock(func(paragraphs bool) string {
+			if paragraphs {
+				return w.richParagraph(true)
+			}
+			return w.richBlock()
+		})
 	case 0:
 		return strings.Repeat("#", 1+w.random.IntN(4)) + " " + one()
 	case 1:
@@ -356,6 +381,30 @@ func (w *writer) richBlock() string {
 	default:
 		return paragraph()
 	}
+}
+
+// typedBlock is a typed block of several blocks, in some of which only paragraphs may stand.
+func (w *writer) typedBlock(inner func(paragraphs bool) string) string {
+	kind := w.random.IntN(len(typedKinds))
+	var blocks []string
+	for range 2 + w.random.IntN(5) {
+		if next := inner(typedKinds[kind].paragraphs); !strings.HasPrefix(next, ":::") {
+			blocks = append(blocks, next)
+		}
+	}
+	if len(blocks) == 0 {
+		blocks = []string{w.words(4)}
+	}
+	return fmt.Sprintf(typedKinds[kind].head, w.random.IntN(1_000_000)) + "\n" + strings.Join(blocks, "\n\n") + "\n:::"
+}
+
+var typedKinds = []struct {
+	head       string
+	paragraphs bool
+}{
+	{`:::callout{#c%d kind="note"}`, false},
+	{`:::decision{#c%d}`, false},
+	{`:::requirement{#c%d}`, true},
 }
 
 func (w *writer) newText() string {
@@ -391,11 +440,47 @@ func (w *writer) newText() string {
 	}
 }
 
+// openAndClose are texts of which one opens what the other closes, each of them nothing by itself.
+var openAndClose = [][2]string{
+	{" **gate ", " road** "}, {" *gate ", " road* "}, {" _gate ", " road_ "}, {" `gate ", " road` "}, {" ``gate ", " road`` "},
+	{" ~~gate ", " road~~ "}, {" [gate ", " road](https://example.com) "}, {" ![gate ", " road](https://example.com) "},
+	{" <gate ", " road> "}, {" <!-- gate ", " road --> "}, {" <b>gate ", " road</b> "}, {" $gate ", " road$ "},
+}
+
+// changesIn gives one change or a few, at any place within.
+func (w *writer) changesIn(within span) []oneChange {
+	count := []int{1, 1, 2, 2, 3}[w.random.IntN(5)]
+	places := make([]int, count)
+	for index := range places {
+		places[index] = within.from + w.random.IntN(within.to-within.from+1)
+	}
+	slices.Sort(places)
+	out := make([]oneChange, count)
+	for index, from := range places {
+		end := within.to
+		if index+1 < count {
+			end = places[index+1]
+		}
+		out[index] = oneChange{from, min(from+w.random.IntN(24), end), w.newText()}
+	}
+	switch plain := w.random.IntN(4); {
+	case plain < 2:
+		for index := range out {
+			out[index] = oneChange{out[index].From, out[index].From, []string{" " + w.word() + " ", w.word(), " **" + w.words(2) + "** "}[w.random.IntN(3)]}
+		}
+	case plain == 2 && count > 1:
+		pair := openAndClose[w.random.IntN(len(openAndClose))]
+		out[0].With, out[count-1].With = pair[0], pair[1]
+	}
+	return out
+}
+
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
 // answers from a piece against what it answers from the whole block.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
+	holdersFrom = 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
-	type tally struct{ changes, cut, differ, refused int }
+	type tally struct{ changes, cut, several, differ, refused int }
 	tallies := map[string]*tally{}
 	notes := []string{"note"}
 	for range count {
@@ -407,31 +492,35 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 		block := blocksOf(got.Parts[0].Content)[0]
 		for _, op := range []string{"edit blocks", "upload blocks"} {
 			for range 6 {
-				change := changedBlock{With: w.newText(), Footnotes: notes}
+				within := span{0, len(text)}
 				if op == "edit blocks" {
 					start, size := w.textblockIn(block)
 					if size == 0 {
 						continue
 					}
-					change.From = start + w.random.IntN(size+1)
-					change.To = min(change.From+w.random.IntN(24), start+size)
-				} else {
-					from := w.random.IntN(len(text) + 1)
-					to := min(from+w.random.IntN(24), len(text))
-					for from > 0 && from < len(text) && !utf8.RuneStart(text[from]) {
-						from--
+					within = span{start, start + size}
+				}
+				change := changedBlock{Changes: w.changesIn(within), Footnotes: notes}
+				if op == "upload blocks" {
+					for index, one := range change.Changes {
+						for one.From > 0 && one.From < len(text) && !utf8.RuneStart(text[one.From]) {
+							one.From--
+						}
+						for one.To < len(text) && !utf8.RuneStart(text[one.To]) {
+							one.To++
+						}
+						change.Changes[index] = oneChange{toUnits(text, one.From), toUnits(text, one.To), one.With}
 					}
-					for to < len(text) && !utf8.RuneStart(text[to]) {
-						to++
-					}
-					change.From, change.To = toUnits(text, from), toUnits(text, to)
+				}
+				if len(change.Changes) > 1 && change.Changes[1].From < change.Changes[0].To {
+					continue
 				}
 				key := op + " in a " + block.Type
-				if strings.Contains(text, "[^note]") || strings.Contains(change.With, "[^") {
+				if strings.Contains(text, "[^note]") || strings.Contains(fmt.Sprint(change.Changes), "[^") {
 					key += ", with a footnote"
 				}
 				if call := strings.Index(text, "[^note]"); op == "upload blocks" && call >= 0 && w.random.IntN(6) == 0 {
-					change.From, change.To, change.With = toUnits(text, call), toUnits(text, call+len("[^note]")), ""
+					change.Changes = []oneChange{{toUnits(text, call), toUnits(text, call+len("[^note]")), ""}}
 				}
 				t := tallies[key]
 				if t == nil {
@@ -451,19 +540,22 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 					continue
 				}
 				t.cut++
+				if cut.pieces > 1 {
+					t.several++
+				}
 				if cutErr == nil && wholeErr == nil && whole.text == cut.text && whole.block.Equal(cut.block) {
 					continue
 				}
 				t.differ++
 				if t.differ <= show {
-					fmt.Printf("DIFFERS %s\n--- stored\n%s\n--- from %d to %d with %q\n--- cut (%v)\n%s\n--- whole (%v)\n%s\n", key, text, change.From, change.To, change.With, cutErr, cut.text, wholeErr, whole.text)
+					fmt.Printf("DIFFERS %s\n--- stored\n%s\n--- changed %v\n--- cut (%v)\n%s\n--- whole (%v)\n%s\n", key, text, change.Changes, cutErr, cut.text, wholeErr, whole.text)
 				}
 			}
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(tallies)) {
 		t := tallies[key]
-		fmt.Printf("CUT %s: changes %d, from a piece %d, differ %d, refused both ways %d\n", key, t.changes, t.cut, t.differ, t.refused)
+		fmt.Printf("CUT %s: changes %d, from pieces %d, from several %d, differ %d, refused both ways %d\n", key, t.changes, t.cut, t.several, t.differ, t.refused)
 	}
 }
 

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import "../src/engine-bundle.js";
+import { createContext, runInContext } from "node:vm";
+import { buildEngineBundle } from "../scripts/build-engine-bundle.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 const { dispatchEngine } = globalThis as unknown as {
@@ -48,5 +50,22 @@ describe("the bundle's entry", () => {
     expect(call({ op: "read", markdown: "x" })).toMatchObject({
       error: { message: "no block schema is installed" },
     });
+  });
+});
+
+describe("the built file", () => {
+  test("edits a block in an engine that has no browser's and no Node's globals", async () => {
+    const engine = createContext({ schemaJSON: JSON.stringify(serverBlockSchema) });
+    for (const name of ["console", "crypto", "TextEncoder", "TextDecoder", "process", "window"]) {
+      expect(runInContext(`delete globalThis.${name}; typeof ${name}`, engine)).toBe("undefined");
+    }
+    runInContext(await buildEngineBundle(), engine);
+    runInContext("dispatchEngine.install(schemaJSON)", engine);
+    while (!runInContext("dispatchEngine.ready()", engine)) await Bun.sleep(0);
+    const block = { type: "paragraph", content: [{ type: "text", text: "One & two words" }] };
+    const given = { block, markdown: "One \\& two words", from: 7, to: 10, with: "**2**" };
+    const request = JSON.stringify({ op: "edit blocks", blocks: [given] });
+    const answer = runInContext(`dispatchEngine.call(${JSON.stringify(request)})`, engine);
+    expect(JSON.parse(answer)).toMatchObject({ parts: [{ same: true }] });
   });
 });

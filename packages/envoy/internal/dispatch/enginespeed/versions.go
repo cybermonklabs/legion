@@ -9,18 +9,53 @@ import (
 )
 
 type version struct {
-	Doc  int    `json:"doc"`
-	Edit bool   `json:"edit"`
-	Text string `json:"text"`
+	Doc    int    `json:"doc"`
+	Number int    `json:"number"`
+	Text   string `json:"text"`
 }
 
 type blockChange struct {
 	doc      int
-	edit     bool
 	alone    bool
 	was, is  *pmdoc.Node
 	old, new string
 	size     int
+}
+
+// choose prints the running numbers of the versions that a document is judged on: the newest that
+// changed just one block, or else the newest of all.
+func choose(from io.Reader) {
+	next := versionsOf(from)
+	byDoc := map[int]*history{}
+	var order []*history
+	for {
+		v, ok := next()
+		if !ok {
+			break
+		}
+		h := byDoc[v.Doc]
+		if h == nil {
+			h = &history{doc: v.Doc}
+			byDoc[v.Doc] = h
+			order = append(order, h)
+		}
+		if len(h.picked) < chosen {
+			h.add(v)
+			h.changes = nil
+		}
+	}
+	for _, h := range order {
+		alone := len(h.picked) > 0
+		if !alone {
+			for number := range min(chosen, h.versions-1) {
+				h.picked = append(h.picked, number)
+			}
+		}
+		for _, number := range h.picked {
+			tell("CHOSEN", field{"doc", h.doc}, field{"version", number})
+		}
+		tell("CHOICE", field{"doc", h.doc}, field{"alone", alone}, field{"chosen", len(h.picked)}, field{"looked_at", h.versions}, field{"unread", h.unread}, field{"same", h.same}, field{"several_blocks", h.several})
+	}
 }
 
 // realChange is one block that differs between two stored versions of a document, in the older one.
@@ -30,11 +65,11 @@ type realChange struct {
 	block  int
 }
 
-// counted answers the changes that a document is judged on: those of just one block that its edits
-// made, or else each block that any version changed, by itself.
+// counted answers the changes that a document is judged on: those of versions that changed just one
+// block, or else each block that any version changed, by itself.
 func (h *history) counted() (changes []realChange, alone bool) {
 	for _, ch := range h.changes {
-		if ch.edit && ch.alone {
+		if ch.alone {
 			changes = append(changes, ch)
 		}
 	}
@@ -44,17 +79,21 @@ func (h *history) counted() (changes []realChange, alone bool) {
 	return h.changes, false
 }
 
+// chosen is how many versions of a document are judged.
+const chosen = 50
+
 type history struct {
-	doc      int
-	versions int
-	bytes    int
-	same     int
-	unread   int
-	several  int
-	sizes    []int
-	changes  []realChange
-	last     *subject
-	lastEdit bool
+	doc        int
+	versions   int
+	bytes      int
+	same       int
+	unread     int
+	several    int
+	sizes      []int
+	changes    []realChange
+	last       *subject
+	lastNumber int
+	picked     []int
 }
 
 func subjectFrom(blocks []*pmdoc.Node, texts []string) *subject {
@@ -77,8 +116,8 @@ func subjectFrom(blocks []*pmdoc.Node, texts []string) *subject {
 func (h *history) add(v version) {
 	h.versions++
 	h.bytes = max(h.bytes, len(v.Text))
-	edit := h.lastEdit
-	h.lastEdit = v.Edit
+	newer := h.lastNumber
+	h.lastNumber = v.Number
 	if h.last == nil {
 		got := goReader{}.read(v.Text, newClock())
 		if got.err != nil {
@@ -133,15 +172,20 @@ func (h *history) add(v version) {
 	flush(len(h.last.tree.Children))
 	change := func(newer, older int, alone bool) {
 		h.changes = append(h.changes, realChange{blockChange{
-			doc: v.Doc, edit: edit, alone: alone, was: next.tree.Children[older], is: h.last.tree.Children[newer],
+			doc: v.Doc, alone: alone, was: next.tree.Children[older], is: h.last.tree.Children[newer],
 			old: next.text(older), new: h.last.text(newer), size: len(v.Text),
 		}, next, older})
+	}
+	if v.Number != newer+1 {
+		h.last = next
+		return
 	}
 	switch {
 	case len(groups) == 0:
 		h.same++
 	case len(groups) == 1 && len(groups[0].old) == 1 && len(groups[0].new) == 1:
 		change(groups[0].old[0], groups[0].new[0], true)
+		h.picked = append(h.picked, newer)
 	default:
 		h.several++
 		for _, one := range groups {

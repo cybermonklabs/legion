@@ -10,14 +10,15 @@ import (
 // place is a byte of one run of a textblock.
 type place struct{ Run, Byte int }
 
-// inlineChange is what differs between two forms of one block: one range of one textblock.
+// inlineRange is a range of a textblock and the range of its next form that stands for it.
+type inlineRange struct{ from, to, nextFrom, nextTo place }
+
+// inlineChange is what differs between two forms of one block: some ranges of one textblock.
 type inlineChange struct {
 	path       []int
 	block      *pmdoc.Node
 	next       *pmdoc.Node
-	from, to   place
-	nextFrom   place
-	nextTo     place
+	ranges     []inlineRange
 	start      int
 	nestedText bool
 }
@@ -77,19 +78,15 @@ func inlineChangeOf(was, is *pmdoc.Node) (inlineChange, string) {
 	ch.block, ch.next, ch.start = was, is, position+1
 	ch.nestedText = len(ch.path) > 0
 	old, next := flatten(was), flatten(is)
-	head := 0
-	for head < len(old) && head < len(next) && old[head].same(next[head]) {
-		head++
+	for _, one := range inlinePlaces(old, next) {
+		ch.ranges = append(ch.ranges, inlineRange{
+			placeIn(was, old, one.old.from), placeIn(was, old, one.old.to),
+			placeIn(is, next, one.next.from), placeIn(is, next, one.next.to),
+		})
 	}
-	tail := 0
-	for tail < len(old)-head && tail < len(next)-head && old[len(old)-1-tail].same(next[len(next)-1-tail]) {
-		tail++
-	}
-	if head == len(old) && head == len(next) {
+	if len(ch.ranges) == 0 {
 		return ch, "nothing differs"
 	}
-	ch.from, ch.to = placeIn(was, old, head), placeIn(was, old, len(old)-tail)
-	ch.nextFrom, ch.nextTo = placeIn(is, next, head), placeIn(is, next, len(next)-tail)
 	return ch, ""
 }
 

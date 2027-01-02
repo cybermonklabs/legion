@@ -140,6 +140,17 @@ describe("upload", () => {
     });
   });
 
+  test("fills the rows that have fewer cells than the widest one", () => {
+    const wider = upload({
+      markdown: "| a | b |\n| --- | :---: |\n| 1 |\n| 1 | 2 | 3 |",
+      opens: false,
+    });
+    expect(wider).toMatchObject({
+      same: true,
+      markdown: "| a | b |  |\n| --- | :---: | --- |\n| 1 |  |  |\n| 1 | 2 | 3 |",
+    });
+  });
+
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
@@ -154,7 +165,9 @@ describe("edit blocks", () => {
     const block = read(words).content?.[0] as DocumentJSON;
     const { parts } = answer<{ readonly parts: readonly WrittenPart[] }>({
       op: "edit blocks",
-      blocks: [{ block, markdown: words, from: 5, to: 10, with: "slow", uncut: true }],
+      blocks: [
+        { block, markdown: words, changes: [{ from: 5, to: 10, with: "slow" }], uncut: true },
+      ],
     });
     expect(parts).toMatchObject([{ markdown: "The **slow** brown *fox*", same: true }]);
     expect(texts(parts[0]?.content)).toEqual(["The ", "slow", " brown ", "fox"]);
@@ -162,7 +175,8 @@ describe("edit blocks", () => {
 
   test("refuses new text that is not one line of words", () => {
     const block = read(words).content?.[0] as DocumentJSON;
-    const given = { block, markdown: words, from: 5, to: 10, with: "one\n\ntwo" };
+    const changes = [{ from: 5, to: 10, with: "one\n\ntwo" }];
+    const given = { block, markdown: words, changes };
     expect(() => answer({ op: "edit blocks", blocks: [given] })).toThrow("not one line of words");
   });
 });

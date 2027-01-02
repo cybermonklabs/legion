@@ -41,6 +41,9 @@ var bounds = map[string]float64{"edit": 50, "upload": 10}
 
 const noise = 10
 
+// fullStarts is how many starts decide at the bound itself. Fewer decide only at half or twice it.
+const fullStarts = 10
+
 var valueLine = regexp.MustCompile(`VALUE kind=(\w+) doc=(\d+) start=\d+ value=(\S+) control=(\S+)$`)
 
 // tellVerdicts reads the values of many starts and judges each document by the mean's 95% range.
@@ -74,12 +77,16 @@ func tellVerdicts(from io.Reader) {
 		mean, half := meanRange(values[key])
 		control, controlHalf := meanRange(controls[key])
 		verdict := word("undecided")
+		below, above := bounds[key.kind], bounds[key.kind]
+		if len(values[key]) < fullStarts {
+			below, above = below/2, above*2
+		}
 		switch {
 		case key.kind == "upload" && math.Abs(control) > noise:
 			verdict = "decides_nothing"
-		case mean+half <= bounds[key.kind]:
+		case mean+half <= below:
 			verdict = "yes"
-		case mean-half > bounds[key.kind]:
+		case mean-half > above:
 			verdict = "no"
 		}
 		tell("VERDICT", field{"kind", wordOf(key.kind)}, field{"doc", key.number}, field{"starts", len(values[key])}, field{"mean", mean}, field{"from", mean - half}, field{"to", mean + half},

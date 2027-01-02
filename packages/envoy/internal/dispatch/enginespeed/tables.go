@@ -35,12 +35,13 @@ func fewRowsOf(given blockGiven, op string) (blockGiven, fewRows, bool) {
 		return given, fewRows{}, false
 	}
 	rows := fewRows{whole: given, head: starts[2]}
-	change := given.change
+	first, last := given.change.ends()
+	before := 0
 	if op == "edit blocks" {
 		at := 1
 		for index, row := range table.Children {
 			size := sizeOf(row)
-			if change.From > at && change.To < at+size {
+			if first > at && last < at+size {
 				rows.first = index
 				break
 			}
@@ -50,12 +51,10 @@ func fewRowsOf(given blockGiven, op string) (blockGiven, fewRows, bool) {
 			return given, fewRows{}, false
 		}
 		rows.end = rows.first + 1
-		before := sizeOfRows(table.Children[1:rows.first])
-		change.From, change.To = change.From-before, change.To-before
+		before = sizeOfRows(table.Children[1:rows.first])
 	} else {
-		from, to := change.From, change.To
 		if !isASCII(given.text) {
-			from, to = bytesAt(given.text, from, to)
+			first, last = bytesAt(given.text, first, last)
 		}
 		line := func(at int) int {
 			index, found := slices.BinarySearch(starts, at)
@@ -64,15 +63,15 @@ func fewRowsOf(given blockGiven, op string) (blockGiven, fewRows, bool) {
 			}
 			return index
 		}
-		first, last := line(from), line(to)
+		first, last = line(first), line(last)
 		if first < 2 {
 			return given, fewRows{}, false
 		}
 		rows.first, rows.end = first-1, last
-		before := units(given.text[starts[2]:starts[first]])
-		change.From, change.To = change.From-before, change.To-before
-		change.PieceOnly = false
+		before = units(given.text[starts[2]:starts[first]])
 	}
+	change := given.change.moved(-before)
+	change.PieceOnly = change.PieceOnly && op == "edit blocks"
 	rows.from, rows.to = starts[rows.first+1], len(given.text)
 	if rows.end+1 < len(starts) {
 		rows.to = starts[rows.end+1] - 1

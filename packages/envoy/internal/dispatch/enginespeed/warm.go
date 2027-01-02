@@ -50,7 +50,7 @@ func smallEdit(engine *mdengine.Engine, w *writer, s *subject, block int) sample
 	start, size := w.textblockIn(s.tree.Children[block])
 	at := start + w.random.IntN(size+1)
 	return timed(func(c *clock) {
-		_, err := changeBlock(engine, "edit blocks", s.tree.Children[block], s.text(block), changedBlock{From: at, To: at, With: w.words(2)}, c)
+		_, err := changeBlock(engine, "edit blocks", s.tree.Children[block], s.text(block), changedBlock{Changes: []oneChange{{at, at, w.words(2)}}}, c)
 		check(err)
 	})
 }

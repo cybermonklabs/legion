@@ -10,7 +10,15 @@ import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
-import { type Piece, pieceOfEdit, pieceOfUpload, type Range } from "./engine-piece.js";
+import {
+  type Cut,
+  cutsOf,
+  type Piece,
+  pieceOfEdit,
+  pieceOfUpload,
+  type Range,
+  textblocksOf,
+} from "./engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 
 export interface UploadPart {
@@ -20,12 +28,14 @@ export interface UploadPart {
   readonly whole?: boolean;
 }
 
+export interface Change extends Range {
+  readonly with: string;
+}
+
 export interface ChangedBlock {
   readonly block: DocumentJSON;
   readonly markdown: string;
-  readonly from: number;
-  readonly to: number;
-  readonly with: string;
+  readonly changes: readonly Change[];
   readonly footnotes?: readonly string[];
   readonly uncut?: boolean;
   readonly pieceOnly?: boolean;
@@ -48,12 +58,16 @@ export interface WrittenPart {
   readonly same: boolean;
 }
 
+export interface WrittenPiece {
+  readonly start: number;
+  readonly inner: Range;
+  readonly written: Range;
+  readonly markdown: string;
+  readonly content: readonly unknown[];
+}
+
 export interface WrittenBlock extends WrittenPart {
-  readonly piece?: {
-    readonly start: number;
-    readonly inner: Range;
-    readonly written: Range;
-  };
+  readonly pieces?: readonly WrittenPiece[];
 }
 
 export type Steps = Record<string, number>;
@@ -107,6 +121,30 @@ function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
     children.push(child);
   });
   return children;
+}
+
+function evenRows(table: ProseMirrorNode, rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
+  const width = Math.max(...rows.map((row) => row.childCount));
+  const { table_header, table_cell } = table.type.schema.nodes;
+  const headings = childrenOf(rows[0] as ProseMirrorNode);
+  return rows.map((row, index) => {
+    if (row.childCount === width && headings.length === width) return row;
+    const cells = Array.from({ length: width }, (_, column) => {
+      const cell = row.maybeChild(column);
+      const alignment = headings[column]?.attrs.alignment ?? null;
+      if (cell !== null) return cell.type.create({ ...cell.attrs, alignment }, cell.content);
+      return (index === 0 ? table_header : table_cell)?.createAndFill({ alignment });
+    });
+    return row.copy(Fragment.from(cells as ProseMirrorNode[]));
+  });
+}
+
+function withEvenRows(node: ProseMirrorNode): ProseMirrorNode {
+  if (node.isLeaf || node.isTextblock) return node;
+  const own = childrenOf(node).map(withEvenRows);
+  const children = node.type.name === "table" ? evenRows(node, own) : own;
+  const same = children.every((child, index) => child === node.child(index));
+  return same ? node : node.copy(Fragment.from(children));
 }
 
 function sameAttributes(left: ProseMirrorNode, right: ProseMirrorNode): boolean {
@@ -203,12 +241,14 @@ export class EngineHost {
   }
 
   #readPart(part: UploadPart): { blocks: ProseMirrorNode[]; open: boolean } {
-    if (part.whole) return { blocks: childrenOf(this.read(part.markdown)), open: false };
+    if (part.whole) {
+      return { blocks: childrenOf(withEvenRows(this.read(part.markdown))), open: false };
+    }
     const notes = part.footnotes ?? [];
     const before = !part.opens && /^(?:---|\ufeff)/.test(part.markdown);
     const after = [...notes.map((label) => `[^${label}]: ${LAST}`), LAST];
     const all = childrenOf(
-      this.read([...(before ? [LAST] : []), part.markdown, ...after].join("\n\n"))
+      withEvenRows(this.read([...(before ? [LAST] : []), part.markdown, ...after].join("\n\n")))
     );
     const own = all.length - after.length;
     const closed =
@@ -254,18 +294,34 @@ export class EngineHost {
     return this.#finish(part, blocks, part.markdown, step);
   }
 
-  #line(markdown: string, notes: readonly string[] = []): ProseMirrorNode | undefined {
+  #paragraphs(
+    texts: readonly string[],
+    notes: readonly string[] = []
+  ): ProseMirrorNode[] | undefined {
     const definitions = notes.map((label) => `[^${label}]: ${LAST}`);
-    const read = this.read([markdown, ...definitions].join("\n\n"));
-    const line = read.firstChild;
-    const alone = read.childCount === 1 + notes.length && line?.type.name === "paragraph";
-    return alone ? (line ?? undefined) : undefined;
+    const blocks = childrenOf(this.read([...texts, ...definitions].join("\n\n")));
+    const lines = blocks.slice(0, texts.length);
+    const alone =
+      blocks.length === texts.length + definitions.length &&
+      lines.every((line) => line.type.name === "paragraph");
+    return alone ? lines : undefined;
   }
 
-  #inline(given: ChangedBlock): Fragment {
-    const words = this.#line(`${LAST} ${given.with} ${LAST}`, given.footnotes);
-    if (words === undefined) throw new Error("the text is not one line of words");
-    return words.content.cut(2, words.content.size - 2);
+  #inserted(doc: ProseMirrorNode, given: ChangedBlock): (Change & { inserted: Fragment })[] {
+    const texts = given.changes.map((change) => `${LAST} ${change.with} ${LAST}`);
+    const lines = this.#paragraphs(texts, given.footnotes);
+    if (lines === undefined) throw new Error("the text is not one line of words");
+    return lines.map((line, index) => {
+      const change = given.changes[index] as Change;
+      const marks = marksCovering(doc, change.from, change.to);
+      const { content } = line.content.cut(2, line.content.size - 2);
+      const inserted = Fragment.fromArray(
+        content.map((node) =>
+          node.mark(marks.reduce((set, mark) => mark.addToSet(set), node.marks))
+        )
+      );
+      return { ...change, inserted };
+    });
   }
 
   #cut(piece: Piece, content: Fragment): ProseMirrorNode {
@@ -288,78 +344,111 @@ export class EngineHost {
     return piece.nested && /[\n|]/.test(own) ? undefined : own;
   }
 
-  #pieceWritten(piece: Piece, paragraph: ProseMirrorNode, own: string): WrittenBlock {
-    const from = piece.starts ? 0 : 2;
-    const inner = paragraph.content.cut(from, paragraph.content.size - (piece.ends ? 0 : 2));
-    return {
-      markdown: own,
-      lines: [],
-      content: inner.content.map((node) => node.toJSON()),
-      open: false,
-      same: true,
-      piece: { start: piece.start, inner: piece.inner, written: piece.written },
-    };
+  #piecesWritten(
+    cuts: readonly Cut<Change>[],
+    paragraphs: readonly ProseMirrorNode[],
+    texts: readonly string[]
+  ): WrittenBlock | undefined {
+    const pieces: WrittenPiece[] = [];
+    for (const [index, { piece }] of cuts.entries()) {
+      const { content } = paragraphs[index] as ProseMirrorNode;
+      const markdown = this.#own(piece, texts[index] as string);
+      if (markdown === undefined) return undefined;
+      const inner = content.cut(piece.starts ? 0 : 2, content.size - (piece.ends ? 0 : 2));
+      pieces.push({
+        start: piece.start,
+        inner: piece.inner,
+        written: piece.written,
+        markdown,
+        content: inner.content.map((node) => node.toJSON()),
+      });
+    }
+    return { markdown: "", lines: [], content: [], open: false, same: true, pieces };
+  }
+
+  #writtenLines(paragraphs: readonly ProseMirrorNode[]): string[] {
+    return this.write(this.#docOf(paragraphs)).markdown.split("\n\n");
   }
 
   editBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
+    const { footnotes, markdown } = given;
     const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
     step("take");
-    const inserted = this.#inline(given);
+    const changes = this.#inserted(doc, given);
     step("read");
-    const marks = marksCovering(doc, given.from, given.to);
-    const marked = Fragment.fromArray(
-      inserted.content.map((node) =>
-        node.mark(marks.reduce((set, mark) => mark.addToSet(set), node.marks))
-      )
-    );
-    const piece = given.uncut ? undefined : pieceOfEdit(given.markdown, doc, given);
+    const cuts = given.uncut
+      ? undefined
+      : cutsOf(changes, (change) => pieceOfEdit(markdown, doc, change));
     step("cut");
-    if (piece !== undefined) {
-      const { textblock, start, inner } = piece;
-      const paragraph = this.#cut(
-        piece,
-        textblock.content
-          .cut(inner.from, given.from - start)
-          .append(marked)
-          .append(textblock.content.cut(given.to - start, inner.to))
-      );
-      const { markdown } = this.write(this.#docOf([paragraph]));
+    if (cuts !== undefined) {
+      const paragraphs = cuts.map(({ piece, changes: own }) => {
+        const { content } = piece.textblock;
+        let edited = Fragment.empty;
+        let at = piece.inner.from;
+        for (const change of own) {
+          edited = edited
+            .append(content.cut(at, change.from - piece.start))
+            .append(change.inserted);
+          at = change.to - piece.start;
+        }
+        return this.#cut(piece, edited.append(content.cut(at, piece.inner.to)));
+      });
+      const texts = this.#writtenLines(paragraphs);
       step("write");
-      const own = this.#own(piece, markdown);
-      const back = own === undefined ? undefined : this.#line(markdown, given.footnotes);
-      const same = back !== undefined && sameTree(paragraph, back);
+      const back = texts.length === cuts.length ? this.#paragraphs(texts, footnotes) : undefined;
+      const same = back?.every((line, index) => sameTree(paragraphs[index] as typeof line, line));
       step("read back");
-      if (same && own !== undefined) return this.#pieceWritten(piece, paragraph, own);
+      const written = same ? this.#piecesWritten(cuts, paragraphs, texts) : undefined;
+      if (written !== undefined) return written;
     }
-    const edited = doc.replace(given.from, given.to, new Slice(marked, 0, 0));
-    const part = { markdown: "", opens: false, footnotes: given.footnotes };
-    return this.#finish(part, childrenOf(edited), undefined, step);
+    const edited = changes.reduceRight(
+      (whole, { from, to, inserted }) => whole.replace(from, to, new Slice(inserted, 0, 0)),
+      doc
+    );
+    return this.#finish(
+      { markdown: "", opens: false, footnotes },
+      childrenOf(edited),
+      undefined,
+      step
+    );
   }
 
   uploadBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
-    const { markdown } = given;
+    const { changes, footnotes, markdown } = given;
     const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
     step("take");
-    const piece = given.uncut ? undefined : pieceOfUpload(markdown, doc, given);
+    const textblocks = textblocksOf(doc);
+    const cuts = given.uncut
+      ? undefined
+      : cutsOf(changes, (change) => pieceOfUpload(markdown, doc, textblocks, change));
     step("cut");
-    if (piece !== undefined) {
-      const text =
-        markdown.slice(piece.written.from, given.from) +
-        given.with +
-        markdown.slice(given.to, piece.written.to);
-      const handed = (piece.starts ? "" : `${LAST} `) + text + (piece.ends ? "" : ` ${LAST}`);
-      const paragraph = this.#line(handed, given.footnotes);
+    const changed = (own: readonly Change[], from: number, to: number) => {
+      let text = "";
+      let at = from;
+      for (const change of own) {
+        text += markdown.slice(at, change.from) + change.with;
+        at = change.to;
+      }
+      return text + markdown.slice(at, to);
+    };
+    if (cuts !== undefined) {
+      const texts = cuts.map(({ piece, changes: own }) => {
+        const text = changed(own, piece.written.from, piece.written.to);
+        return (piece.starts ? "" : `${LAST} `) + text + (piece.ends ? "" : ` ${LAST}`);
+      });
+      const paragraphs = this.#paragraphs(texts, footnotes);
       step("read");
-      if (paragraph !== undefined) {
-        const written = this.write(this.#docOf([paragraph])).markdown;
+      if (paragraphs !== undefined) {
+        const back = this.#writtenLines(paragraphs);
         step("write");
-        const own = written === handed ? this.#own(piece, written) : undefined;
-        if (own !== undefined) return this.#pieceWritten(piece, paragraph, own);
+        const same = back.length === texts.length && texts.every((text, at) => text === back[at]);
+        const written = same ? this.#piecesWritten(cuts, paragraphs, texts) : undefined;
+        if (written !== undefined) return written;
       }
     }
     if (given.pieceOnly) return { markdown: "", lines: [], content: [], open: false, same: false };
-    const whole = markdown.slice(0, given.from) + given.with + markdown.slice(given.to);
-    return this.upload({ markdown: whole, opens: false, footnotes: given.footnotes }, step);
+    const whole = changed(changes, 0, markdown.length);
+    return this.upload({ markdown: whole, opens: false, footnotes }, step);
   }
 
   call(request: EngineRequest, began = clock()): unknown {

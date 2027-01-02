@@ -233,11 +233,14 @@ func (s *subject) findStretches(text string, skip string) ([]stretch, string) {
 				return nil, "the places overlap"
 			}
 			place := stretch{first: start, end: block, from: from, to: to}
+			before := ""
+			if start < block {
+				before = stored[s.tops[start].from:s.tops[block-1].to]
+			}
+			if skip != "definitions" && (holdsDefinition(before) || holdsDefinition(text[from:to])) {
+				return nil, "a definition changes"
+			}
 			if skip != "colons" {
-				before := ""
-				if start < block {
-					before = stored[s.tops[start].from:s.tops[block-1].to]
-				}
 				if !slices.Equal(colonLines(strings.Split(before, "\n")), colonLines(strings.Split(text[from:to], "\n"))) {
 					return nil, "a ::: line changes"
 				}
@@ -247,6 +250,25 @@ func (s *subject) findStretches(text string, skip string) ([]stretch, string) {
 		block++
 	}
 	return out, ""
+}
+
+func holdsDefinition(text string) bool {
+	for line := range strings.Lines(text) {
+		if definition.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// defines says whether a line of the text defines the footnote.
+func defines(text, label string) bool {
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t>"), "[^"+label+"]:") {
+			return true
+		}
+	}
+	return false
 }
 
 func opensWithDashes(text string) bool {
@@ -330,7 +352,7 @@ func (s *subject) partOf(text string, place stretch, before, after, letterFrom i
 	if strings.Contains(p.text, "[^") && len(s.notes) > 0 {
 		var named []string
 		for _, found := range reference.FindAllStringSubmatch(p.text, -1) {
-			if slices.Contains(s.notes, found[1]) && !slices.Contains(named, found[1]) && !strings.Contains(p.text, "[^"+found[1]+"]:") {
+			if slices.Contains(s.notes, found[1]) && !slices.Contains(named, found[1]) && !defines(p.text, found[1]) {
 				named = append(named, found[1])
 			}
 		}
